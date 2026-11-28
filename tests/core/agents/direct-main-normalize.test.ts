@@ -241,6 +241,49 @@ describe('generateDirectTurn：丢弃项与缺区块告警', () => {
   });
 });
 
+describe('generateDirectTurn：正文外壳缺失时救回（2026-11-28）', () => {
+  it('全裸正文 + 完整结构块被接纳，记一条 warn direct.output_normalized', async () => {
+    const { input, client } = setup('main');
+    const note = 'maintext：缺少正文外壳，已按首个结构区块之前的内容接纳为正文';
+    mockChat(
+      `钟声响起。\n<beat/>\n神殿的门缓缓打开。\n<options>\n1. 进去\n2. 等待\n</options>\n<character_updates>{"characters":[]}</character_updates>\n<direct_updates>${JSON.stringify(updates({}))}</direct_updates>`,
+    );
+    const { draft } = await generateDirectTurn(input, client);
+    expect(draft.content).toContain('神殿的门缓缓打开。');
+    expect(draft.options).toEqual(['进去', '等待']);
+    expect(draft.normalized).toEqual([note]);
+    await flushEngineLog();
+    const entries = sink.byCat('direct.output_normalized');
+    expect(entries).toHaveLength(1);
+    expect(entries[0].level).toBe('warn');
+    expect(JSON.parse(entries[0].payload)).toEqual({ notes: [note] });
+  });
+
+  it('缓存直出：只有 </maintext> 的回复同样被接纳，记一条 warn direct.output_normalized', async () => {
+    invalidateDirectContext(saveId);
+    try {
+      const { input, client } = setup('main');
+      const note = '<maintext>：缺少开标签，已按闭标签之前的内容接纳为正文';
+      mockChat(
+        `神殿的门缓缓打开。\n</maintext>\n<options>\n1. 进去\n2. 等待\n</options>\n<character_updates>{"characters":[]}</character_updates>\n<direct_updates>${JSON.stringify(updates({}))}</direct_updates>`,
+      );
+      const { draft } = await generateDirectTurn(
+        { ...input, cache: { saveId, policy: 'prefix' } },
+        client,
+      );
+      expect(draft.content).toBe('神殿的门缓缓打开。');
+      expect(draft.options).toEqual(['进去', '等待']);
+      expect(draft.normalized).toEqual([note]);
+      await flushEngineLog();
+      const entries = sink.byCat('direct.output_normalized');
+      expect(entries).toHaveLength(1);
+      expect(JSON.parse(entries[0].payload)).toEqual({ notes: [note] });
+    } finally {
+      invalidateDirectContext(saveId);
+    }
+  });
+});
+
 describe('协议「输入状态区块」指向的字段在两种直出里都存在', () => {
   it('非缓存：direct_state.plotSettings.mode 与人物存档字段名', async () => {
     const { input, client } = setup('off');
