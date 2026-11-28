@@ -945,6 +945,12 @@ export function parseDirectOutput(
   // （单 maintext / 单 gametxt / 两种各一嵌套或并列均可）
   if (!layout.envelopeOk) fatal('需要一个完整的 maintext（或 gametxt）区块');
   const notes: Notes = { normalized: [], dropped: [] };
+  // 外壳缺失时救回（2026-11-28，见 direct-blocks.ts）：留一条纠正记录，经 direct.output_normalized 告警
+  if (layout.envelopeRescue === 'close-only') {
+    const tag = /^<([a-z]+)>/.exec(layout.text)?.[1] ?? 'maintext';
+    notes.normalized.push(`<${tag}>：缺少开标签，已按闭标签之前的内容接纳为正文`);
+  } else if (layout.envelopeRescue === 'bare')
+    notes.normalized.push('maintext：缺少正文外壳，已按首个结构区块之前的内容接纳为正文');
   let parsed: Row;
   let treePatch: DirectTreePatch | undefined;
   let validated: ReturnType<typeof normalizeAndValidate> | undefined;

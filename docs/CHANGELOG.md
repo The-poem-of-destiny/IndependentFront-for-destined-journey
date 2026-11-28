@@ -9,6 +9,14 @@
 
 ## 进行中 / 近期交付（按交付时间倒序）
 
+### 2026-11-28 直出正文外壳缺失时救回｜分支 `fix/direct-envelope-fallback`，**已实施，修复后未真机验证**
+
+- 起因：真机（finish_reason=stop）被拒的直出回复，结构块完整、JSON 合法，只是正文没有外壳 —— 要么只有 `</maintext>` 没有开标签，要么正文完全裸露、直接接 `<options>` 等结构块（有时紧跟在 `<thinking>` 之后）。旧规则一律报「需要一个完整的 maintext（或 gametxt）区块」整楼拒收。
+- `agents/direct-blocks.ts` 的 `locateDirectBlocks`：信封成立时行为不变；不成立时按 G1–G4 与 R-A / R-B 救回，`DirectBlockLayout` 增加可选 `envelopeRescue`（`close-only` / `bare`）。G1 零个信封开标签（A1 规则没有放宽，只要有任何信封开标签就不救）；G2 `direct_updates` 恰好 1 个开标签并已配成完整块；起点为最后一个完整思考块之后（无则文首），思考块之前（开头的代码围栏行除外）还有文字就不救；R-A 唯一闭标签格式完整、在起点之后、第一个结构块之前，R-B 零个闭标签时终点为 options / character_updates / direct_updates 已配对完整块里最靠前的开标签；正文候选开头的代码围栏行去掉；G3 候选里不得残留 `<think` / `</think`，也不得出现 `story/story-output.ts` 的 `CONTROL_TAGS`（本次改为导出）里任一控制标签的开标签或闭标签；G4 候选非空。
+- `agents/direct-output.ts`：救回时草稿 `normalized` 记一条（「`<tag>`：缺少开标签，已按闭标签之前的内容接纳为正文」或「maintext：缺少正文外壳，已按首个结构区块之前的内容接纳为正文」），沿用 warn `direct.output_normalized`；未加草稿字段与日志事件，`fatal` 文案不变。
+- 不改协议文字与 `DIRECT_OUTPUT_REMINDER`（`direct_cached` 不冷建），不改流式投影：这类回复在流式预览中仍为空，接纳后才显示正文。不救「有开标签、无闭标签」的截断形态。已知限制：不带思考标签的思维链前言会整段进入正文。
+- 契约：[直出模式 · 坏项丢弃继续](reference/direct-generation.md#坏项丢弃继续2026-11-21)「仍整楼拒收」清单里的 2026-11-28 更正。测试：`tests/core/agents/direct-blocks.test.ts` 新增 26 例（正例 10、反例 16），`tests/core/agents/direct-main-normalize.test.ts` 新增 2 例（无缓存、缓存直出各 1）。
+
 ### 2026-11-28 诊断缓冲：toast 与未捕获错误可事后读取｜分支 `feat/diag-log`，**已实施，浏览器已验证**
 
 - 目的：AI 在浏览器里自测时，一闪而过的 toast 和没被接住的异常也能事后读到。

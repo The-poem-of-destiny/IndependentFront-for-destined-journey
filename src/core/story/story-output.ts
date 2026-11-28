@@ -47,7 +47,8 @@ const STREAM_MAIN_TEXT_OPEN = new RegExp(
 );
 /** 残留的信封标签（嵌套 / 并列 / 开闭不配对时剩下的那些） */
 const ENVELOPE_TAG = new RegExp(String.raw`<\/?${STORY_ENVELOPE_TAG_SOURCE}\b[^>]*>`, 'gi');
-const CONTROL_TAGS = [
+/** 投影时整段剥掉的控制区块名单；直出救回外壳时（agents/direct-blocks.ts）也按它判定正文候选是否干净 */
+export const CONTROL_TAGS = [
   'options',
   'option',
   'sum',

@@ -216,6 +216,18 @@
   - 正文内部再写一次开标签（如「他在纸上写下 `<maintext>` 这个词……」）会被接纳，但闭标签配的是里面那个开标签，真正的开标签被当成孤立提及剔掉，正文只剩里面那个标签之后的后半段。它与「前置文字提到标签名」在结构上无法区分，不再另行处理。
   - 整份输出包在一个闭合的 `<think>` / `<thinking>` 块里时，剔除思考块后没有正文信封，改为拒收（此前全文计数不看思考块，这种输出会被接纳）。
 
+  📌 2026-11-28 更正（分支 `fix/direct-envelope-fallback`，样本取自真机，修复后未真机验证）：正文信封那条收窄 —— 外壳缺失、但其余结构完整的回复改为救回接纳。真机被拒的两种形态：只有 `</maintext>` 没有开标签；正文完全没有外壳，直接接结构块（有时紧跟在思考块后）。实现在 `locateDirectBlocks`，信封成立时一行不变；不成立时，下列条件全部满足才救回，全部在剔除思考块后的文本上计算：
+  - G1：信封族（`maintext` / `gametxt`）开标签数为 0。只要有任何信封开标签就不救，A1 的截断 / 孤立提及规则原样生效，没有放宽。
+  - G2：完成证据 —— `direct_updates` 恰好 1 个开标签，并已配成唯一完整块、无截断。
+  - 起点：最后一个完整思考块之后；没有思考块时为文首。最后一个思考块之前（开头的代码围栏行除外）还有非空白文字时不救 —— 否则前言会被丢掉，正文中段夹一个思考块会静默丢掉前半段。
+  - 终点 R-A：恰好 1 个信封闭标签，格式完整（`>` 紧跟标签名，中间至多有空白），且位于起点之后、第一个结构块之前 → 终点为该闭标签起点。
+  - 终点 R-B：零个信封闭标签 → 终点为 `options` / `character_updates` / `direct_updates` 三族已配对完整块里最靠前的开标签。`action_info` / `item_info` / `beat` / `event_trigger` / HTML 注释 / `<user>` 不是结构块，不会成为终点。
+  - 正文候选以代码围栏行（如 ` ```xml `）开头时去掉这一行；`direct_updates` 之后的收尾围栏本来就不进正文。
+  - G3：正文候选里不得残留 `<think` / `</think`（含 thinking）标签，也不得出现 `src/core/story/story-output.ts` 的 `CONTROL_TAGS` 里任一控制标签（options / option / sum / vars / thinking / think / summary / character_updates / direct_updates）的开标签或闭标签 —— 投影会按这些标签整段截断，救回后只剩残句。
+  - G4：正文候选 trim 后非空。
+
+  救回后投影文本 = `<tag>` + 正文候选 + `</tag>` + 终点之后的原文（R-A 跳过那个闭标签，tag 取闭标签名；R-B 用 `maintext`），`raw` 仍存原文。不救回的情况：有任何信封开标签（含「有开标签、无闭标签」的截断与前言提及）、零个或多个 `direct_updates`（及其有开无闭）、闭标签 ≥2、闭标签缺 `>`、闭标签排在结构块之后、最后一个思考块之前还有文字、未闭合的思考块、正文候选里提到控制标签、没有正文。已知限制：没有思考标签的思维链前言（直接写在正文前、不带 `<think>` / `<thinking>`）与正文在结构上无法区分，会整段进入正文。留下的痕迹：草稿 `normalized` 记一条（R-A 为「`<tag>`：缺少开标签，已按闭标签之前的内容接纳为正文」，tag 换成实际标签名；R-B 为「maintext：缺少正文外壳，已按首个结构区块之前的内容接纳为正文」），经既有 warn `direct.output_normalized` 记日志。这类回复在流式预览中仍为空（流式投影未改），接纳后才显示正文。协议文字与 `DIRECT_OUTPUT_REMINDER` 未改，`direct_cached` 不冷建。测试见 `tests/core/agents/direct-blocks.test.ts`（外壳缺失时救回的正例 10 例与反例 16 例，含 CRLF、代码围栏、tree 协议）与 `tests/core/agents/direct-main-normalize.test.ts`（无缓存与缓存直出各 1 例）。
+
 - 任何层级出现原型污染键（`__proto__` / `prototype` / `constructor`）。
 - world `path` 命中禁用段。
 - 结构化战斗开启时 `combat` 有问题（缺键、不是对象、含非有限数值）；关闭时坏 `combat` 照旧只被忽略。
