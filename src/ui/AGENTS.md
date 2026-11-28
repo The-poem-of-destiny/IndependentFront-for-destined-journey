@@ -36,6 +36,9 @@
 ```
 src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL 状态驱动）
 ├── main.ts                          ← 应用入口（createApp + Pinia + 主题 + 音频手势解锁监听 + 引擎日志 sink 与开关接线）
+│                                       📌 2026-11-28：`createApp` 之后、`app.use(pinia)` 之前调 `lib/diag-log.ts` 的 `installDiagHooks(app)`
+│                                          （挂 `window.__podDiag`、监听 error / unhandledrejection、接管 `app.config.errorHandler` 并串联原 handler）。
+│                                          🔴 设了 errorHandler 后 Vue 不再自己打 console，由 reportDiag 打。事后读取：`window.__podDiag.entries()`
 ├── App.vue                          ← 根组件 = **视图状态机 + 全局存档窗口 + Toast + 启动链**
 │                                       🔴 **全应用没有 vue-router**（别照旧文档去找 `<router-view>`）：
 │                                          `viewComponent` 是对 `ui.currentView` 的 computed switch，
@@ -392,6 +395,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   宿主是 `shared/ConfirmDialogHost.vue`。🔴 **新的确认一律用它，别再写
 │   │                                   `window.confirm`**（嵌入式 webview 里原生框直接返回 false）；
 │   │                                   未挂宿主（单测）时才回退原生框
+│   ├── diag-log.ts                  ← 🆕 [2026-11-28] 诊断环形缓冲（上限 200，丢最旧）：toast / 未捕获错误 / 未处理 rejection /
+│   │                                   Vue 组件错误，`reportDiag` 入缓冲并按 level 打 console，`installDiagHooks` 由 main.ts 调；
+│   │                                   页面里 `window.__podDiag.entries()` 读、`clear()` 清。🔴 不 import ui-store（成环），类型不 export
 │   ├── engine-log-export.ts         ← 🆕 [2026-11-16] 完整运行日志导出：flush → 按 seq 分页（每页 200）逐行
 │   │                                   JSONL，首行 header；优先 `showSaveFilePicker` 流式写入，否则每页一个 Blob
 │   │                                   分片再下载。🔴 不许把全部日志拼成一个字符串（可达几百 MB）。I/O 全经 deps 注入
@@ -481,6 +487,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │         结构不兼容就升版本让旧键作废）；`overspentPoints` 进缺失项（「转生点数超支 N 点」，C-06）；
 │   │         选择步骤的选中统一走 `selectCatalogItem`（点数不足返回 false，C-05），
 │   │         预设加载 / 自定义物品走 add* 原语不受此闸，超支由建档边界拦
+│   │      📌 2026-11-28：`toast()` 每条提示同时经 `lib/diag-log.ts` 的 `reportDiag('toast', type, message)` 记进诊断缓冲并打 console
+│   │         （error → console.error / warning → console.warn / 其余 → console.info），一闪而过的提示事后可用 `window.__podDiag.entries()` 读
 │   │      📌 2026-11-20（开局清单落库 + 精简开场提示词）：
 │   │         ①初始等级上限 `MAX_START_LEVEL`（10，引擎 `content/start-catalog-mechanics.ts`，所有难度含创造模式）。
 │   │           超过上限进缺失项；`applyPresetData` 遇超限预设截到上限、额外属性点清零并返回原等级
