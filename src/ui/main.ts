@@ -19,6 +19,7 @@ import {
 import { createDexieEngineLogSink } from '@engine/persistence/engine-log-store';
 import { useSettingsStore } from './stores/settings-store';
 import { handleEngineLogStorageFull } from './lib/engine-log-storage-full';
+import { installDiagHooks } from './lib/diag-log';
 // 字体与图标 —— **自托管**，零外部请求（2026-08-05，替掉 index.html 里的两个 CDN）。
 //
 // 🔴 必须排在所有样式表**之前**：`@font-face` 得先登记，否则首屏那一瞬按兜底字体排版，
@@ -71,6 +72,10 @@ import './themes/ivory.css';
 import './styles/fx-core.css';
 
 const app = createApp(App);
+// 诊断钩子：toast / 未捕获错误 / 未处理 rejection / Vue 组件错误记进环形缓冲，
+// 事后用 `window.__podDiag.entries()` 读。必须在 app.use(pinia) 与挂载之前装上。
+// 🔴 设了 errorHandler 后 Vue 不再自己打 console，由 reportDiag 打。
+installDiagHooks(app);
 const pinia = createPinia();
 
 app.use(pinia);

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 // game-store 不反向引用 ui-store，静态导入不成环；只在函数体内取实例。
 import { useGameStore } from './game-store';
+import { reportDiag } from '../lib/diag-log';
 
 export interface Toast {
   id: string;
@@ -185,11 +186,13 @@ export const useUIStore = defineStore('ui', () => {
   /**
    * 弹出提示。`duration` 缺省时按类型取默认值：错误 8 秒、警告 5 秒、其余 3 秒
    * （重要错误不能 3 秒就消失，见审查 G-06）；显式传 0 表示常驻，直到用户手动关闭。
+   * 每条提示同时记进诊断缓冲并打 console（`lib/diag-log.ts`），事后可用 `window.__podDiag.entries()` 读。
    */
   function toast(message: string, type: Toast['type'] = 'info', duration?: number) {
     const id = crypto.randomUUID();
     const resolved = duration ?? TOAST_DEFAULT_DURATION[type];
     toasts.value.push({ id, message, type, duration: resolved });
+    reportDiag('toast', type, message);
     if (resolved > 0) {
       toastTimers.set(id, { handle: null, remaining: resolved, startedAt: null });
       startToastTimer(id);

@@ -9,6 +9,14 @@
 
 ## 进行中 / 近期交付（按交付时间倒序）
 
+### 2026-11-28 诊断缓冲：toast 与未捕获错误可事后读取｜分支 `feat/diag-log`，**已实施，浏览器已验证**
+
+- 目的：AI 在浏览器里自测时，一闪而过的 toast 和没被接住的异常也能事后读到。
+- 新增 `src/ui/lib/diag-log.ts`：内存环形缓冲（最近 200 条），`reportDiag` 写缓冲并按级别打 console（前缀 `[toast]` / `[error]` / `[rejection]` / `[vue]`），永不抛；`installDiagHooks(app)` 挂 `window.__podDiag`（`entries()` / `clear()`）、`error` / `unhandledrejection` 监听与 `app.config.errorHandler`（串联原 handler）。
+- `ui-store.toast()` 每条提示都经 `reportDiag` 记录；`main.ts` 在 `createApp` 后安装钩子。开着「完整运行日志」时这些 console 输出也会被引擎日志采集。
+- 不做持久化：刷新页面后缓冲清空。资源加载失败（img / script 404）不采集。
+- 测试：新增 `tests/ui/lib/diag-log.test.ts`，`tests/ui/stores/ui-store.toast.test.ts` 补 console 映射与写缓冲用例。2026-08-16 审查报告闭环表「全仓零全局错误兜底」一行改为部分完成。
+
 ### 2026-11-27 整合审查遗留 L1–L6 收尾 + 首页「开始前的三步」引导｜分支 `fix/beta-prep-l1-l6-onboarding`，**已实施，未真机验证**
 
 - 范围：[两周整合审查](reviews/2026-11-25-consolidation-review.md)「遗留问题」节里晋升到 `docs/known-issue.md` 的六条缺陷 L1～L6（该节已从 known-issue 删除，报告闭环表与遗留节加 2026-11-27 注记），以及 [beta 发布前检查清单](planning/2026-11-20-pre-beta-release-checklist.md) 阻塞项「首次上手路径缺失」的应用内一半。
