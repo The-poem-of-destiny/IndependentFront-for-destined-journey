@@ -2666,6 +2666,35 @@ describe('Audio CRUD (v11)', () => {
     expect(all).toHaveLength(0);
   });
 
+  // 🔴 UI 层传进来的是 Pinia 行只展开一层 `{ ...t }`：嵌套数组仍是 Proxy，
+  //    structured clone 抛 DataCloneError → 改名/改类型静默不落库。引擎写入口自己切断。
+  //    这里用裸 Proxy 模拟（core 不依赖 vue；任何 Proxy 都不可克隆）。
+  it('saveAudioTrack 接受嵌套 Proxy 入参并落库（无 blob / 带 blob 两路）', async () => {
+    const plain = makeAudioTrack({ name: '代理曲', tags: ['夜晚', '酒馆'] });
+    const proxied = { ...plain, tags: new Proxy([...plain.tags], {}) };
+    await saveAudioTrack(proxied);
+    const loaded = await getAudioTrack(plain.id);
+    expect(loaded!.name).toBe('代理曲');
+    expect(loaded!.tags).toEqual(['夜晚', '酒馆']);
+    // 入参仍被盖上 updatedAt（调用方沿用这份对象时看得到新戳）
+    expect(proxied.updatedAt).toBe(loaded!.updatedAt);
+
+    const withBlob = makeAudioTrack({ name: '带字节', tags: [] });
+    await saveAudioTrack({ ...withBlob, tags: new Proxy([], {}) }, new Blob(['b']));
+    expect((await getAudioTrack(withBlob.id))!.tags).toEqual([]);
+    expect(await (await getAudioBlob(withBlob.id))!.text()).toBe('b');
+  });
+
+  it('saveAudioPlaylist 接受嵌套 Proxy 入参并落库', async () => {
+    const plain = makeAudioPlaylist({ name: '代理歌单', trackIds: ['t1', 't2'] });
+    const proxied = { ...plain, trackIds: new Proxy([...plain.trackIds], {}) };
+    await saveAudioPlaylist(proxied);
+    const loaded = await getAudioPlaylist(plain.id);
+    expect(loaded!.name).toBe('代理歌单');
+    expect(loaded!.trackIds).toEqual(['t1', 't2']);
+    expect(proxied.updatedAt).toBe(loaded!.updatedAt);
+  });
+
   // ---------- 本地文件夹 (v12) ----------
 
   it('source=file 的音轨应无 blob 往返（文件夹路径不存字节）', async () => {

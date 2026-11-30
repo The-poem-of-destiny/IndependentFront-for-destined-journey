@@ -1159,7 +1159,9 @@ export const useGameStore = defineStore('game', () => {
       return;
     }
     try {
-      const snapshot = { ...msg, saveId };
+      // 🔴 切断 Vue Proxy（Q-16）：消息带 storyGameTime / stage / stateUpdates / systemEvent
+      //    等嵌套字段时，store 里那份是深代理，只展开一层会让 Dexie 抛 DataCloneError
+      const snapshot = detach({ ...msg, saveId });
       await withSaveWriteLock(saveId, async () => {
         if (!(await getSave(saveId))) return;
         await saveMessage(snapshot);
@@ -1285,6 +1287,22 @@ export const useGameStore = defineStore('game', () => {
   // === 动作 ===
   async function loadSaves() {
     saves.value = await getSaves();
+  }
+
+  /**
+   * 存档改名的命名写入口。
+   *
+   * 🔴 不拿 `saves` 里那份整档写回：那是 Pinia 深代理（嵌套 `metadata` 会让 Dexie 抛
+   *    DataCloneError），而且是陈旧整档 —— 管线此后推进的 totalTurns 等会被抹回旧值。
+   *    所以在写锁内重读一份新鲜行、只改名字（同 persistFocusQuest 的「锁内重读窄写」）。
+   * 存档不存在时抛错，由调用方提示。
+   */
+  async function renameSave(saveId: string, name: string): Promise<void> {
+    await withSaveWriteLock(saveId, async () => {
+      const fresh = await getSave(saveId);
+      if (!fresh) throw new Error('找不到这个存档');
+      await saveSaveSlot({ ...fresh, name });
+    });
   }
 
   async function loadSave(saveId: string): Promise<boolean> {
@@ -1920,6 +1938,7 @@ export const useGameStore = defineStore('game', () => {
     setStoryTurnStatus,
     addSystemMessage,
     loadSaves,
+    renameSave,
     loadSave,
     invalidatePendingLoads,
     refreshFromDb,

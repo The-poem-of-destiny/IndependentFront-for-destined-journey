@@ -8,6 +8,7 @@
 import { ref, computed, type Ref } from 'vue';
 import OpenSeadragon from 'openseadragon';
 import type { MapMarker, MapMarkerIcon } from '@engine/types/types';
+import { detach } from '../stores/db-write';
 
 export const DEFAULT_MARKER_COLOR = '#ffcc66';
 export const DEFAULT_MARKER_ICON: MapMarkerIcon = 'fa-solid fa-location-dot';
@@ -160,7 +161,9 @@ export function useMapMarkers(viewerRef: Ref<OpenSeadragon.Viewer | null>) {
 
   // ========== CRUD ==========
   function setMarkers(newMarkers: MapMarker[]) {
-    markers.value = newMarkers;
+    // 🔴 深拷贝入参：调用方常交进来内容注册表的预设数组或存档里那一份本体，
+    //    不拷贝的话编辑会直接改进它们（存档无标记时改名 = 改了注册表，污染其他存档）
+    markers.value = detach(newMarkers);
   }
 
   function updateMarker(id: string, patch: Partial<MapMarker>) {

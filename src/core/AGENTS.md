@@ -367,6 +367,8 @@ src/core/                    ← 核心引擎
   │         ②**锁内重读一份新鲜 profile、只改那一个字段**（拿 UI 手里那份陈旧整档进锁写回去，
   │         照样把提交刚落的 fp/任务/变量抹回旧值）。锁解决交错，解决不了陈旧 —— 缺一条都不算修好。
   │         缓存之前每个补丁各自重读一次库，UI 的写被顺带吸收了 —— 那是**巧合**不是设计
+  │         📌 2026-11-30：第三个同形入口 `persistMapMarkers(saveId, markers)`（地图标记整格覆盖），
+  │         取代已删的 `setMapMarker` / `removeMapMarker`（那两个收整份 profile、无锁、且会被响应式代理炸掉）
   │      🆕 [自动存档 2026-10-05] `amendCurrentTurnSnapshot()`：把当前活表状态**覆写进最新一张
   │         `reason==='turn'` 的快照**（只换载荷 + preview，`id/createdAt/turn` 不变）—— 让本轮
   │         快照吸收「跑完之后的手动改动」（润色/重铸等），下一轮拍新快照后自然冻结。

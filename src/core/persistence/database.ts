@@ -2803,15 +2803,19 @@ export async function getAudioTrack(id: string): Promise<AudioTrack | undefined>
 export async function saveAudioTrack(track: AudioTrack, blob?: Blob): Promise<string> {
   const db = getDatabase();
   track.updatedAt = Date.now();
+  // 🔴 落库前切断 Vue Proxy（Q-16 / savePreset 同款纪律）：audio-store 传进来的是 Pinia 行
+  //    只展开一层的 `{ ...t }`，嵌套 `tags` 仍是 Proxy（空数组也算）→ DataCloneError，
+  //    改名 / 改类型 / 标缺失 / 重扫静默不落库。字节（blob）走另一张表，不参与 JSON 往返。
+  const row = JSON.parse(JSON.stringify(track)) as AudioTrack;
   if (blob) {
     await db.transaction('rw', db.audioTracks, db.audioBlobs, async () => {
-      await db.audioTracks.put(track);
-      await db.audioBlobs.put({ id: track.id, blob });
+      await db.audioTracks.put(row);
+      await db.audioBlobs.put({ id: row.id, blob });
     });
   } else {
-    await db.audioTracks.put(track);
+    await db.audioTracks.put(row);
   }
-  return track.id;
+  return row.id;
 }
 
 /**
@@ -2849,8 +2853,10 @@ export async function getAudioPlaylist(id: string): Promise<AudioPlaylist | unde
 
 export async function saveAudioPlaylist(list: AudioPlaylist): Promise<string> {
   list.updatedAt = Date.now();
-  await getDatabase().audioPlaylists.put(list);
-  return list.id;
+  // 🔴 同 saveAudioTrack：嵌套 `trackIds` 可能仍是 Vue Proxy，落库前切断
+  const row = JSON.parse(JSON.stringify(list)) as AudioPlaylist;
+  await getDatabase().audioPlaylists.put(row);
+  return row.id;
 }
 
 /** 删除播放列表 — 不级联删除音轨（列表只是音轨的有序引用） */

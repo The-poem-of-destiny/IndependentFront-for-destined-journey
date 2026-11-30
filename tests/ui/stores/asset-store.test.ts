@@ -1331,6 +1331,50 @@ describe('assetBlob', () => {
 // 10. 取景 framing —— 写入侧夹逼 + 非索引字段真的能落 Dexie v13
 // ═══════════════════════════════════════════════════════════
 
+// 🔴 store 里的行是深代理：带 framing（嵌套对象）的行只展开一层就交给 Dexie
+//    → DataCloneError → 改名 / 设主图回 failed。claimByUser 必须切断 Proxy。
+describe('带 framing 的行改写（嵌套 Proxy）', () => {
+  it('renameAsset 返回 ok 且 framing 保留', async () => {
+    const framing = { x: 30, y: 10, scale: 1.4 };
+    await saveAsset(makeAssetRow({ id: 'fr-1', framing }));
+    const store = useAssetStore();
+    await store.init();
+
+    const res = await store.renameAsset('fr-1', { name: '林清' });
+    expect(res.outcome).toBe('ok');
+    const fromDb = (await getAssets()).find((r) => r.id === 'fr-1');
+    expect(fromDb?.name).toBe('林清');
+    expect(fromDb?.framing).toEqual(framing);
+  });
+
+  it('setPrimary（组里无基图，单写）返回 ok 且 framing 保留', async () => {
+    const framing = { x: 60, y: 20, scale: 2 };
+    await saveAsset(makeAssetRow({ id: 'fr-v', variant: '2', framing }));
+    const store = useAssetStore();
+    await store.init();
+
+    expect((await store.setPrimary('fr-v')).outcome).toBe('ok');
+    const fromDb = (await getAssets()).find((r) => r.id === 'fr-v');
+    expect(fromDb?.variant).toBeUndefined();
+    expect(fromDb?.framing).toEqual(framing);
+  });
+
+  it('setPrimary（现任基图降级，同事务两写）返回 ok 且两行 framing 都保留', async () => {
+    const baseFraming = { x: 50, y: 0, scale: 1 };
+    const varFraming = { x: 20, y: 40, scale: 1.8 };
+    await saveAsset(makeAssetRow({ id: 'fr-b', framing: baseFraming }));
+    await saveAsset(makeAssetRow({ id: 'fr-2', variant: '2', framing: varFraming }));
+    const store = useAssetStore();
+    await store.init();
+
+    expect((await store.setPrimary('fr-2')).outcome).toBe('ok');
+    const rows = await getAssets();
+    expect(rows.find((r) => r.id === 'fr-2')?.framing).toEqual(varFraming);
+    expect(rows.find((r) => r.id === 'fr-2')?.variant).toBeUndefined();
+    expect(rows.find((r) => r.id === 'fr-b')?.framing).toEqual(baseFraming);
+  });
+});
+
 describe('setAssetFraming', () => {
   it('落库并回读 —— framing 是**非索引**字段，v13 的 stores() 没声明它也照存不误', async () => {
     await saveAsset(makeAssetRow({ id: 'f-1' }));

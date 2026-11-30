@@ -383,25 +383,28 @@ export function getMapMarker(profile: SaveProfile, id: string): MapMarker | unde
   return getMapMarkers(profile).find((m) => m.id === id);
 }
 
-/** 添加/更新标记 (upsert by id) */
-export async function setMapMarker(profile: SaveProfile, marker: MapMarker): Promise<SaveProfile> {
-  const markers = getMapMarkers(profile);
-  const idx = markers.findIndex((m) => m.id === marker.id);
-  if (idx >= 0) {
-    markers[idx] = marker;
-  } else {
-    markers.push(marker);
-  }
-  profile.worldFlags.mapMarkers = markers;
-  await updateProfile(profile);
-  return profile;
-}
-
-/** 删除标记 */
-export async function removeMapMarker(profile: SaveProfile, id: string): Promise<SaveProfile> {
-  profile.worldFlags.mapMarkers = getMapMarkers(profile).filter((m) => m.id !== id);
-  await updateProfile(profile);
-  return profile;
+/**
+ * 地图标记落库（`worldFlags.mapMarkers`，MapPanel「标记工作台」，P1-09 受控例外）。
+ *
+ * 两条铁律与 `persistFocusQuest` 同源（进写队列 + 锁内重读窄改），此处**整格覆盖**
+ * `worldFlags.mapMarkers` 这一个键，`worldFlags` 里的其它键（`map` / `mapFacts` …）与
+ * profile 其余字段一律取库里那份新鲜的。
+ *
+ * 🔴 入参先 JSON 往返：调用方手里的标记常是 Vue 响应式代理（或嵌着代理），直接塞进
+ *    profile 交给 Dexie，structured clone 抛 `DataCloneError`。旧入口 `setMapMarker`
+ *    就栽在这里 —— 它把整份 reactive profile 交出去，错误被调用方 catch 吞掉，
+ *    标记永不落库，而内存已改，所以当场看着像存上了（2026-11-30 修）。
+ * 失败不致命：调用方 try/catch 记日志即可。
+ */
+export async function persistMapMarkers(saveId: string, markers: MapMarker[]): Promise<void> {
+  // 引擎层不许 import ui 的 `detach`，这里内联同一个 JSON 往返（口径见 ui/stores/db-write.ts）
+  const plain = JSON.parse(JSON.stringify(markers)) as MapMarker[];
+  await withSaveWriteLock(saveId, async () => {
+    const fresh = await getProfile(saveId);
+    if (fresh.worldFlags === undefined || fresh.worldFlags === null) fresh.worldFlags = {};
+    fresh.worldFlags.mapMarkers = plain;
+    await updateProfile(fresh);
+  });
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -426,7 +429,7 @@ export function getMapFlags(profile: SaveProfile): MapSaveFlags {
 }
 
 /**
- * 整份覆盖地图派生态（**命名写入口**，P1-09 口径，先例 `setMapMarker`）。
+ * 整份覆盖地图派生态（**命名写入口**，P1-09 口径）。
  *
  * 🔴 **整份覆盖而不是逐字段合并**：这一袋全是派生态，换包自愈要能把它清空（§3.4-2），
  *    而「合并」这个语义下清空是做不到的 —— 传一个只有新戳的袋子会被旧 `lastTileId` 补回来，

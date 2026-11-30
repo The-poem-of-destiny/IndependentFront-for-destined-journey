@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
       metadata?: { characterName: string; totalTurns: number };
     }>,
     loadSaves: vi.fn<() => Promise<void>>(),
+    renameSave: vi.fn<(saveId: string, name: string) => Promise<void>>(),
   },
   ui: {
     saveManagerOpen: true,
@@ -100,6 +101,7 @@ beforeEach(() => {
   mocks.ui.navigate.mockReset();
   mocks.ui.toast.mockReset();
   mocks.game.loadSaves.mockReset().mockResolvedValue();
+  mocks.game.renameSave.mockReset().mockResolvedValue();
   mocks.database.getSave.mockReset().mockImplementation(async (id: string) => ({
     id,
     metadata: { characterName: id === 'save-1' ? '角色一' : '角色二' },
@@ -171,9 +173,10 @@ describe('SaveManager 应用级窗口', () => {
     );
     await flushPromises();
 
-    expect(mocks.database.saveSaveSlot).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'save-1', name: '新名称' }),
-    );
+    // 改名走 store 的命名写入口（锁内重读 + 切断 Proxy），组件不再自己拼整档落库
+    expect(mocks.game.renameSave).toHaveBeenCalledWith('save-1', '新名称');
+    expect(mocks.database.saveSaveSlot).not.toHaveBeenCalled();
+    expect(mocks.game.loadSaves).toHaveBeenCalled();
     expect(mocks.ui.toast).toHaveBeenCalledWith('存档已重命名', 'success');
   });
 
