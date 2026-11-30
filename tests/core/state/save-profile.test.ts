@@ -1002,12 +1002,7 @@ describe('Quest', () => {
 // Map Marker 测试 (Phase 7e)
 // ═══════════════════════════════════════════════════════════
 
-import {
-  getMapMarkers,
-  getMapMarker,
-  setMapMarker,
-  removeMapMarker,
-} from '../../../src/core/state/save-profile';
+import { getMapMarkers, getMapMarker } from '../../../src/core/state/save-profile';
 
 describe('MapMarker', () => {
   beforeEach(() => {
@@ -1026,54 +1021,12 @@ describe('MapMarker', () => {
     expect(getMapMarkers(profile)).toEqual([]);
   });
 
-  it('setMapMarker adds a new marker', async () => {
+  it('getMapMarker 按 id 读 worldFlags.mapMarkers（落库走 persistMapMarkers，见 save-profile.map-markers.test.ts）', () => {
     const profile = makeProfile();
-    mockSaveSaveProfile.mockResolvedValue(undefined);
+    profile.worldFlags.mapMarkers = [makeMarker({ id: 'a' }), makeMarker({ id: 'b', name: '乙' })];
 
-    const marker = makeMarker();
-    const updated = await setMapMarker(profile, marker);
-
-    expect(getMapMarkers(updated)).toHaveLength(1);
-    expect(getMapMarker(updated, 'm1')!.name).toBe('测试标记');
-  });
-
-  it('setMapMarker updates existing marker by id', async () => {
-    const profile = makeProfile();
-    mockSaveSaveProfile.mockResolvedValue(undefined);
-
-    await setMapMarker(profile, makeMarker({ name: '旧名称' }));
-    const updated = await setMapMarker(profile, makeMarker({ name: '新名称' }));
-
-    expect(getMapMarkers(updated)).toHaveLength(1);
-    expect(getMapMarker(updated, 'm1')!.name).toBe('新名称');
-  });
-
-  it('removeMapMarker deletes a marker', async () => {
-    const profile = makeProfile();
-    mockSaveSaveProfile.mockResolvedValue(undefined);
-
-    await setMapMarker(profile, makeMarker({ id: 'a' }));
-    await setMapMarker(profile, makeMarker({ id: 'b' }));
     expect(getMapMarkers(profile)).toHaveLength(2);
-
-    const updated = await removeMapMarker(profile, 'a');
-    expect(getMapMarkers(updated)).toHaveLength(1);
-    expect(getMapMarker(updated, 'b')).toBeDefined();
-    expect(getMapMarker(updated, 'a')).toBeUndefined();
-  });
-
-  it('markers persist in worldFlags.mapMarkers', async () => {
-    const profile = makeProfile();
-    mockSaveSaveProfile.mockResolvedValue(undefined);
-
-    await setMapMarker(
-      profile,
-      makeMarker({ id: 'loc1', name: '艾瑟嘉德', position: { nx: 0.42, ny: 0.35 } }),
-    );
-
-    const raw = profile.worldFlags.mapMarkers as MapMarker[];
-    expect(raw).toHaveLength(1);
-    expect(raw[0].name).toBe('艾瑟嘉德');
-    expect(raw[0].position.nx).toBe(0.42);
+    expect(getMapMarker(profile, 'b')!.name).toBe('乙');
+    expect(getMapMarker(profile, 'z')).toBeUndefined();
   });
 });

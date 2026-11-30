@@ -223,8 +223,8 @@ async function renameSave() {
   }
 
   try {
-    const { saveSaveSlot } = await import('@engine/persistence/database');
-    await saveSaveSlot({ ...save, name });
+    // 走 store 的命名写入口：锁内重读 + 只改名字（切断 Proxy、不抹回陈旧字段）
+    await game.renameSave(saveId, name);
     await game.loadSaves();
     cancelRenameSave();
     saveManagerIntent.value = 'browse';

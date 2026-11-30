@@ -9,6 +9,15 @@
 
 ## 进行中 / 近期交付（按交付时间倒序）
 
+### 2026-11-30 响应式代理落库静默失败四处修复｜分支 `fix/detach-persist-writes`，**已实施，未真机验证**
+
+- 起因：2026-11-30 前端审查发现，Pinia 对象只展开一层就交给 Dexie，嵌套字段仍是 Vue Proxy，IndexedDB 抛 `DataCloneError` 被吞掉，界面提示成功、刷新后丢失。原测试全部 mock 了数据库，所以一直是绿的。
+- 地图标记编辑：新增 `save-profile.ts` 的 `persistMapMarkers`（`withSaveWriteLock` + 锁内重读，只覆盖 `worldFlags.mapMarkers`），删 `setMapMarker` / `removeMapMarker`；`useMapMarkers.setMarkers` 深拷贝入参，存档无标记时编辑不再污染内容注册表。
+- 润色 / 还原润色：`game-store` 的 `persistMessage` 改为 `detach`（消息带 `storyGameTime` / `stage` / `stateUpdates` 时原先必失败）。
+- 存档改名：新增 `game.renameSave`（锁内重读后只改名，顺带不再拿陈旧整档覆盖引擎刚写的字段），SaveManager 改调它。
+- 音频：`database.ts` 的 `saveAudioTrack` / `saveAudioPlaylist` 入口 JSON 往返（照 `savePreset`）；素材：`asset-store` 的 `claimByUser` 改 `detach`（带取景 `framing` 的行改名 / 设主图原先失败）。
+- 测试：新增 `tests/core/state/save-profile.map-markers.test.ts`、`tests/ui/stores/audio-store.persist.test.ts`，并改造 MapPanel / game-store / database / asset-store / SaveManager 用例，落库类用例用 fake-indexeddb（`tests/ui` 用真 reactive 对象，`tests/core` 用嵌套裸 Proxy；SaveManager 组件测试仍 mock store，只断言改调 `renameSave`），新增与改造用例修前均红。
+
 ### 2026-11-28 直出正文外壳缺失时救回｜分支 `fix/direct-envelope-fallback`，**已实施，修复后未真机验证**
 
 - 起因：真机（finish_reason=stop）被拒的直出回复，结构块完整、JSON 合法，只是正文没有外壳 —— 要么只有 `</maintext>` 没有开标签，要么正文完全裸露、直接接 `<options>` 等结构块（有时紧跟在 `<thinking>` 之后）。旧规则一律报「需要一个完整的 maintext（或 gametxt）区块」整楼拒收。

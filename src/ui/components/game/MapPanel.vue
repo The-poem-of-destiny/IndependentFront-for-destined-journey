@@ -35,7 +35,7 @@ import {
 } from '../../composables/useMapMarkers';
 import { useMarkerDraft } from '../../composables/useMarkerDraft';
 import { getLocationNode, getLocationNodes } from '@engine/map/location-db';
-import { getMapMarkers, removeMapMarker, setMapMarker } from '@engine/state/save-profile';
+import { getMapMarkers, persistMapMarkers } from '@engine/state/save-profile';
 import type { LocationNode, MapMarker } from '@engine/types/types';
 import { getContentRegistry, ensureContentRegistryLoaded } from '../../stores/content-store';
 
@@ -248,20 +248,24 @@ const playerLocationNode = computed(() => {
 // ═══ 持久化 ═══
 /**
  * 标记落库（P1-09 受控例外：`worldFlags.mapMarkers` 是纯 UI 辅助数据，允许 UI 层直写，
- * 但必须走**命名写入口** `setMapMarker` / `removeMapMarker` 且带 try/catch —— 不裸 `db.put`）。
+ * 但必须走**命名写入口** `persistMapMarkers` 且带 try/catch —— 不裸 `db.put`）。
  *
  * 🔴 这里以前是**一个空壳**：`schedulePersist` 起了个定时器、回调里什么都不做，
- *    于是「标记工作台」改的名字、颜色、位置，关掉 Modal 就全没了（`setMapMarker` /
- *    `removeMapMarker` 在全仓只有测试调用方）。注释里还写着「当前由 useMapMarkers 内部处理」
- *    —— 那个 composable 里一行落库代码都没有。
+ *    于是「标记工作台」改的名字、颜色、位置，关掉 Modal 就全没了。注释里还写着
+ *    「当前由 useMapMarkers 内部处理」—— 那个 composable 里一行落库代码都没有。
+ *
+ * 🔴 之后接上的 `setMapMarker` / `removeMapMarker` 又把整份响应式 profile 交给 Dexie，
+ *    structured clone 抛 `DataCloneError`、被下面的 catch 吞掉 —— 内存改了、库里没有
+ *    （2026-11-30 修）。现在一次 `persistMapMarkers` 整格覆盖：锁内重读新鲜档案、只换这一格，
+ *    成功后再把内存那份同步过来。
  *
  * 🔴 **按基线做 diff，而不是每次整份写**：`watch(markers, deep)` 在挂载灌入预设时也会响，
  *    整份写就等于玩家一次都没编辑、内容包的预设已经被复制进这份存档 —— 此后内容包更新
  *    地图标记，这个存档永远看不到（onMounted 的取值口径是「存档里有就用存档的」）。
  *    基线在挂载时建立，因此那一次 tick 的 diff 是空的，什么都不落。
  *
- * 🔴 **但第一次真编辑要落整份**：存档里一条都没有时只落被改的那一条，会让下次打开
- *    只剩那一条（同样是上面那条取值口径）。所以「存档为空 + 有改动」= 把当前整份种进去。
+ * 🔴 **有改动就落整份**：存档里一条都没有时只落被改的那一条，会让下次打开只剩那一条
+ *    （同样是上面那条取值口径）。整格覆盖天然覆盖了这一情形。
  */
 const PERSIST_DEBOUNCE_MS = 1000;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -289,12 +293,11 @@ async function flushPersist(): Promise<void> {
   if (changed.length === 0 && removed.length === 0) return;
 
   try {
-    if (getMapMarkers(profile).length === 0) {
-      for (const marker of current) await setMapMarker(profile, marker);
-    } else {
-      for (const marker of changed) await setMapMarker(profile, marker);
-      for (const id of removed) await removeMapMarker(profile, id);
-    }
+    await persistMapMarkers(profile.saveId, current);
+    // 库里已是这一份：同步回内存，下次挂载按「存档里有就用存档的」取到它。
+    // 写锁排队期间 store 可能整份换掉了 saveProfile（refreshFromDb），所以 await 之后重取、核对同一存档再写回
+    const live = game.saveProfile;
+    if (live && live.saveId === profile.saveId) live.worldFlags.mapMarkers = current;
     persistedSnapshot = next;
   } catch (err) {
     // 落库失败不打断编辑：基线不动，下一次改动会把这次的一起重试

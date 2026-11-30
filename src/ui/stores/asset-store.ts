@@ -104,6 +104,7 @@ import {
 import { useAudioStore } from './audio-store';
 import type { AudioBatchResult } from './audio-store';
 import { isQuotaError, notify } from './store-utils';
+import { detach } from './db-write';
 import { mutationFail, mutationOk, type MutationResult } from './store-result';
 
 // ═══════════════════════════════════════════════════════════
@@ -524,7 +525,9 @@ function compareRows(a: AssetMetaRecord, b: AssetMetaRecord): number {
  * 它腾出来的那个**位**仍会被重新下一份原件。
  */
 function claimByUser(row: AssetMetaRecord): AssetMetaRecord {
-  const next: AssetMetaRecord = { ...row };
+  // 🔴 detach 而不是 `{ ...row }`：store 里的行是深代理，带 `framing` 的行只展开一层
+  //    交给 Dexie 会抛 DataCloneError（改名 / 设主图 / 取景都经过这里）
+  const next: AssetMetaRecord = detach(row);
   delete next.remote;
   return next;
 }

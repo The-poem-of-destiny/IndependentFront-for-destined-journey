@@ -684,6 +684,13 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                      `toRaw` 只解顶层代理（嵌套 reactive 照样抛），且会改变落库形状
 │   │                                      （Date 存成对象而非 ISO 串、`undefined` 键被保留）——
 │   │                                      那是存储格式迁移，不是重构
+│   │                                   📌 2026-11-30（`fix/detach-persist-writes`）：**展开一层 `{...x}` 不算 detach** ——
+│   │                                      嵌套对象 / 数组（空数组也算）仍是 Proxy。曾因此静默不落库：标记编辑、润色、
+│   │                                      存档改名、音频改名。三条规则：整档对象（SaveProfile / SaveSlot）不 detach，改
+│   │                                      「`withSaveWriteLock` + 锁内重读 + 只改一格」（`persistMapMarkers`、`game.renameSave`）；
+│   │                                      UI 有单一收口的在收口处 `detach`（`persistMessage`、`claimByUser`）；引擎写入口内联
+│   │                                      JSON 往返（`savePreset`、`saveAudioTrack`、`saveAudioPlaylist`）。
+│   │                                      🔴 测这类写入**别 mock 数据库**，要用 fake-indexeddb + 真 reactive 对象（`tests/core` 受分层闸门约束不许 import vue，改用嵌套裸 `new Proxy`）
 │   ├── store-result.ts              ← [Q-14] store 层**单条**写操作的统一回执（判别联合）。
 │   │                                   起因：`boolean` 的多义性把判定漏到每个调用点 —— AudioLibrary 曾被迫
 │   │                                   在 `renameTrack` 返回 false 后反查 `findTrack(id)` 才能分清
@@ -1174,6 +1181,11 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                                  现在按基线 diff 走 `setMapMarker`/`removeMapMarker`
 │   │   │                                  （P1-09 命名写入口 + try/catch），挂载灌入预设**不算改动**
 │   │   │                                  （否则预设被复制进存档，此后内容包更新永远不生效）
+│   │   │                               📌 2026-11-30 更正（`fix/detach-persist-writes`）：上面那句「走 setMapMarker/removeMapMarker」
+│   │   │                                  一直没真正落库 —— 它们把整份响应式 `game.saveProfile` 交给 Dexie，抛 `DataCloneError`
+│   │   │                                  被 catch 吞掉。两者已删，改为有改动时一次 `persistMapMarkers(saveId, markers)`
+│   │   │                                  （锁内重读、只覆盖 `worldFlags.mapMarkers`）；`useMapMarkers.setMarkers` 入口深拷贝，
+│   │   │                                  存档无标记时编辑不再改到内容注册表
 │   │   ├── MapPoliticalTab.vue      ← [地图 v1 / §9] 势力地图页签（自包含渲染栈，裁定 §12-12：
 │   │   │                               **不做 OSD 叠加集成**）。着色 canvas（底图**合成在这张画布
 │   │   │                               里**，不留独立 `<img>` 层 —— 被拉伸的图片层在深缩放下会丢光栅块）

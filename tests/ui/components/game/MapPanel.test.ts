@@ -40,7 +40,15 @@ import {
 } from '../../../../src/ui/lib/map-political';
 import type { ProvinceRasterResult } from '../../../../src/ui/lib/map-provinces-raster';
 import { loadProvinceRaster } from '../../../../src/ui/lib/map-provinces-raster';
-import { removeMapMarker, setMapMarker, updateMapFlags } from '@engine/state/save-profile';
+import { persistMapMarkers, updateMapFlags } from '@engine/state/save-profile';
+import {
+  clearAllData,
+  createDefaultSaveProfile,
+  getSaveProfile,
+  initializeDatabase,
+  saveSaveProfile,
+} from '@engine/persistence/database';
+import { reactive } from 'vue';
 import { findPath } from '@engine/map/map-path';
 import { confirmDialog } from '../../../../src/ui/lib/confirm-dialog';
 import { useUIStore } from '../../../../src/ui/stores/ui-store';
@@ -87,13 +95,13 @@ vi.mock('../../../../src/ui/lib/map-provinces-raster', () => ({
   loadProvinceRaster: vi.fn(async () => rasterResult),
 }));
 
-// 落库两个写入口按 spy 换掉（真的会写 Dexie）；getMapFlags / getMapMarkers 保持真实实现
+// 标记写入口包成**透传** spy（真的写 fake-indexeddb，用例读库断言；同时可数调用次数）；
+// getMapFlags / getMapMarkers 保持真实实现
 vi.mock('@engine/state/save-profile', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@engine/state/save-profile')>();
   return {
     ...actual,
-    setMapMarker: vi.fn(async (profile: unknown) => profile),
-    removeMapMarker: vi.fn(async (profile: unknown) => profile),
+    persistMapMarkers: vi.fn(actual.persistMapMarkers),
     // 显示用落位**绝不落库**，所以这一个也得是 spy（断言它一次都没被叫过）
     updateMapFlags: vi.fn(async (profile: unknown) => profile),
   };
@@ -436,8 +444,7 @@ describe('MapPanel — 势力地图页签（地图 v1 / §9）', () => {
     rasterResult = readyRaster();
     vi.mocked(loadProvinceRaster).mockClear();
     vi.mocked(findPath).mockClear();
-    vi.mocked(setMapMarker).mockClear();
-    vi.mocked(removeMapMarker).mockClear();
+    vi.mocked(persistMapMarkers).mockClear();
     vi.mocked(updateMapFlags).mockClear();
     vi.mocked(confirmDialog).mockClear();
   });
@@ -715,8 +722,7 @@ describe('MapPanel — 势力地图页签（地图 v1 / §9）', () => {
     await flushPromises();
 
     expect(updateMapFlags).not.toHaveBeenCalled();
-    expect(setMapMarker).not.toHaveBeenCalled();
-    expect(removeMapMarker).not.toHaveBeenCalled();
+    expect(persistMapMarkers).not.toHaveBeenCalled();
   });
 
   it('已落位的 lastTileId 压过位置路径（权威值永远优先）', async () => {
@@ -1268,11 +1274,18 @@ describe('MapPanel — 势力地图页签（地图 v1 / §9）', () => {
 });
 
 // ═══════════════════════════════════════════════════════════
-// 标记落库（修 schedulePersist 空壳）
+// 标记落库（修 schedulePersist 空壳 → persistMapMarkers 真库落库）
 // ═══════════════════════════════════════════════════════════
 
-describe('MapPanel — 标记落库（schedulePersist 不再是空壳）', () => {
-  beforeEach(() => {
+describe('MapPanel — 标记落库（persistMapMarkers，真库）', () => {
+  /**
+   * 🔴 这一组刻意用**真库 + reactive profile**：旧实现把整份 Vue 响应式 profile 交给
+   *    `updateProfile`，IndexedDB 抛 `DataCloneError` 被 catch 吞掉 —— 内存改了、库里没有，
+   *    当场看着像存上了。spy 化的写入口测不出这件事，只有读回库才看得见。
+   */
+  const SAVE_ID = 'map-panel-save';
+
+  beforeEach(async () => {
     setActivePinia(createPinia());
     vi.stubGlobal(
       'ResizeObserver',
@@ -1290,8 +1303,13 @@ describe('MapPanel — 标记落库（schedulePersist 不再是空壳）', () =>
     );
     seedPlaceholderRegistry();
     resetContentRegistryLoadedForTests();
-    vi.mocked(setMapMarker).mockClear();
-    vi.mocked(removeMapMarker).mockClear();
+    vi.mocked(persistMapMarkers).mockClear();
+    try {
+      await clearAllData();
+    } catch {
+      /* 库可能还不存在 */
+    }
+    await initializeDatabase();
   });
 
   afterEach(() => {
@@ -1301,6 +1319,18 @@ describe('MapPanel — 标记落库（schedulePersist 不再是空壳）', () =>
     resetContentRegistryLoadedForTests();
   });
 
+  /** 往真库里种一份档案，再读回来包成 reactive —— 与游戏页 store 手里那份同形 */
+  async function seedReactiveProfile(markers: MapMarker[]) {
+    const seeded = createDefaultSaveProfile(SAVE_ID);
+    seeded.worldFlags = { ...seeded.worldFlags, mapMarkers: markers };
+    await saveSaveProfile(seeded);
+    return reactive((await getSaveProfile(SAVE_ID))!);
+  }
+
+  async function readMarkers(): Promise<unknown> {
+    return (await getSaveProfile(SAVE_ID))?.worldFlags.mapMarkers;
+  }
+
   /** 打开工作台并选中第一个标记（进编辑页） */
   async function openEditor(wrapper: VueWrapper): Promise<void> {
     await clickButton(wrapper, '.toolbar-actions', '标记工作台');
@@ -1308,32 +1338,37 @@ describe('MapPanel — 标记落库（schedulePersist 不再是空壳）', () =>
     await wrapper.vm.$nextTick();
   }
 
-  it('改名字 → 防抖后经 setMapMarker 落库（只落改过的那一条）', async () => {
-    const profile = makeProfile({}, [{ ...MARKERS[0] }, { ...MARKERS[1] }]);
+  /** 改第一个标记的名字并走完防抖（之后切回真计时器，让 fake-indexeddb 的宏任务能跑） */
+  async function renameFirst(wrapper: VueWrapper, name: string): Promise<void> {
+    vi.useFakeTimers();
+    const input = wrapper.find('.workbench-editor .form-input');
+    await input.setValue(name);
+    await input.trigger('change');
+    expect(persistMapMarkers).not.toHaveBeenCalled(); // 防抖窗口内不写
+    vi.advanceTimersByTime(1000);
+    vi.useRealTimers();
+  }
+
+  it('改名字 → 防抖后整格落库，读回库里是新名字', async () => {
+    const profile = await seedReactiveProfile([{ ...MARKERS[0] }, { ...MARKERS[1] }]);
     await useGameStub({ saveProfile: profile });
     setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
     const wrapper = await mountPanel();
     await openEditor(wrapper);
 
-    vi.useFakeTimers();
-    const input = wrapper.find('.workbench-editor .form-input');
-    await input.setValue('新营地');
-    await input.trigger('change');
-    expect(setMapMarker).not.toHaveBeenCalled(); // 防抖窗口内不写
+    await renameFirst(wrapper, '新营地');
 
-    vi.advanceTimersByTime(1000);
-    vi.useRealTimers();
-    await flushPromises();
-
-    expect(setMapMarker).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(setMapMarker).mock.calls[0][1]).toMatchObject({
-      id: 'm-1',
-      name: '新营地',
+    await vi.waitFor(async () => {
+      // 编辑草稿会补上默认 color / icon / description，按子集比
+      expect(await readMarkers()).toMatchObject([{ ...MARKERS[0], name: '新营地' }, MARKERS[1]]);
     });
+    expect(persistMapMarkers).toHaveBeenCalledTimes(1);
+    // 成功后同步回内存，下一次挂载取的就是这份
+    expect(profile.worldFlags.mapMarkers).toEqual(await readMarkers());
   });
 
-  it('删除标记 → removeMapMarker', async () => {
-    const profile = makeProfile({}, [{ ...MARKERS[0] }, { ...MARKERS[1] }]);
+  it('删除标记 → 读回库里只剩另一条', async () => {
+    const profile = await seedReactiveProfile([{ ...MARKERS[0] }, { ...MARKERS[1] }]);
     await useGameStub({ saveProfile: profile });
     setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
     const wrapper = await mountPanel();
@@ -1343,26 +1378,61 @@ describe('MapPanel — 标记落库（schedulePersist 不再是空壳）', () =>
     await wrapper.find('.workbench-editor .btn-danger').trigger('click');
     vi.advanceTimersByTime(1000);
     vi.useRealTimers();
-    await flushPromises();
 
-    expect(removeMapMarker).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(removeMapMarker).mock.calls[0][1]).toBe('m-1');
+    await vi.waitFor(async () => {
+      expect(await readMarkers()).toEqual([MARKERS[1]]);
+    });
+    expect(persistMapMarkers).toHaveBeenCalledTimes(1);
+  });
+
+  it('存档无标记时第一次编辑 → 把当前整份（含预设）种进库', async () => {
+    const profile = await seedReactiveProfile([]);
+    await useGameStub({ saveProfile: profile });
+    setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
+    const wrapper = await mountPanel();
+    await openEditor(wrapper);
+
+    await renameFirst(wrapper, '新营地');
+
+    await vi.waitFor(async () => {
+      // 编辑草稿会补上默认 color / icon / description，按子集比
+      expect(await readMarkers()).toMatchObject([{ ...MARKERS[0], name: '新营地' }, MARKERS[1]]);
+    });
+  });
+
+  it('存档无标记时改名 → 内容注册表与 MARKERS 常量一格不变（不污染其他存档）', async () => {
+    // 🔴 setMarkers 若不拷贝入参，标记数组就是注册表那一份本体，改名会直接改进内容注册表
+    const pristine = JSON.parse(JSON.stringify(MARKERS)) as MapMarker[];
+    const profile = await seedReactiveProfile([]);
+    await useGameStub({ saveProfile: profile });
+    setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
+    const wrapper = await mountPanel();
+    await openEditor(wrapper);
+
+    await renameFirst(wrapper, '被改掉的营地');
+    await vi.waitFor(async () => {
+      expect(persistMapMarkers).toHaveBeenCalledTimes(1);
+    });
+
+    const { getContentRegistry } = await import('../../../../src/ui/stores/content-store');
+    expect(getContentRegistry().markers).toEqual(pristine);
+    expect(MARKERS).toEqual(pristine);
   });
 
   it('挂载时灌入的预设不算改动 —— 绝不悄悄复制进存档', async () => {
     // 🔴 若挂载本身就落库，内容包此后更新地图标记，这个存档永远看不到（取值口径是
     //    「存档里有就用存档的」）。这条用例守的就是那道静默的单向门。
-    await useGameStub({ saveProfile: makeProfile({}, []) });
+    const profile = await seedReactiveProfile([]);
+    await useGameStub({ saveProfile: profile });
     setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
     await mountPanel();
 
-    vi.useFakeTimers();
-    vi.advanceTimersByTime(2000);
-    vi.useRealTimers();
+    // 真计时器走过防抖窗口：挂载那一拍若误触发落库，这里一定已经写完了
+    await new Promise((resolve) => setTimeout(resolve, 1200));
     await flushPromises();
 
-    expect(setMapMarker).not.toHaveBeenCalled();
-    expect(removeMapMarker).not.toHaveBeenCalled();
+    expect(persistMapMarkers).not.toHaveBeenCalled();
+    expect(await readMarkers()).toEqual([]);
   });
 
   it('没有存档时不落库也不抛', async () => {
@@ -1371,14 +1441,11 @@ describe('MapPanel — 标记落库（schedulePersist 不再是空壳）', () =>
     const wrapper = await mountPanel();
     await openEditor(wrapper);
 
-    vi.useFakeTimers();
-    const input = wrapper.find('.workbench-editor .form-input');
-    await input.setValue('无档改名');
-    await input.trigger('change');
-    vi.advanceTimersByTime(1000);
-    vi.useRealTimers();
+    await renameFirst(wrapper, '无档改名');
+    await new Promise((resolve) => setTimeout(resolve, 50));
     await flushPromises();
 
-    expect(setMapMarker).not.toHaveBeenCalled();
+    expect(persistMapMarkers).not.toHaveBeenCalled();
+    expect(await getSaveProfile(SAVE_ID)).toBeUndefined();
   });
 });

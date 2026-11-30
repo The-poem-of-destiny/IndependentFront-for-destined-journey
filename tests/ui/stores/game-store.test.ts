@@ -490,6 +490,46 @@ describe('persistMessage 前置校验', () => {
   });
 });
 
+// ===== renameSave =====
+
+describe('renameSave', () => {
+  beforeEach(async () => {
+    try {
+      await clearAllData();
+    } catch {
+      /* db may not exist yet */
+    }
+    await initializeDatabase();
+    await saveSaveSlot(makeSaveSlot());
+  });
+
+  // 哨兵：钉住「测试环境能复现克隆失败」—— 这条若变绿，下面的用例就证明不了什么了
+  it('哨兵：把 store.saves 里的行只展开一层交给 saveSaveSlot 必然 reject', async () => {
+    const store = makeStore();
+    await store.loadSaves();
+    await expect(saveSaveSlot({ ...store.saves[0], name: '直接改名' })).rejects.toThrow();
+  });
+
+  it('改名落库，且不把库里后来增加的 totalTurns 抹回', async () => {
+    const store = makeStore();
+    await store.loadSaves();
+    // store.saves 拿到的是 totalTurns=0 的旧整档；此后管线把库里推进到 7
+    const fresh = await getSave(SAVE_ID);
+    await saveSaveSlot({ ...fresh!, metadata: { ...fresh!.metadata!, totalTurns: 7 } });
+
+    await store.renameSave(SAVE_ID, '新的名字');
+
+    const row = await getSave(SAVE_ID);
+    expect(row?.name).toBe('新的名字');
+    expect(row?.metadata?.totalTurns).toBe(7);
+  });
+
+  it('存档不存在时抛错', async () => {
+    const store = makeStore();
+    await expect(store.renameSave('no-such-save', '名字')).rejects.toThrow();
+  });
+});
+
 // ===== rollbackOneTurn / restoreToSnapshot =====
 
 describe('rollbackOneTurn / restoreToSnapshot', () => {
@@ -692,6 +732,49 @@ describe('rollbackOneTurn / restoreToSnapshot', () => {
     expect(persisted?.preRewriteContent).toBeUndefined();
     // 已还原：再点一次什么都不做
     expect(await store.restorePreRewrite('a2')).toBe(false);
+  });
+
+  // 🔴 消息带嵌套字段（storyGameTime / stage / stateUpdates）时，store 里那份是
+  //    深代理；writeMessage 只展开一层就交给 Dexie → DataCloneError 被 persistMessage
+  //    吞掉 → 润色/还原只改了内存，刷新后丢失。
+  it('rewriteProse / restorePreRewrite: 带嵌套字段的消息也真落库，嵌套字段原样', async () => {
+    await seedTwoTurns();
+    const storyGameTime = {
+      era: '复兴纪元',
+      year: 512,
+      month: 3,
+      day: 7,
+      weekday: 2,
+      hour: 9,
+      minute: 30,
+    };
+    const stage = { breaks: [3], enters: [{ name: '艾琳', at: 3 }] };
+    const stateUpdates = {
+      ops: [
+        { path: '/主角/生命值/当前', op: 'delta' as const, value: -5, status: '已应用' as const },
+      ],
+      deltaMinutes: 30,
+    };
+    const persisted = await getDatabase().messages.get('a2');
+    await saveMessage({ ...persisted!, storyGameTime, stage, stateUpdates });
+    await store.loadSave(SAVE_ID);
+
+    setRewriteProseImpl(async () => ({ ok: true, text: '润色后的第二轮正文' }));
+    expect(await store.rewriteProse('a2')).toEqual({ ok: true });
+    let row = await getDatabase().messages.get('a2');
+    expect(row?.content).toBe('润色后的第二轮正文');
+    expect(row?.preRewriteContent).toBe('第二轮正文');
+    expect(row?.storyGameTime).toEqual(storyGameTime);
+    expect(row?.stage).toEqual(stage);
+    expect(row?.stateUpdates).toEqual(stateUpdates);
+
+    expect(await store.restorePreRewrite('a2')).toBe(true);
+    row = await getDatabase().messages.get('a2');
+    expect(row?.content).toBe('第二轮正文');
+    expect(row?.preRewriteContent).toBeUndefined();
+    expect(row?.storyGameTime).toEqual(storyGameTime);
+    expect(row?.stage).toEqual(stage);
+    expect(row?.stateUpdates).toEqual(stateUpdates);
   });
 
   it('rewriteProse: 进行中再次调用被拒（不重复付费），结束后 isRewriting 复位', async () => {
