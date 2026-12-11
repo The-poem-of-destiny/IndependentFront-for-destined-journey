@@ -18,8 +18,11 @@ import {
 } from '@engine/runtime/engine-logger';
 import { createDexieEngineLogSink } from '@engine/persistence/engine-log-store';
 import { useSettingsStore } from './stores/settings-store';
+import { useContentStore } from './stores/content-store';
+import { useApiSourceStore } from './stores/api-source-store';
 import { handleEngineLogStorageFull } from './lib/engine-log-storage-full';
 import { installDiagHooks } from './lib/diag-log';
+import { installPlaytestContext, recordPlaytestError } from './lib/playtest-client';
 import { configureBffRuntime, setBffAuthHeaderProvider } from '@engine/api/bff-base';
 import { discordSession } from './lib/discord-auth-client';
 // 字体与图标 —— **自托管**，零外部请求（2026-08-05，替掉 index.html 里的两个 CDN）。
@@ -151,6 +154,31 @@ setEngineSettingsProvider(() => {
 // `deleteSaveSlot` 清理（引擎侧 `prompt-session-store.ts` / database v26）。
 installPromptSessionStore(createDexiePromptSessionStore());
 installDirectCacheStore(createDirectCacheStore());
+
+// 实机测试数据收集（docs/planning/2026-11-11-playtest-feedback-design.md）。
+//
+// 采集模块刻意不碰 Pinia（game-store 在回合收尾处直接调它），它要的几样上下文从这里注入。
+// 每次调用现读，与 setEngineSettingsProvider 同一条理由。
+installPlaytestContext({
+  packVersion: () => useContentStore().activePackVersion,
+  theme: () => themeStore.current,
+  protocolOf: (endpointId) =>
+    useApiSourceStore().sources.find((source) => source.id === endpointId)?.protocol ?? 'unknown',
+  view: () => useUIStore().currentView,
+});
+// 串联已有 Vue errorHandler（installDiagHooks 已接管 console 日志与诊断缓冲），不覆盖它。
+const prevVueErrorHandler = app.config.errorHandler;
+app.config.errorHandler = (error, instance, info) => {
+  if (prevVueErrorHandler) prevVueErrorHandler(error, instance, info);
+  else console.error(`[Vue] ${info}`, error);
+  recordPlaytestError('vue', error);
+};
+window.addEventListener('error', (event) =>
+  recordPlaytestError('window', event.error ?? event.message),
+);
+window.addEventListener('unhandledrejection', (event) =>
+  recordPlaytestError('promise', event.reason),
+);
 
 // 完整运行日志（引擎日志器，2026-11-16）。
 //

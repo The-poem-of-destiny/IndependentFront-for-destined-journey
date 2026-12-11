@@ -202,7 +202,7 @@ async function resolvePackServerUrl(fetchImpl: PackClientFetch = fetch): Promise
 
 /** Serialize token-carrying calls so concurrent endpoints cannot rotate the same OAuth refresh token. */
 export function authenticatedPackRequest(
-  path: 'latest' | 'blob' | 'renew' | 'verify' | 'logout',
+  path: 'latest' | 'blob' | 'renew' | 'verify' | 'logout' | 'playtest/config' | 'playtest/batch',
   body?: unknown,
   fetchImpl: PackClientFetch = fetch,
 ): Promise<Record<string, unknown>> {
@@ -232,14 +232,19 @@ export function authenticatedPackRequest(
     const direct = !!import.meta.env.VITE_PACK_SERVER_URL;
     if (direct && serverOrigin(String(import.meta.env.VITE_PACK_SERVER_URL)) !== session.serverUrl)
       throw new PackApiError(401, 'SERVER_CHANGED', '中心服地址已变化，请重新登录');
+    // 实机测试端点与内容包同用一份会话，但本地 BFF 另开前缀（请求体上限不同，见 server/routes/playtest.ts）
+    const playtest = path.startsWith('playtest/');
     const remotePath = ['verify', 'logout'].includes(path)
       ? `auth/discord/${path}`
-      : `pack/${path}`;
+      : playtest
+        ? path
+        : `pack/${path}`;
     const url = direct
       ? `${session.serverUrl}/api/v1/${remotePath}`
-      : resolveBffUrl(`/api/content-pack/${path}`);
+      : resolveBffUrl(playtest ? `/api/${path}` : `/api/content-pack/${path}`);
     const response = await fetchImpl(url, {
-      method: body === undefined && ['latest', 'blob'].includes(path) ? 'GET' : 'POST',
+      method:
+        body === undefined && ['latest', 'blob', 'playtest/config'].includes(path) ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store',

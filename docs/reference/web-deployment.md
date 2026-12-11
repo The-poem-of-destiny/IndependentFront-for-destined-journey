@@ -7,7 +7,7 @@
 网页版由三部分解耦组成：
 
 1. **纯静态前端 SPA（`dist-ui/`）**：运行 Vue 3 + Pinia + 引擎核心（`src/core/`）+ QuickJS WASM，玩家存档与 API Key 均存于浏览器本地 IndexedDB（按站点 Origin 隔离）。
-2. **独立 Web 生产后端（`dist-server/web-server.mjs`，源码 `server/web-server.ts` + `server/web-app.ts`）**：纯 Node.js 单文件入口，提供 `/healthz`、`/api/status`、`/api/content-pack/*` 透传、可选静态托管，以及**默认关闭的受控兜底转发**。
+2. **独立 Web 生产后端（`dist-server/web-server.mjs`，源码 `server/web-server.ts` + `server/web-app.ts`）**：纯 Node.js 单文件入口，提供 `/healthz`、`/api/status`、`/api/content-pack/*` 与 `/api/playtest/*` 透传、可选静态托管，以及**默认关闭的受控兜底转发**。
 3. **内容包中心服（`fate-content-pack-server`）**：独立部署，负责 Discord OAuth2 登录、加密内容包下发与实机测试收集。
 
 本地开发（`npm run dev` + `POEM_CONTENT_DIR`）与 Windows 便携版（`server/standalone.ts`，固定 `http://127.0.0.1:15173`）继续走原有本地同源 BFF，不受网页版配置影响。

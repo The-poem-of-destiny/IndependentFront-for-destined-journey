@@ -57,6 +57,7 @@ import type { AllocatableAttr } from '@engine/character/attribute-allocation';
 import { detach } from './db-write';
 import { agentActivityLabel, presentToolActivity } from '../lib/agent-activity';
 import { buildTurnFailure, sanitizeFailureDetail } from '../lib/turn-failure';
+import { recordCombatEnd, recordPlayerAction, recordTurnEnd } from '../lib/playtest-client';
 // 🆕 重铸（2026-08-24）：单条目重铸的类型 + 注入缝（实现由 GamePage 挂 GamePipeline.rewriteLoadoutItem）
 import type { RewriteTarget } from '@engine/agents/entity-gen-agent';
 
@@ -268,7 +269,10 @@ export const useGameStore = defineStore('game', () => {
   } | null>(null);
 
   /** 战斗开始：清空面板状态（数据随后由 setCombatState 填入，清空就绪/结算态） */
+  /** 实机测试 `combat_end` 的耗时起点；只在本会话内有意义，不落库 */
+  let combatStartedAt = 0;
   function enterCombat() {
+    combatStartedAt = Date.now();
     combatState.value = null;
     combatFlow.value = [];
     combatStream.value = '';
@@ -504,6 +508,7 @@ export const useGameStore = defineStore('game', () => {
     if (result.status !== 'restored' || result.continuation === 'save-switched') return result;
 
     // ③ 重触发 combat_trigger（pipeline 持 marker；异常不阻断恢复本身）
+    recordPlayerAction('restart_combat', activeSaveId.value);
     try {
       await restartFn();
     } catch (err) {
@@ -531,6 +536,14 @@ export const useGameStore = defineStore('game', () => {
    *  面板期间 isInCombat 保持 true（combatSettlement 进了 isInCombat 判据）。 */
   function awaitCombatSettlement(payload: CombatSettlementPayload): Promise<string | null> {
     combatSettlement.value = { ...payload, loot: [...payload.loot] };
+    recordCombatEnd(
+      {
+        rounds: payload.rounds,
+        outcome: String(payload.outcome),
+        durationMs: combatStartedAt ? Date.now() - combatStartedAt : 0,
+      },
+      activeSaveId.value,
+    );
     return new Promise((resolve) => {
       settlementResolve = resolve;
     });
@@ -860,6 +873,8 @@ export const useGameStore = defineStore('game', () => {
     turn.status = status;
     turn.completedAt = Date.now();
     queueDebugTurnWrite(turn);
+    // 实机测试指标：只投影元数据（不受 isProtectedContentInstalled 影响 —— 投影碰不到正文）
+    void recordTurnEnd(turn);
   }
 
   /** 兼容手动清空当前回合；不会删除此前回合。 */
@@ -1634,6 +1649,7 @@ export const useGameStore = defineStore('game', () => {
     if (!prevSnapshot) return { status: 'rejected', error: '找不到上一轮快照' };
 
     const result = await restoreTimeline(prevSnapshot.id, 'rollback');
+    if (result.status === 'restored') recordPlayerAction('rollback', activeSaveId.value);
     if (
       result.status === 'restored' &&
       result.continuation === 'same-save' &&
@@ -1646,7 +1662,9 @@ export const useGameStore = defineStore('game', () => {
 
   /** 快照面板「恢复」：恢复到指定历史快照（不回填输入，从该点继续游戏）。 */
   async function restoreToSnapshot(snapshotId: string): Promise<TimelineRestoreResult> {
-    return restoreTimeline(snapshotId, 'snapshot');
+    const result = await restoreTimeline(snapshotId, 'snapshot');
+    if (result.status === 'restored') recordPlayerAction('restore_snapshot', activeSaveId.value);
+    return result;
   }
 
   // === 玩家主动删除（物品/装备/技能/角色）—— 用户可自由清理持有物 ===
@@ -1751,6 +1769,7 @@ export const useGameStore = defineStore('game', () => {
         content: result.text,
         preRewriteContent: current.preRewriteContent ?? current.content,
       });
+      recordPlayerAction('prose_rewrite', activeSaveId.value);
       return { ok: true, ...(result.warning ? { warning: result.warning } : {}) };
     } finally {
       isRewriting.value = false;

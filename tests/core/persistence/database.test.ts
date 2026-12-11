@@ -1157,9 +1157,12 @@ describe('exportAllData / importAllData', () => {
     // v30：combatSandboxes（战斗沙盒在办战斗；rebuildable 缓存，**不进** FullBackup）。
     // v34：engineLogs（引擎日志；**不进** FullBackup）。
     // v35：createCustomItems（自制开局条目全局库；进 FullBackup）。
-    expect(backup.version).toBe(35);
+    // v36：playtestEvents / playtestReports（实机测试设备本地数据；**不进** FullBackup）。
+    expect(backup.version).toBe(36);
     expect(Array.isArray(backup.createCustomItems)).toBe(true);
     expect('engineLogs' in backup).toBe(false);
+    expect('playtestEvents' in backup).toBe(false);
+    expect('playtestReports' in backup).toBe(false);
     expect(Array.isArray(backup.storyTurnSummaries)).toBe(true);
     expect(Array.isArray(backup.storyArchives)).toBe(true);
     expect(Array.isArray(backup.storyArchiveRetries)).toBe(true);
@@ -3023,8 +3026,8 @@ describe('Asset CRUD (v13)', () => {
     // v20=D18 contentPacks; v21=地图字节; v22=快照拆表; v23=API RPM; v24=调试历史
     // v25=独立出图连接; v26=Delta 会话持久化; v27=Story v2 每回合摘要; v28=Story v2 阶段归档;
     // v29=归档重试; v30=战斗沙盒在办战斗（原分支的 v27，撞号后顺延）
-    // v31=角色编年史; v32=直出缓存模式闸; v33=日历; v34=引擎日志; v35=自制开局条目库
-    expect(db.verno).toBe(35);
+    // v31=角色编年史; v32=直出缓存模式闸; v33=日历; v34=引擎日志; v35=自制开局条目库; v36=实机测试数据
+    expect(db.verno).toBe(36);
 
     // 表册齐全: v12 的 17 张 + 素材两张 + 工坊两张 + 美化规则一张 + 正则 KV 一张
     //           + 图像生成三张 + 角色外貌会话副本一张（v19/D56）
@@ -3058,6 +3061,8 @@ describe('Asset CRUD (v13)', () => {
       'saveCalendars',
       'engineLogs',
       'createCustomItems',
+      'playtestEvents',
+      'playtestReports',
     ].sort();
     expect(db.tables.map((t) => t.name).sort()).toEqual(EXPECTED_TABLES);
 
@@ -3446,8 +3451,8 @@ describe('createCustomItems 表 (v35)', () => {
 
     await initializeDatabase();
     const db = getDatabase();
-    expect(db.verno).toBe(35);
-    expect(DB_VERSION).toBe(35);
+    expect(db.verno).toBe(DB_VERSION);
+    expect(DB_VERSION).toBe(36);
     expect((await db.createPresets.get('cp_v34'))?.name).toBe('旧捏人预设');
     expect((await db.lorebooks.get('lb_v34'))?.name).toBe('旧世界书');
     expect(await db.createCustomItems.count()).toBe(0);

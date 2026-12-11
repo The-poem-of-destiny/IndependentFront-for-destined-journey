@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureBffRuntime, resetBffRuntimeConfig } from '../../../src/core/api/bff-base';
 import {
   authenticatedPackRequest,
   clearDiscordSession,
@@ -21,6 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   clearDiscordSession();
+  resetBffRuntimeConfig();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -176,6 +178,32 @@ describe('Discord opaque session client', () => {
       '中心服地址已变化',
     );
     expect(fetch).not.toHaveBeenCalled();
+  });
+  it('routes playtest endpoints through same-origin BFF, cross-origin BFF baseUrl, or direct pack server', async () => {
+    const fetch = vi.fn(async () => reply({ ok: true, enabled: true }));
+
+    // 1) 同源 BFF
+    await authenticatedPackRequest('playtest/config', undefined, fetch);
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/playtest/config',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    // 2) 前后端分离跨子域 BFF（VITE_BFF_BASE_URL）
+    configureBffRuntime({ baseUrl: 'https://api.example.com/' });
+    await authenticatedPackRequest('playtest/batch', { schema: 1, events: [], reports: [] }, fetch);
+    expect(fetch).toHaveBeenLastCalledWith(
+      'https://api.example.com/api/playtest/batch',
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    // 3) 静态直连中心服（VITE_PACK_SERVER_URL）
+    vi.stubEnv('VITE_PACK_SERVER_URL', 'https://packs.example');
+    await authenticatedPackRequest('playtest/config', undefined, fetch);
+    expect(fetch).toHaveBeenLastCalledWith(
+      'https://packs.example/api/v1/playtest/config',
+      expect.objectContaining({ method: 'GET' }),
+    );
   });
 });
 

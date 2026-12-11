@@ -8,6 +8,7 @@ import { modelsRoutes } from './routes/models';
 import { imageRoutes } from './routes/image';
 import { createContentWriteRoutes } from './routes/content';
 import { contentPackRoutes } from './routes/content-pack';
+import { playtestRoutes } from './routes/playtest';
 import { llmRoutes } from './routes/llm';
 import { rerankRoutes } from './routes/rerank';
 import { bindProxyForwardPolicy } from './routes/proxy';
@@ -79,6 +80,7 @@ const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
   { prefix: '/api/models', isProxy: true, create: () => modelsRoutes },
   { prefix: '/api/image', isProxy: true, create: () => imageRoutes },
   { prefix: '/api/content-pack', create: () => contentPackRoutes },
+  { prefix: '/api/playtest', create: () => playtestRoutes },
   {
     prefix: '/api/worldbooks',
     create: ({ contentDir }) => createContentWriteRoutes({ contentDir, subDir: 'worldbooks' }),

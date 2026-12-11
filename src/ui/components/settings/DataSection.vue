@@ -15,6 +15,7 @@ import AppCard from '../shared/AppCard.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import FormSelect from '../shared/form/FormSelect.vue';
+import PlaytestDataPanel from './PlaytestDataPanel.vue';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useGameStore } from '../../stores/game-store';
@@ -383,6 +384,8 @@ async function clearAll() {
           未载入存档 —— 插画用量按存档统计，进入游戏后可在此查看与清理。
         </p></AppCard
       >
+      <!-- 实机测试数据（设备本地，不进上面的导出备份）；测试未开且无数据时整卡不渲染 -->
+      <PlaytestDataPanel />
     </div>
     <!--
       危险区（S-01）：全应用破坏力最大的那个按钮单独放到分区底部，用分隔线与红色描边

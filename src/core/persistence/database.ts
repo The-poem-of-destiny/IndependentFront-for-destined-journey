@@ -57,6 +57,7 @@ import type {
   ImagePreset,
 } from '../types/types-image';
 import type { ContentPack } from '../types/types-content';
+import type { PlaytestEventRecord, PlaytestReportRecord } from '../types/types-playtest';
 import type { EncryptedPackEnvelope } from '../types/types-pack-auth';
 import {
   getActivePackPayload,
@@ -252,7 +253,8 @@ const DB_NAME = 'SillyTavernWebDB';
  * 升版时这两处一起改。
  */
 // v30 = 战斗沙盒 combatSandboxes（本分支），在 master 的 v29 之后顺延。
-export const DB_VERSION = 35;
+// v36 = 实机测试数据 playtestEvents / playtestReports（设备本地），在 master 的 v35 之后顺延。
+export const DB_VERSION = 36;
 
 // ═══════════════════════════════════════════════════════════
 // Schema 声明（Q-26）
@@ -448,6 +450,12 @@ class AppDatabase extends Dexie {
    * `migrateLegacyContentPacks` 会清。
    */
   engineLogs!: Table<EngineLogEntry, number>;
+
+  // v36 (实机测试): 自动指标与玩家反馈（设计 docs/planning/2026-11-11-playtest-feedback-design.md）。
+  //   **设备本地数据**：不进 FullBackup / 单存档导出，删存档不级联（只挂 saveKey 摘要，不是外键）。
+  //   读写口唯一在 `persistence/playtest-records.ts`；`uploadedAt = 0` 表示待上传。
+  playtestEvents!: Table<PlaytestEventRecord>;
+  playtestReports!: Table<PlaytestReportRecord>;
 
   constructor() {
     super(DB_NAME);
@@ -897,6 +905,15 @@ class AppDatabase extends Dexie {
     this.version(34).stores({ engineLogs: '++seq, [saveId+layer]' });
     // 自制开局条目全局库：只加表。主键是条目 id（`custom_<category>_<uuid8>`）
     this.version(35).stores({ createCustomItems: 'id, category, updatedAt' });
+
+    /**
+     * v36 (实机测试数据收集): 只加两张设备本地表，不动任何既有表。
+     * 不进 FullBackup / 单存档导出、删存档不级联 —— 与 apiEndpoints 同属「这台设备的」数据。
+     */
+    this.version(36).stores({
+      playtestEvents: 'id, at, kind, uploadedAt',
+      playtestReports: 'id, at, uploadedAt',
+    });
   }
 }
 

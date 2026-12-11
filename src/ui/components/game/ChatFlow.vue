@@ -22,6 +22,8 @@ import { useUIStore } from '../../stores/ui-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import { useManualSceneImage } from '../../composables/useManualSceneImage';
 import { computeConversationalDepths } from '../../lib/chat-depth';
+import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
+import type { PlaytestExcerpt } from '@engine/types/types-playtest';
 import { useFxEnabled } from '../../lib/fx-gate';
 import {
   buildNameIndex,
@@ -77,6 +79,8 @@ const emit = defineEmits<{
   'select-option': [text: string];
   stop: [];
   'retry-turn': [messageId: string];
+  /** 实机测试「反馈这一段」：宿主打开反馈表单，excerpt 是候选（玩家勾选才会附带） */
+  feedback: [payload: { messageId: string; turn?: number; excerpt: PlaytestExcerpt }];
 }>();
 
 const settings = useSettingsStore();
@@ -695,6 +699,7 @@ const ctxMenu = ref<{
   canImage: boolean;
   canRewrite: boolean;
   canRestore: boolean;
+  canFeedback: boolean;
 } | null>(null);
 
 /** 最新一条 assistant 消息（「回退本轮」仅对它生效）；已废弃的尝试不算（GAME-10） */
@@ -817,6 +822,7 @@ function menuFor(msg: ChatMessage): {
   canImage: boolean;
   canRewrite: boolean;
   canRestore: boolean;
+  canFeedback: boolean;
 } {
   // user 消息：只有最新一条能回退；「为这一段配图」是给正文的，user 上不出现
   if (msg.role === 'user') {
@@ -825,11 +831,18 @@ function menuFor(msg: ChatMessage): {
       canImage: false,
       canRewrite: false,
       canRestore: false,
+      canFeedback: false,
     };
   }
   // 已废弃的尝试：什么都不给（不回退、不润色、不配图 —— 它已经不是故事的一部分）
   if (isDiscardedAttempt(msg)) {
-    return { canRollback: false, canImage: false, canRewrite: false, canRestore: false };
+    return {
+      canRollback: false,
+      canImage: false,
+      canRewrite: false,
+      canRestore: false,
+      canFeedback: false,
+    };
   }
   const isLatest = latestAssistantMsg.value?.id === msg.id;
   return {
@@ -838,6 +851,8 @@ function menuFor(msg: ChatMessage): {
     // 正文润色只对**最新一条**正文开放（改写的是「当前这一幕」，不是历史消息）
     canRewrite: isLatest && msg.content.trim().length > 0,
     canRestore: msg.preRewriteContent !== undefined,
+    // 实机测试期间任一正文都可反馈（正式发行时不出现）
+    canFeedback: isPlaytestFeedbackVisible() && msg.content.trim().length > 0,
   };
 }
 
@@ -845,7 +860,7 @@ function menuFor(msg: ChatMessage): {
 function canOpenMenu(msg: ChatMessage): boolean {
   if (game.isAgentCombat || props.isGenerating) return false;
   const can = menuFor(msg);
-  return can.canRollback || can.canImage || can.canRewrite || can.canRestore;
+  return can.canRollback || can.canImage || can.canRewrite || can.canRestore || can.canFeedback;
 }
 
 const ctxMenuEl = ref<HTMLElement | null>(null);
@@ -862,7 +877,7 @@ function onContextMenu(e: MouseEvent, msg: ChatMessage) {
   e.preventDefault();
   // 视口夹紧，避免菜单溢出屏幕
   const x = Math.min(e.clientX, window.innerWidth - 200);
-  const y = Math.min(e.clientY, window.innerHeight - 160);
+  const y = Math.min(e.clientY, window.innerHeight - 200);
   ctxMenu.value = { x, y, msgId: msg.id, role: msg.role, ...menuFor(msg) };
   // 焦点移进菜单：键盘用户能直接上下选、回车执行（preventScroll —— 滚动会把菜单关掉）
   nextTick(() => ctxMenuItems()[0]?.focus({ preventScroll: true }));
@@ -1057,6 +1072,28 @@ function strippedNarrativeOf(content: string): string {
     .map((segment) => segment.text)
     .join('')
     .trim();
+}
+
+/** 反馈这一段：带上这段正文与它之前那条玩家输入作为摘录候选（是否附带由玩家在表单里勾） */
+function ctxFeedback() {
+  const msgId = ctxMenu.value?.msgId;
+  closeCtxMenu();
+  const list = props.messages ?? [];
+  const index = list.findIndex((m) => m.id === msgId);
+  const msg = list[index];
+  if (!msg) return;
+  let playerInput = '';
+  for (let i = index - 1; i >= 0; i--) {
+    if (list[i].role === 'user') {
+      playerInput = list[i].content;
+      break;
+    }
+  }
+  emit('feedback', {
+    messageId: msg.id,
+    turn: msg.turn,
+    excerpt: { playerInput, narrative: strippedNarrativeOf(msg.content) },
+  });
 }
 
 async function ctxSceneImage() {
@@ -1543,6 +1580,15 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
           @click.stop="ctxRestorePreRewrite"
         >
           <i class="fa-solid fa-clock-rotate-left" aria-hidden="true" /> 还原润色前
+        </button>
+        <button
+          v-if="ctxMenu.canFeedback"
+          type="button"
+          role="menuitem"
+          class="ctx-item"
+          @click.stop="ctxFeedback"
+        >
+          <i class="fa-solid fa-comment-dots" aria-hidden="true" /> 反馈这一段
         </button>
         <button type="button" role="menuitem" class="ctx-item" @click.stop="ctxCopy">
           <i class="fa-solid fa-copy" aria-hidden="true" /> 复制

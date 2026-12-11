@@ -48,6 +48,9 @@ import MiniPlayer from './MiniPlayer.vue';
 import PresetDrawer from './PresetDrawer.vue';
 import CombatPanel from './combat/CombatPanel.vue';
 import GameMenu from './GameMenu.vue';
+import PlaytestFeedbackModal from './PlaytestFeedbackModal.vue';
+import { recordPlayerAction } from '../../lib/playtest-client';
+import type { PlaytestExcerpt, PlaytestReportCategory } from '@engine/types/types-playtest';
 import FxGameLayer from '../fx/FxGameLayer.vue';
 import { useFxEnabled } from '../../lib/fx-gate';
 import { hasOpenDialog } from '../../lib/modal-focus';
@@ -93,6 +96,45 @@ const streamingStage = ref<StreamingStoryStage | null>(null);
 const loadingSave = ref(true);
 /** 二级菜单开合（顶栏统一入口按钮 / Esc 两处都能开）。 */
 const menuOpen = ref(false);
+/**
+ * 实机测试反馈表单。不占 `game.activeModal` 单选位（它不是页面级信息面板），
+ * 开着时 Esc 由 AppModal 经 hasOpenDialog() 让路，与其他浮层同一条路。
+ */
+const feedback = ref<{
+  open: boolean;
+  excerpt: PlaytestExcerpt | null;
+  category: PlaytestReportCategory;
+  turn?: number;
+}>({ open: false, excerpt: null, category: 'bug' });
+
+/** 菜单入口：候选摘录取最新一段正文及其前一条玩家输入（玩家不勾就不附带） */
+function openFeedbackFromMenu() {
+  const list = game.messages;
+  const lastAssistant = [...list].reverse().find((m) => m.role === 'assistant');
+  const lastUser = [...list].reverse().find((m) => m.role === 'user');
+  feedback.value = {
+    open: true,
+    category: 'bug',
+    turn: lastAssistant?.turn,
+    excerpt: lastAssistant
+      ? { playerInput: lastUser?.content ?? '', narrative: lastAssistant.content }
+      : null,
+  };
+}
+
+function openFeedbackForMessage(payload: {
+  messageId: string;
+  turn?: number;
+  excerpt: PlaytestExcerpt;
+}) {
+  feedback.value = {
+    open: true,
+    category: 'narrative',
+    turn: payload.turn,
+    excerpt: payload.excerpt,
+  };
+}
+
 /** 消息右键菜单的开合由 ChatFlow 自持 —— 这里只读它，见 `onEscapeCapture`。 */
 const chatFlowRef = ref<InstanceType<typeof ChatFlow> | null>(null);
 let streamingFrame: number | null = null;
@@ -445,11 +487,14 @@ async function handleRetry(messageId: string) {
   const message = game.messages.find((entry) => entry.id === messageId && entry.role === 'user');
   if (!message) return;
   cancelStreamingPreview();
+  recordPlayerAction('regenerate', game.activeSaveId);
   await pipeline.run(message.content, handleStoryChunk, false, message.id);
 }
 
 function handleStop() {
-  if (pipeline?.abort()) cancelStreamingPreview();
+  if (!pipeline?.abort()) return;
+  cancelStreamingPreview();
+  recordPlayerAction('cancel_generation', game.activeSaveId);
 }
 
 // ⚔️ C6 结算「继续」：pipeline 终局落定后把玩家输入推进 store，这里消费它并作为
@@ -509,6 +554,7 @@ function onModalOpenChange(v: boolean) {
         @select-option="handleSelectOption"
         @stop="handleStop"
         @retry-turn="handleRetry"
+        @feedback="openFeedbackForMessage"
       />
       <StatusHUD />
     </div>
@@ -519,7 +565,17 @@ function onModalOpenChange(v: boolean) {
     <PresetDrawer :open="game.activeModal === 'preset'" @close="game.closeModal()" />
 
     <!-- 二级菜单（顶栏统一入口 / Esc 呼出）→ 设置 / 扩展 / 存档管理 / 返回首页 / 帮助说明 -->
-    <GameMenu :open="menuOpen" @close="menuOpen = false" />
+    <GameMenu :open="menuOpen" @close="menuOpen = false" @feedback="openFeedbackFromMenu" />
+
+    <!-- 实机测试反馈（菜单「反馈」/ 正文右键「反馈这一段」两个入口共用） -->
+    <PlaytestFeedbackModal
+      :open="feedback.open"
+      :excerpt="feedback.excerpt"
+      :default-category="feedback.category"
+      :turn="feedback.turn"
+      :save-id="game.activeSaveId"
+      @close="feedback.open = false"
+    />
 
     <!-- M5 战斗面板（isInCombat 驱动，覆盖层） -->
     <CombatPanel />

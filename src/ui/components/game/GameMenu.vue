@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmLeaveGame } from '../../lib/leave-game-guard';
 import AppModal from '../shared/AppModal.vue';
+import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
 
 /**
  * 游戏页的二级菜单（2026-09-13）。
@@ -17,7 +18,7 @@ import AppModal from '../shared/AppModal.vue';
  * 摆在这里既骗玩家也占位置。
  */
 const props = defineProps<{ open: boolean }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; feedback: [] }>();
 
 const ui = useUIStore();
 
@@ -30,7 +31,7 @@ watch(
   },
 );
 
-type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'help';
+type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'feedback' | 'help';
 
 /**
  * 顺序即**屏上顺序**。
@@ -38,7 +39,7 @@ type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'help';
  * 🔴 「扩展」和设置一样是**跨页面导航**，会卸载 GamePage（在飞的生成由 COR-02 那道
  *    abort 收掉）；存档管理则是唯一留在当前页面上方的应用级窗口。
  */
-const items: { id: MenuAction; label: string; icon: string; hint: string }[] = [
+const allItems: { id: MenuAction; label: string; icon: string; hint: string }[] = [
   { id: 'settings', label: '设置', icon: 'fa-solid fa-gear', hint: 'API / Agent / 主题 / 音频…' },
   {
     id: 'extensions',
@@ -54,12 +55,23 @@ const items: { id: MenuAction; label: string; icon: string; hint: string }[] = [
   },
   { id: 'home', label: '返回首页', icon: 'fa-solid fa-house', hint: '回到标题画面' },
   {
+    id: 'feedback',
+    label: '反馈',
+    icon: 'fa-solid fa-comment-dots',
+    hint: '实机测试：报告问题或建议',
+  },
+  {
     id: 'help',
     label: '帮助说明',
     icon: 'fa-solid fa-circle-question',
     hint: '游戏操作与快捷键',
   },
 ];
+
+/** 「反馈」只在实机测试期间出现（参与中或中心服开着测试），正式发行时不占位置 */
+const items = computed(() =>
+  allItems.filter((item) => item.id !== 'feedback' || isPlaytestFeedbackVisible()),
+);
 
 function close() {
   emit('close');
@@ -89,6 +101,10 @@ function run(id: MenuAction) {
       return;
     case 'extensions':
       void leaveTo('extensions', '扩展');
+      return;
+    case 'feedback':
+      close();
+      emit('feedback');
       return;
     case 'help':
       panel.value = 'help';

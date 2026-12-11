@@ -2,7 +2,7 @@ import { createHmac, hkdfSync } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWebApp, buildWebAppFromConfig, parseWebServerConfig } from '../server/web-app';
 import { PUBLIC_PROXY_DISABLED_ERROR } from '../server/app';
 import {
@@ -46,6 +46,8 @@ function validSessionPayload(overrides: Record<string, unknown> = {}): Record<st
 
 let tempDir: string | null = null;
 afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   if (tempDir) {
     rmSync(tempDir, { recursive: true, force: true });
     tempDir = null;
@@ -160,6 +162,52 @@ describe('公网默认态（ENABLE_PUBLIC_PROXY=false）', () => {
     });
     expect(goodOrigin.status).toBe(200);
     expect(goodOrigin.headers.get('Access-Control-Allow-Origin')).toBe('https://play.example.com');
+  });
+
+  it('公网默认关闭兜底转发时，/api/playtest/* 仍正常透传至中心服且受 CORS 白名单约束', async () => {
+    vi.stubEnv('POEM_PACK_SERVER_URL', 'https://packs.example.com');
+    const fetchMock = vi.fn(async () =>
+      Response.json({ ok: true, enabled: true, serverTime: Date.now() }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const app = buildWebApp({
+      engineVersion: '1.0.1',
+      corsAllowedOrigins: ['https://play.example.com'],
+    });
+    const auth = { Authorization: 'Bearer dps1.payload.signature' };
+
+    const badOrigin = await app.request('/api/playtest/config', {
+      headers: { ...auth, Origin: 'https://evil.example' },
+    });
+    expect(badOrigin.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const cfgRes = await app.request('/api/playtest/config', {
+      headers: { ...auth, Origin: 'https://play.example.com' },
+    });
+    expect(cfgRes.status).toBe(200);
+    expect(cfgRes.headers.get('Access-Control-Allow-Origin')).toBe('https://play.example.com');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://packs.example.com/api/v1/playtest/config',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    const batchBody = JSON.stringify({ schema: 1, contactable: false, events: [], reports: [] });
+    const batchRes = await app.request('/api/playtest/batch', {
+      method: 'POST',
+      headers: {
+        ...auth,
+        Origin: 'https://play.example.com',
+        'Content-Type': 'application/json',
+      },
+      body: batchBody,
+    });
+    expect(batchRes.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://packs.example.com/api/v1/playtest/batch',
+      expect.objectContaining({ method: 'POST', body: batchBody }),
+    );
   });
 
   it('配置 webRoot 时按策略托管静态资源与 SPA fallback，且缺失扩展名文件返回 404', async () => {
