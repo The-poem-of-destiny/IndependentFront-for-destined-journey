@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { chatRoutes } from './routes/chat';
 import { statusRoutes } from './routes/status';
@@ -9,8 +10,14 @@ import { createContentWriteRoutes } from './routes/content';
 import { contentPackRoutes } from './routes/content-pack';
 import { llmRoutes } from './routes/llm';
 import { rerankRoutes } from './routes/rerank';
+import { bindProxyForwardPolicy } from './routes/proxy';
+import { PROXY_AUTH_HEADER, type ProxyAuthVerifier } from './security/proxy-auth';
+import type { ProxyRateLimiter } from './security/rate-limiter';
+import type { SsrfLookupFn } from './security/ssrf-guard';
 
 export const OPAQUE_ORIGIN_ERROR = 'opaque sandbox origins cannot access application APIs';
+export const PUBLIC_PROXY_DISABLED_ERROR = 'public proxy forwarding is disabled';
+const DEFAULT_PUBLIC_PROXY_MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MiB
 
 export function isOpaqueSandboxOrigin(origin: string | undefined): boolean {
   return origin?.trim().toLowerCase() === 'null';
@@ -20,13 +27,39 @@ export interface BffAppOptions {
   /**
    * 真实内容 overlay 目录（`POEM_CONTENT_DIR` 解析后的绝对路径）。
    * `null` / 缺省 = 未配置：两条写回路由一律回 501（见 `routes/content.ts`）。
+   * 公网模式（`publicDeployMode: true`）强制置为 `null`。
    */
   contentDir?: string | null;
+  /** 公网多租户网页部署开关：启用 DNS 级 SSRF 防护、收紧 CORS、锁定写回路由并默认关闭转发。 */
+  publicDeployMode?: boolean;
+  /**
+   * 是否开放 `/api/{llm,chat,embeddings,rerank,models,image}` 兜底转发路由。
+   * - 本地开发 / 便携版（`publicDeployMode !== true`）：默认 `true`
+   * - 公网网页部署（`publicDeployMode === true`）：**默认 `false`**（转发路由恒回 403 PROXY_DISABLED）
+   */
+  proxyEnabled?: boolean;
+  /**
+   * 允许跨域的前端 Origin 白名单；`'*'` 表示全部放行。
+   * - 本地默认 `'*'`
+   * - 公网默认空数组（仅同源，非白名单跨域不放行）
+   */
+  corsAllowedOrigins?: readonly string[] | '*';
+  /** 公网显式开启兜底转发时的会话鉴权器（读取 `X-Poem-Auth`）。 */
+  proxyAuth?: ProxyAuthVerifier;
+  /** 公网显式开启兜底转发时的速率与并发限流器。 */
+  proxyRateLimiter?: ProxyRateLimiter;
+  /** 公网转发单次请求体字节上限（默认 16 MiB）。 */
+  proxyMaxBodyBytes?: number;
+  /** 公网转发上游建连 / 响应超时（ms）。 */
+  proxyUpstreamTimeoutMs?: number;
+  /** 测试注入用自定义 DNS 解析函数（仅公网模式生效）。 */
+  ssrfLookup?: SsrfLookupFn;
 }
 
 interface BffRouteEntry {
   readonly prefix: string;
-  readonly create: (options: Required<BffAppOptions>) => Hono;
+  readonly isProxy?: boolean;
+  readonly create: (options: { contentDir: string | null }) => Hono;
 }
 
 /**
@@ -38,13 +71,13 @@ interface BffRouteEntry {
  *    与本文件合计三处手工同步 —— 漏改的症状是「代码看着完全正确，请求 404」。
  */
 const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
-  { prefix: '/api/chat', create: () => chatRoutes },
-  { prefix: '/api/llm', create: () => llmRoutes },
+  { prefix: '/api/chat', isProxy: true, create: () => chatRoutes },
+  { prefix: '/api/llm', isProxy: true, create: () => llmRoutes },
   { prefix: '/api/status', create: () => statusRoutes },
-  { prefix: '/api/embeddings', create: () => embeddingsRoutes },
-  { prefix: '/api/rerank', create: () => rerankRoutes },
-  { prefix: '/api/models', create: () => modelsRoutes },
-  { prefix: '/api/image', create: () => imageRoutes },
+  { prefix: '/api/embeddings', isProxy: true, create: () => embeddingsRoutes },
+  { prefix: '/api/rerank', isProxy: true, create: () => rerankRoutes },
+  { prefix: '/api/models', isProxy: true, create: () => modelsRoutes },
+  { prefix: '/api/image', isProxy: true, create: () => imageRoutes },
   { prefix: '/api/content-pack', create: () => contentPackRoutes },
   {
     prefix: '/api/worldbooks',
@@ -60,6 +93,15 @@ const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
 /** BFF 管辖的全部路由前缀（派生自 `BFF_ROUTE_TABLE`，勿另抄一份） */
 export const BFF_ROUTE_PREFIXES: readonly string[] = BFF_ROUTE_TABLE.map((entry) => entry.prefix);
 
+/** 受公网兜底转发门控的路由前缀（单一派生自 `BFF_ROUTE_TABLE`） */
+const PROXY_ROUTE_PREFIXES: readonly string[] = BFF_ROUTE_TABLE.filter(
+  (entry) => entry.isProxy === true,
+).map((entry) => entry.prefix);
+
+function isProxyRoute(path: string): boolean {
+  return PROXY_ROUTE_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
 /**
  * 这条 URL 归不归 BFF 管 —— vite 的 dev / preview 两处中间件共用同一判据。
  *
@@ -70,37 +112,106 @@ export function isBffRoute(url: string): boolean {
   return BFF_ROUTE_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
+function isOriginAllowed(
+  origin: string,
+  allowedOrigins: readonly string[] | '*',
+  requestOrigin: string,
+): boolean {
+  if (allowedOrigins === '*') return true;
+  if (origin === requestOrigin) return true;
+  return allowedOrigins.includes(origin);
+}
+
+function extractClientIp(headers: Headers): string {
+  const forwarded = headers.get('x-forwarded-for');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  const realIp = headers.get('x-real-ip')?.trim();
+  return realIp || 'unknown';
+}
+
+function wrapBodyWithRelease(res: Response, release: () => void): Response {
+  if (!res.body) {
+    release();
+    return res;
+  }
+  const stream = new TransformStream<Uint8Array, Uint8Array>({
+    flush() {
+      release();
+    },
+  });
+  res.body
+    .pipeTo(stream.writable)
+    .catch(() => {
+      release();
+    })
+    .finally(() => {
+      release();
+    });
+  return new Response(stream.readable, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
 /**
- * BFF Hono app —— dev / preview（vite middleware）与便携版独立服务器
- * （`server/standalone-app.ts`）共享同一份路由代码。
+ * BFF Hono app —— dev / preview（vite middleware）、便携版独立服务器（`server/standalone-app.ts`）
+ * 与公网独立 Web 服务（`server/web-app.ts`）共享同一份路由代码。
  *
  * 路由契约见 docs/planning/2026-07-30-bff-api-refactor-plan.md §5。
  * 透传模式：前端持 key，BFF 只做"加 CORS 头的 fetch 转发器"，零状态 ——
  * 唯一的例外是 `contentDir` 那两条写回路由（内容 overlay，见 `routes/content.ts`）。
  */
 export function buildHonoApp(options: BffAppOptions = {}): Hono {
-  const resolved: Required<BffAppOptions> = { contentDir: options.contentDir ?? null };
+  const publicDeployMode = options.publicDeployMode === true;
+  // 公网模式强制锁定写回路由，绝不允许修改服务器磁盘内容
+  const contentDir = publicDeployMode ? null : (options.contentDir ?? null);
+  // 公网默认关闭兜底转发，必须显式启用
+  const proxyEnabled = options.proxyEnabled ?? !publicDeployMode;
+  const corsAllowedOrigins =
+    options.corsAllowedOrigins ?? (publicDeployMode ? ([] as readonly string[]) : '*');
+
   const app = new Hono();
 
   // Sandboxed srcdoc frames intentionally send `Origin: null`. They may use
   // the public network, but must not turn the app's credential-forwarding BFF
   // into a local-network proxy.
   app.use('*', async (c, next) => {
-    if (isOpaqueSandboxOrigin(c.req.header('Origin'))) {
+    const origin = c.req.header('Origin');
+    if (isOpaqueSandboxOrigin(origin)) {
       return c.json({ error: OPAQUE_ORIGIN_ERROR }, 403);
+    }
+    if (publicDeployMode && origin) {
+      const reqOrigin = new URL(c.req.url).origin;
+      if (!isOriginAllowed(origin, corsAllowedOrigins, reqOrigin)) {
+        return c.json(
+          { ok: false, code: 'ORIGIN_NOT_ALLOWED', error: 'origin is not allowed' },
+          403,
+        );
+      }
     }
     await next();
   });
 
-  // CORS 兜底：同源下不触发预检，跨端口/跨设备访问时放行
+  // CORS 策略：本地默认放行 '*'；公网仅回显白名单内的前端 Origin
   app.use(
     '*',
     cors({
-      origin: '*',
+      origin:
+        corsAllowedOrigins === '*'
+          ? '*'
+          : (origin, c) => {
+              const reqOrigin = new URL(c.req.url).origin;
+              return isOriginAllowed(origin, corsAllowedOrigins, reqOrigin) ? origin : '';
+            },
       allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
       allowHeaders: [
         'Content-Type',
         'Authorization',
+        PROXY_AUTH_HEADER,
         'X-Target-Base-URL',
         'X-Model-ID',
         'X-LLM-Stream',
@@ -112,12 +223,89 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         // 源级自定义请求头载荷（前端 → BFF；BFF 解析后并入上游，保护名单见 proxy.ts）
         'X-Custom-Headers',
       ],
-      exposeHeaders: ['Content-Type'],
+      exposeHeaders: ['Content-Type', 'Retry-After'],
     }),
   );
 
+  // 公网代理路由统一门控：默认关闭；显式开启时强制请求体上限 + 会话鉴权 + 限流 + DNS 级 SSRF 防护
+  if (publicDeployMode || !proxyEnabled) {
+    const proxyBodyLimit = bodyLimit({
+      maxSize: options.proxyMaxBodyBytes ?? DEFAULT_PUBLIC_PROXY_MAX_BODY_BYTES,
+      onError: (c) =>
+        c.json(
+          { ok: false, code: 'REQUEST_TOO_LARGE', error: 'proxy request body too large' },
+          413,
+        ),
+    });
+
+    app.use('/api/*', async (c, next) => {
+      if (c.req.method === 'OPTIONS' || !isProxyRoute(c.req.path)) {
+        await next();
+        return;
+      }
+      if (!proxyEnabled) {
+        return c.json(
+          { ok: false, code: 'PROXY_DISABLED', error: PUBLIC_PROXY_DISABLED_ERROR },
+          403,
+        );
+      }
+
+      let subjectKey = `ip:${extractClientIp(c.req.raw.headers)}`;
+      if (options.proxyAuth) {
+        const authResult = await options.proxyAuth(c.req.header(PROXY_AUTH_HEADER));
+        if (!authResult.ok) {
+          return c.json(
+            { ok: false, code: authResult.code, error: authResult.error },
+            authResult.status,
+          );
+        }
+        subjectKey = `user:${authResult.userId}`;
+      }
+
+      let release: (() => void) | undefined;
+      if (options.proxyRateLimiter) {
+        const decision = options.proxyRateLimiter.acquire(subjectKey);
+        if (!decision.allowed) {
+          c.header('Retry-After', String(decision.retryAfterSeconds));
+          return c.json(
+            {
+              ok: false,
+              code:
+                decision.reason === 'concurrency_limit' ? 'CONCURRENCY_LIMITED' : 'RATE_LIMITED',
+              error:
+                decision.reason === 'concurrency_limit'
+                  ? '并发请求过多，请稍后重试'
+                  : '请求过于频繁，请稍后重试',
+            },
+            429,
+          );
+        }
+        release = decision.release;
+      }
+
+      if (publicDeployMode) {
+        bindProxyForwardPolicy(c.req.raw, {
+          publicDeployMode: true,
+          upstreamTimeoutMs: options.proxyUpstreamTimeoutMs,
+          lookupFn: options.ssrfLookup,
+        });
+      }
+
+      let handedOffToBody = false;
+      try {
+        await proxyBodyLimit(c, next);
+        if (release && c.res) {
+          c.res = wrapBodyWithRelease(c.res, release);
+          handedOffToBody = true;
+        }
+      } finally {
+        if (release && !handedOffToBody) release();
+      }
+    });
+  }
+
   for (const entry of BFF_ROUTE_TABLE) {
-    app.route(entry.prefix, entry.create(resolved));
+    app.route(entry.prefix, entry.create({ contentDir }));
   }
 
   return app;

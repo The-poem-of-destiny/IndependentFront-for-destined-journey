@@ -2,6 +2,7 @@ import type {
   ApiProtocol,
   ApiSource,
   ApiSourceKind,
+  ApiTransportMode,
   JsonObject,
   JsonValue,
   LlmDefaultParameters,
@@ -129,6 +130,12 @@ function parseLlmDefaultParameters(value: unknown): LlmDefaultParameters | undef
   return Object.keys(output).length > 0 ? output : undefined;
 }
 
+function parseTransportMode(value: unknown): ApiTransportMode | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (value === 'auto' || value === 'direct' || value === 'proxy') return value;
+  throw new ApiSourceValidationError(`Unsupported transportMode: ${String(value)}`);
+}
+
 /** Strict parser for the new schema. Legacy defaults belong in the migration module. */
 export function parseApiSource(input: unknown): ApiSource {
   if (!isRecord(input)) throw new ApiSourceValidationError('API source must be an object');
@@ -166,6 +173,7 @@ export function parseApiSource(input: unknown): ApiSource {
     bodyOverrides: cloneJsonObject(input.bodyOverrides ?? {}),
     bodyOmitPaths: omitRaw.map((path) => path.trim()).filter(Boolean),
     headerOverrides: normalizeHeaderOverrides(input.headerOverrides ?? {}),
+    transportMode: parseTransportMode(input.transportMode),
     revision: optionalPositiveInteger(input.revision, 'revision'),
   };
 

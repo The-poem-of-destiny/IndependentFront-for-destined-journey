@@ -12,6 +12,9 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "vite build",
+    "build:web": "VITE_WEB_DEPLOY=true vite build",
+    "build:web-server": "node scripts/build-web-server.mjs",
+    "start:web-server": "node dist-server/web-server.mjs",
     "build:engine": "tsc",
     "typecheck": "tsc --noEmit",
     "typecheck:vue": "vue-tsc --noEmit",

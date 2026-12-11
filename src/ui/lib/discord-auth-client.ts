@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue';
+import { resolveBffUrl } from '@engine/api/bff-base';
 import type { DiscordAuthSession, PackKeyLease } from '@engine/types/types-pack-auth';
 
 const SESSION_KEY = 'poem_discord_auth_v1';
@@ -187,7 +188,7 @@ export function initializeDiscordAuthClient(): void {
 async function resolvePackServerUrl(fetchImpl: PackClientFetch = fetch): Promise<string> {
   const configured = import.meta.env.VITE_PACK_SERVER_URL as string | undefined;
   if (configured?.trim()) return serverOrigin(configured.trim());
-  const response = await fetchImpl('/api/content-pack/config', {
+  const response = await fetchImpl(resolveBffUrl('/api/content-pack/config'), {
     cache: 'no-store',
     signal: AbortSignal.timeout(10000),
   });
@@ -234,7 +235,9 @@ export function authenticatedPackRequest(
     const remotePath = ['verify', 'logout'].includes(path)
       ? `auth/discord/${path}`
       : `pack/${path}`;
-    const url = direct ? `${session.serverUrl}/api/v1/${remotePath}` : `/api/content-pack/${path}`;
+    const url = direct
+      ? `${session.serverUrl}/api/v1/${remotePath}`
+      : resolveBffUrl(`/api/content-pack/${path}`);
     const response = await fetchImpl(url, {
       method: body === undefined && ['latest', 'blob'].includes(path) ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
@@ -440,7 +443,9 @@ export async function logoutDiscord(): Promise<void> {
   const direct = !!import.meta.env.VITE_PACK_SERVER_URL;
   try {
     await fetch(
-      direct ? `${session.serverUrl}/api/v1/auth/discord/logout` : '/api/content-pack/logout',
+      direct
+        ? `${session.serverUrl}/api/v1/auth/discord/logout`
+        : resolveBffUrl('/api/content-pack/logout'),
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${session.token}` },

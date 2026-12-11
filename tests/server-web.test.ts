@@ -1,0 +1,298 @@
+import { createHmac, hkdfSync } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildWebApp, buildWebAppFromConfig, parseWebServerConfig } from '../server/web-app';
+import { PUBLIC_PROXY_DISABLED_ERROR } from '../server/app';
+import {
+  createRemoteProxyAuth,
+  createSessionSecretProxyAuth,
+  PROXY_AUTH_HEADER,
+  verifyDps1SessionToken,
+} from '../server/security/proxy-auth';
+import { ProxyRateLimiter } from '../server/security/rate-limiter';
+
+const TEST_SECRET = '0123456789abcdef0123456789abcdef-secret';
+
+/** 构造与 `fate-content-pack-server/crypto-session.ts` 字节一致的 dps1 测试 token */
+function mintDps1Token(payload: Record<string, unknown>, secret = TEST_SECRET): string {
+  const signingKey = Buffer.from(
+    hkdfSync('sha256', Buffer.from(secret, 'utf8'), 'dps-session-v1', 'hmac-sha256', 32),
+  );
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const data = `dps1.${body}`;
+  const sig = createHmac('sha256', signingKey).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function validSessionPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    v: 1,
+    sub: '123456789012345678',
+    username: 'tester',
+    displayName: 'Tester',
+    avatarUrl: null,
+    guildId: '999888777',
+    accessStatus: 'eligible',
+    iat: nowSec - 10,
+    exp: nowSec + 3600,
+    verifiedAt: nowSec - 10,
+    sealedDiscordToken: 'sealed',
+    ...overrides,
+  };
+}
+
+let tempDir: string | null = null;
+afterEach(() => {
+  if (tempDir) {
+    rmSync(tempDir, { recursive: true, force: true });
+    tempDir = null;
+  }
+});
+
+describe('parseWebServerConfig', () => {
+  it('公网默认关闭兜底转发，且默认启用公网安全模式', () => {
+    const config = parseWebServerConfig({});
+    expect(config.publicDeployMode).toBe(true);
+    expect(config.proxyEnabled).toBe(false);
+    expect(config.corsAllowedOrigins).toEqual([]);
+    expect(config.proxyAuthMode).toBe('none');
+  });
+
+  it('公网模式禁止 CORS_ALLOWED_ORIGINS=*，开启转发但缺鉴权时 fail-fast', () => {
+    expect(() => parseWebServerConfig({ CORS_ALLOWED_ORIGINS: '*' })).toThrow('禁止');
+    expect(() => parseWebServerConfig({ ENABLE_PUBLIC_PROXY: 'true' })).toThrow('必须配置鉴权');
+    expect(() =>
+      parseWebServerConfig({
+        ENABLE_PUBLIC_PROXY: 'true',
+        PROXY_AUTH_MODE: 'session-secret',
+        SESSION_SECRET: 'too-short',
+      }),
+    ).toThrow('至少 32 字符');
+    expect(() =>
+      parseWebServerConfig({
+        ENABLE_PUBLIC_PROXY: 'true',
+        PROXY_AUTH_MODE: 'verify-remote',
+      }),
+    ).toThrow('POEM_PACK_SERVER_URL');
+  });
+
+  it('合法开启转发并共享 SESSION_SECRET 时自动选用 session-secret 鉴权', () => {
+    const config = parseWebServerConfig({
+      ENABLE_PUBLIC_PROXY: 'true',
+      SESSION_SECRET: TEST_SECRET,
+      DISCORD_GUILD_ID: '999888777',
+      CORS_ALLOWED_ORIGINS: 'https://play.example.com, http://localhost:5173',
+    });
+    expect(config.proxyEnabled).toBe(true);
+    expect(config.proxyAuthMode).toBe('session-secret');
+    expect(config.corsAllowedOrigins).toEqual([
+      'https://play.example.com',
+      'http://localhost:5173',
+    ]);
+  });
+});
+
+describe('公网默认态（ENABLE_PUBLIC_PROXY=false）', () => {
+  it('健康检查与状态接口正常，全部转发路由返回 403 PROXY_DISABLED，写回路由恒 501', async () => {
+    const app = buildWebApp({
+      engineVersion: '1.0.1',
+      corsAllowedOrigins: ['https://play.example.com'],
+    });
+
+    const health = await app.request('/healthz');
+    expect(health.status).toBe(200);
+    expect(health.headers.get('Cross-Origin-Opener-Policy')).toBe('same-origin-allow-popups');
+    expect(health.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(await health.json()).toMatchObject({
+      ok: true,
+      service: 'fated-poem-web',
+      version: '1.0.1',
+      publicDeployMode: true,
+      proxyEnabled: false,
+    });
+
+    expect((await app.request('/api/status')).status).toBe(200);
+
+    for (const [method, path] of [
+      ['POST', '/api/llm/openai-chat/generate'],
+      ['GET', '/api/llm/openai-chat/models'],
+      ['POST', '/api/chat/test'],
+      ['POST', '/api/embeddings'],
+      ['POST', '/api/rerank'],
+      ['GET', '/api/models'],
+      ['POST', '/api/image/generate'],
+      ['POST', '/api/image/comfy/prompt'],
+    ] as const) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'X-Target-Base-URL': 'https://api.openai.com/v1' },
+      });
+      expect(res.status, `${method} ${path}`).toBe(403);
+      expect(await res.json()).toMatchObject({
+        ok: false,
+        code: 'PROXY_DISABLED',
+        error: PUBLIC_PROXY_DISABLED_ERROR,
+      });
+    }
+
+    const writeRes = await app.request('/api/defaults/agent-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(writeRes.status).toBe(501);
+
+    const unknownApi = await app.request('/api/unknown-route');
+    expect(unknownApi.status).toBe(404);
+    expect(await unknownApi.json()).toMatchObject({ ok: false });
+
+    // CORS 白名单校验
+    const badOrigin = await app.request('/api/status', {
+      headers: { Origin: 'https://evil.example' },
+    });
+    expect(badOrigin.status).toBe(403);
+
+    const goodOrigin = await app.request('/api/status', {
+      headers: { Origin: 'https://play.example.com' },
+    });
+    expect(goodOrigin.status).toBe(200);
+    expect(goodOrigin.headers.get('Access-Control-Allow-Origin')).toBe('https://play.example.com');
+  });
+
+  it('配置 webRoot 时按策略托管静态资源与 SPA fallback，且缺失扩展名文件返回 404', async () => {
+    tempDir = mkdtempSync(join(tmpdir(), 'poem-web-static-'));
+    mkdirSync(join(tempDir, 'assets'), { recursive: true });
+    writeFileSync(join(tempDir, 'index.html'), '<!doctype html><title>Poem</title>');
+    writeFileSync(join(tempDir, 'assets', 'app-abc.js'), 'console.log(1);');
+
+    const app = buildWebApp({ engineVersion: '1.0.1', webRoot: tempDir });
+
+    const asset = await app.request('/assets/app-abc.js');
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get('Cache-Control')).toContain('immutable');
+
+    const spa = await app.request('/game/play');
+    expect(spa.status).toBe(200);
+    expect(spa.headers.get('Cache-Control')).toBe('no-cache');
+    expect(await spa.text()).toContain('<title>Poem</title>');
+
+    const missingAsset = await app.request('/assets/missing.wasm');
+    expect(missingAsset.status).toBe(404);
+  });
+});
+
+describe('公网显式开启兜底转发态（鉴权 + 限流）', () => {
+  it('verifyDps1SessionToken 与 fate-content-pack-server 签发格式完全兼容', () => {
+    const valid = mintDps1Token(validSessionPayload());
+    expect(
+      verifyDps1SessionToken(valid, { sessionSecret: TEST_SECRET, guildId: '999888777' }),
+    ).toMatchObject({ ok: true, userId: '123456789012345678' });
+
+    // 篡改签名
+    expect(
+      verifyDps1SessionToken(`${valid.slice(0, -2)}AA`, { sessionSecret: TEST_SECRET }),
+    ).toMatchObject({ ok: false, status: 401 });
+
+    // 过期
+    const expired = mintDps1Token(validSessionPayload({ iat: 1000, exp: 2000, verifiedAt: 1000 }));
+    expect(verifyDps1SessionToken(expired, { sessionSecret: TEST_SECRET })).toMatchObject({
+      ok: false,
+      status: 401,
+      code: 'SESSION_EXPIRED',
+    });
+
+    // 无资格
+    const ineligible = mintDps1Token(validSessionPayload({ accessStatus: 'not_in_guild' }));
+    expect(verifyDps1SessionToken(ineligible, { sessionSecret: TEST_SECRET })).toMatchObject({
+      ok: false,
+      status: 403,
+      code: 'NOT_IN_GUILD',
+    });
+  });
+
+  it('开启转发时强制校验 X-Poem-Auth 与 RPM 限流', async () => {
+    const config = parseWebServerConfig({
+      ENABLE_PUBLIC_PROXY: 'true',
+      SESSION_SECRET: TEST_SECRET,
+      DISCORD_GUILD_ID: '999888777',
+      PROXY_RATE_LIMIT_RPM: '2',
+      PROXY_MAX_CONCURRENT: '2',
+    });
+    const app = buildWebAppFromConfig(config, '1.0.1');
+
+    // 未带 X-Poem-Auth -> 401
+    const unauth = await app.request('/api/models', {
+      headers: { 'X-Target-Base-URL': 'https://api.openai.com/v1' },
+    });
+    expect(unauth.status).toBe(401);
+    expect(await unauth.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+
+    const token = mintDps1Token(validSessionPayload());
+    // 带合法 X-Poem-Auth 访问私网地址 -> 通过鉴权后被 SSRF 拦在 403，消耗 2 次配额，第 3 次触发 429
+    const r1 = await app.request('/api/models', {
+      headers: {
+        [PROXY_AUTH_HEADER]: `Bearer ${token}`,
+        'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+      },
+    });
+    expect(r1.status).toBe(403);
+    await r1.text();
+
+    const r2 = await app.request('/api/models', {
+      headers: {
+        [PROXY_AUTH_HEADER]: `Bearer ${token}`,
+        'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+      },
+    });
+    expect(r2.status).toBe(403);
+    await r2.text();
+
+    const r3 = await app.request('/api/models', {
+      headers: {
+        [PROXY_AUTH_HEADER]: `Bearer ${token}`,
+        'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+      },
+    });
+    expect(r3.status).toBe(429);
+    expect(r3.headers.get('Retry-After')).toBeTruthy();
+  });
+
+  it('createRemoteProxyAuth 复验中心服并缓存结果；createSessionSecretProxyAuth 与 ProxyRateLimiter 正常收敛', async () => {
+    let calls = 0;
+    const remoteAuth = createRemoteProxyAuth({
+      packServerUrl: 'https://packs.example.com',
+      fetchImpl: (async () => {
+        calls++;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            user: { id: '42' },
+            access: { eligible: true },
+            expiresAt: Date.now() + 60_000,
+          }),
+          { status: 200 },
+        );
+      }) as typeof fetch,
+    });
+
+    expect(await remoteAuth('Bearer dps1.tok.sig')).toEqual({ ok: true, userId: '42' });
+    expect(await remoteAuth('Bearer dps1.tok.sig')).toEqual({ ok: true, userId: '42' });
+    expect(calls).toBe(1);
+
+    const localAuth = createSessionSecretProxyAuth({ sessionSecret: TEST_SECRET });
+    expect(await localAuth(undefined)).toMatchObject({ ok: false, status: 401 });
+
+    const limiter = new ProxyRateLimiter({ maxRequestsPerMinute: 10, maxConcurrent: 1 });
+    const first = limiter.acquire('user:1');
+    expect(first.allowed).toBe(true);
+    const second = limiter.acquire('user:1');
+    expect(second.allowed).toBe(false);
+    if (first.allowed) first.release();
+    const third = limiter.acquire('user:1');
+    expect(third.allowed).toBe(true);
+    if (third.allowed) third.release();
+  });
+});

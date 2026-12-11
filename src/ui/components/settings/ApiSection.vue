@@ -31,8 +31,15 @@ import { requestRerank } from '@engine/api/reranker';
 import { fetchLlmModels } from '@engine/api/transport';
 import { parseApiSource } from '@engine/api/source-config';
 import { normalizeHeaderOverrides } from '@engine/api/header-overrides';
+import { isTransportModeUiVisible } from '@engine/api/bff-base';
+import { formatDirectTransportHint } from '@engine/api/direct-transport';
 import type { ApiEndpoint } from '@engine/types/types';
-import type { ApiSource, ApiSourceKind, LlmProtocol } from '@engine/types/types-api';
+import type {
+  ApiSource,
+  ApiSourceKind,
+  ApiTransportMode,
+  LlmProtocol,
+} from '@engine/types/types-api';
 
 const cfg = useSettingsStore();
 const sourceStore = useApiSourceStore();
@@ -67,6 +74,8 @@ const apiForm = reactive({
   defaultMaxTokens: '',
   /** 🆕 源级自定义请求头（JSON 对象） */
   headerOverrides: '{}',
+  /** 可选传输模式覆写（空串 = 跟随部署默认；仅在显式开启兜底转发开关时露出） */
+  transportMode: '' as '' | ApiTransportMode,
   anthropicVersion: '2023-06-01',
   anthropicBeta: '',
   /** 🆕 2026-08-22 Delta 会话（T4）：上下文窗口 token 上限（表单用 string，保存时归一化） */
@@ -98,6 +107,8 @@ async function purgeInvalidApis() {
  * 「模型枚举非法」，一次被报成「header 非法」）。所以这里只剩名称 + API Key。
  */
 const isLlmEntry = computed(() => apiForm.kind === 'llm');
+/** 兜底转发默认不开放、不显示在前端；仅当部署显式开启转发开关时露出。 */
+const showTransportMode = computed(() => isTransportModeUiVisible());
 
 watch(
   () => apiForm.kind,
@@ -244,6 +255,7 @@ function draftSource(): ApiSource {
       .map((path) => path.trim())
       .filter(Boolean),
     headerOverrides: parseHeaderOverridesOrThrow(),
+    transportMode: apiForm.transportMode || undefined,
     defaultParameters: buildDefaultParameters(),
     contextWindowTokens: normalizeContextWindowTokens(apiForm.contextWindowTokens),
     anthropicVersion: apiForm.anthropicVersion,
@@ -327,6 +339,7 @@ function draftEndpointForModelList(): ApiEndpoint {
     kind: 'llm',
     protocol: apiForm.protocol as LlmProtocol,
     headerOverrides: parseHeaderOverridesLenient(),
+    transportMode: apiForm.transportMode || undefined,
     anthropicVersion: apiForm.anthropicVersion || undefined,
     anthropicBeta: apiForm.anthropicBeta
       .split(',')
@@ -358,8 +371,10 @@ async function testApiAndFetch() {
     ui.toast('连接测试通过', 'success');
   } catch (e: any) {
     const msg = (e?.message || '').slice(0, 80);
-    const hint =
-      msg.indexOf('401') >= 0
+    const directHint = formatDirectTransportHint(apiForm.baseUrl, e);
+    const hint = directHint
+      ? `（${directHint}）`
+      : msg.indexOf('401') >= 0
         ? '（API Key 无效或与该服务不匹配，请按服务商文档核对 key 的来源与格式）'
         : msg.indexOf('404') >= 0
           ? '（模型名或接口路径不对，检查 baseUrl/模型）'
@@ -385,6 +400,7 @@ async function fetchModelList(opts: { fromConnectionTest?: boolean; silentFail?:
         apiKey: rk,
         label: apiForm.name || apiForm.baseUrl,
         headerOverrides: parseHeaderOverridesLenient(),
+        transportMode: apiForm.transportMode || undefined,
       });
       models = result.models;
       error = result.error ?? '';
@@ -419,7 +435,13 @@ async function fetchModelList(opts: { fromConnectionTest?: boolean; silentFail?:
       }
     }
   } catch (e: any) {
-    if (!opts.silentFail) ui.toast('获取失败: ' + (e.message || '').slice(0, 100), 'error');
+    if (!opts.silentFail) {
+      const directHint = formatDirectTransportHint(apiForm.baseUrl, e);
+      ui.toast(
+        '获取失败: ' + (e.message || '').slice(0, 100) + (directHint ? `（${directHint}）` : ''),
+        'error',
+      );
+    }
   }
   apiFormFetchingModels.value = false;
 }
@@ -457,6 +479,7 @@ function openAddApi() {
   apiForm.defaultPresencePenalty = '';
   apiForm.defaultMaxTokens = '';
   apiForm.headerOverrides = '{}';
+  apiForm.transportMode = '';
   apiForm.anthropicVersion = '2023-06-01';
   apiForm.anthropicBeta = '';
   apiForm.contextWindowTokens = '';
@@ -507,6 +530,7 @@ async function openEditApi(ep: ApiEntry) {
     null,
     2,
   );
+  apiForm.transportMode = source?.transportMode ?? hydrated.transportMode ?? '';
   apiForm.anthropicVersion =
     source?.kind === 'llm' ? (source.anthropicVersion ?? '2023-06-01') : '';
   apiForm.anthropicBeta = source?.kind === 'llm' ? (source.anthropicBeta ?? []).join(', ') : '';
@@ -974,6 +998,18 @@ async function deleteApi(ep: ApiEntry) {
               <span class="form-hint">
                 转发给上游网关的自定义请求头（非标准 OpenAI 兼容端点常需要，如会话头 / 租户头）。
                 鉴权、Content-Type 与代理控制头受保护，填了会被拒绝。
+              </span>
+            </label>
+            <label v-if="showTransportMode" class="form-label form-label-stacked">
+              传输方式
+              <select v-model="apiForm.transportMode" class="form-input">
+                <option value="">默认（自动）</option>
+                <option value="auto">自动（浏览器直连优先，失败回退转发）</option>
+                <option value="direct">仅浏览器直连</option>
+                <option value="proxy">仅服务端转发</option>
+              </select>
+              <span class="form-hint">
+                默认优先由浏览器直接请求上游，遇跨域限制时自动回退服务端转发；本机地址始终直连。
               </span>
             </label>
             <template v-if="apiForm.protocol === 'anthropic-messages'">

@@ -7,12 +7,16 @@ import { useSettingsStore } from '../../../stores/settings-store';
 import { useUIStore } from '../../../stores/ui-store';
 import { NAI_IMAGE_API_BASE } from '../../../lib/image-client';
 import { confirmDialog } from '../../../lib/confirm-dialog';
+import { isTransportModeUiVisible } from '@engine/api/bff-base';
+import type { ApiTransportMode } from '@engine/types/types-api';
 
 const apiSources = useApiSourceStore();
 const settings = useSettingsStore().settings;
 const ui = useUIStore();
 const editingId = ref<string | null>(null);
-const draft = reactive({ name: '', apiKey: '' });
+const draft = reactive({ name: '', apiKey: '', transportMode: '' as '' | ApiTransportMode });
+/** 兜底转发默认不开放、不显示在前端；仅当部署显式开启转发开关时露出。 */
+const showTransportMode = computed(() => isTransportModeUiVisible());
 
 const novelaiConnections = computed(() =>
   apiSources.imageConnections.filter((connection) => connection.provider === 'novelai'),
@@ -25,6 +29,7 @@ function edit(id?: string) {
   editingId.value = current?.id ?? null;
   draft.name = current?.name ?? '';
   draft.apiKey = current?.apiKey ?? '';
+  draft.transportMode = current?.transportMode ?? '';
 }
 
 async function save() {
@@ -40,6 +45,7 @@ async function save() {
     baseUrl: NAI_IMAGE_API_BASE,
     apiKey: draft.apiKey.trim(),
     timeoutMs: current?.timeoutMs ?? 120_000,
+    ...(draft.transportMode ? { transportMode: draft.transportMode } : {}),
     revision: current?.revision,
   });
   if (!settings.imageNovelai.endpointId) settings.imageNovelai.endpointId = saved.id;
@@ -121,6 +127,15 @@ async function remove(id: string) {
       <label class="form-label"
         >API Key<input v-model="draft.apiKey" class="form-input" type="password"
       /></label>
+      <label v-if="showTransportMode" class="form-label">
+        传输方式
+        <select v-model="draft.transportMode" class="form-input">
+          <option value="">默认（自动）</option>
+          <option value="auto">自动（遇跨域限制回退服务端转发）</option>
+          <option value="direct">仅浏览器直连</option>
+          <option value="proxy">仅服务端转发</option>
+        </select>
+      </label>
       <AppButton variant="primary" size="sm" @click="save">{{
         editingId ? '保存修改' : '添加连接'
       }}</AppButton>

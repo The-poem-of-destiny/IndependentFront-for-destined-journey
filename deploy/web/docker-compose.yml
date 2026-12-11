@@ -1,0 +1,25 @@
+services:
+  poem-web:
+    build:
+      context: ../..
+      dockerfile: deploy/web/Dockerfile
+      args:
+        VITE_WEB_DEPLOY: "true"
+        # 同域反代留空；若跨子域分离可分别填 https://api.example.com / https://packs.example.com
+        VITE_BFF_BASE_URL: "${VITE_BFF_BASE_URL:-}"
+        VITE_PACK_SERVER_URL: "${VITE_PACK_SERVER_URL:-}"
+        # 兜底转发默认关闭且不在前端显示
+        VITE_ENABLE_PROXY_FALLBACK: "${VITE_ENABLE_PROXY_FALLBACK:-false}"
+    env_file:
+      - .env.web
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8788"
+      PUBLIC_DEPLOY_MODE: "true"
+      # 兜底转发默认关闭；显式开启时必须同步配置 SESSION_SECRET 或 POEM_PACK_SERVER_URL
+      ENABLE_PUBLIC_PROXY: "${ENABLE_PUBLIC_PROXY:-false}"
+      # 若静态前端由外层 Nginx / CDN 托管，可清空 WEB_ROOT 仅跑纯后端 API 服务
+      WEB_ROOT: "${WEB_ROOT:-/app/web}"
+    ports:
+      - "127.0.0.1:8788:8788"
+    restart: unless-stopped

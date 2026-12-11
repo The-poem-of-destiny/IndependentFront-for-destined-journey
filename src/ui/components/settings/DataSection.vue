@@ -28,10 +28,12 @@ import {
 // Vitest 的 vi.mock 对同一模块的多次动态 import 有竞态（挂起到环境拆除、dexie 加载失败），
 // 静态 import 由 vi.mock 稳定拦截，规避之（2026-08-24）。
 import { getSaveProfile } from '@engine/persistence/database';
+import { getBffRuntimeConfig } from '@engine/api/bff-base';
 
 const cfg = useSettingsStore();
 const ui = useUIStore();
 const game = useGameStore();
+const isWebDeploy = computed(() => getBffRuntimeConfig().isWebDeploy);
 
 onMounted(() => {
   // void：用量与经验档位互不依赖，不必串成一条链；失败已在各自函数内自吞，
@@ -263,6 +265,10 @@ async function clearAll() {
   <section class="section centered">
     <h3>数据与备份</h3>
     <p class="section-desc">导出、导入或清除所有数据。建议定期导出备份。</p>
+    <p v-if="isWebDeploy" class="data-note">
+      网页版存档与 API 配置保存在当前浏览器的本地存储（IndexedDB，按站点域名隔离）。
+      清空浏览器站点数据、使用无痕窗口或更换设备都会丢失本地进度，请定期导出备份。
+    </p>
     <!--
     两处遗漏必须明说（素材设计 §4.5）: 存档导出是一份 JSON，字节类的库进不去，
     所以音频与素材都不在里面 —— 各自另有出口。写在分区正文里而不是 tooltip 里，

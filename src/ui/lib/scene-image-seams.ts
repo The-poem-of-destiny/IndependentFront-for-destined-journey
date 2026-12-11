@@ -524,6 +524,9 @@ async function sendViaNovelai(
   const result = await send({
     token: endpoint.apiKey ?? '',
     endpointLabel: endpoint.name,
+    ...('transportMode' in endpoint && endpoint.transportMode
+      ? { transportMode: endpoint.transportMode }
+      : {}),
     body,
     signal,
   });

@@ -1,4 +1,25 @@
 import type { Context } from 'hono';
+import {
+  isBlockedPublicHostname,
+  normalizeHostname,
+  SsrfBlockedError,
+  ssrfSafeFetch,
+  type SsrfLookupFn,
+} from '../security/ssrf-guard';
+
+/** 公网部署模式下绑定到单次请求的转发策略（由 `server/app.ts` 按请求注入，并发隔离）。 */
+export interface ProxyForwardPolicy {
+  publicDeployMode: boolean;
+  upstreamTimeoutMs?: number;
+  lookupFn?: SsrfLookupFn;
+}
+
+const requestPolicies = new WeakMap<Request, ProxyForwardPolicy>();
+
+/** 为单次请求绑定转发安全策略（WeakMap 随 Request GC 自动释放）。 */
+export function bindProxyForwardPolicy(req: Request, policy: ProxyForwardPolicy): void {
+  requestPolicies.set(req, policy);
+}
 
 /**
  * 透传时剥离的 hop-by-hop / 分块响应头。
@@ -46,6 +67,7 @@ const PROTECTED_REQUEST_HEADERS = new Set([
   'x-goog-api-key',
   'anthropic-version',
   'anthropic-beta',
+  'anthropic-dangerous-direct-browser-access',
   'content-type',
   'content-length',
   'host',
@@ -57,6 +79,7 @@ const PROTECTED_REQUEST_HEADERS = new Set([
   'x-model-id',
   'x-llm-stream',
   'x-custom-headers',
+  'x-poem-auth',
 ]);
 
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
@@ -83,24 +106,7 @@ function collectCustomHeaders(raw: string | undefined): Record<string, string> {
   return output;
 }
 
-/**
- * 🔒 F11：把 URL.hostname 归一化成黑名单可比的权威形式。
- *
- * Node 的 URL.hostname 对 IPv6 字面量**带方括号**返回（`[fd00:ec2::254]`），而
- * SSRF_BLOCKLIST 存的是无括号地址 —— 直接 `.has(hostname)` 永远比不中，等于
- * IPv6 项整行失效（P1-03 的漏网）。这里剥括号 + 小写归一，使带不带括号、
- * 大小写都落到同一个面。
- *
- * IPv4-mapped IPv6（`::ffff:169.254.169.254`）不在这里折叠 —— Node 的 URL
- * 会把它保留成 IPv6 字面量形态；若要防映射地址也需要显式覆盖（见测试）。
- */
-function normalizeHostname(hostname: string): string {
-  let h = hostname.trim().toLowerCase();
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  return h;
-}
-
-/** 黑名单判定（F11 归一化版本） */
+/** 黑名单判定（F11 归一化版本；本地单租户模式只拦云元数据端点） */
 function isBlocked(llmTargetHost: string): boolean {
   return SSRF_BLOCKLIST.has(normalizeHostname(llmTargetHost));
 }
@@ -153,9 +159,28 @@ export async function forward(c: Context, suffix: string): Promise<Response> {
   parsed.hash = '';
   const base = parsed.href.replace(/\/+$/, '');
 
-  // 🔒 P1-03 SSRF 防护：拒绝云元数据端点（见 SSRF_BLOCKLIST 注释）；F11 归一化，
-  //   IPv6 字面量带/不带括号、大小写都命中同一黑名单项。
-  if (isBlocked(parsed.hostname)) {
+  const policy = requestPolicies.get(c.req.raw);
+  const publicDeployMode = policy?.publicDeployMode === true;
+
+  if (publicDeployMode) {
+    if (parsed.username || parsed.password) {
+      return c.json(
+        { ok: false, code: 'INVALID_TARGET_URL', error: 'target URL must not contain credentials' },
+        400,
+      );
+    }
+    if (isBlocked(parsed.hostname) || isBlockedPublicHostname(parsed.hostname)) {
+      return c.json(
+        {
+          ok: false,
+          code: 'SSRF_BLOCKED',
+          error: 'target host is not allowed in public proxy mode',
+        },
+        403,
+      );
+    }
+  } else if (isBlocked(parsed.hostname)) {
+    // 🔒 P1-03 SSRF 防护：本地同源模式拒绝云元数据端点（见 SSRF_BLOCKLIST 注释）
     return c.json({ error: 'blocked target by SSRF protection' }, 403);
   }
 
@@ -185,14 +210,35 @@ export async function forward(c: Context, suffix: string): Promise<Response> {
     // F11：默认拒绝上游 3xx。fetch 的 redirect:'follow' 会在无策略复核的情况下跟去
     // 任意 Location —— 黑名单只在初始目的地验过一次，跟随后的目标可绕过 SSRF 防护。
     // 明确要求 final provider base URL 本身，而不是透传一个会引走请求的 3xx。
-    upstream = await fetch(`${base}${suffix}`, {
-      method: c.req.method,
-      headers,
-      redirect: 'manual',
-      signal: c.req.raw.signal,
-      ...(streaming ? { body: reqBody, duplex: 'half' as const } : {}),
-    });
+    if (publicDeployMode) {
+      upstream = await ssrfSafeFetch(`${base}${suffix}`, {
+        method: c.req.method,
+        headers,
+        body: streaming ? reqBody : null,
+        signal: c.req.raw.signal,
+        timeoutMs: policy?.upstreamTimeoutMs,
+        lookupFn: policy?.lookupFn,
+      });
+    } else {
+      upstream = await fetch(`${base}${suffix}`, {
+        method: c.req.method,
+        headers,
+        redirect: 'manual',
+        signal: c.req.raw.signal,
+        ...(streaming ? { body: reqBody, duplex: 'half' as const } : {}),
+      });
+    }
   } catch (e) {
+    if (e instanceof SsrfBlockedError) {
+      return c.json(
+        {
+          ok: false,
+          code: 'SSRF_BLOCKED',
+          error: 'target host is not allowed in public proxy mode',
+        },
+        403,
+      );
+    }
     // undici 的 fetch 失败时抛 TypeError("fetch failed")，真因（ECONNRESET /
     // ENOTFOUND / ETIMEDOUT / 证书错 等）在 e.cause 里。只读 .message 会丢掉
     // 这层关键信息，把 cause.code / cause.message 拼进去回给前端 + 打 server 日志。
@@ -202,8 +248,10 @@ export async function forward(c: Context, suffix: string): Promise<Response> {
     const reason = detail
       ? `${err?.message ?? 'fetch error'}: ${detail}`
       : (err?.message ?? String(e));
+    // 公网模式日志仅记录目标 host 与错误码，绝不记录路径查询或凭据。
     console.error('[proxy] upstream fetch failed:', {
-      target: `${base}${suffix}`,
+      targetHost: parsed.host,
+      ...(publicDeployMode ? {} : { target: `${base}${suffix}` }),
       method: c.req.method,
       message: err?.message,
       cause: cause ? { code: cause.code, message: cause.message } : undefined,
@@ -223,9 +271,15 @@ export async function forward(c: Context, suffix: string): Promise<Response> {
     );
   }
 
+  const respHeaders = stripHopHeaders(upstream.headers);
+  if (publicDeployMode) {
+    // 禁止 Nginx 等反向代理对流式 SSE 做缓冲
+    respHeaders['X-Accel-Buffering'] = 'no';
+  }
+
   // 上游 body（ReadableStream）直接管道转发，SSE 不缓冲
   return new Response(upstream.body, {
     status: upstream.status,
-    headers: stripHopHeaders(upstream.headers),
+    headers: respHeaders,
   });
 }
