@@ -182,6 +182,12 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '父组件 CgGalleryPanel 传入的 urls.urlFor(id)，插画表字节的本地 blob URL',
   },
   {
+    file: 'src/ui/components/game/CharacterEntrance.vue',
+    snippet: ':src="url"',
+    count: 2,
+    note: '角色出场图片和视频均由 useAssetImage 按素材 ID 取得本地 blob URL',
+  },
+  {
     file: 'src/ui/components/game/SceneImageSegment.vue',
     snippet: ':src="url"',
     count: 2,
@@ -311,6 +317,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     file: 'src/ui/components/settings/DataSection.vue',
     snippet: 'a.href = u;',
     note: '导出下载：exportAllData 结果 JSON.stringify 后的 Blob 的 object URL',
+  },
+  {
+    file: 'src/ui/lib/engine-log-export.ts',
+    snippet: 'anchor.href = url;',
+    note: '导出下载：triggerDownload 对本地生成的 JSONL 日志 Blob 创建 object URL',
   },
   {
     file: 'src/ui/components/shared/SaveManager.vue',
