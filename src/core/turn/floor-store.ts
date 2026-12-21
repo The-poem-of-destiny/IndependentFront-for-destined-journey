@@ -37,7 +37,7 @@ export type FloorDraft = {
   data?: FloorData;
   runtime?: Record<string, unknown>;
 };
-export type FloorSummary = Omit<Floor, 'data'> & {
+type FloorSummary = Omit<Floor, 'data'> & {
   kind: 'local' | 'story' | 'opening';
   data: Pick<FloorData, 'input' | 'text'>;
 };

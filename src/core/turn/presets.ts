@@ -44,7 +44,7 @@ export type PresetEntry = {
   marker: boolean;
   nsfw?: boolean;
 };
-export type PresetGroup = {
+type PresetGroup = {
   id: string;
   label: string;
   page: string;

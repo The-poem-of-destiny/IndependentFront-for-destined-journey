@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
 
-export const hashes = {
+const hashes = {
   card: '5703fe02373dbea1db20fe9f930dd5ee4a2a9b2641b417c7307ea866848eb9cf',
   schema: '894af1bdea35a379fa99136ff38639277495639e514c91615315d092babdf816',
   automation: '7b253935330f04939b61fd9db6e06967c4620a18d4886c878eaa0e2bbd96bcd6',
