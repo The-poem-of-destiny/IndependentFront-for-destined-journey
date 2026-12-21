@@ -299,6 +299,16 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '导出下载：宿主自己 JSON.stringify 的调试数据 Blob 的 object URL',
   },
   {
+    file: 'src/ui/components/game/TurnArchiveReader.vue',
+    snippet: 'link.href = url;',
+    note: '只读存档导出：本机 exportFloorBackup 生成的全部分支 JSON Blob 的 object URL',
+  },
+  {
+    file: 'src/ui/components/game/TurnSaveRemoval.vue',
+    snippet: 'link.href = url;',
+    note: '删除前备份：本机删除计划中单档备份 JSON Blob 的 object URL',
+  },
+  {
     file: 'src/ui/components/settings/agent/AgentPresetBar.vue',
     snippet: 'a.href = url;',
     note: '导出下载：宿主自己 JSON.stringify 的 agent 预设 Blob 的 object URL',
@@ -319,9 +329,24 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '导出下载：exportAllData 结果 JSON.stringify 后的 Blob 的 object URL',
   },
   {
+    file: 'src/ui/components/settings/TurnArchivePanel.vue',
+    snippet: 'link.href = url;',
+    note: '原卡存档备份：本机用 archive.parts 组装的 application/json Blob 的 object URL',
+  },
+  {
+    file: 'src/ui/components/settings/TurnPresetPanel.vue',
+    snippet: 'a.href = url;',
+    note: '预设导出：宿主序列化可导出预设后创建的 JSON Blob 的 object URL',
+  },
+  {
     file: 'src/ui/lib/engine-log-export.ts',
     snippet: 'anchor.href = url;',
     note: '导出下载：triggerDownload 对本地生成的 JSONL 日志 Blob 创建 object URL',
+  },
+  {
+    file: 'src/ui/lib/use-turn-game.ts',
+    snippet: 'link.href = url;',
+    note: '原卡单档备份和诊断报告：downloadJson 为本机生成的 JSON Blob 创建 object URL',
   },
   {
     file: 'src/ui/components/shared/SaveManager.vue',

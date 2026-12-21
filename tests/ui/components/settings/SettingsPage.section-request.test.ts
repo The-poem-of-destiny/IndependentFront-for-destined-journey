@@ -182,6 +182,21 @@ describe('SettingsPage 分区跳转请求', () => {
     expect(wrapper.get('.sub-nav').text()).toContain('正文生成');
   });
 
+  it.each([false, true])('扩展管理只作为独立跳转入口出现（原卡模式 %s）', async (card) => {
+    context.card = card;
+    const ui = useUIStore();
+    ui.openSettings();
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    const entries = wrapper.findAll('.main-nav .nav-item').filter((el) => el.text() === '扩展管理');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.classes()).toContain('nav-external');
+    await entries[0]!.trigger('click');
+    await flushPromises();
+    expect(ui.currentView).toBe('extensions');
+    wrapper.unmount();
+  });
+
   it('设置页左侧导航不再包含「关于」入口（UIL-01：关于已收归首页原位弹窗）', async () => {
     const wrapper = mount(SettingsPage);
     await flushPromises();

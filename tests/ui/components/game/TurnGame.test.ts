@@ -99,7 +99,7 @@ function display() {
         TurnNarrative: { props: ['text'], template: '<span>{{ text }}</span>' },
         TurnInspector: true,
         AppModal: {
-          props: ['open'],
+          props: { open: Boolean },
           template: `<div v-if="open"><button @click="$emit('update:open', false)">关闭</button><slot /></div>`,
         },
       },
@@ -228,6 +228,7 @@ it('不匹配的旧版本只允许查阅和导出，不创建新档或推进指�
     contentId: 'older-rules',
     text: '过去的旅程',
   });
+  const oldHead = (await store.branch('old'))!.head;
   const ui = useUIStore();
   ui.navigate('home');
   ui.navigate('turn', TURN_LIST);
@@ -235,7 +236,8 @@ it('不匹配的旧版本只允许查阅和导出，不创建新档或推进指�
   await vi.waitFor(() => expect(button('只读查看').element.disabled).toBe(false));
   await button('只读查看').trigger('click');
   await vi.waitFor(() => expect(page.text()).toContain('只读模式'));
-  expect((await store.branch('old'))?.head).toEqual(original.head);
+  await vi.waitFor(() => expect(page.get('.reader .transcript').text()).toContain('过去的旅程'));
+  expect((await store.branch('old'))?.head).toEqual(oldHead);
   expect(await store.list()).toHaveLength(2);
   expect(mocks.generate).not.toHaveBeenCalled();
 });
