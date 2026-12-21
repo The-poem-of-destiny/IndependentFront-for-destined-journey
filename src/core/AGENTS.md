@@ -1,5 +1,7 @@
 # AGENTS.md — `src/core/` 引擎层
 
+原卡回合走 [turn/](turn/) 的 `TurnSession`、原卡结算和独立楼层库。两种直出共用原卡变量契约，缓存直出只复用同分支已确认的历史处理结果，预算、世界书与模板仍逐次计算。旧版 Agent 和 `direct_main` 留作兼容，不能写原卡档。详见 [原卡游戏与楼层回放](../../docs/reference/turn-replay.md)。
+
 > 本文件是**根目录 `AGENTS.md` 的分册**，维护引擎层架构与路径索引。
 > 拆分理由：这份架构地图只描述 `src/core/` 下的代码，改这里的代码时才需要它；
 > 放进根目录会让每一次会话（哪怕只改文档）都付它的上下文成本。
@@ -58,6 +60,13 @@
 
 ````
 src/core/                    ← 核心引擎
+├── turn/                    ← 指定原卡的新档回合，独立于旧档 Agent 和直出写入
+│   ├── session.ts / transport.ts / provider-messages.ts  ← 候选、重抽、单次主请求与协议适配
+│   ├── presets.ts / preset-config.ts / preset-adapter.ts / body-pool.ts ← ST 配置、按档差异、模型组合、历史过滤与权重
+│   ├── prompt/              ← 包内预设、世界书、宏、QuickJS 投影及 Prime 消息重排
+│   ├── replay.ts / settle.ts / patch.ts / changes.ts    ← 开局、更新块、MVU 操作与实际差异
+│   ├── actions/             ← 本地操作和双扣保护
+│   └── floor-store.ts / floor-backup.ts / archive.ts    ← 指针与草稿并发校验、只读分支、备份、恢复及删除预检
   │
   ├── types/types.ts                      ← 唯一类型来源；大型联合类型拆 types-*.ts（如 types-audio.ts）
   │   ├── types/types-api.ts: API source 的 kind/protocol 联合、JSON 请求体类型（2026-09-16 T1）

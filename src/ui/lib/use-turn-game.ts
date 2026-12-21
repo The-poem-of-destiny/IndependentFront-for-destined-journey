@@ -1,0 +1,558 @@
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { FloorStore, type FloorDraft } from '@engine/turn/floor-store';
+import { exportFloorBackup, importFloorBackup } from '@engine/turn/floor-backup';
+import { openReference } from '@engine/turn/replay';
+import { storyPreview } from '@engine/turn/settle';
+import { row } from '@engine/turn/actions/shared';
+import { giftInput, type GiftIntent } from '@engine/turn/gift';
+import type { TurnGenerationMode } from '@engine/turn/presets';
+import {
+  TurnSession,
+  type TurnView,
+  type TurnStage,
+  type TurnOutcome,
+  type TurnMode,
+} from '@engine/turn/session';
+import type { LocalAction } from '@engine/turn/actions';
+import { useApiSourceStore } from '../stores/api-source-store';
+import { useSettingsStore } from '../stores/settings-store';
+import { useUIStore } from '../stores/ui-store';
+import { buildApiEndpoints } from './endpoint-resolver';
+import { TURN_LIST } from './turn-route';
+import { referenceRules } from './turn-rules';
+import {
+  getActivePackPayload,
+  isProtectedContentInstalled,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
+import { createTurnClient } from './turn-client';
+import { loadNewGamePreset, resolveTurnPreset } from './turn-presets';
+import { useContentStore } from '../stores/content-store';
+
+type Directory = Awaited<ReturnType<FloorStore['list']>>;
+const labels: Record<TurnStage, string> = {
+  prepare: '正在组装原卡提示',
+  generate: '正在生成',
+  settle: '正在核对变量',
+  save: '正在保存',
+};
+
+export function useTurnGame() {
+  const ui = useUIStore();
+  const settings = useSettingsStore();
+  const sources = useApiSourceStore();
+  const store = new FloorStore();
+  const rules = shallowRef(referenceRules);
+  let engine: TurnSession | undefined;
+  const compatible = (id?: string) =>
+    !!id &&
+    !!rules.value &&
+    (id === rules.value.contentId || !!rules.value.compatibleIds?.includes(id));
+  const question = ref('');
+  const answer = ref('');
+  const view = shallowRef<TurnView>();
+  const draft = shallowRef<FloorDraft>();
+  const persisted = ref(true);
+  const busy = ref(false);
+  const stage = ref<TurnStage>();
+  const error = ref('');
+  const notice = ref('');
+  const input = ref('');
+  const gift = shallowRef<GiftIntent>();
+  const creating = ref(false);
+  const newMode = ref<TurnGenerationMode>('direct');
+  const newPreset = ref('');
+  const generationMode = computed<TurnGenerationMode>(() =>
+    view.value?.floor.data.runtime.generationMode === 'direct_cached' ? 'direct_cached' : 'direct',
+  );
+  watch(
+    input,
+    () => {
+      gift.value = undefined;
+    },
+    { flush: 'sync' },
+  );
+  const correction = ref('');
+  const preview = ref('');
+  let returnToSave = ui.turnSaveId;
+  const selection = ref(ui.turnEndpointId || '');
+  watch(selection, (value) => {
+    if (ui.currentView === 'turn') ui.turnEndpointId = value;
+  });
+  const directory = shallowRef<Directory>([]);
+  const library = ref(ui.turnSaveId === TURN_LIST);
+  const endpoints = computed(() => buildApiEndpoints(settings.settings.apiPool));
+  const active = computed(() => view.value?.floor);
+  const status = computed(() => (stage.value ? labels[stage.value] : ''));
+  const canCancel = computed(() => stage.value === 'prepare' || stage.value === 'generate');
+  const stale = computed(
+    () =>
+      draft.value &&
+      (draft.value.expected.headId !== view.value?.head.headId ||
+        draft.value.expected.revision !== view.value?.head.revision),
+  );
+  const unsaved = computed(() => !!draft.value && !persisted.value);
+  const blocked = computed(() => busy.value || unsaved.value || (!!draft.value && !stale.value));
+  let controller: AbortController | undefined;
+  let disposed = false;
+  let activePack = getActivePackPayload();
+  let protectedPack = isProtectedContentInstalled();
+  const packIssue = ref('');
+  const unsubscribe = subscribePackRuntime(() => {
+    const latest = getActivePackPayload();
+    const protectedNow = isProtectedContentInstalled();
+    if (latest === activePack && protectedPack === protectedNow) return;
+    activePack = latest;
+    protectedPack = protectedNow;
+    if (!rules.value) return;
+    controller?.abort();
+    rules.value = undefined;
+    engine = undefined;
+    packIssue.value = '内容包已切换或锁定，请重新读取后继续。';
+  });
+
+  async function requireRules() {
+    const current = rules.value;
+    if (isProtectedContentInstalled() && !(await useContentStore().ensurePackLeaseActive()))
+      throw new Error('请先解锁当前内容包');
+    if (!current || current !== rules.value || disposed)
+      throw new Error('请重新读取原卡资料后继续');
+    return current;
+  }
+
+  async function guard(action: () => Promise<void>) {
+    if (busy.value) return;
+    error.value = '';
+    notice.value = '';
+    busy.value = true;
+    try {
+      await action();
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '操作失败';
+    } finally {
+      stage.value = undefined;
+      preview.value = '';
+      controller = undefined;
+      busy.value = false;
+      if (disposed) store.close();
+    }
+  }
+
+  function showDraft(value: FloorDraft | undefined, saved = true) {
+    draft.value = value;
+    persisted.value = saved;
+    correction.value = value?.raw ?? '';
+  }
+
+  // 包括另一标签页切出再切回同一楼的情形。保留失败回复，只清掉已脱离父楼的行动。
+  function showBranch(next: TurnView, preserveInput = false) {
+    const old = view.value;
+    if (
+      !old ||
+      old.floor.saveId !== next.floor.saveId ||
+      old.head.headId !== next.head.headId ||
+      old.head.revision !== next.head.revision
+    ) {
+      if (!preserveInput || gift.value) input.value = '';
+      gift.value = undefined;
+      question.value = '';
+      answer.value = '';
+    }
+    view.value = next;
+  }
+
+  async function read(saveId: string, choose = false) {
+    const [next, pending] = await Promise.all([store.branch(saveId), store.readDraft(saveId)]);
+    if (!next || !rules.value || !compatible(next.floor.data.contentId))
+      throw new Error('此存档需要原来的卡片和规则版本');
+    if (disposed) return;
+    if (
+      !engine ||
+      active.value?.saveId !== saveId ||
+      active.value.data.contentId !== next.floor.data.contentId
+    )
+      engine = new TurnSession(store, { ...rules.value, contentId: next.floor.data.contentId });
+    showBranch(
+      next,
+      !choose && active.value?.saveId === saveId && next.floor.parentId === active.value.id,
+    );
+    ui.turnSaveId = saveId;
+    showDraft(pending);
+    library.value = false;
+    if (choose || (pending && !stale.value)) {
+      const related = stale.value ? undefined : pending;
+      input.value = related?.input ?? '';
+      const binding =
+        row(row(related?.runtime?.request).sampling).endpointId ??
+        next.floor.data.runtime.endpointId;
+      if (!related && ui.turnEndpointId && saveId === returnToSave)
+        selection.value = ui.turnEndpointId;
+      else selection.value = typeof binding === 'string' ? binding : '';
+      returnToSave = null;
+    }
+  }
+
+  async function list() {
+    directory.value = (await store.list()).filter((d) => !d.saveId.startsWith('lab-')).reverse();
+    library.value = true;
+  }
+  async function prepareNew() {
+    const current = await requireRules();
+    newMode.value = 'direct';
+    newPreset.value = '';
+    creating.value = true;
+    if (current.presetFromPack) {
+      const defaults = await loadNewGamePreset();
+      if (current !== rules.value || disposed) return;
+      newMode.value = defaults.mode;
+      newPreset.value = defaults.name;
+      if (defaults.warnings.length) notice.value = defaults.warnings.join(' ');
+    }
+  }
+  async function start() {
+    const current = await requireRules();
+    if (current.presetFromPack && !newPreset.value)
+      throw new Error('缺少可用的原卡预设，请在预设助手中检查');
+    const mode = newMode.value;
+    if (mode !== 'direct' && mode !== 'direct_cached') throw new Error('请选择直出方式');
+    const id = 'card-' + Date.now() + '-' + crypto.randomUUID();
+    const opening = openReference(current).data;
+    opening.runtime.generationMode = mode;
+    await store.start(id, opening);
+    creating.value = false;
+    await read(id, true);
+  }
+
+  async function finish(saveId: string, result: TurnOutcome, clearInput = false) {
+    if (result.status === 'cancelled') {
+      notice.value = '已取消，当前楼层未改变';
+    } else if (result.status === 'draft') {
+      showDraft(result.draft, result.persisted);
+      if (!result.persisted) {
+        // 另一标签页已提交时，刷新当前指针，仍保留本页未落盘的回复供复制。
+        const live = await store.branch(saveId);
+        if (live && !disposed) showBranch(live);
+      }
+    } else {
+      // 事务成功后才发布新快照。读取失败也绝不重复提交或重新请求。
+      showDraft(undefined);
+      if (clearInput) input.value = '';
+      try {
+        await read(saveId);
+      } catch {
+        throw new Error('已保存，但未能读取新楼层，请重新读取存档');
+      }
+    }
+  }
+
+  async function clientFor(saveId: string, reuse: boolean, discussion = false) {
+    const migration = await settings.initApiSecrets();
+    if (migration.status === 'failed') throw new Error('请先在设置中完成 API 密钥迁移');
+    await sources.initialize();
+    const client = createTurnClient(settings.settings.apiPool, selection.value);
+    if (rules.value?.presetFromPack) {
+      if (reuse) {
+        if (!(await useContentStore().ensurePackLeaseActive()))
+          throw new Error('请先解锁当前内容包');
+      } else {
+        if (!rules.value.prompt) throw new Error('未加载原卡提示');
+        client.preset = await resolveTurnPreset(
+          rules.value.prompt,
+          saveId,
+          client.model,
+          discussion,
+        );
+      }
+    }
+    return client;
+  }
+  const discuss = () =>
+    guard(async () => {
+      if (!view.value || !engine || unsaved.value || !question.value.trim()) return;
+      const { head, floor } = view.value;
+      controller = new AbortController();
+      const signal = controller.signal;
+      stage.value = 'prepare';
+      answer.value = '';
+      try {
+        const client = await clientFor(floor.saveId, false, true);
+        if (signal.aborted) return;
+        const text = await engine.discuss({
+          saveId: floor.saveId,
+          expected: head,
+          client,
+          input: question.value,
+          mode: 'next',
+          signal,
+          onStage: (s) => {
+            stage.value = s;
+          },
+        });
+        if (!signal.aborted) answer.value = text || '未返回可显示的讨论正文。';
+      } catch (e) {
+        if (!signal.aborted) throw e;
+      }
+    });
+
+  const generate = (mode: TurnMode, retry = false) =>
+    guard(async () => {
+      if (!view.value || !engine) return;
+      const { floor, head } = view.value;
+      const previous = retry ? draft.value : undefined;
+      const action = input.value;
+      const offer = gift.value;
+      if (retry && !previous) return;
+      if (unsaved.value && !retry) return;
+      if (draft.value && !stale.value && !retry) return;
+      controller = new AbortController();
+      const signal = controller.signal;
+      stage.value = 'prepare';
+      const resuming = !!previous || mode === 'resample';
+      const needsPreset =
+        row((previous?.runtime ?? floor.data.runtime).presetSnapshot).protected === true;
+      const client = await clientFor(floor.saveId, resuming && !needsPreset);
+      if (signal.aborted) return;
+      const result = await engine.generate({
+        saveId: floor.saveId,
+        expected: head,
+        client,
+        input: action,
+        ...(!resuming && offer ? { gift: offer } : {}),
+        mode,
+        signal,
+        retry: previous,
+        onStage: (value) => {
+          stage.value = value;
+        },
+        onText: (text) => {
+          const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
+          preview.value = storyPreview(
+            text,
+            !!client.preset?.prompt.prime || (resuming && snapshot.prime === true),
+          );
+        },
+      });
+      await finish(
+        floor.saveId,
+        result,
+        mode !== 'resample' && (!previous || previous.input === input.value.trim()),
+      );
+    });
+
+  function stageGift(intent: GiftIntent) {
+    if (!active.value || blocked.value) return;
+    try {
+      input.value = giftInput(active.value.data.stat, intent);
+      gift.value = { ...intent };
+      error.value = '';
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '请重新选择赠礼';
+    }
+  }
+  const correct = (raw: string) =>
+    guard(async () => {
+      if (!view.value || !engine || unsaved.value || (draft.value && !stale.value)) return;
+      await requireRules();
+      if (!engine) return;
+      const { head, floor } = view.value;
+      stage.value = 'settle';
+      const outcome = await engine.correct(floor.saveId, head, raw);
+      await finish(floor.saveId, outcome);
+      if (outcome.status === 'saved') notice.value = '修正已另存为新分支，原回复仍可切回。';
+    });
+  const act = (action: LocalAction) =>
+    guard(async () => {
+      if (!view.value || !engine || unsaved.value || (draft.value && !stale.value)) return;
+      await requireRules();
+      if (!engine) return;
+      const { floor, head } = view.value;
+      stage.value = 'save';
+      await finish(floor.saveId, await engine.local(floor.saveId, head, action));
+    });
+
+  const checkout = (target: string) =>
+    guard(async () => {
+      if (!view.value || !target || unsaved.value || (draft.value && !stale.value)) return;
+      await requireRules();
+      const { head, floor } = view.value;
+      if (target === head.headId) return;
+      await store.checkout(floor.saveId, head, target);
+      await read(floor.saveId, true);
+    });
+
+  const recover = (completePartial = false) =>
+    guard(async () => {
+      if (!draft.value || !active.value || !engine || stale.value) return;
+      await requireRules();
+      if (!engine) return;
+      const saveId = active.value.saveId;
+      const current = draft.value;
+      stage.value = 'save';
+      const result = current.data
+        ? await engine.commit(saveId, current)
+        : await engine.repair(saveId, current, correction.value, { completePartial });
+      await finish(saveId, result, !!current.input && current.input === input.value.trim());
+    });
+
+  const discard = () =>
+    guard(async () => {
+      if (!draft.value || !active.value) return;
+      const original = stale.value ? '' : draft.value.input;
+      const originalGift = stale.value
+        ? undefined
+        : (draft.value.runtime?.gift as GiftIntent | undefined);
+      if (persisted.value) {
+        await store.discardDraft(active.value.saveId, draft.value.id);
+        showDraft(await store.readDraft(active.value.saveId));
+      } else {
+        // 只丢弃此页未写入的回复。其他标签页或重试前的草稿仍归原存档所有。
+        showDraft(undefined);
+        showDraft(await store.readDraft(active.value.saveId));
+      }
+      if (original && !draft.value) {
+        input.value = original;
+        gift.value = originalGift;
+      }
+    });
+
+  function downloadJson(text: string, prefix: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = prefix + Date.now() + '.json';
+    try {
+      link.click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  const backup = (saveId: string) =>
+    guard(async () => {
+      downloadJson(await exportFloorBackup(store, saveId), 'pod-if-card-');
+    });
+
+  const exportDiagnostics = () =>
+    guard(async () => {
+      if (!settings.settings.developerMode || !view.value) return;
+      const { floor, head } = view.value;
+      const report = await store.diagnostics(floor.saveId, head);
+      if (!disposed && settings.settings.developerMode)
+        downloadJson(JSON.stringify(report, null, 2), 'pod-if-diagnostics-');
+    });
+
+  const restore = (file: File) =>
+    guard(async () => {
+      const id = await importFloorBackup(store, await file.text());
+      await list();
+      if (!compatible(directory.value.find((r) => r.saveId === id)?.contentId))
+        throw new Error('备份已单独保存，请用匹配的原卡版本打开');
+      await read(id, true);
+      notice.value = '已打开恢复档。请在预设助手中查看本档当前设置，或应用已保存的方案。';
+    });
+
+  const refresh = () =>
+    guard(async () => {
+      if (!rules.value) {
+        await initialize();
+        return;
+      }
+      if (active.value && unsaved.value) {
+        const live = await store.branch(active.value.saveId);
+        if (live) showBranch(live);
+      } else if (active.value) await read(active.value.saveId);
+      else await list();
+    });
+
+  function beforeUnload(event: BeforeUnloadEvent) {
+    if (unsaved.value || busy.value) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }
+  async function initialize() {
+    if (ui.turnSaveId === TURN_LIST || library.value) await list();
+    if (!referenceRules) throw new Error('请从本机原卡入口打开游戏');
+    if (isProtectedContentInstalled() && !(await useContentStore().ensurePackLeaseActive()))
+      throw new Error('请先在内容包设置中解锁当前内容包。');
+    rules.value = referenceRules;
+    packIssue.value = '';
+    if (disposed || library.value) return;
+    if (unsaved.value && active.value) {
+      // 锁定期间未落盘的回复必须保留，只有玩家明确丢弃才能用数据库中的草稿替换。
+      const live = await store.branch(active.value.saveId);
+      if (!live || !rules.value || !compatible(live.floor.data.contentId)) {
+        rules.value = undefined;
+        throw new Error('存档已变化，请先复制保留本页未保存的回复。');
+      }
+      showBranch(live);
+      engine = new TurnSession(store, { ...rules.value, contentId: live.floor.data.contentId });
+      return;
+    }
+    if (ui.turnSaveId) await read(ui.turnSaveId, true);
+    else await prepareNew();
+  }
+  onMounted(() => {
+    window.addEventListener('beforeunload', beforeUnload);
+    void guard(initialize);
+  });
+  onUnmounted(() => {
+    unsubscribe();
+    disposed = true;
+    window.removeEventListener('beforeunload', beforeUnload);
+    if (canCancel.value) controller?.abort();
+    if (!busy.value) store.close();
+  });
+
+  return {
+    rules,
+    compatible,
+    question,
+    answer,
+    discuss,
+    view,
+    active,
+    draft,
+    correction,
+    stale,
+    unsaved,
+    blocked,
+    busy,
+    status,
+    canCancel,
+    error: computed(() => error.value || packIssue.value),
+    clearError: () => {
+      error.value = '';
+    },
+    notice,
+    input,
+    gift,
+    stageGift,
+    correct,
+    creating,
+    newMode,
+    newPreset,
+    generationMode,
+    preview,
+    selection,
+    endpoints,
+    library,
+    directory,
+    generate,
+    act,
+    checkout,
+    recover,
+    discard,
+    backup,
+    exportDiagnostics,
+    restore,
+    refresh,
+    cancel: () => {
+      if (canCancel.value) controller?.abort();
+    },
+    newGame: () => guard(prepareNew),
+    confirmNew: () => guard(start),
+    openLibrary: () => guard(list),
+    resume: (id: string) => guard(() => read(id, true)),
+  };
+}

@@ -63,6 +63,7 @@ function attachCanary(httpServer: unknown): void {
 
 export default defineConfig({
   define: {
+    __TURN_CARD__: false,
     __ENGINE_VERSION__: JSON.stringify(pkg.version),
     __POEM_CONTENT_DIR__: JSON.stringify(poemContentDir !== null),
   },

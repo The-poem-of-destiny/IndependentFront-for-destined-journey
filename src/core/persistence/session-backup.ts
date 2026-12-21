@@ -45,6 +45,7 @@ import {
   expandSplitEntryTokens,
 } from '../content/content-pack-plan';
 import { uidPartition } from '../content/worldbook-uid';
+import { isBuiltinPresetId } from '../prompts/preset-resolution';
 import { getPluginRecord } from './plugin-storage';
 import type {
   SaveSlot,
@@ -109,8 +110,8 @@ interface SessionDependencies {
   /** 上面那些 token 里属于创意工坊的，归拢成项目粒度（UI 粒度是项目，存储粒度是条目） */
   workshopProjects: Array<{ id: string; name: string; version?: string }>;
   /**
-   * story 预设 —— **由调用方传入**，本模块不去猜。
-   * 选中的预设 id 是全局 UI 状态（localStorage 的 `activePresetId`），不在引擎的可见范围内。
+   * 沿用 storyPreset 字段，记录导出端按存档生成方式解析的生效正文预设。
+   * 选择键属于全局 UI 状态，由调用方传入。
    */
   storyPreset?: { id: string; name: string };
   /**
@@ -353,7 +354,7 @@ function resolveWorkshopProjects(
  * 导出一个存档为可分享的 `SessionBackup`。
  *
  * @param saveId 要导出的存档
- * @param opts.storyPreset 当前选中的 story 预设（调用方从 UI 状态取；引擎读不到它）
+ * @param opts.storyPreset 当前存档生效的正文预设（调用方从 UI 状态取）
  * @throws 存档不存在时抛中文错误
  */
 export async function exportSessionSave(
@@ -541,7 +542,8 @@ export async function checkSessionSaveDependencies(
   }
 
   let missingStoryPreset: SessionImportCheck['missingStoryPreset'];
-  if (deps.storyPreset) {
+  // 直出的内置预设由引擎提供，在数据库和内容包里都可能没有对应行。
+  if (deps.storyPreset && !isBuiltinPresetId(deps.storyPreset.id)) {
     const hit =
       getRuntimePackPresets().find((preset) => preset.id === deps.storyPreset!.id) ??
       (await db.presets.get(deps.storyPreset.id));

@@ -25,8 +25,9 @@ import {
   applyProjectDefaultToAgent,
   type AgentSettingsEntry,
 } from '../../../stores/agent-settings';
-import { AGENT_LIST, agentDisplayName } from './agent-list';
+import { AGENT_LIST, agentDisplayName, type AgentListEntry } from './agent-list';
 
+const props = defineProps<{ entries?: readonly AgentListEntry[] }>();
 const cfg = useSettingsStore();
 const s = cfg.settings;
 const ui = useUIStore();
@@ -65,7 +66,8 @@ const overriddenAgents = computed<OverrideEntry[]>(() => {
   const agents = (s as Record<string, unknown>).agents;
   if (!agents || typeof agents !== 'object') return [];
   const out: OverrideEntry[] = [];
-  for (const entry of AGENT_LIST) {
+  // 只展示并重置导航中能看到的配置，不能误清旧存档的覆写。
+  for (const entry of props.entries ?? AGENT_LIST) {
     const overrideRec = (agents as Record<string, Record<string, unknown>>)[entry.id];
     if (!overrideRec || typeof overrideRec !== 'object') continue;
     // 🔴 model 是「用户选的 API 池」、是预期的合法覆写，不算「需要清除的差异」——
@@ -97,7 +99,7 @@ function clearAll() {
   const snapshot = [...overriddenAgents.value];
   for (const { id } of snapshot) clearOne(id);
   if (snapshot.length > 0) {
-    ui.toast(`已清除 ${snapshot.length} 个 Agent 的覆写`, 'success');
+    ui.toast(`已清除 ${snapshot.length} 项配置的覆写`, 'success');
   }
 }
 </script>
@@ -107,9 +109,8 @@ function clearAll() {
     <div class="update-center-head">
       <h3>覆写差异面板</h3>
       <p class="section-desc">
-        以下 {{ overriddenAgents.length }} 个 Agent
-        有用户覆写（你在设置页改过、或残留了旧版默认值）。覆写字段会盖住内容包默认——「清除覆写」让它们回到当前默认（内容包
-        &gt; 占位），API 与模型选择保留不动。
+        以下 {{ overriddenAgents.length }} 项配置覆盖了默认值。清除覆写后将恢复当前默认值，保留 API
+        与模型选择。
       </p>
     </div>
     <div class="update-list">

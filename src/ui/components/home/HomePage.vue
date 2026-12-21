@@ -21,6 +21,7 @@ import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
+import { turnCardEnabled, TURN_LIST } from '../../lib/turn-route';
 
 const game = useGameStore();
 const ui = useUIStore();
@@ -84,7 +85,7 @@ const showExtensionEntry = computed(() =>
 );
 
 const savesLoaded = ref(false);
-const latestSave = computed(() => findLatestSave(game.saves));
+const latestSave = computed(() => (turnCardEnabled ? null : findLatestSave(game.saves)));
 
 // === 开始前的三步（引导面板）===
 // 完成状态全由真实状态推导（lib/onboarding.ts）：内容包看 content-store、API 看
@@ -159,20 +160,16 @@ onMounted(async () => {
   });
   // 引导面板的两份前置数据：两个调用都幂等（与启动链共用同一个 Promise）。
   // 内容态读失败按「已读完、未装包」处理；API 源读失败则保持未知，面板不出现。
-  content
-    .hydratePackState()
-    .catch(() => undefined)
-    .finally(() => {
-      contentLoaded.value = true;
-    });
   apiSources.initialize().catch(() => undefined);
-  // 加载存档列表
-  try {
-    await game.loadSaves();
-  } catch {
-    /* IndexedDB 可能未初始化 */
-  } finally {
-    savesLoaded.value = true;
+  // 固定原卡已经包含开局资料。旧内容包引导和旧存档排序只服务旧版首页。
+  if (!turnCardEnabled) {
+    content
+      .hydratePackState()
+      .catch(() => undefined)
+      .finally(() => {
+        contentLoaded.value = true;
+      });
+    await ensureSavesLoaded();
   }
   // 风味文字循环。
   // 🔴 取模前先挡住空数组：内容包可以显式给 `subtitles: []`（刻意关掉轮播），
@@ -188,9 +185,9 @@ onUnmounted(() => {
   document.body.classList.remove('home-entered');
 });
 
-/** 进入新建存档流程 —— 与存档管理窗口的 newGame 同一条路：只导航到创角页，不预先重置草稿 */
+/** 与存档管理窗口走同一入口。固定原卡使用卡内开局。 */
 function newGame() {
-  ui.navigate('create');
+  ui.navigate(turnCardEnabled ? 'turn' : 'create');
 }
 
 function exitApp() {
@@ -213,6 +210,7 @@ async function ensureSavesLoaded() {
 }
 
 async function startOrContinue() {
+  if (turnCardEnabled) return newGame();
   // 首页刚挂载时存档列表仍可能在读取中；点击不能因此误入新建流程。
   await ensureSavesLoaded();
 
@@ -231,7 +229,7 @@ async function startOrContinue() {
   >
     <AstralDriftBackdrop ref="backdrop" @ready="backdropReady = $event" />
     <!-- 内容态横幅（波 1 T2 / §5.8）：占位 / 检测到本地真实内容 / error -->
-    <ContentStatusBanner ref="contentBanner" class="home-content-banner" />
+    <ContentStatusBanner v-if="!turnCardEnabled" ref="contentBanner" class="home-content-banner" />
     <!-- 装饰性背景光晕 -->
     <div class="bg-glow bg-glow-1" aria-hidden="true" />
     <div class="bg-glow bg-glow-2" aria-hidden="true" />
@@ -311,7 +309,17 @@ async function startOrContinue() {
           <!-- 主按钮在有存档时变成「继续」，这里补回一级「新建存档」入口（UIL-03），
                否则开新档要绕进存档管理窗口 -->
           <AppButton
-            v-if="latestSave"
+            v-if="turnCardEnabled"
+            variant="secondary"
+            size="lg"
+            block
+            class="btn-load btn-turn-saves"
+            @click="ui.navigate('turn', TURN_LIST)"
+          >
+            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>继续 · 原卡存档
+          </AppButton>
+          <AppButton
+            v-else-if="latestSave"
             variant="secondary"
             size="lg"
             block
@@ -324,14 +332,15 @@ async function startOrContinue() {
             variant="secondary"
             size="lg"
             block
-            class="btn-load"
+            :class="turnCardEnabled ? 'btn-new-save btn-legacy-saves' : 'btn-load'"
             @click="ui.openSaveManager()"
           >
-            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>存 档 管 理
+            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i
+            >{{ turnCardEnabled ? '旧 档 管 理' : '存 档 管 理' }}
           </AppButton>
           <!-- 入口显隐：见 script 里的 showExtensionEntry（H-02） -->
           <AppButton
-            v-if="showExtensionEntry"
+            v-if="!turnCardEnabled && showExtensionEntry"
             variant="secondary"
             size="lg"
             block
@@ -364,11 +373,15 @@ async function startOrContinue() {
           </div>
           <!-- 🧪 开发用 — 悬停显示 -->
           <transition name="fade">
-            <component :is="DevQuickTestRow" v-if="showDevButton && DevQuickTestRow" />
+            <component
+              :is="DevQuickTestRow"
+              v-if="!turnCardEnabled && showDevButton && DevQuickTestRow"
+            />
           </transition>
         </div>
         <!-- 开始前的三步：🔴 放在 .btn-column 之外（那一列的事件委托会触发背景脉冲） -->
         <HomeOnboarding
+          v-if="!turnCardEnabled"
           :model="onboardingModel"
           :state="onboardingState"
           :top-guard="contentBannerEl"

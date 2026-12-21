@@ -63,7 +63,7 @@ const plotDifficultyOptions = PLOT_DIFFICULTY_OPTIONS.map((o) => ({
   <section class="section centered">
     <h3>剧情系统</h3>
     <p class="section-desc">
-      控制剧情生成模式、大纲和事件参数。对应 Agent：剧情预检 / 剧情修正 / 大纲生成
+      设置新存档的剧情偏好、大纲和事件参数。生成大纲所用的模型可在「生成配置」中调整。
     </p>
     <p class="plot-defaults-note">
       此处为「新档默认值」——每个存档可在捏人页「剧情规划」步骤单独调整，互不影响。

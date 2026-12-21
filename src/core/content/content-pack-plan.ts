@@ -195,6 +195,7 @@ export function planPackInstall(
     sections.randomEvents = planOpaqueSection(pack.randomEvents);
   }
   if (pack.characters !== undefined) sections.characters = planOpaqueSection(pack.characters);
+  if (pack.turnPresets !== undefined) sections.turnPresets = planOpaqueSection(pack.turnPresets);
 
   // ── agentDefaults / branding 名册/键集（透传，无四态）──
   const agentDefaults: PackInstallPlan['agentDefaults'] | undefined = pack.agentDefaults

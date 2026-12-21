@@ -74,6 +74,34 @@ describe('ui-store 设置分区入口', () => {
     setActivePinia(createPinia());
   });
 
+  it('原卡开局后进入设置，返回保留楼层存档且不暴露给旧档设置', () => {
+    const ui = useUIStore();
+    ui.navigate('turn');
+    expect(ui.turnSaveId).toBeNull();
+    ui.turnSaveId = '新档';
+    ui.openSettings('api');
+    expect(ui.activeSaveId).toBeNull();
+    expect(ui.activeSaveName).toBeNull();
+    ui.back();
+    expect(ui.currentView).toBe('turn');
+    expect(ui.turnSaveId).toBe('新档');
+    ui.navigate('home');
+    expect(ui.turnSaveId).toBeNull();
+  });
+
+  it('从旧游戏打开原卡目录会退出旧档，返回不重开旧游戏', () => {
+    const ui = useUIStore();
+    game.clearActive.mockClear();
+    ui.navigate('game', '旧档');
+    ui.navigate('turn', '@list');
+    expect(game.clearActive).toHaveBeenCalledOnce();
+    expect(ui.turnSaveId).toBe('@list');
+    expect(ui.activeSaveId).toBeNull();
+    ui.back();
+    expect(ui.currentView).toBe('home');
+    expect(ui.turnSaveId).toBeNull();
+  });
+
   it('跨页面设置入口导航到设置页，并只交付一次目标分区请求', () => {
     const ui = useUIStore();
 

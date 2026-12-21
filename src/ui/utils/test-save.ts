@@ -107,6 +107,8 @@ export async function createTestSave(options: { reset?: boolean } = {}): Promise
     updatedAt: Date.now(),
     activeSnapshotId: null,
     metadata: {
+      // 新建开发档也显式用直出，缺省模式只供读取旧存档。
+      generationMode: 'direct',
       characterName: '莱恩',
       userName: '玩家',
       gameStartTime: new Date().toISOString(), // #42: 现实开档时间（ISO），游戏内时间走 SaveProfile.gameTime

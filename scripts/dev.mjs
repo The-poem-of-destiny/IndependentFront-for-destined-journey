@@ -1,5 +1,5 @@
 /**
- * 开发启动器分发器 —— `npm run dev` 的唯一入口，按平台转发到对应的启动器。
+ * 开发启动器分发器。已安装指定原卡时使用本地 Vite 入口，其他环境按平台转发。
  *
  *   Windows       → dev.bat（cmd 专属：注释纯 ASCII / netstat 三细节 / CRLF）
  *   macOS / Linux → dev.sh （POSIX 孪生实现，行为一致）
@@ -11,19 +11,28 @@
  */
 
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
-const args = process.argv.slice(2);
+const args = process.argv.slice(2).filter((value) => value !== '--legacy');
+// 只在已配置原卡资源的本机默认使用新入口。可移植发行包及无私有资源的环境走原启动器。
+const cardScript = join(HERE, 'turn-lab', 'play.mjs');
+const localCard =
+  !process.argv.includes('--legacy') &&
+  existsSync(cardScript) &&
+  existsSync(process.env.POD_RULES_DIR || join(ROOT, '..', 'turn-data', 'rules')) &&
+  existsSync(process.env.POD_REFERENCE_DIR || join(ROOT, '..', '..', 'POD-Reference'));
 
 // Windows 必须经 cmd.exe 调 .bat：Node 18 起 spawn 不再直接执行 .bat/.cmd
 // （CVE-2024-27980），而 `shell: true` 又会多套一层引号解析。显式 `cmd /c` 两头都避开。
 // POSIX 侧显式用 `bash` 调用而不是 `./dev.sh`，这样即使可执行位在
 // Windows 检出里丢失（core.filemode=false 是常态），Mac 上也照样能跑。
-const [command, commandArgs] =
-  process.platform === 'win32'
+const [command, commandArgs] = localCard
+  ? [process.execPath, [cardScript, '--open']]
+  : process.platform === 'win32'
     ? [process.env.COMSPEC || 'cmd.exe', ['/c', join(ROOT, 'dev.bat'), ...args]]
     : ['bash', [join(ROOT, 'dev.sh'), ...args]];
 

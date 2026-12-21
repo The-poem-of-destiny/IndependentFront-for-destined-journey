@@ -10,10 +10,9 @@
 -->
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { GenerationMode } from '@engine/story/generation-mode';
+import { GENERATION_MODE_LABELS, type GenerationMode } from '@engine/story/generation-mode';
 import type { SettingsSection } from '../../stores/ui-store';
 import type { ReadinessIssue } from '../../lib/journey-readiness';
-import { LOCKED_GENERATION_MODES } from '../../lib/create-options';
 import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
@@ -36,17 +35,14 @@ const emit = defineEmits<{
 }>();
 
 /** 每种模式只留一句简介；计费相关说明收进下方默认收起的 details */
-const MODE_OPTIONS: ReadonlyArray<{ value: GenerationMode; label: string; desc: string }> = [
-  { value: 'agent', label: 'Agent 模式', desc: '多个 AI 分工、多次调用，适合单价较低的模型。' },
+const MODE_OPTIONS: ReadonlyArray<{ value: Exclude<GenerationMode, 'agent'>; desc: string }> = [
   {
     value: 'direct',
-    label: '直出（无缓存优化）',
-    desc: '主 AI 一次回复完成叙事、战斗、制作与状态变化，接近角色卡体验。',
+    desc: '每轮重新组装上下文，一次主生成完成叙事和状态更新。',
   },
   {
     value: 'direct_cached',
-    label: '直出（缓存优化）',
-    desc: '同样一次主调用完成整轮，适合较强的模型。',
+    desc: '保持请求前缀稳定，让支持缓存的服务复用上下文。模型与预设可单独配置。',
   },
 ];
 
@@ -112,21 +108,12 @@ const blockedReason = computed(() =>
         <AppCard
           v-for="mode in MODE_OPTIONS"
           :key="mode.value"
-          :clickable="!LOCKED_GENERATION_MODES.has(mode.value)"
+          clickable
           :selected="generationMode === mode.value"
           class="mode-card"
-          :class="{ 'is-locked': LOCKED_GENERATION_MODES.has(mode.value) }"
-          :aria-disabled="LOCKED_GENERATION_MODES.has(mode.value) ? 'true' : undefined"
-          @click="
-            !LOCKED_GENERATION_MODES.has(mode.value) && emit('update:generationMode', mode.value)
-          "
+          @click="emit('update:generationMode', mode.value)"
         >
-          <span class="mode-name"
-            >{{ mode.label
-            }}<span v-if="LOCKED_GENERATION_MODES.has(mode.value)" class="mode-locked-tag"
-              >暂未开放</span
-            ></span
-          >
+          <span class="mode-name">{{ GENERATION_MODE_LABELS[mode.value] }}</span>
           <span class="mode-desc">{{ mode.desc }}</span>
         </AppCard>
       </div>
@@ -159,7 +146,7 @@ const blockedReason = computed(() =>
               size="sm"
               @click="emit('open-settings', row.section)"
             >
-              {{ row.section === 'api' ? '配置 API' : '配置 Agent' }}
+              {{ row.section === 'api' ? '配置 API' : '生成配置' }}
             </AppButton>
           </li>
         </ul>
@@ -249,20 +236,6 @@ const blockedReason = computed(() =>
   font-weight: 700;
   font-size: 0.95rem;
   color: var(--theme-text-primary);
-}
-.mode-card.is-locked {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.mode-locked-tag {
-  margin-left: var(--theme-spacing-xs);
-  padding: 1px 6px;
-  border: 1px solid var(--theme-card-border);
-  border-radius: var(--theme-radius-sm);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--theme-text-muted);
-  vertical-align: middle;
 }
 .mode-desc {
   font-size: 0.75rem;

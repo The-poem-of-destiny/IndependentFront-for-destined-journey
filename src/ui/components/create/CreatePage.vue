@@ -11,11 +11,8 @@ import { useContentStore } from '../../stores/content-store';
 import { checkJourneyReadiness } from '../../lib/journey-readiness';
 import PresetModal from './PresetModal.vue';
 import { initializeCachedDirectSettings } from '../../lib/direct-settings';
-import {
-  LOCKED_GENERATION_MODES,
-  MISSING_FIELDS_PREFIX,
-  type BlockedHint,
-} from '../../lib/create-options';
+import { MISSING_FIELDS_PREFIX, type BlockedHint } from '../../lib/create-options';
+import { isDirectMode } from '@engine/story/generation-mode';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
 
@@ -37,7 +34,7 @@ const issues = computed(() =>
 );
 const blocked = computed(
   () =>
-    !store.generationMode ||
+    !isDirectMode(store.generationMode) ||
     checking.value ||
     !!checkError.value ||
     store.contentStatus !== 'ready' ||
@@ -45,11 +42,11 @@ const blocked = computed(
 );
 const ready = computed(() => accepted.value && !blocked.value);
 
-// 暂不开放的生成模式（Agent、直出缓存优化）在准入页不可点；旧草稿里残留的选择在这里清掉，让玩家重新选
+// 只处理未完成的建档草稿。老档继续按各自的生成模式读取。
 watch(
   () => store.generationMode,
   (mode) => {
-    if (mode && LOCKED_GENERATION_MODES.has(mode)) store.generationMode = '';
+    if (mode && !isDirectMode(mode)) store.generationMode = '';
   },
   { immediate: true },
 );
