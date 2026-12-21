@@ -16,8 +16,9 @@
  *   可选 --top <N>：报错聚类显示前 N 条（默认 10）
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -54,10 +55,15 @@ export function errorFingerprint(message) {
     .slice(0, 160);
 }
 
+function percentileSorted(sorted, p) {
+  if (sorted.length === 0) return 0;
+  return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+}
+
 function percentile(values, p) {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
+  return percentileSorted(sorted, p);
 }
 
 const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
@@ -122,26 +128,76 @@ function mergeFiles(files) {
 }
 
 function overview({ events, reports }) {
-  const turns = events.filter((e) => e.kind === 'turn_end');
-  const times = [...events, ...reports].map((r) => r.at);
-  const range = times.length
-    ? `${new Date(Math.min(...times)).toISOString().slice(0, 10)} ~ ${new Date(Math.max(...times)).toISOString().slice(0, 10)}`
-    : '-';
-  const versions = (key) =>
-    [...new Set([...events, ...reports].map((r) => r[key] ?? '-'))].join('、');
+  let minAt = Infinity;
+  let maxAt = -Infinity;
+  let turnCount = 0;
+  const testers = new Set();
+  const attributedSessions = new Set();
+  const attributedSessionIds = new Set();
+  const unattributedSessionIds = new Set();
+  const appVersions = new Set();
+  const packVersions = new Set();
+
+  const recordSession = (row) => {
+    const sid = String(row.sessionId ?? '');
+    if (row.testerId) {
+      attributedSessions.add(`${row.testerId}\u0000${sid}`);
+      attributedSessionIds.add(sid);
+    } else {
+      unattributedSessionIds.add(sid);
+    }
+  };
+
+  for (const e of events) {
+    if (e.kind === 'turn_end') turnCount += 1;
+    if (typeof e.at === 'number' && Number.isFinite(e.at)) {
+      if (e.at < minAt) minAt = e.at;
+      if (e.at > maxAt) maxAt = e.at;
+    }
+    testers.add(e.tester);
+    recordSession(e);
+    appVersions.add(e.appVersion ?? '-');
+    packVersions.add(e.packVersion ?? '-');
+  }
+
+  let feedbackCount = 0;
+  let ratingCount = 0;
+  for (const r of reports) {
+    if (r.rating === undefined) feedbackCount += 1;
+    else ratingCount += 1;
+    if (typeof r.at === 'number' && Number.isFinite(r.at)) {
+      if (r.at < minAt) minAt = r.at;
+      if (r.at > maxAt) maxAt = r.at;
+    }
+    testers.add(r.tester);
+    recordSession(r);
+    appVersions.add(r.appVersion ?? '-');
+    packVersions.add(r.packVersion ?? '-');
+  }
+
+  let sessionCount = attributedSessions.size;
+  for (const sid of unattributedSessionIds) {
+    if (!attributedSessionIds.has(sid)) sessionCount += 1;
+  }
+
+  const range =
+    minAt <= maxAt
+      ? `${new Date(minAt).toISOString().slice(0, 10)} ~ ${new Date(maxAt).toISOString().slice(0, 10)}`
+      : '-';
+
   return table(
     ['测试者', '会话', '事件', '回合', '反馈', '评价', '时间范围', '应用版本', '内容包版本'],
     [
       [
-        new Set([...events, ...reports].map((r) => r.tester)).size,
-        new Set([...events, ...reports].map((r) => r.sessionId)).size,
+        testers.size,
+        sessionCount,
         events.length,
-        turns.length,
-        reports.filter((r) => r.rating === undefined).length,
-        reports.filter((r) => r.rating !== undefined).length,
+        turnCount,
+        feedbackCount,
+        ratingCount,
         range,
-        versions('appVersion'),
-        versions('packVersion'),
+        [...appVersions].join('、'),
+        [...packVersions].join('、'),
       ],
     ],
   );
@@ -149,37 +205,50 @@ function overview({ events, reports }) {
 
 function agentTable(turns) {
   const groups = new Map();
-  for (const call of turns.flatMap((t) => t.agents)) {
-    const key = `${call.agentId}\u0000${call.protocol}\u0000${call.model}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(call);
+  for (const turn of turns) {
+    for (const call of turn.agents) {
+      const key = `${call.agentId}\u0000${call.protocol}\u0000${call.model}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          agentId: call.agentId,
+          protocol: call.protocol,
+          model: call.model,
+          count: 0,
+          totalTokens: 0,
+          totalRounds: 0,
+          failedCount: 0,
+          errorCounts: new Map(),
+          durations: [],
+        };
+        groups.set(key, group);
+      }
+      group.count += 1;
+      group.totalTokens += call.tokensUsed;
+      group.totalRounds += call.rounds;
+      group.durations.push(call.durationMs);
+      if (!call.ok) {
+        group.failedCount += 1;
+        const code = call.errorCode ?? 'other';
+        group.errorCounts.set(code, (group.errorCounts.get(code) ?? 0) + 1);
+      }
+    }
   }
   const rows = [...groups.values()]
-    .sort((a, b) => a[0].agentId.localeCompare(b[0].agentId) || b.length - a.length)
-    .map((calls) => {
-      const failed = calls.filter((c) => !c.ok);
-      const avg = (pick) => calls.reduce((sum, c) => sum + pick(c), 0) / calls.length;
+    .sort((a, b) => a.agentId.localeCompare(b.agentId) || b.count - a.count)
+    .map((group) => {
+      group.durations.sort((a, b) => a - b);
       return [
-        calls[0].agentId,
-        calls[0].protocol,
-        calls[0].model,
-        calls.length,
-        seconds(
-          percentile(
-            calls.map((c) => c.durationMs),
-            50,
-          ),
-        ),
-        seconds(
-          percentile(
-            calls.map((c) => c.durationMs),
-            95,
-          ),
-        ),
-        Math.round(avg((c) => c.tokensUsed)),
-        avg((c) => c.rounds).toFixed(1),
-        percent(failed.length, calls.length),
-        formatCounts(countBy(failed, (c) => c.errorCode ?? 'other')) || '-',
+        group.agentId,
+        group.protocol,
+        group.model,
+        group.count,
+        seconds(percentileSorted(group.durations, 50)),
+        seconds(percentileSorted(group.durations, 95)),
+        Math.round(group.totalTokens / group.count),
+        (group.totalRounds / group.count).toFixed(1),
+        percent(group.failedCount, group.count),
+        formatCounts(group.errorCounts) || '-',
       ];
     });
   if (rows.length === 0) return '没有 Agent 调用记录。';
@@ -282,14 +351,28 @@ function ratingSection(ratings) {
   ].join('\n');
 }
 
-/** 反馈关联的回合指标：优先取 recentEventIds 里与反馈同回合的 turn_end，否则取最近一条 */
+/**
+ * 反馈关联的回合指标（PT-08）：
+ * 只允许关联「同一测试者 + 同一非空存档（saveKey）」的 turn_end，优先匹配回合号，否则取该档最近回合。
+ * 跨存档或缺少可靠关联时标为「未知」，无任何关联上下文且未填回合时显示 `-`。
+ */
 function linkedTurn(report, eventsById) {
+  const hasIds = Array.isArray(report.recentEventIds) && report.recentEventIds.length > 0;
+  if (!hasIds) return report.turn !== undefined ? '未知' : '-';
+  if (!report.saveKey) return '未知';
   const turns = report.recentEventIds
     .map((id) => eventsById.get(id))
-    .filter((e) => e?.kind === 'turn_end')
+    .filter(
+      (e) =>
+        e?.kind === 'turn_end' &&
+        e.tester === report.tester &&
+        Boolean(e.saveKey) &&
+        e.saveKey === report.saveKey,
+    )
     .sort((a, b) => b.at - a.at);
-  const turn = turns.find((t) => t.turn === report.turn) ?? turns[0];
-  if (!turn) return '-';
+  const turn =
+    (report.turn !== undefined ? turns.find((t) => t.turn === report.turn) : undefined) ?? turns[0];
+  if (!turn) return '未知';
   const failed = turn.agents
     .filter((a) => !a.ok)
     .map((a) => `${a.agentId}(${a.errorCode ?? 'other'})`);
@@ -384,6 +467,156 @@ export function buildPlaytestReport(files, options = {}) {
   ].join('\n');
 }
 
+const STREAM_PARSE_THRESHOLD_BYTES = 128 * 1024 * 1024;
+
+/**
+ * 读取导出文件：常规体积直接 JSON.parse；超大导出（例如 >128 MiB 甚至超过 Node 单字符串上限的整库导出）
+ * 按字节块流式解析顶层字段与 `events` / `reports` 数组元素，避免触发 V8 MAX_STRING_LENGTH（CP-09）。
+ */
+export function readPlaytestExportFile(filePath, thresholdBytes = STREAM_PARSE_THRESHOLD_BYTES) {
+  const resolved = resolve(filePath);
+  const size = statSync(resolved).size;
+  if (size <= thresholdBytes) {
+    return JSON.parse(readFileSync(resolved, 'utf8'));
+  }
+
+  const fd = openSync(resolved, 'r');
+  const decoder = new StringDecoder('utf8');
+  const buf = Buffer.allocUnsafe(8 * 1024 * 1024);
+  const result = { schema: null, source: undefined, events: [], reports: [] };
+
+  let state = 'root'; // 'root' | 'key' | 'afterKey' | 'scalar' | 'array' | 'arrayItem' | 'skipValue'
+  let currentKey = '';
+  let token = '';
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let activeArray = null;
+
+  const processChunk = (text) => {
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (state === 'root') {
+        if (ch === '"') {
+          state = 'key';
+          currentKey = '';
+          escaped = false;
+        }
+      } else if (state === 'key') {
+        if (escaped) {
+          currentKey += ch;
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          state = 'afterKey';
+        } else {
+          currentKey += ch;
+        }
+      } else if (state === 'afterKey') {
+        if (ch === ':') {
+          if (currentKey === 'events' || currentKey === 'reports') {
+            activeArray = result[currentKey];
+            state = 'array';
+          } else if (currentKey === 'schema' || currentKey === 'source') {
+            token = '';
+            state = 'scalar';
+          } else {
+            depth = 0;
+            inString = false;
+            escaped = false;
+            state = 'skipValue';
+          }
+        }
+      } else if (state === 'scalar') {
+        if (token.length === 0 && /\s/.test(ch)) continue;
+        if (!inString && (ch === ',' || ch === '}')) {
+          const parsedVal = JSON.parse(token.trim());
+          result[currentKey] = parsedVal;
+          state = 'root';
+        } else {
+          if (escaped) escaped = false;
+          else if (ch === '\\' && inString) escaped = true;
+          else if (ch === '"') inString = !inString;
+          token += ch;
+        }
+      } else if (state === 'array') {
+        if (ch === '[') {
+          // enter array elements
+          state = 'arrayWait';
+        }
+      } else if (state === 'arrayWait') {
+        if (ch === ']') {
+          activeArray = null;
+          state = 'root';
+        } else if (ch === '{') {
+          token = '{';
+          depth = 1;
+          inString = false;
+          escaped = false;
+          state = 'arrayItem';
+        }
+      } else if (state === 'arrayItem') {
+        token += ch;
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\' && inString) {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = !inString;
+        } else if (!inString) {
+          if (ch === '{' || ch === '[') depth += 1;
+          else if (ch === '}' || ch === ']') {
+            depth -= 1;
+            if (depth === 0) {
+              activeArray.push(JSON.parse(token));
+              token = '';
+              state = 'arrayWait';
+            }
+          }
+        }
+      } else if (state === 'skipValue') {
+        if (depth === 0 && !inString && /\s/.test(ch)) continue;
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\' && inString) {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = !inString;
+          if (!inString && depth === 0) {
+            state = 'root';
+          }
+        } else if (!inString) {
+          if (ch === '{' || ch === '[') depth += 1;
+          else if (ch === '}' || ch === ']') {
+            if (depth === 0) {
+              state = 'root';
+            } else {
+              depth -= 1;
+              if (depth === 0) state = 'root';
+            }
+          } else if (depth === 0 && ch === ',') {
+            state = 'root';
+          }
+        }
+      }
+    }
+  };
+
+  try {
+    for (;;) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      processChunk(decoder.write(buf.subarray(0, bytesRead)));
+    }
+    const tail = decoder.end();
+    if (tail) processChunk(tail);
+  } finally {
+    closeSync(fd);
+  }
+  return result;
+}
+
 function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -402,7 +635,7 @@ function main() {
   }
   const files = positionals.map((path) => ({
     name: basename(path),
-    data: JSON.parse(readFileSync(resolve(path), 'utf8')),
+    data: readPlaytestExportFile(path),
   }));
   const markdown = buildPlaytestReport(files, { top });
   if (!values.out) {

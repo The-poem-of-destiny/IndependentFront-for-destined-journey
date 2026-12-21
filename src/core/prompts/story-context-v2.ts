@@ -34,6 +34,9 @@
  * 🔴 EJS 世界书本轮只预渲染一次，同一份 pass 供第 1 区与第 5 区挑段。
  */
 import { isPresetPromptActive } from '../content/nsfw-filter';
+import { createFixedLoreSnapshot } from '../content/lore-definitions';
+import { getActivePackPayload, isProtectedContentInstalled } from '../content/pack-runtime';
+import { isProtectedFixedLoreKey } from '../content/pack-policy-runtime';
 import { filterNsfwText } from '../content/nsfw-filter';
 import type {
   AgentConfig,
@@ -171,7 +174,34 @@ export async function buildStoryContextV2Messages(
 ): Promise<StoryContextV2Result> {
   const { configs, worldBooks, presets } = input;
   const agentId = input.agentId ?? 'story';
-  const ctx: AgentContext = { ...input.ctx, loreReadContext: createLoreReadContext(input.ctx) };
+  const loreReadContext = createLoreReadContext(input.ctx);
+  let fixedLore = input.ctx.fixedLore;
+  // 受保护内容包态下存档与备份不落盘受保护 fixedLore 明文；当前持有有效授权包时按需在内存动态重建
+  if ((isProtectedContentInstalled() || getActivePackPayload()) && worldBooks.length > 0) {
+    try {
+      const player = input.ctx.characters.find((c) => c.type === 'player');
+      const rebuilt = createFixedLoreSnapshot(
+        worldBooks,
+        {
+          characterName: player?.name,
+          agentId,
+        },
+        loreReadContext,
+      );
+      const protectedEntries = Object.entries(rebuilt).filter(([key]) =>
+        isProtectedFixedLoreKey(key),
+      );
+      if (protectedEntries.length > 0) {
+        fixedLore = {
+          ...(fixedLore ?? {}),
+          ...Object.fromEntries(protectedEntries),
+        };
+      }
+    } catch {
+      /* 若无 onCreate 条目或依赖缺失，交由下方既有校验报错 */
+    }
+  }
+  const ctx: AgentContext = { ...input.ctx, fixedLore, loreReadContext };
   const config =
     configs.find((c) => c.agentId === agentId) ??
     ({

@@ -27,9 +27,16 @@ import {
 } from '../../lib/content-pack-updater';
 import { confirmAndUninstallPack } from './pack-uninstall-flow';
 import { PACK_SAVES_IN_USE_MESSAGE } from '../../lib/save-tab-lock';
+import { isWebPreviewLocked } from '../../lib/web-preview-lock';
+import {
+  isEncryptedEnvelopeCandidate,
+  isStrictPackVerificationEnabled,
+} from '../../lib/pack-policy';
 
 const cfg = useSettingsStore();
 const ui = useUIStore();
+const webPreviewLocked = computed(() => isWebPreviewLocked());
+const strictPackMode = computed(() => isStrictPackVerificationEnabled());
 
 /** 内容态（内容包是否已装） */
 const content = useContentStore();
@@ -177,6 +184,30 @@ async function runInstall(raw: unknown) {
   packDiff.value = null;
   packInstalling.value = true;
   try {
+    if (isEncryptedEnvelopeCandidate(raw) || isStrictPackVerificationEnabled()) {
+      const outcome = await content.importEncryptedPackFile(raw);
+      if (!outcome.ok) {
+        if (outcome.status === 'needs_confirmation') {
+          packPlan.value = outcome.plan ?? null;
+          onlinePending.value = outcome.protectedDownload ?? null;
+          packPending.value = null;
+          packDiff.value = outcome.upgradeDiff ?? null;
+        } else if (outcome.status === 'saves_in_use') {
+          ui.toast(PACK_SAVES_IN_USE_MESSAGE, 'error');
+        } else if (outcome.status === 'busy') {
+          ui.toast('另一次内容包操作正在进行，请稍后重试', 'error');
+        } else {
+          const msg = outcome.errorMessage ?? '官方内容包安全校验未通过，已拒绝导入';
+          packError.value = msg;
+          ui.toast(msg, 'error');
+        }
+        return;
+      }
+      await afterPackApplied(outcome.notes ?? []);
+      ui.toast('授权加密内容包已验证并安装', 'success');
+      return;
+    }
+
     const packId = (raw as { packId?: string } | null)?.packId ?? '';
     // 已是同 packId → 升级路径（diff 展示）；否则首次安装
     if (content.activePackId === packId) {
@@ -192,6 +223,13 @@ async function runInstall(raw: unknown) {
       } else if (outcome.status === 'invalid') {
         packError.value = formatValidationErrors(outcome.validationErrors);
         ui.toast('内容包校验未通过', 'error');
+      } else if (
+        outcome.status === 'rejected_plaintext' ||
+        outcome.status === 'verification_failed'
+      ) {
+        const msg = outcome.errorMessage ?? '内容包安全校验未通过';
+        packError.value = msg;
+        ui.toast(msg, 'error');
       } else if (outcome.status === 'saves_in_use') {
         ui.toast(PACK_SAVES_IN_USE_MESSAGE, 'error');
       }
@@ -327,8 +365,13 @@ function showSuccessNotes(notes: unknown[]): void {
   <section class="section centered">
     <h3>内容包</h3>
     <p class="section-desc">
-      游戏的完整内容（世界书、Agent
-      提示词、预设与目录数据）来自内容包。未装包时运行在演示级占位内容上。
+      <template v-if="webPreviewLocked">
+        游戏的完整内容（世界书、Agent 提示词、预设与目录数据）由云端内容包提供，当前暂未开放导入。
+      </template>
+      <template v-else>
+        游戏的完整内容（世界书、Agent
+        提示词、预设与目录数据）来自内容包。未装包时运行在演示级占位内容上。
+      </template>
     </p>
     <AppCard padding="md" class="pack-card" data-settings-anchor="content-pack">
       <h4>
@@ -338,10 +381,22 @@ function showSuccessNotes(notes: unknown[]): void {
           >已安装（{{ suppressedPack.packId }} v{{
             suppressedPack.packVersion
           }}），已被开发内容源开关暂停启用</template
+        ><template v-else-if="webPreviewLocked">暂未开放获取</template
         ><template v-else>未安装，正在使用演示级占位内容</template>
       </h4>
       <DiscordPackAccess />
-      <p class="text-muted text-sm">
+      <p
+        v-if="!webPreviewLocked && strictPackMode"
+        class="text-muted text-sm"
+        data-testid="strict-pack-hint"
+      >
+        官方保护区仅接受与当前登录 Discord
+        账号绑定的官方签名加密内容包（拒绝导入明文包文件）。玩家自建世界书与自定义预设请分别前往「世界书」或「Agent
+        设置 → 预设」的自定义区独立导入。<template v-if="activePackVersion"
+          >当前版本：{{ activePackVersion }}。</template
+        >
+      </p>
+      <p v-else-if="!webPreviewLocked" class="text-muted text-sm">
         导入内容包以加载完整的世界书、Agent 提示词、预设与目录数据。<template
           v-if="activePackVersion"
           >当前：{{ activePackVersion }}。</template
@@ -349,6 +404,7 @@ function showSuccessNotes(notes: unknown[]): void {
       </p>
       <div class="pack-actions">
         <AppButton
+          v-if="!webPreviewLocked"
           variant="secondary"
           size="sm"
           class="card-action"

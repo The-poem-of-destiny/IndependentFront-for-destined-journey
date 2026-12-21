@@ -22,9 +22,15 @@ import { confirmDialog } from '../../lib/confirm-dialog';
 import { confirmAndUninstallPack } from '../settings/pack-uninstall-flow';
 import { describeDevContentNotices } from '../../lib/dev-content-source';
 import { PACK_SAVES_IN_USE_MESSAGE } from '../../lib/save-tab-lock';
+import { isWebPreviewLocked } from '../../lib/web-preview-lock';
+import {
+  isEncryptedEnvelopeCandidate,
+  isStrictPackVerificationEnabled,
+} from '../../lib/pack-policy';
 
 const content = useContentStore();
 const ui = useUIStore();
+const webPreviewLocked = computed(() => isWebPreviewLocked());
 
 /**
  * 开发期内容源提示行（仅 DEV）：内容源被切到本地目录、或解析出提示时，
@@ -76,9 +82,12 @@ onMounted(() => {
 /** §5.8 检测：占位态 + 本地规模远超占位阈值 → 横幅切「检测到本地真实内容」措辞 */
 const detectedLegacyContent = computed(() => localEntryScale.value > PLACEHOLDER_ENTRY_THRESHOLD);
 
-/** 是否渲染横幅（pack 态 + 无 activePackId 时不渲染：T7 落地前的占位） */
+/** 是否渲染横幅（pack 态 + 无 activePackId 时不渲染；云端预览锁下隐藏未装包占位横幅） */
 const visible = computed(() => {
   const st = content.contentStatus;
+  if (webPreviewLocked.value && st === 'placeholder' && !content.protectedPack) {
+    return devLine.value !== null;
+  }
   if (st === 'pack' || st === 'needs_attention') {
     return content.activePackId !== null || devLine.value !== null;
   }
@@ -142,7 +151,10 @@ function importPack() {
     }
     busy.value = true;
     try {
-      const outcome = await content.installPack(raw);
+      const outcome =
+        isEncryptedEnvelopeCandidate(raw) || isStrictPackVerificationEnabled()
+          ? await content.importEncryptedPackFile(raw)
+          : await content.installPack(raw);
       if (!outcome.ok) {
         if (outcome.status === 'needs_confirmation') {
           // 横幅不内嵌复杂 Modal，引导去设置页「内容包」分区完成两阶段确认（S-01）
@@ -153,6 +165,11 @@ function importPack() {
             confirmLabel: '前往内容包',
           });
           if (go) ui.openSettings('content-pack');
+        } else if (
+          outcome.status === 'rejected_plaintext' ||
+          outcome.status === 'verification_failed'
+        ) {
+          ui.toast(outcome.errorMessage ?? '内容包安全校验未通过，已拒绝导入', 'error');
         } else if (outcome.status === 'invalid') {
           ui.toast('内容包校验未通过', 'error');
         } else if (outcome.status === 'saves_in_use') {
@@ -219,7 +236,7 @@ async function uninstallPack() {
         >管理 Discord 授权</AppButton
       >
       <AppButton
-        v-else-if="content.contentStatus === 'placeholder' && !packSuppressed"
+        v-else-if="content.contentStatus === 'placeholder' && !packSuppressed && !webPreviewLocked"
         variant="secondary"
         size="sm"
         :loading="busy"

@@ -199,7 +199,9 @@ watch(
     @keydown.esc.stop="onClose"
   >
     <header class="ob-header">
-      <h2 :id="HEADING_ID" class="ob-title">开始前的三步</h2>
+      <h2 :id="HEADING_ID" class="ob-title">
+        {{ model.total === 3 ? '开始前的三步' : '开始前的准备' }}
+      </h2>
       <span class="ob-progress" :aria-label="`已完成 ${model.doneCount} 步，共 ${model.total} 步`">
         {{ model.doneCount }}/{{ model.total }}
       </span>

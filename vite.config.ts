@@ -1,9 +1,60 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import { createPublicKey, type KeyObject } from 'node:crypto';
 import { resolve, relative, isAbsolute } from 'path';
 import fs from 'fs';
 import { buildHonoApp, isBffRoute, isOpaqueSandboxOrigin, OPAQUE_ORIGIN_ERROR } from './server/app';
 import { getRequestListener } from '@hono/node-server';
+
+/**
+ * 构建期强校验（WEB-01）：严格内容包校验模式开启时（`VITE_STRICT_PACK_VERIFICATION=true`，
+ * 或 `VITE_WEB_DEPLOY=true` 且未显式关闭），必须提供合法的官方 ECDSA P-256 SPKI 公钥
+ * `VITE_OFFICIAL_PACK_SIGNING_PUBKEY`，否则直接中断构建，避免静默产出跳过验签的公网前端包。
+ */
+export function validateStrictPackBuildEnv(env: Record<string, unknown>): void {
+  const rawStrict = String(env.VITE_STRICT_PACK_VERIFICATION ?? '').trim();
+  const rawWeb = String(env.VITE_WEB_DEPLOY ?? '').trim();
+  const strictPackVerification =
+    rawStrict === 'true' || (rawStrict !== 'false' && rawWeb === 'true');
+  if (!strictPackVerification) return;
+
+  const pubkey = String(env.VITE_OFFICIAL_PACK_SIGNING_PUBKEY ?? '').trim();
+  if (!pubkey) {
+    throw new Error(
+      '严格内容包校验已开启（VITE_WEB_DEPLOY=true 或 VITE_STRICT_PACK_VERIFICATION=true），' +
+        '但缺少构建期变量 VITE_OFFICIAL_PACK_SIGNING_PUBKEY。' +
+        '请提供官方 ECDSA P-256 验签公钥（SPKI DER Base64），Docker Compose 构建请使用 `docker compose --env-file .env.web up -d --build`。',
+    );
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(pubkey) || pubkey.length % 4 !== 0) {
+    throw new Error(
+      'VITE_OFFICIAL_PACK_SIGNING_PUBKEY 不是合法的 Base64 字符串（期望 ECDSA P-256 SPKI DER Base64）',
+    );
+  }
+  const der = Buffer.from(pubkey, 'base64');
+  if (der.length === 0 || der.toString('base64') !== pubkey) {
+    throw new Error(
+      'VITE_OFFICIAL_PACK_SIGNING_PUBKEY 不是规范 Base64 编码（期望 ECDSA P-256 SPKI DER Base64）',
+    );
+  }
+  let keyObj: KeyObject;
+  try {
+    keyObj = createPublicKey({ key: der, format: 'der', type: 'spki' });
+  } catch {
+    throw new Error(
+      'VITE_OFFICIAL_PACK_SIGNING_PUBKEY 无法解析为 SPKI DER 公钥，请使用 fate-content-pack-server 的 scripts/keygen-pack-signing.mjs 生成',
+    );
+  }
+  if (
+    keyObj.type !== 'public' ||
+    keyObj.asymmetricKeyType !== 'ec' ||
+    keyObj.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+  ) {
+    throw new Error(
+      'VITE_OFFICIAL_PACK_SIGNING_PUBKEY 必须是 ECDSA P-256（prime256v1）SPKI DER 公钥',
+    );
+  }
+}
 
 // 引擎版本 —— `package.json` 是唯一真源（D26/D40）。
 // 内容包的 `minEngineVersion` 拿它做门（`content-source.ts` 的 checkEngineVersion）。
@@ -27,6 +78,14 @@ export default defineConfig({
   },
   plugins: [
     vue(),
+    {
+      name: 'strict-pack-signing-pubkey-gate',
+      configResolved(resolvedConfig) {
+        if (resolvedConfig.command === 'build') {
+          validateStrictPackBuildEnv(resolvedConfig.env);
+        }
+      },
+    },
     {
       name: 'file-write-api',
       configureServer(server) {

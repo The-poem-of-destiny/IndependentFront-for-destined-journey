@@ -27,6 +27,10 @@ import {
   type PlotThreadDebugInfo,
 } from './plot-thread-debug';
 import { buildDirectCacheDebugView, type DirectCacheDebugView } from './direct-cache-debug';
+import {
+  shouldRedactProtectedDebugExports,
+  stripProtectedFixedLore,
+} from '@engine/content/pack-policy-runtime';
 
 const nsfw = useNsfwText();
 
@@ -267,22 +271,49 @@ const ejsBackend = computed(() => {
   };
 });
 
-/** 组装完整导出数据 */
+/** 组装完整导出数据（公网严格模式 + 受保护内容包态下自动脱敏请求提示词与受保护世界书正文） */
 async function buildExportData() {
   // 🆕 导出前先把 Dexie 最新的 characters / save.metadata / saveProfile 回读进内存，
   // 避免导出开局快照（inventory=[] / totalTurns=0 假象）
   await game.refreshFromDb();
   await game.flushAgentLogWrites();
   const sysSettings = settings.settings;
-  const serializeAgentEntry = (entry: DebugAgentEntry): DebugAgentEntry =>
-    JSON.parse(JSON.stringify(entry)) as DebugAgentEntry;
+  const redact = shouldRedactProtectedDebugExports();
+  const redactedNotice = '[REDACTED: 受保护内容包提示词与上下文在公网严格模式下不随调试文件导出]';
+  const serializeAgentEntry = (entry: DebugAgentEntry): DebugAgentEntry => {
+    const cloned = JSON.parse(JSON.stringify(entry)) as DebugAgentEntry;
+    if (!redact) return cloned;
+    cloned.messages = (cloned.messages ?? []).map((msg) => ({
+      ...msg,
+      content: msg.content === null ? null : redactedNotice,
+      ...(msg.reasoning_content !== undefined ? { reasoning_content: redactedNotice } : {}),
+    }));
+    if (Array.isArray(cloned.providerRounds)) {
+      cloned.providerRounds = cloned.providerRounds.map((round) => {
+        const nextRound = { ...round } as Record<string, unknown>;
+        if (Array.isArray(nextRound.messages)) {
+          nextRound.messages = (nextRound.messages as Array<Record<string, unknown>>).map((m) => ({
+            ...m,
+            content: redactedNotice,
+          }));
+        }
+        return nextRound as unknown as NonNullable<DebugAgentEntry['providerRounds']>[number];
+      });
+    }
+    return cloned;
+  };
+  const rawMetadata = game.activeSave?.metadata;
+  const safeMetadata =
+    redact && rawMetadata?.fixedLore
+      ? { ...rawMetadata, fixedLore: stripProtectedFixedLore(rawMetadata.fixedLore) }
+      : rawMetadata;
   return {
     exportedAt: new Date().toISOString(),
     save: {
       id: game.activeSaveId,
       name: game.activeSave?.name,
       slot: game.activeSave?.slot,
-      metadata: game.activeSave?.metadata,
+      metadata: safeMetadata,
     },
     characters: game.characters.map((c) => ({
       ...c,

@@ -240,6 +240,7 @@ import {
 import type { EmbeddingRequestTrace } from '@engine/memory/memory-store';
 // 🆕 F10（2026-09-04）：Agent API 池绑定的 fail-closed 解析（pool id → ApiEndpoint 唯一纯实现）
 import { buildApiEndpoints, resolveAgentEndpoint } from './endpoint-resolver';
+import { coerceTransportMode } from '@engine/api/source-config';
 import { sanitizeFailureDetail } from './turn-failure';
 
 export interface GamePipelineDeps {
@@ -3870,7 +3871,20 @@ export class GamePipeline {
    *  embeddingEndpointId → API 池对应 endpoint；embeddingModel 覆盖 defaultModel。
    *  未配置 embedding endpoint → 返回 undefined（summarizeAndSave 不计算向量，退化为重要度排序）。 */
   private buildEmbeddingEndpoint():
-    Pick<ApiEndpoint, 'id' | 'name' | 'baseUrl' | 'apiKey' | 'defaultModel'> | undefined {
+    | Pick<
+        ApiEndpoint,
+        | 'id'
+        | 'name'
+        | 'baseUrl'
+        | 'apiKey'
+        | 'defaultModel'
+        | 'bodyOverrides'
+        | 'bodyOmitPaths'
+        | 'headerOverrides'
+        | 'transportMode'
+        | 'revision'
+      >
+    | undefined {
     return this.buildRetrievalEndpoint('embedding');
   }
 
@@ -3897,6 +3911,8 @@ export class GamePipeline {
       timeoutMs: entry.timeoutMs ?? 60_000,
       bodyOverrides: entry.bodyOverrides ?? {},
       bodyOmitPaths: entry.bodyOmitPaths ?? [],
+      headerOverrides: entry.headerOverrides ?? {},
+      transportMode: coerceTransportMode(entry.transportMode),
       revision: entry.revision,
     };
   }

@@ -67,6 +67,12 @@ import {
   isProtectedContentInstalled,
   overlayRows,
 } from '../content/pack-runtime';
+import {
+  isOfficialOrProtectedPresetRow,
+  isOfficialOrProtectedWorldBookRow,
+  isStrictPackVerificationEnabled,
+  sanitizeSaveFixedLore,
+} from '../content/pack-policy-runtime';
 import type { ImageApiConnection } from '../types/types-api';
 import { hashWorldBook } from '../content/content-source';
 import { applyExpFloor } from '../character/exp-table';
@@ -153,15 +159,17 @@ export function migrateLegacyContentPacks(): Promise<void> {
         db.engineLogs,
       ],
       async () => {
+        const strictMode = isStrictPackVerificationEnabled();
         const records = await db.contentPacks.toArray();
         for (const row of records) {
-          if (row.source || row.encryptedEnvelope || !row.payload) continue;
-          const ownedBookIds = (row.payload.worldBooks ?? []).map((book) => book.id);
-          const embedded = Object.values(row.payload.agentDefaults?.agents ?? {}).flatMap(
+          if (row.encryptedEnvelope || row.source === 'legacy-locked') continue;
+          if (!strictMode && (row.source || !row.payload)) continue;
+          const ownedBookIds = (row.payload?.worldBooks ?? []).map((book) => book.id);
+          const embedded = Object.values(row.payload?.agentDefaults?.agents ?? {}).flatMap(
             (entry) => (entry.preset ? [entry.preset.id] : []),
           );
           const ownedPresetIds = [
-            ...new Set([...(row.payload.presets ?? []).map((preset) => preset.id), ...embedded]),
+            ...new Set([...(row.payload?.presets ?? []).map((preset) => preset.id), ...embedded]),
           ];
           for (const id of ownedBookIds) {
             const book = await db.worldBooks.get(id);
@@ -1088,26 +1096,37 @@ export async function exportAllData(): Promise<FullBackup> {
     db.storyArchives.toArray(),
     db.storyArchiveRetries.toArray(),
   ]);
+  const filterOfficialBlocks = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+  const exportedPresets = filterOfficialBlocks
+    ? presets.filter((preset) => !isOfficialOrProtectedPresetRow(preset))
+    : presets;
+  const exportedWorldBooks = filterOfficialBlocks
+    ? worldBooks.filter((book) => !isOfficialOrProtectedWorldBookRow(book))
+    : worldBooks;
+  const exportedSaves = isStrictPackVerificationEnabled()
+    ? saves.map(sanitizeSaveFixedLore)
+    : saves;
+
   return {
     version: DB_VERSION,
     characterChronicle,
     saveCalendars,
     exportedAt: Date.now(),
     lorebooks,
-    presets,
+    presets: exportedPresets,
     memories,
     plotEvents,
     characters,
     snapshots,
     snapshotPayloads,
-    saves,
+    saves: exportedSaves,
     apiRateLimitPolicies,
     plotOutlines,
     saveProfiles,
     createPresets,
     createCustomItems,
     messages,
-    worldBooks,
+    worldBooks: exportedWorldBooks,
     workshopProjects,
     beautifierRules,
     regexStorage,
@@ -1198,13 +1217,34 @@ export async function importAllData(backup: FullBackup): Promise<ReconcileResult
   // 🔒 P0-04: 先验证 —— 不合法的备份（空对象/残缺结构）直接拒绝，不进入 clear 流程
   validateBackupOrThrow(backup);
 
+  // Phase 3 双块隔离防火墙：严格模式下全库导入仅允许还原玩家自定义块数据，
+  // 剔除任何夹带的 builtIn: true、官方保留书/预设 ID、fated: 官方 UID 与未授权受保护 fixedLore 明文，
+  // 堵死借全库备份绕过 Discord 登录与加密包校验直接向 IndexedDB 灌入官方内容的通道。
+  const strictMode = isStrictPackVerificationEnabled();
+  const effectiveBackup: FullBackup = strictMode
+    ? {
+        ...backup,
+        ...(Array.isArray(backup.presets)
+          ? { presets: backup.presets.filter((p) => !isOfficialOrProtectedPresetRow(p)) }
+          : {}),
+        ...(Array.isArray(backup.worldBooks)
+          ? {
+              worldBooks: backup.worldBooks
+                .filter((b) => !isOfficialOrProtectedWorldBookRow(b))
+                .map((b) => ({ ...b, builtIn: false })),
+            }
+          : {}),
+        ...(Array.isArray(backup.saves) ? { saves: backup.saves.map(sanitizeSaveFixedLore) } : {}),
+      }
+    : backup;
+
   const db = getDatabase();
   // 🔒 P0-04: 预备份 —— 6 个独立事务跨段不原子，后段失败时前段已永久替换。
   // 导入前先快照当前数据，任一段抛错时用它回滚到导入前状态（review P0-04 要求的「可恢复备份」）。
   const previousData = await exportAllData();
 
   try {
-    await doImportAllData(db, backup);
+    await doImportAllData(db, effectiveBackup);
   } catch (err) {
     // 失败回滚：把预备份重新导入（doImportAllData 不验证/不再预备份，避免递归）
     try {

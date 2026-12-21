@@ -30,7 +30,8 @@ watch(
   async (id) => {
     if (id == null) return;
     await nextTick();
-    const target = options.value?.danger ? cancelBtn.value : confirmBtn.value;
+    const target =
+      options.value?.danger && !options.value?.hideCancel ? cancelBtn.value : confirmBtn.value;
     (target?.$el as HTMLElement | undefined)?.focus();
   },
   { flush: 'post', immediate: true },
@@ -60,7 +61,13 @@ function onCancel() {
       </ul>
     </div>
     <template #footer>
-      <AppButton ref="cancelBtn" variant="secondary" data-confirm-action="cancel" @click="onCancel">
+      <AppButton
+        v-if="!options.hideCancel"
+        ref="cancelBtn"
+        variant="secondary"
+        data-confirm-action="cancel"
+        @click="onCancel"
+      >
         {{ options.cancelLabel ?? '取消' }}
       </AppButton>
       <AppButton

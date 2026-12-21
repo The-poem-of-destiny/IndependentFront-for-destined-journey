@@ -130,9 +130,14 @@ function parseLlmDefaultParameters(value: unknown): LlmDefaultParameters | undef
   return Object.keys(output).length > 0 ? output : undefined;
 }
 
+export function coerceTransportMode(value: unknown): ApiTransportMode | undefined {
+  return value === 'auto' || value === 'direct' || value === 'proxy' ? value : undefined;
+}
+
 function parseTransportMode(value: unknown): ApiTransportMode | undefined {
   if (value === undefined || value === null || value === '') return undefined;
-  if (value === 'auto' || value === 'direct' || value === 'proxy') return value;
+  const mode = coerceTransportMode(value);
+  if (mode) return mode;
   throw new ApiSourceValidationError(`Unsupported transportMode: ${String(value)}`);
 }
 

@@ -57,6 +57,7 @@ import {
   presetProfileForAgent,
   presetScopeMatches,
 } from '@engine/prompts/preset-resolution';
+import { isProtectedPackPresetId } from '@engine/content/pack-runtime';
 import type { ChatPreset } from '@engine/types/types';
 
 const props = defineProps<{ agentId: string }>();
@@ -116,6 +117,9 @@ function getStoryContextTemplate(): string {
 const activePreset = computed(
   () => presets.value.find((p) => p.id === selectedPresetId.value) || null,
 );
+const isProtectedActivePreset = computed(() =>
+  Boolean(activePreset.value && isProtectedPackPresetId(activePreset.value.id)),
+);
 
 /** 🔴 条目列表按**生效顺序**（injection_order）渲染 —— 引擎 `assemblePresetContent` 就是这么排的。
  *  模板里的 `idx` 一律是这个顺序下的下标，增删改序的 helper 也按同一口径取条目。 */
@@ -135,6 +139,10 @@ function presetById(id: string): ChatPreset | null {
  *    原预设一个字节都不写。返回实际写入的 id。
  */
 async function persistPreset(next: ChatPreset): Promise<string> {
+  if (isProtectedPackPresetId(next.id)) {
+    ui.toast('受保护内容包的官方预设禁止复制或改写正文，仅支持调整条目启用开关', 'warning');
+    return next.id;
+  }
   try {
     const entry = catalog.value.find((e) => e.preset.id === next.id);
     if (entry?.readonly) {
@@ -373,6 +381,10 @@ const editingEntryPresetId = ref('');
 const entryEditForm = reactive({ name: '', content: '', enabled: true, role: 'system' });
 
 function openEntryEditor(presetId: string, idx: number) {
+  if (isProtectedPackPresetId(presetId)) {
+    ui.toast('受保护内容包的官方预设为只读，无法编辑条目正文', 'warning');
+    return;
+  }
   const p = presetById(presetId);
   if (!p) return;
   const sp = canonicalPresetEntries(p)[idx];
@@ -391,6 +403,10 @@ function openEntryEditor(presetId: string, idx: number) {
 function openNewEntry() {
   const p = presetById(selectedPresetId.value);
   if (!p) return;
+  if (isProtectedPackPresetId(p.id)) {
+    ui.toast('受保护内容包的官方预设为只读，无法新增条目', 'warning');
+    return;
+  }
   editingEntryPresetId.value = p.id;
   editingEntryIdx.value = -1;
   isNewEntry.value = true;
@@ -574,7 +590,12 @@ onMounted(() => {
               @click="resetToggles"
               >已调整 {{ adjustedCount }} 项 · 恢复出厂开关</AppButton
             >
-            <AppButton variant="ghost" size="sm" aria-label="新增条目" @click="openNewEntry"
+            <AppButton
+              v-if="!isProtectedActivePreset"
+              variant="ghost"
+              size="sm"
+              aria-label="新增条目"
+              @click="openNewEntry"
               >＋ 新增条目</AppButton
             >
           </div>
@@ -672,60 +693,64 @@ onMounted(() => {
                   :title="row.insight?.active ? '当前计入的大致 token' : '启用后大致增加的 token'"
                   >≈{{ rowTokens(row) }} tokens</span
                 >
-                <button
-                  type="button"
-                  class="subprompt-edit-btn"
-                  title="上移"
-                  :aria-label="`上移「${entryLabel(row)}」`"
-                  :disabled="row.idx === 0"
-                  @click.stop="moveEntry(row.idx, -1)"
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  class="subprompt-edit-btn"
-                  title="下移"
-                  :aria-label="`下移「${entryLabel(row)}」`"
-                  :disabled="row.idx === activePrompts.length - 1"
-                  @click.stop="moveEntry(row.idx, 1)"
-                >
-                  ↓
-                </button>
-                <template v-if="!isZonePlaceholderEntry(row.sp)">
+                <template v-if="!isProtectedActivePreset">
                   <button
                     type="button"
                     class="subprompt-edit-btn"
-                    title="编辑此条目"
-                    :aria-label="`编辑「${entryLabel(row)}」`"
-                    data-testid="entry-edit"
-                    @click.stop="openEntryEditor(selectedPresetId, row.idx)"
+                    title="上移"
+                    :aria-label="`上移「${entryLabel(row)}」`"
+                    :disabled="row.idx === 0"
+                    @click.stop="moveEntry(row.idx, -1)"
                   >
-                    ✎
+                    ↑
                   </button>
                   <button
                     type="button"
                     class="subprompt-edit-btn"
-                    title="复制到下方"
-                    :aria-label="`复制「${entryLabel(row)}」到下方`"
-                    data-testid="entry-duplicate"
-                    @click.stop="duplicateEntry(row.idx)"
+                    title="下移"
+                    :aria-label="`下移「${entryLabel(row)}」`"
+                    :disabled="row.idx === activePrompts.length - 1"
+                    @click.stop="moveEntry(row.idx, 1)"
                   >
-                    ⧉
+                    ↓
                   </button>
-                  <button
-                    type="button"
-                    class="subprompt-edit-btn subprompt-delete-btn"
-                    title="删除此条目"
-                    :aria-label="`删除「${entryLabel(row)}」`"
-                    @click.stop="openDeleteEntry(row.idx)"
-                  >
-                    🗑
-                  </button>
-                  <span class="subprompt-chars text-xs text-muted"
-                    >{{ (row.sp.content || '').length }} 字</span
-                  >
+                  <template v-if="!isZonePlaceholderEntry(row.sp)">
+                    <button
+                      type="button"
+                      class="subprompt-edit-btn"
+                      title="编辑此条目"
+                      :aria-label="`编辑「${entryLabel(row)}」`"
+                      data-testid="entry-edit"
+                      @click.stop="openEntryEditor(selectedPresetId, row.idx)"
+                    >
+                      ✎
+                    </button>
+                    <button
+                      type="button"
+                      class="subprompt-edit-btn"
+                      title="复制到下方"
+                      :aria-label="`复制「${entryLabel(row)}」到下方`"
+                      data-testid="entry-duplicate"
+                      @click.stop="duplicateEntry(row.idx)"
+                    >
+                      ⧉
+                    </button>
+                    <button
+                      type="button"
+                      class="subprompt-edit-btn subprompt-delete-btn"
+                      title="删除此条目"
+                      :aria-label="`删除「${entryLabel(row)}」`"
+                      @click.stop="openDeleteEntry(row.idx)"
+                    >
+                      🗑
+                    </button>
+                  </template>
                 </template>
+                <span
+                  v-if="!isZonePlaceholderEntry(row.sp)"
+                  class="subprompt-chars text-xs text-muted"
+                  >{{ (row.sp.content || '').length }} 字</span
+                >
                 <button
                   type="button"
                   class="subprompt-edit-btn"
@@ -782,7 +807,12 @@ onMounted(() => {
             <span class="prefill-subtitle">把末尾 assistant 条目移到消息末尾作为前缀</span>
           </div>
           <label class="prefill-switch" @click.stop.prevent="togglePrefill">
-            <input type="checkbox" class="toggle-input" :checked="prefillEnabled" />
+            <input
+              type="checkbox"
+              class="toggle-input"
+              :checked="prefillEnabled"
+              :disabled="isProtectedActivePreset"
+            />
             <span class="toggle-slider"></span>
           </label>
         </div>

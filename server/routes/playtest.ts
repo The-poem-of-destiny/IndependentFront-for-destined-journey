@@ -10,4 +10,5 @@ import { createPackServerForwarder } from './content-pack';
 export const playtestRoutes = createPackServerForwarder(262144, [
   ['GET', '/config', '/api/v1/playtest/config'],
   ['POST', '/batch', '/api/v1/playtest/batch'],
+  ['POST', '/contact', '/api/v1/playtest/contact'],
 ]);

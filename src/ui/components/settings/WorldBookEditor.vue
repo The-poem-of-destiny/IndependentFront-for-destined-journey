@@ -76,7 +76,7 @@
       <i class="fa-solid fa-book-open empty-tab-icon" aria-hidden="true"></i>
       这本世界书还没有条目
       <span class="empty-tab-hint">条目是注入给 AI 的知识块，按关键词或常驻方式生效</span>
-      <button class="empty-tab-action" @click="addEntry">新建条目</button>
+      <button v-if="!readonly" class="empty-tab-action" @click="addEntry">新建条目</button>
     </div>
 
     <!-- 条目表格 -->
@@ -122,6 +122,7 @@
           <input
             v-model="entry.enabled"
             type="checkbox"
+            :disabled="readonly"
             :aria-label="`启用 ${entry.name}`"
             @change="onToggleChange"
           />
@@ -352,6 +353,7 @@ const audienceEditable = computed(
 );
 
 function toggleAudience(agentId: string) {
+  if (props.readonly) return;
   const next = bookAudiences.value.includes(agentId)
     ? bookAudiences.value.filter((id) => id !== agentId)
     : [...bookAudiences.value, agentId];
@@ -374,6 +376,7 @@ function toggleEditAudience(agentId: string) {
 
 /** 排序号提交（S-23）：与上下移按钮同一条 saveBook 路径；非法输入回显原值 */
 function commitOrder(entry: WorldBookEntry, event: Event) {
+  if (props.readonly) return;
   const input = event.target as HTMLInputElement;
   const next = Number(input.value);
   if (input.value.trim() === '' || !Number.isFinite(next)) {
@@ -386,6 +389,7 @@ function commitOrder(entry: WorldBookEntry, event: Event) {
 }
 
 function onToggleChange() {
+  if (props.readonly) return;
   // 条目启用/禁用的切换直接走 saveBook → Pinia → localStorage 持久化链路
   saveBook();
 }
@@ -393,6 +397,7 @@ function onToggleChange() {
 // ===== 批量启停（整书级） =====
 
 function enableAllEntries() {
+  if (props.readonly) return;
   entries.value.forEach((e) => {
     e.enabled = true;
   });
@@ -400,6 +405,7 @@ function enableAllEntries() {
 }
 
 function disableAllEntries() {
+  if (props.readonly) return;
   entries.value.forEach((e) => {
     e.enabled = false;
   });
@@ -407,6 +413,7 @@ function disableAllEntries() {
 }
 
 function addEntry() {
+  if (props.readonly) return;
   const newEntry: WorldBookEntry = {
     uid: createUserWorldBookUid(props.book.partition, '新条目'),
     name: '新条目',
@@ -447,6 +454,7 @@ async function editEntry(idx: number) {
 }
 
 function saveEdit() {
+  if (props.readonly) return;
   if (editingIndex.value !== null) {
     const entry = sortedEntries.value[editingIndex.value];
     entry.name = editForm.value.name;
@@ -502,6 +510,7 @@ async function requestCloseEdit() {
 }
 
 async function deleteEntry(idx: number) {
+  if (props.readonly) return;
   const target = sortedEntries.value[idx];
   if (!target) return;
   const ok = await confirmDialog({
@@ -520,7 +529,7 @@ async function deleteEntry(idx: number) {
 }
 
 function moveUp(idx: number) {
-  if (idx === 0) return;
+  if (props.readonly || idx === 0) return;
   const a = sortedEntries.value[idx - 1];
   const b = sortedEntries.value[idx];
   const tmp = a.order;
@@ -530,7 +539,7 @@ function moveUp(idx: number) {
 }
 
 function moveDown(idx: number) {
-  if (idx >= sortedEntries.value.length - 1) return;
+  if (props.readonly || idx >= sortedEntries.value.length - 1) return;
   const a = sortedEntries.value[idx];
   const b = sortedEntries.value[idx + 1];
   const tmp = a.order;
@@ -540,6 +549,7 @@ function moveDown(idx: number) {
 }
 
 function saveBook() {
+  if (props.readonly) return;
   emit('update', {
     ...props.book,
     entries: entries.value,

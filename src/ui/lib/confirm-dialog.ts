@@ -20,6 +20,8 @@ export interface ConfirmDialogOptions {
   confirmLabel?: string;
   /** 取消按钮文案，默认「取消」 */
   cancelLabel?: string;
+  /** true 时只展示单个确认按钮（信息提示弹窗） */
+  hideCancel?: boolean;
   /** true 时确认按钮使用危险样式 */
   danger?: boolean;
 }

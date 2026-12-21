@@ -227,13 +227,29 @@ export function resolveBranding(
 // ═══════════════════════════════════════════════════════════
 
 /**
- * 同步读当前品牌面（注册表未加载 → 中性默认值）。
+ * 读取部署期可选内联在 index.html 里的初始品牌 JSON（`<script id="poem-initial-branding">`）。
+ * 云端网页部署可将内容包的公开品牌面内联于首字节，避免首帧闪现中性占位名；公开仓源码不含任何 IP 文本。
+ */
+function readInitialBrandingFromDom(): unknown {
+  if (typeof document === 'undefined') return undefined;
+  const el = document.getElementById('poem-initial-branding');
+  const raw = el?.textContent?.trim();
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 同步读当前品牌面（注册表未加载 → 首字节内联品牌 → 中性默认值）。
  *
  * 同步是有意的：`document.title` 与工坊配置都需要在「注册表已经灌好」的那一刻就能取值，
  * 而那一刻可能在任何一个 `await` 之后。要等加载完请用 {@link loadBranding}。
  */
 export function getBranding(): BrandingConfig {
-  return resolveBranding(getContentRegistry().branding);
+  return resolveBranding(getContentRegistry().branding ?? readInitialBrandingFromDom());
 }
 
 /**

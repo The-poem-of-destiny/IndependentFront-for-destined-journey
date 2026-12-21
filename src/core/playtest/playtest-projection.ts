@@ -68,19 +68,36 @@ export function projectTurnEnd(
 }
 
 const SECRET_PATTERNS: RegExp[] = [
-  /\bsk-[\w-]{8,}/g,
+  /\b(?:sk|rk)-[\w-]{8,}/g,
+  /\bAIza[\w-]{20,}/g,
   /\bBearer\s+[\w.~+/-]+=*/gi,
+  /\bBasic\s+[A-Za-z0-9+/=]{8,}/gi,
   /\bdps1\.[\w-]+\.[\w-]+/g,
-  /\b(?:api[-_]?key|x-api-key|x-goog-api-key)\s*[:=]\s*\S+/gi,
+  /(?:[?&]|\b)(?:api[-_]?key|x-api-key|x-goog-api-key|access[-_]?token|refresh[-_]?token|client[-_]?secret|id[-_]?token|auth(?:orization)?|token|key|secret|password|passwd|sig(?:nature)?)\s*[:=]\s*[^\s&'")#<>]+/gi,
 ];
 
 /**
- * 自由文本脱敏：剥密钥形态子串，URL 只留路径（自建 / 内网地址本身就是隐私），再截断。
+ * 自由文本脱敏：剥密钥形态子串，URL 去除协议/主机/查询参数与片段（只保留纯路径及可选源码行号），再截断。
  * 本机源码路径（/src/ui/...）对排查有用，路径部分保留。
  */
 export function scrubText(text: string, max: number): string {
-  let value = SECRET_PATTERNS.reduce((acc, pattern) => acc.replace(pattern, '[redacted]'), text);
-  value = value.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/'")]+/gi, '');
+  // 1) 去除 URL scheme + 主机授权段，仅保留 pathname
+  let value = text.replace(
+    /\b[a-z][a-z0-9+.-]*:\/\/[^\s/'")?#<>]+([^\s'")?#<>]*)/gi,
+    (_match, pathname: string) => pathname || '',
+  );
+  // 2) 去除路径上的查询参数（兼容 Vite 开发态 `/src/a.ts?t=123:10:2` 尾部行号）
+  value = value.replace(
+    /(\/[A-Za-z0-9._~:/@-]*)\?[^\s'")#<>]*?(:\d+(?::\d+)?)?(?=[)\s'"#<>]|$)/g,
+    (_match, pathPart: string, loc?: string) => `${pathPart}${loc ?? ''}`,
+  );
+  // 3) 去除路径上的 hash 片段
+  value = value.replace(
+    /(\/[A-Za-z0-9._~:/@-]*)#[^\s'")<>]*?(:\d+(?::\d+)?)?(?=[)\s'"<>]|$)/g,
+    (_match, pathPart: string, loc?: string) => `${pathPart}${loc ?? ''}`,
+  );
+  // 4) 替换密钥与敏感参数形态
+  value = SECRET_PATTERNS.reduce((acc, pattern) => acc.replace(pattern, '[redacted]'), value);
   return value.slice(0, max);
 }
 
@@ -89,6 +106,101 @@ export function scrubStack(stack: string | undefined): string {
   if (!stack) return '';
   const lines = stack.split('\n').slice(0, PLAYTEST_TEXT_LIMITS.stackFrames + 1);
   return scrubText(lines.join('\n'), PLAYTEST_TEXT_LIMITS.errorStack);
+}
+
+const SAFE_SOURCE_PATH =
+  /(?:^|[\s(])((?:\/(?:src|server|assets|dist|dist-ui|tests|scripts)|@fs\/[^\s)'"?#:]+)[^\s)'"?#:]*?)(?:\?[^\s)'"#]*?)?(?:#[^\s)'"]*?)?(:\d+(?::\d+)?)(?=[)\s]|$)/;
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_$.-]{0,63}$/;
+const SAFE_FIXED_CODE = /^[A-Z0-9_:-]{2,64}$/;
+const SAFE_FN_SYMBOL = /^[A-Za-z_$][\w$.<>[\]-]{0,79}$/;
+
+function extractAllowedStackFrames(stack: string | undefined): {
+  frames: string[];
+  topLocation: string | null;
+} {
+  if (!stack) return { frames: [], topLocation: null };
+  const frames: string[] = [];
+  let topLocation: string | null = null;
+  for (const rawLine of stack.split('\n')) {
+    const trimmed = rawLine.trim();
+    // 跳过首行 `Error: <任意消息>`，只解析标准堆栈帧，防止异常消息里的业务正文或敏感查询串从 stack 漏出
+    if (!trimmed.startsWith('at ') && !trimmed.includes('@')) continue;
+    // 先剥掉协议和主机，便于统一提取源码相对路径
+    const hostStripped = trimmed.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s/'")?#<>]+/gi, '');
+    const locMatch = SAFE_SOURCE_PATH.exec(hostStripped);
+    if (!locMatch) continue;
+    const rawPath = locMatch[1]!.startsWith('@fs/') ? '/@fs' : locMatch[1]!;
+    const location = `${rawPath}${locMatch[2]!}`;
+    if (!topLocation) topLocation = location;
+
+    let fnName = '';
+    if (trimmed.startsWith('at ')) {
+      const head =
+        trimmed
+          .slice(3)
+          .replace(/^async\s+/, '')
+          .split(/\s+\(/)[0]
+          ?.trim() ?? '';
+      if (SAFE_FN_SYMBOL.test(head)) fnName = head;
+    } else {
+      const head = trimmed.split('@')[0]?.trim() ?? '';
+      if (SAFE_FN_SYMBOL.test(head)) fnName = head;
+    }
+    frames.push(fnName ? `    at ${fnName} (${location})` : `    at ${location}`);
+    if (frames.length >= PLAYTEST_TEXT_LIMITS.stackFrames) break;
+  }
+  return { frames, topLocation };
+}
+
+/**
+ * 自动报错结构化脱敏（PT-03）：
+ * 只输出「错误类名 + 归一化错误分类 + 固定错误码/HTTP状态码 + 允许保留的源码位置」，
+ * 不拼接原始 `error.message` 自由文本，也不保留 `stack` 首行消息或任何 URL 查询参数/片段，
+ * 从结构上杜绝凭据查询值与业务正文随全局错误钩子外泄。
+ */
+export function formatPlaytestAutoError(error: unknown): { message: string; stack: string } {
+  const errObj =
+    error && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const rawName = typeof errObj?.name === 'string' ? errObj.name.trim() : '';
+  const safeName = SAFE_ERROR_NAME.test(rawName)
+    ? rawName
+    : error instanceof Error
+      ? 'Error'
+      : 'NonErrorThrow';
+  const rawMessage =
+    typeof errObj?.message === 'string'
+      ? errObj.message
+      : error instanceof Error
+        ? error.message
+        : String(error ?? '');
+  const category = classifyAgentError(rawMessage);
+
+  const rawCode =
+    typeof errObj?.code === 'string'
+      ? errObj.code.trim()
+      : typeof errObj?.code === 'number' && Number.isSafeInteger(errObj.code)
+        ? String(errObj.code)
+        : '';
+  const safeCode = SAFE_FIXED_CODE.test(rawCode) ? rawCode : null;
+  const rawStatus =
+    typeof errObj?.status === 'number' &&
+    Number.isSafeInteger(errObj.status) &&
+    errObj.status >= 100 &&
+    errObj.status <= 599
+      ? errObj.status
+      : null;
+
+  const rawStack = typeof errObj?.stack === 'string' ? errObj.stack : undefined;
+  const { frames, topLocation } = extractAllowedStackFrames(rawStack);
+
+  const parts = [`${safeName} [${category}]`];
+  if (safeCode) parts.push(`code=${safeCode}`);
+  if (rawStatus !== null) parts.push(`status=${rawStatus}`);
+  if (topLocation) parts.push(`@ ${topLocation}`);
+
+  const message = parts.join(' ').slice(0, PLAYTEST_TEXT_LIMITS.errorMessage);
+  const stack = frames.join('\n').slice(0, PLAYTEST_TEXT_LIMITS.errorStack);
+  return { message, stack };
 }
 
 /** saveId → 12 位十六进制摘要（SHA-256 前缀）；只用于把同档事件串起来 */

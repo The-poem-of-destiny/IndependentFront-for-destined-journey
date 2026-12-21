@@ -255,4 +255,35 @@ describe('popup login handoff', () => {
     await expect(loginDiscord()).rejects.toThrow('弹窗被拦截');
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('adopts rotated token from non-401 error responses and preserves 413 on non-JSON proxy errors (CP-07 / PT-05)', async () => {
+    const rotatedSession = makeDiscordSession();
+    // Valid 3-segment dps1 token format with different signature segment
+    rotatedSession.token = `${rotatedSession.token}rotated`;
+
+    const fetch403 = vi.fn().mockResolvedValueOnce(
+      reply(
+        {
+          ok: false,
+          code: 'PLAYTEST_RATE_LIMITED',
+          error: 'rate limited',
+          token: rotatedSession.token,
+        },
+        429,
+      ),
+    );
+    await expect(
+      authenticatedPackRequest('playtest/batch', { schema: 1 }, fetch403),
+    ).rejects.toMatchObject({ status: 429, code: 'PLAYTEST_RATE_LIMITED' });
+    expect(discordSession.value?.token).toBe(rotatedSession.token);
+
+    // Non-JSON HTML 413 from Nginx reverse proxy must stay 413 REQUEST_TOO_LARGE, not 502
+    const html413 = new Response('<html><body>413 Request Entity Too Large</body></html>', {
+      status: 413,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    await expect(
+      authenticatedPackRequest('playtest/batch', { schema: 1 }, async () => html413),
+    ).rejects.toMatchObject({ status: 413, code: 'REQUEST_TOO_LARGE' });
+  });
 });

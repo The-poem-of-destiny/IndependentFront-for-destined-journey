@@ -1,7 +1,7 @@
 import { createHmac, hkdfSync } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWebApp, buildWebAppFromConfig, parseWebServerConfig } from '../server/web-app';
 import { PUBLIC_PROXY_DISABLED_ERROR } from '../server/app';
@@ -229,6 +229,68 @@ describe('公网默认态（ENABLE_PUBLIC_PROXY=false）', () => {
 
     const missingAsset = await app.request('/assets/missing.wasm');
     expect(missingAsset.status).toBe(404);
+  });
+
+  it('同域 HTTPS 反向代理终止 TLS（内部 HTTP + X-Forwarded-Proto: https）时放行合法 POST，拒绝外域与降级来源（WEB-02）', async () => {
+    // 1) 校验部署模板显式填写前端公开 HTTPS 来源与中心服地址
+    const envTemplate = readFileSync(
+      resolve(__dirname, '..', 'deploy', 'web', '.env.web.example'),
+      'utf8',
+    );
+    expect(envTemplate).toMatch(/^CORS_ALLOWED_ORIGINS=https:\/\/play\.example\.com$/m);
+    expect(envTemplate).toMatch(/^POEM_PACK_SERVER_URL=https:\/\/play\.example\.com$/m);
+
+    vi.stubEnv('POEM_PACK_SERVER_URL', 'https://packs.example.com');
+    const fetchMock = vi.fn(async () =>
+      Response.json({ ok: true, serverTime: Date.now(), token: 'dps1.new.sig' }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 2) 同时覆盖「留空同域反代（corsAllowedOrigins: []）」与「模板显式白名单」两种配置
+    for (const corsAllowedOrigins of [[], ['https://play.example.com']] as const) {
+      const app = buildWebApp({
+        engineVersion: '1.0.1',
+        corsAllowedOrigins,
+      });
+      const proxyHeaders = {
+        Authorization: 'Bearer dps1.payload.signature',
+        'Content-Type': 'application/json',
+        Host: 'play.example.com',
+        'X-Forwarded-Proto': 'https',
+        Origin: 'https://play.example.com',
+      };
+
+      const batchRes = await app.request('http://play.example.com/api/playtest/batch', {
+        method: 'POST',
+        headers: proxyHeaders,
+        body: JSON.stringify({ schema: 1, contactable: false, events: [], reports: [] }),
+      });
+      expect(batchRes.status).toBe(200);
+
+      const renewRes = await app.request('http://play.example.com/api/content-pack/renew', {
+        method: 'POST',
+        headers: proxyHeaders,
+        body: JSON.stringify({ packId: 'fated-poem-official', packVersion: '2.8.0' }),
+      });
+      expect(renewRes.status).toBe(200);
+
+      // 白名单外来源仍被拒绝
+      const evilRes = await app.request('http://play.example.com/api/playtest/batch', {
+        method: 'POST',
+        headers: { ...proxyHeaders, Origin: 'https://evil.example.com' },
+        body: '{}',
+      });
+      expect(evilRes.status).toBe(403);
+      expect(await evilRes.json()).toMatchObject({ code: 'ORIGIN_NOT_ALLOWED' });
+
+      // TLS 反代下伪造降级 HTTP 同名来源同样拒绝
+      const downgradedRes = await app.request('http://play.example.com/api/playtest/batch', {
+        method: 'POST',
+        headers: { ...proxyHeaders, Origin: 'http://play.example.com' },
+        body: '{}',
+      });
+      expect(downgradedRes.status).toBe(403);
+    }
   });
 });
 

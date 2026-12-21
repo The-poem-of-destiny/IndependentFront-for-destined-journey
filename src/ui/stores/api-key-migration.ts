@@ -1,5 +1,7 @@
 import { getDatabase } from '@engine/persistence/database';
 import type { ApiEndpoint } from '@engine/types/types';
+import type { ApiTransportMode } from '@engine/types/types-api';
+import { coerceTransportMode } from '@engine/api/source-config';
 
 type AppDatabase = ReturnType<typeof getDatabase>;
 
@@ -21,6 +23,7 @@ export interface StoredApiEntry {
   apiType: 'chat' | 'embedding' | 'reranker' | 'image';
   /** 🆕 2026-08-22 Delta 会话（T4）：上下文窗口 token 上限（非密钥字段，跟着映射走） */
   contextWindowTokens?: number;
+  transportMode?: ApiTransportMode;
 }
 
 export type ApiKeyMigrationOutcome =
@@ -87,6 +90,7 @@ function readEntries(settings: Record<string, unknown>): StoredApiEntry[] {
           entry.contextWindowTokens > 0
             ? entry.contextWindowTokens
             : undefined,
+        transportMode: coerceTransportMode(entry.transportMode),
       };
     });
 }
@@ -115,6 +119,7 @@ export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
     bodyOmitPaths: [],
     revision: 1,
     contextWindowTokens: entry.contextWindowTokens,
+    transportMode: coerceTransportMode(entry.transportMode),
   };
 }
 
@@ -130,6 +135,7 @@ export function apiEndpointToEntry(endpoint: ApiEndpoint, local?: StoredApiEntry
     models: local?.models?.length ? [...local.models] : [...(endpoint.models ?? [])],
     apiType: local?.apiType ?? normalizeApiType(endpoint.provider),
     contextWindowTokens: local?.contextWindowTokens ?? endpoint.contextWindowTokens,
+    transportMode: coerceTransportMode(local?.transportMode ?? endpoint.transportMode),
   };
 }
 

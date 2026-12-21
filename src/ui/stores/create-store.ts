@@ -79,6 +79,7 @@ import {
 import { ensureContentRegistryLoaded, getContentRegistry } from './content-store';
 import { getBranding } from '../branding-defaults';
 import { loadWorldBooksWithFallback } from '@engine/content/builtin-worldbooks';
+import { shouldRedactProtectedDebugExports } from '@engine/content/pack-policy-runtime';
 import { useWorldBookStore } from './worldbook-store';
 import { useWorkshopStore } from './workshop-store';
 import { getAgentSettings, resolveAgentLlmParams } from './agent-settings';
@@ -1967,17 +1968,26 @@ export const useCreateStore = defineStore('create', () => {
     }
   }
 
-  /** 导出本轮 AI 调试数据（系统提示词 + 思维链 + 正文输出） */
+  /** 导出本轮 AI 调试数据（系统提示词 + 思维链 + 正文输出；公网严格模式 + 受保护包态下自动脱敏受保护提示词与世界书注入） */
   function exportAIDebugDump(): boolean {
     if (!lastPlotGenerationMeta.value) return false;
     const m = lastPlotGenerationMeta.value;
+    const redact = shouldRedactProtectedDebugExports();
+    const redactedNotice =
+      '[REDACTED: 受保护内容包提示词与世界书注入在公网严格模式下不随调试文件导出]';
     const data = {
       exportedAt: new Date().toISOString(),
       model: m.model,
       timestamp: m.timestamp,
-      systemPrompt: m.messages.find((msg) => msg.role === 'system')?.content ?? '',
-      userMessage: m.messages.find((msg) => msg.role === 'user')?.content ?? '',
-      allMessages: m.messages,
+      systemPrompt: redact
+        ? redactedNotice
+        : (m.messages.find((msg) => msg.role === 'system')?.content ?? ''),
+      userMessage: redact
+        ? redactedNotice
+        : (m.messages.find((msg) => msg.role === 'user')?.content ?? ''),
+      allMessages: redact
+        ? m.messages.map((msg) => ({ ...msg, content: redactedNotice }))
+        : m.messages,
       reasoning: m.reasoning,
       finishReason: m.finishReason,
       rawResponse: m.rawResponse,

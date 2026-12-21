@@ -23,6 +23,7 @@ import PlaytestRatingBar from './PlaytestRatingBar.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 
 const game = useGameStore();
 const ui = useUIStore();
@@ -111,6 +112,7 @@ const onboardingModel = computed(() =>
     apiPool: settingsStore.settings.apiPool ?? [],
     savesLoaded: savesLoaded.value,
     saveCount: game.saves.length,
+    hideContentStep: isWebPreviewLocked(),
   }),
 );
 const onboardingState = computed(() =>
@@ -192,6 +194,10 @@ onUnmounted(() => {
 
 /** 进入新建存档流程 —— 与存档管理窗口的 newGame 同一条路：只导航到创角页，不预先重置草稿 */
 function newGame() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   ui.navigate('create');
 }
 

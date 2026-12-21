@@ -15,6 +15,8 @@
  */
 
 import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
+import { isProtectedContentInstalled } from '../content/pack-runtime';
+import { shouldRedactProtectedDebugExports } from '../content/pack-policy-runtime';
 import type {
   AgentPromptTemplate,
   AgentContext,
@@ -928,6 +930,8 @@ export async function buildAgentMessagesAsync(
       { agentId },
     );
     if (isEngineLogEnabled('trace')) {
+      const hideSource = isProtectedContentInstalled();
+      const redactOutput = shouldRedactProtectedDebugExports();
       logEngine(
         'trace',
         'lore.ejs',
@@ -937,11 +941,13 @@ export async function buildAgentMessagesAsync(
           results: activeEntries.map((entry) => ({
             uid: entry.uid,
             name: entry.name,
-            source: entry.content,
-            rendered: rendered.entryTexts.get(entry) ?? null,
+            source: hideSource ? '[REDACTED_PROTECTED_EJS_SOURCE]' : entry.content,
+            rendered: redactOutput
+              ? '[REDACTED_PROTECTED_LORE]'
+              : (rendered.entryTexts.get(entry) ?? null),
           })),
-          staticText: rendered.staticText,
-          dynamicText: rendered.dynamicText,
+          staticText: redactOutput ? '[REDACTED_PROTECTED_LORE]' : rendered.staticText,
+          dynamicText: redactOutput ? '[REDACTED_PROTECTED_LORE]' : rendered.dynamicText,
         }),
         { agentId },
       );

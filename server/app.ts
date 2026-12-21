@@ -114,14 +114,29 @@ export function isBffRoute(url: string): boolean {
   return BFF_ROUTE_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
+function resolveRequestOrigin(reqUrl: string, headers: Headers): string {
+  const parsed = new URL(reqUrl);
+  const forwardedProto = headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const proto =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? `${forwardedProto}:`
+      : parsed.protocol;
+  const forwardedHost = headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost && !/[/?#@\\\s]/.test(forwardedHost) ? forwardedHost : parsed.host;
+  return `${proto}//${host}`;
+}
+
 function isOriginAllowed(
   origin: string,
   allowedOrigins: readonly string[] | '*',
   requestOrigin: string,
+  publicDeployMode: boolean,
 ): boolean {
   if (allowedOrigins === '*') return true;
-  if (origin === requestOrigin) return true;
-  return allowedOrigins.includes(origin);
+  if (allowedOrigins.length > 0) {
+    return allowedOrigins.includes(origin) || (!publicDeployMode && origin === requestOrigin);
+  }
+  return origin === requestOrigin;
 }
 
 function extractClientIp(headers: Headers): string {
@@ -187,8 +202,8 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
       return c.json({ error: OPAQUE_ORIGIN_ERROR }, 403);
     }
     if (publicDeployMode && origin) {
-      const reqOrigin = new URL(c.req.url).origin;
-      if (!isOriginAllowed(origin, corsAllowedOrigins, reqOrigin)) {
+      const reqOrigin = resolveRequestOrigin(c.req.url, c.req.raw.headers);
+      if (!isOriginAllowed(origin, corsAllowedOrigins, reqOrigin, publicDeployMode)) {
         return c.json(
           { ok: false, code: 'ORIGIN_NOT_ALLOWED', error: 'origin is not allowed' },
           403,
@@ -206,8 +221,10 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         corsAllowedOrigins === '*'
           ? '*'
           : (origin, c) => {
-              const reqOrigin = new URL(c.req.url).origin;
-              return isOriginAllowed(origin, corsAllowedOrigins, reqOrigin) ? origin : '';
+              const reqOrigin = resolveRequestOrigin(c.req.url, c.req.raw.headers);
+              return isOriginAllowed(origin, corsAllowedOrigins, reqOrigin, publicDeployMode)
+                ? origin
+                : '';
             },
       allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
       allowHeaders: [

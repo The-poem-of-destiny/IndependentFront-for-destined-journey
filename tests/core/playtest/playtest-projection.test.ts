@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DebugAgentEntry, DebugTurnRecord } from '../../../src/core/types/types';
 import {
   classifyAgentError,
+  formatPlaytestAutoError,
   hashSaveKey,
   projectTurnEnd,
   scrubStack,
@@ -145,6 +146,43 @@ describe('scrubText / scrubStack', () => {
     expect(scrubbed).not.toContain('localhost:5173');
     expect(scrubbed).toContain('/src/app/a.ts:0:1');
     expect(scrubStack(undefined)).toBe('');
+  });
+
+  it('剥离 URL 查询参数与片段，且自动报错不带业务文本或敏感查询值（PT-03）', () => {
+    const scrubbed = scrubText(
+      'GET https://llm.lan:8443/v1?key=PRIVATE_TEST_VALUE&token=TOK_1#SECRET_FRAG or /v1?key=PRIVATE_TEST_VALUE#FRAG2',
+      300,
+    );
+    expect(scrubbed).not.toContain('PRIVATE_TEST_VALUE');
+    expect(scrubbed).not.toContain('TOK_1');
+    expect(scrubbed).not.toContain('SECRET_FRAG');
+    expect(scrubbed).not.toContain('FRAG2');
+    expect(scrubbed).toContain('/v1');
+
+    const err = Object.assign(
+      new SyntaxError(
+        `解析失败：正文包含 "${SENTINEL}"，请求 https://api.internal/v1/chat?key=PRIVATE_TEST_VALUE#FRAG_9`,
+      ),
+      { code: 'ERR_PARSE_PAYLOAD', status: 502 },
+    );
+    const uiFramePath = ['/src', 'ui', 'lib', 'game-pipeline.ts'].join('/');
+    err.stack = [
+      `SyntaxError: 解析失败：正文包含 "${SENTINEL}"，请求 https://api.internal/v1/chat?key=PRIVATE_TEST_VALUE#FRAG_9`,
+      `    at parseStory (https://play.example.com/src/core/story/parser.ts?key=PRIVATE_TEST_VALUE#FRAG_9:88:13)`,
+      `    at async GamePipeline.run (http://localhost:5173${uiFramePath}?t=999:120:5)`,
+    ].join('\n');
+
+    const auto = formatPlaytestAutoError(err);
+    expect(auto.message).toContain('SyntaxError [parse]');
+    expect(auto.message).toContain('code=ERR_PARSE_PAYLOAD');
+    expect(auto.message).toContain('status=502');
+    expect(auto.message).toContain('/src/core/story/parser.ts:88:13');
+    expect(auto.stack).toContain('/src/core/story/parser.ts:88:13');
+    expect(auto.stack).toContain(`${uiFramePath}:120:5`);
+    for (const secret of [SENTINEL, 'PRIVATE_TEST_VALUE', 'FRAG_9', 'api.internal']) {
+      expect(auto.message).not.toContain(secret);
+      expect(auto.stack).not.toContain(secret);
+    }
   });
 });
 

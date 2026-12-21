@@ -28,6 +28,10 @@ import {
   subscribePackRuntime,
 } from '@engine/content/pack-runtime';
 import { loadBuiltInWorldBooks } from '@engine/content/builtin-worldbooks';
+import {
+  hasOfficialWorldBookUid,
+  isReservedOfficialBookId,
+} from '@engine/content/pack-policy-runtime';
 import type { WorldBook, WorldBookEntry } from '@engine/types/types';
 import { migrateWorldBooksToDexie, type WorldBookMigrationOutcome } from './worldbook-migration';
 import { useSettingsStore } from './settings-store';
@@ -124,6 +128,32 @@ export const useWorldBookStore = defineStore('worldbook', () => {
       setPackOverlayBooks(overlayRows(packOverlayBooks.value, [row]));
       return;
     }
+    await getDatabase().worldBooks.put(row);
+    const idx = diskBooks.value.findIndex((b) => b.id === row.id);
+    if (idx >= 0) diskBooks.value[idx] = row;
+    else diskBooks.value.push(row);
+  }
+
+  /**
+   * 玩家自定义世界书专用写入通道（双块隔离）：
+   * 强制 `builtIn: false`，拒绝任何官方/内容包保留书 ID 与 `fated:` / `placeholder:` 官方条目 UID，
+   * 仅写入 IndexedDB 玩家自定义块，绝不触碰或覆盖内容包内存 overlay。
+   */
+  async function upsertCustomBook(book: WorldBook): Promise<void> {
+    if (book.builtIn === true) {
+      throw new Error('自定义世界书不可携带官方内置标记（builtIn: true）');
+    }
+    if (protectedBook(book.id) || isReservedOfficialBookId(book.id)) {
+      throw new Error(`世界书 ID「${book.id}」属于官方/内容包保留 ID，不可写入自定义世界书区`);
+    }
+    if (hasOfficialWorldBookUid(book)) {
+      throw new Error('自定义世界书不可包含官方保留条目 UID（fated: / placeholder:）');
+    }
+    const existing = diskBooks.value.find((b) => b.id === book.id);
+    if (existing?.builtIn === true) {
+      throw new Error(`不可用自定义世界书覆盖内置世界书「${existing.name}」`);
+    }
+    const row = toRow({ ...book, builtIn: false });
     await getDatabase().worldBooks.put(row);
     const idx = diskBooks.value.findIndex((b) => b.id === row.id);
     if (idx >= 0) diskBooks.value[idx] = row;
@@ -255,9 +285,10 @@ export const useWorldBookStore = defineStore('worldbook', () => {
         .replace(/\s+/g, '_')
         .replace(/[\\/?#%]/g, '') || 'worldbook';
     const taken = new Set(books.value.map((b) => b.id));
-    if (!taken.has(slug)) return slug;
+    const isTaken = (id: string) => taken.has(id) || isReservedOfficialBookId(id);
+    if (!isTaken(slug)) return slug;
     let n = 2;
-    while (taken.has(`${slug}_${n}`)) n++;
+    while (isTaken(`${slug}_${n}`)) n++;
     return `${slug}_${n}`;
   }
 
@@ -270,6 +301,7 @@ export const useWorldBookStore = defineStore('worldbook', () => {
     hydrate,
     mergeBuiltIns,
     upsertBook,
+    upsertCustomBook,
     upsertBooks,
     deleteBook,
     upsertEntry,

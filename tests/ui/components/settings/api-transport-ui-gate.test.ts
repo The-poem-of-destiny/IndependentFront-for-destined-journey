@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { configureBffRuntime, resetBffRuntimeConfig } from '../../../../src/core/api/bff-base';
+import { buildApiEndpoints } from '../../../../src/ui/lib/endpoint-resolver';
 import ApiSection from '../../../../src/ui/components/settings/ApiSection.vue';
 import ImageConnectionCard from '../../../../src/ui/components/settings/image/ImageConnectionCard.vue';
 
@@ -76,5 +77,34 @@ describe('前端兜底转发 UI 默认隐藏门控', () => {
     expect(apiWrapper.text()).toContain('传输方式');
     expect(apiWrapper.text()).toContain('仅服务端转发');
     apiWrapper.unmount();
+  });
+
+  it('buildApiEndpoints 从 UI 设置池构建游戏端点时严格保留 transportMode（WEB-01）', () => {
+    const [directEp, proxyEp] = buildApiEndpoints([
+      {
+        id: 'pool-direct',
+        name: 'Direct Only',
+        kind: 'llm',
+        protocol: 'openai-chat',
+        baseUrl: 'https://direct-llm.test/v1',
+        apiKey: 'sk-direct',
+        model: 'gpt-direct',
+        models: ['gpt-direct'],
+        transportMode: 'direct',
+      },
+      {
+        id: 'pool-proxy',
+        name: 'Proxy Only',
+        kind: 'llm',
+        protocol: 'openai-chat',
+        baseUrl: 'https://proxy-llm.test/v1',
+        apiKey: 'sk-proxy',
+        model: 'gpt-proxy',
+        models: ['gpt-proxy'],
+        transportMode: 'proxy',
+      },
+    ]);
+    expect(directEp?.transportMode).toBe('direct');
+    expect(proxyEp?.transportMode).toBe('proxy');
   });
 });

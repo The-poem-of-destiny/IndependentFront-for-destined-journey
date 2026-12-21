@@ -253,6 +253,9 @@ export function usePresets(): {
     scope?: PresetScope,
     name?: string,
   ): Promise<ChatPreset | null> {
+    if (isProtectedPackPresetId(id)) {
+      throw new Error('受保护内容包的官方预设禁止复制为本地自定义预设；可直接调整条目启用开关');
+    }
     // 复制源取套过开关覆写的目录：副本带上玩家当前看到的开关（2026-11-21）
     const source = catalog.value.find((entry) => entry.preset.id === id)?.preset;
     if (!source) return null;

@@ -70,6 +70,8 @@ export interface OnboardingInput {
   apiPool: readonly unknown[];
   savesLoaded: boolean;
   saveCount: number;
+  /** 云端预览锁：临时隐藏「导入内容包」这一步 */
+  hideContentStep?: boolean;
 }
 
 export type OnboardingPanelState = 'expanded' | 'collapsed' | 'hidden';
@@ -85,9 +87,10 @@ export interface OnboardingPanelInput {
   manualOpen?: boolean | null;
 }
 
-/** 收起态小入口文案：「开始前的三步 · n/3」 */
+/** 收起态小入口文案：「开始前的三步 · n/3」（隐藏内容包步时改称「开始前的准备」） */
 export function onboardingEntryLabel(model: OnboardingModel): string {
-  return `开始前的三步 · ${model.doneCount}/${model.total}`;
+  const heading = model.total === 3 ? '开始前的三步' : '开始前的准备';
+  return `${heading} · ${model.doneCount}/${model.total}`;
 }
 
 function isHttpUrl(raw: string): boolean {
@@ -238,9 +241,12 @@ function saveStep(input: OnboardingInput): OnboardingStep {
   };
 }
 
-/** 按真实状态推导三步引导；顺序固定为 内容包 → API → 存档 */
+/** 按真实状态推导开始前引导；顺序固定为 内容包（可选隐藏）→ API → 存档 */
 export function deriveOnboardingSteps(input: OnboardingInput): OnboardingModel {
-  const steps = [contentStep(input), apiStep(input), saveStep(input)];
+  const rawSteps = input.hideContentStep
+    ? [apiStep(input), saveStep(input)]
+    : [contentStep(input), apiStep(input), saveStep(input)];
+  const steps = rawSteps.map((step, i) => ({ ...step, index: i + 1 }));
   const doneCount = steps.filter((step) => step.status === 'done').length;
   return {
     steps,

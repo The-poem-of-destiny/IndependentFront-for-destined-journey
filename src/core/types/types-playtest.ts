@@ -86,15 +86,35 @@ export interface PlaytestReport {
   recentEventIds: string[];
 }
 
-/** 本地落库形状：`uploadedAt === 0` 表示待上传（Dexie 不索引 undefined，故用 0） */
-export type PlaytestEventRecord = PlaytestEvent & { uploadedAt: number };
-export type PlaytestReportRecord = PlaytestReport & { uploadedAt: number };
+/**
+ * 本地落库形状：
+ * - `uploadedAt === 0` 表示待上传（Dexie 不索引 undefined，故用 0）
+ * - `uploadedAt > 0` 表示已上传时间戳
+ * - `uploadedAt === -1` 表示被中心服 `400 INVALID_PLAYTEST_BATCH` 判定无效并已隔离（不自动重试，保留本地可导出）
+ * - `ownerKey` / `cohort` 为本机账号与批次归属隔离元数据，导出与上传前剥离
+ */
+export interface PlaytestLocalRecordMeta {
+  uploadedAt: number;
+  ownerKey?: string | null;
+  cohort?: string | null;
+  quarantineError?: string;
+}
+
+export type PlaytestEventRecord = PlaytestEvent & PlaytestLocalRecordMeta;
+export type PlaytestReportRecord = PlaytestReport & PlaytestLocalRecordMeta;
 
 export interface PlaytestBatch {
   schema: 1;
   contactable: boolean;
+  contactConsentAt?: number;
   events: PlaytestEvent[];
   reports: PlaytestReport[];
+}
+
+export interface PlaytestContactUpdatePayload {
+  schema: 1;
+  contactable: boolean;
+  decidedAt?: number;
 }
 
 /** 「导出反馈包」文件形状；与中心服导出脚本同为 schema 1，分析脚本两种都吃 */

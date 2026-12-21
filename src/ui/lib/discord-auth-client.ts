@@ -202,7 +202,15 @@ async function resolvePackServerUrl(fetchImpl: PackClientFetch = fetch): Promise
 
 /** Serialize token-carrying calls so concurrent endpoints cannot rotate the same OAuth refresh token. */
 export function authenticatedPackRequest(
-  path: 'latest' | 'blob' | 'renew' | 'verify' | 'logout' | 'playtest/config' | 'playtest/batch',
+  path:
+    | 'latest'
+    | 'blob'
+    | 'renew'
+    | 'verify'
+    | 'logout'
+    | 'playtest/config'
+    | 'playtest/batch'
+    | 'playtest/contact',
   body?: unknown,
   fetchImpl: PackClientFetch = fetch,
 ): Promise<Record<string, unknown>> {
@@ -258,6 +266,9 @@ export function authenticatedPackRequest(
         clearDiscordSession();
         throw new PackApiError(401, 'AUTH_REQUIRED', 'Discord 登录已失效，请重新登录');
       }
+      if (response.status === 413) {
+        throw new PackApiError(413, 'REQUEST_TOO_LARGE', '请求体超过大小限制');
+      }
       throw new PackApiError(502, 'INVALID_RESPONSE', '内容中心服返回无效响应');
     }
     if (requestedRevision !== discordAuthRevision.value)
@@ -267,6 +278,20 @@ export function authenticatedPackRequest(
       observePackServerTime(Number(result.serverTime));
     if (!response.ok || result.ok !== true) {
       const code = typeof result.code === 'string' ? result.code : 'REQUEST_FAILED';
+      let currentSession = session;
+      // Preserve rotated session credentials even when a request is rejected after upstream refresh (CP-07).
+      if (response.status !== 401 && typeof result.token === 'string') {
+        const rotated = parseSession({
+          ...session,
+          token: result.token,
+          expiresAt:
+            typeof result.expiresAt === 'number' ? result.expiresAt : sessionExpiry(result.token),
+        });
+        if (rotated) {
+          currentSession = rotated;
+          saveDiscordSession(rotated);
+        }
+      }
       if (response.status === 401) clearDiscordSession();
       else if (
         response.status === 403 &&
@@ -274,9 +299,9 @@ export function authenticatedPackRequest(
       ) {
         savePackKeyLease(null);
         saveDiscordSession({
-          ...session,
+          ...currentSession,
           access: {
-            ...session.access,
+            ...currentSession.access,
             eligible: false,
             code,
             message: String(result.error || 'Discord 资格已撤销'),

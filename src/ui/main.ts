@@ -24,6 +24,7 @@ import { handleEngineLogStorageFull } from './lib/engine-log-storage-full';
 import { installDiagHooks } from './lib/diag-log';
 import { installPlaytestContext, recordPlaytestError } from './lib/playtest-client';
 import { configureBffRuntime, setBffAuthHeaderProvider } from '@engine/api/bff-base';
+import { initPackPolicyFromEnv } from './lib/pack-policy';
 import { discordSession } from './lib/discord-auth-client';
 // 字体与图标 —— **自托管**，零外部请求（2026-08-05，替掉 index.html 里的两个 CDN）。
 //
@@ -107,6 +108,7 @@ configureBffRuntime({
   proxyFallbackEnabled: isWebDeploy ? enableProxyFallback : true,
   showTransportModeUi: enableProxyFallback,
 });
+initPackPolicyFromEnv();
 setBffAuthHeaderProvider(() => discordSession.value?.token ?? null);
 
 // 初始化主题（在 app 挂载前）

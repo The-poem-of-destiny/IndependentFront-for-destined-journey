@@ -1,5 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildPlaytestReport, errorFingerprint } from '../scripts/playtest-report.mjs';
+import {
+  buildPlaytestReport,
+  errorFingerprint,
+  readPlaytestExportFile,
+} from '../scripts/playtest-report.mjs';
 
 const base = {
   sessionId: 's1',
@@ -153,5 +160,155 @@ describe('playtest-report', () => {
     expect(() => buildPlaytestReport([{ name: 'bad.json', data: { schema: 2 } }])).toThrow(
       'bad.json',
     );
+  });
+
+  it('两个存档同为第 5 回合时只关联同测试者、同 saveKey 的回合，缺失可靠关联标为未知（PT-08）', () => {
+    const saveATurn5 = {
+      ...turnEnd('turn-a5', 5, 5000, [agent({ ok: true })]),
+      saveKey: 'saveaaaaaaaa',
+      testerId: 'tester1111111111',
+    };
+    const saveBTurn5 = {
+      ...turnEnd('turn-b5', 5, 5100, [agent({ ok: false, errorCode: 'http_5xx' })]),
+      status: 'failed',
+      saveKey: 'savebbbbbbbb',
+      testerId: 'tester1111111111',
+    };
+    const otherTesterSameSave = {
+      ...turnEnd('turn-other', 5, 5200, [agent({ ok: false, errorCode: 'timeout' })]),
+      status: 'failed',
+      saveKey: 'saveaaaaaaaa',
+      testerId: 'tester2222222222',
+    };
+
+    const md = buildPlaytestReport([
+      {
+        name: 'server.json',
+        data: {
+          schema: 1,
+          source: 'server',
+          exportedAt: '2026-12-13T00:00:00.000Z',
+          events: [saveATurn5, saveBTurn5, otherTesterSameSave],
+          reports: [
+            {
+              ...base,
+              id: 'rep-a',
+              at: 5300,
+              saveKey: 'saveaaaaaaaa',
+              testerId: 'tester1111111111',
+              category: 'bug',
+              severity: 'major',
+              text: '存档A第5回合反馈',
+              turn: 5,
+              // recentEventIds 同时混入了存档B与另一测试者的第 5 回合，但必须只关联存档A自己的成功回合
+              recentEventIds: ['turn-other', 'turn-b5', 'turn-a5'],
+            },
+            {
+              ...base,
+              id: 'rep-cross',
+              at: 5400,
+              saveKey: 'savecccccccc',
+              testerId: 'tester1111111111',
+              category: 'bug',
+              severity: 'minor',
+              text: '存档C缺少同档事件',
+              turn: 5,
+              recentEventIds: ['turn-b5', 'turn-a5'],
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(md).toContain('| 存档A第5回合反馈 | 第 5 回合 5.0s completed |');
+    expect(md).toContain('| 存档C缺少同档事件 | 未知 |');
+  });
+
+  it('支持 18 万条含 12 次调用的回合汇总而不爆栈，并支持流式读取导出文件（CP-09）', () => {
+    const twelveAgents = Array.from({ length: 12 }, (_, idx) =>
+      agent({ agentId: `agent_${idx}`, durationMs: 1000 + idx * 100, tokensUsed: 500 }),
+    );
+    const events = Array.from({ length: 180_000 }, (_, i) => ({
+      ...base,
+      id: `e-${i}`,
+      at: 1_700_000_000_000 + i * 1000,
+      kind: 'turn_end',
+      turn: (i % 100) + 1,
+      status: 'completed',
+      durationMs: 12_000,
+      agents: twelveAgents,
+      storyContextV2: true,
+      testerId: `tester-${i % 20}`,
+    }));
+
+    const md = buildPlaytestReport([
+      {
+        name: 'scale-180k.json',
+        data: {
+          schema: 1,
+          source: 'server',
+          exportedAt: '2026-12-13T00:00:00.000Z',
+          events,
+          reports: [],
+        },
+      },
+    ]);
+    // 20 个不同匿名测试者各自计为独立会话（PT-04：按测试者 + 会话组合去重）
+    expect(md).toContain('| 20 | 20 | 180000 | 180000 | 0 | 0 |');
+    expect(md).toContain('| agent_0 | openai-chat | m1 | 180000 |');
+
+    // 验证大文件流式分块解析器（强制设低阈值走流式分支）
+    const dir = mkdtempSync(join(tmpdir(), 'report-stream-'));
+    try {
+      const p = join(dir, 'sample.json');
+      writeFileSync(p, JSON.stringify(clientFile, null, 2), 'utf8');
+      const streamed = readPlaytestExportFile(p, 10) as {
+        schema: number;
+        events: unknown[];
+        reports: unknown[];
+      };
+      expect(streamed.schema).toBe(1);
+      expect(streamed.events).toHaveLength(clientFile.events.length);
+      expect(streamed.reports).toHaveLength(clientFile.reports.length);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('按匿名测试者与会话组合去重：同账号连续记录只计一次，换号后分别计数（PT-04）', () => {
+    const md = buildPlaytestReport([
+      {
+        name: 'server-sessions.json',
+        data: {
+          schema: 1,
+          source: 'server',
+          exportedAt: '2026-12-22T00:00:00.000Z',
+          events: [
+            // 同一测试者连续记录同一 sessionId -> 只计 1 次
+            { ...turnEnd('a-1', 1, 1000), sessionId: 'shared-s', testerId: 'tester_aaaa1111' },
+            { ...turnEnd('a-2', 2, 2000), sessionId: 'shared-s', testerId: 'tester_aaaa1111' },
+            // 另一测试者即使因旧客户端复用同一 sessionId，也必须分别计数
+            { ...turnEnd('b-1', 1, 3000), sessionId: 'shared-s', testerId: 'tester_bbbb2222' },
+            // 换号后生成的新 sessionId 也分别计数
+            { ...turnEnd('c-1', 1, 4000), sessionId: 'fresh-s', testerId: 'tester_cccc3333' },
+          ],
+          reports: [
+            {
+              ...base,
+              id: 'r-a',
+              at: 2100,
+              sessionId: 'shared-s',
+              testerId: 'tester_aaaa1111',
+              category: 'bug',
+              severity: 'minor',
+              text: '同账号同会话反馈',
+              recentEventIds: [],
+            },
+          ],
+        },
+      },
+    ]);
+    // 测试者 3 位，会话 3 个（A 连续 2 事件 + 1 反馈合为 1 个，B 单独 1 个，C 单独 1 个）
+    expect(md).toContain('| 3 | 3 | 4 | 4 | 1 | 0 |');
   });
 });

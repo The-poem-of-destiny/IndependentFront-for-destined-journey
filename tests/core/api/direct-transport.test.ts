@@ -22,6 +22,8 @@ import { requestEmbedding } from '../../../src/core/api/embedding';
 import { requestRerank } from '../../../src/core/api/reranker';
 import { fetchModels, testConnection } from '../../../src/core/api/api-tools';
 import { parseApiSource } from '../../../src/core/api/source-config';
+import { computeEmbeddingWithMeta } from '../../../src/core/memory/memory-store';
+import { AgentOrchestrator } from '../../../src/core/agents/agent-orchestrator';
 
 function llmEndpoint(overrides: Partial<ApiEndpoint> = {}): ApiEndpoint {
   return {
@@ -371,5 +373,175 @@ describe('公网显式开启兜底转发态（auto 回退 + X-Poem-Auth）', () 
       }),
     ).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('实际游戏端点转换（对话 / 向量 / 重排）严格保留玩家选择的 transportMode（WEB-01）', async () => {
+    enablePublicProxyOptInMode();
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+
+    // 1) 对话端点：经 parseApiSource 校验转换后保留 direct / proxy
+    const directSource = parseApiSource({
+      id: 'pool-direct',
+      name: 'Direct Only',
+      kind: 'llm',
+      protocol: 'openai-chat',
+      baseUrl: 'https://direct-llm.test/v1',
+      apiKey: 'sk-direct-secret',
+      defaultModel: 'gpt-direct',
+      models: ['gpt-direct'],
+      transportMode: 'direct',
+    })!;
+    const proxySource = parseApiSource({
+      id: 'pool-proxy',
+      name: 'Proxy Only',
+      kind: 'llm',
+      protocol: 'openai-chat',
+      baseUrl: 'https://proxy-llm.test/v1',
+      apiKey: 'sk-proxy-secret',
+      defaultModel: 'gpt-proxy',
+      models: ['gpt-proxy'],
+      transportMode: 'proxy',
+    })!;
+    const directLlm = llmEndpoint({
+      id: directSource.id,
+      baseUrl: directSource.baseUrl,
+      apiKey: directSource.apiKey,
+      defaultModel: directSource.defaultModel,
+      transportMode: directSource.transportMode,
+    });
+    const proxyLlm = llmEndpoint({
+      id: proxySource.id,
+      baseUrl: proxySource.baseUrl,
+      apiKey: proxySource.apiKey,
+      defaultModel: proxySource.defaultModel,
+      transportMode: proxySource.transportMode,
+    });
+    expect(directLlm.transportMode).toBe('direct');
+    expect(proxyLlm.transportMode).toBe('proxy');
+
+    // 仅直连失败时绝不回退 /api/llm/*
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(
+      postLlmRequest({
+        endpoint: directLlm,
+        body: { model: 'gpt-direct', messages: [] },
+        stream: false,
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow(TypeError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://direct-llm.test/v1/chat/completions');
+
+    // 仅转发时绝不打上游直连，直接走 /api/llm/*
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ id: 'via-proxy' })));
+    await postLlmRequest({
+      endpoint: proxyLlm,
+      body: { model: 'gpt-proxy', messages: [] },
+      stream: false,
+      signal: new AbortController().signal,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.play.test/api/llm/openai-chat/generate');
+
+    // 2) 记忆向量端点：computeEmbeddingWithMeta 保留 direct / proxy
+    fetchMock.mockClear();
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(
+      computeEmbeddingWithMeta('记忆文本', {
+        id: 'emb-direct',
+        name: 'Emb Direct',
+        baseUrl: 'https://direct-emb.test/v1',
+        apiKey: 'emb-secret',
+        defaultModel: 'text-embedding-3-small',
+        transportMode: 'direct',
+      }),
+    ).rejects.toThrow(TypeError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://direct-emb.test/v1/embeddings');
+
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ model: 'text-embedding-3-small', data: [{ embedding: [0.6, 0.8] }] }),
+      ),
+    );
+    await computeEmbeddingWithMeta('记忆文本', {
+      id: 'emb-proxy',
+      name: 'Emb Proxy',
+      baseUrl: 'https://proxy-emb.test/v1',
+      apiKey: 'emb-secret',
+      defaultModel: 'text-embedding-3-small',
+      transportMode: 'proxy',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.play.test/api/embeddings');
+
+    // 3) 重排端点：AgentOrchestrator.rerankRecalled 保留 direct / proxy
+    const makeOrch = (mode: 'direct' | 'proxy') =>
+      new AgentOrchestrator({
+        saveId: 'save-1',
+        pipeline: { stages: [], timeout: 1000, retryOnFail: false },
+        context: {} as never,
+        agentConfigs: [],
+        endpoints: [],
+        memoryRetrieval: {
+          mode: 'embedding',
+          candidateCount: 10,
+          resultCount: 5,
+          rerankerEndpoint: {
+            id: `rr-${mode}`,
+            name: 'Reranker',
+            provider: 'reranker',
+            kind: 'reranker',
+            protocol: 'openai-rerank',
+            baseUrl: `https://${mode}-rr.test/v1`,
+            apiKey: 'rr-secret',
+            defaultModel: 'bge-reranker',
+            models: ['bge-reranker'],
+            timeout: 30_000,
+            transportMode: mode,
+          },
+        },
+      });
+    const docs = [
+      { id: '1', text: 'doc 1' },
+      { id: '2', text: 'doc 2' },
+    ];
+
+    fetchMock.mockClear();
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const directRerankOut = await (
+      makeOrch('direct') as unknown as {
+        rerankRecalled: (
+          items: typeof docs,
+          docOf: (x: (typeof docs)[0]) => string,
+          q: string,
+          topK: number,
+        ) => Promise<{ rerankFallback?: string }>;
+      }
+    ).rerankRecalled(docs, (d) => d.text, 'query', 1);
+    expect(directRerankOut.rerankFallback).toBeDefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://direct-rr.test/v1/rerank');
+
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ results: [{ index: 1, relevance_score: 0.99 }] })),
+    );
+    const proxyRerankOut = await (
+      makeOrch('proxy') as unknown as {
+        rerankRecalled: (
+          items: typeof docs,
+          docOf: (x: (typeof docs)[0]) => string,
+          q: string,
+          topK: number,
+        ) => Promise<{ selected: typeof docs; rerankFallback?: string }>;
+      }
+    ).rerankRecalled(docs, (d) => d.text, 'query', 1);
+    expect(proxyRerankOut.rerankFallback).toBeUndefined();
+    expect(proxyRerankOut.selected[0]?.id).toBe('2');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.play.test/api/rerank');
   });
 });

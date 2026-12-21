@@ -14,3 +14,5 @@ export declare function buildPlaytestReport(
   files: PlaytestInputFile[],
   options?: { top?: number; now?: Date },
 ): string;
+
+export declare function readPlaytestExportFile(filePath: string, thresholdBytes?: number): unknown;

@@ -56,6 +56,7 @@ import { presetProfileForAgent } from '@engine/prompts/preset-resolution';
 import { useGameStore } from '../../../stores/game-store';
 import { GENERATION_MODE_LABELS } from '@engine/story/generation-mode';
 import { getAgentTemplate } from '@engine/prompts/agent-templates';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 
 const props = defineProps<{
   agentId: string;
@@ -184,8 +185,19 @@ watch(
 
 /** 预设型 Agent（story / direct_main / direct_cached）：提示词是预设，不是裸串 */
 const isPresetAgent = computed(() => presetProfileForAgent(props.agentId) !== null);
+/** 受保护内容包激活时，非预设 Agent 的官方默认 systemPrompt / template 锁定只读，禁止写入 localStorage 覆写层 */
+const isProtectedPromptReadonly = computed(
+  () => !isPresetAgent.value && isProtectedContentInstalled(),
+);
 
 function saveAgentSettings() {
+  if (isProtectedPromptReadonly.value) {
+    ui.toast(
+      '受保护内容包启用期间官方默认提示词只读，不可保存至本地覆写层；自定义附加要求请使用上方末尾指令 (tailPrompt)',
+      'warning',
+    );
+    return;
+  }
   // 非预设 Agent：提交 System Prompt + Template 到覆写层
   // 🔴 D44 修正 4：diff 写入 —— 草稿与解析默认相等时**删键**（不是写进覆写层），
   //    让默认层接管。这样「保存提示词」不会把展示中的默认值固化成覆写，pack 后续
@@ -330,6 +342,7 @@ function restoreAgentDefaults() {
     v-model:prompt="agentPromptDraft"
     v-model:template="agentTemplateDraft"
     :agent-id="agentId"
+    :readonly="isProtectedPromptReadonly"
   />
 
   <!-- 操作按钮 -->
@@ -354,7 +367,7 @@ function restoreAgentDefaults() {
     <!-- S-15：提示词 / 模板有未保存修改时贴在「保存提示词」左边 -->
     <span v-if="draftsDirty" class="unsaved-marker" role="status">未保存</span>
     <AppButton
-      v-if="!isPresetAgent && !hidePrompt"
+      v-if="!isPresetAgent && !hidePrompt && !isProtectedPromptReadonly"
       variant="primary"
       size="sm"
       data-testid="save-prompt"

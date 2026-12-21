@@ -8,6 +8,7 @@
  * 返回字符串 = 失败原因（直接拼进错误提示）。
  */
 import type { BeautifierRule } from '@engine/types/types';
+import { isReservedOfficialBeautifierRuleId } from '@engine/content/pack-policy-runtime';
 
 export interface ParsedRuleImport {
   rules: BeautifierRule[];
@@ -45,6 +46,9 @@ export function parseRuleImport(data: unknown): ParsedRuleImport | string {
     const label = `第 ${i + 1} 条规则`;
     if (!isRecord(item)) return `${label}不是对象`;
     if (typeof item.id !== 'string' || !item.id) return `${label}缺少 id`;
+    if (isReservedOfficialBeautifierRuleId(item.id.trim())) {
+      return `${label}的 id「${item.id.trim()}」与官方或内容包内置美化规则冲突，请改用自定义 id`;
+    }
     if (typeof item.pattern !== 'string') return `${label}缺少正则（pattern）`;
     if (typeof item.replacement !== 'string') return `${label}缺少替换内容（replacement）`;
     rules.push({

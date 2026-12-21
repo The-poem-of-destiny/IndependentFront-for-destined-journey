@@ -10,6 +10,11 @@ import { getProfile, addFP, updateProfile } from '../state/save-profile';
 import type { CharacterState, SaveSlot, PlotOutline, PlotEvent, WorldBook } from '../types/types';
 import { filterBooksByEnabledEntries } from '../content/worldbook-loader';
 import { createFixedLoreSnapshot } from '../content/lore-definitions';
+import { isProtectedContentInstalled } from '../content/pack-runtime';
+import {
+  isStrictPackVerificationEnabled,
+  stripProtectedFixedLore,
+} from '../content/pack-policy-runtime';
 import { MAX_START_LEVEL } from '../content/start-catalog-mechanics';
 import {
   attachCharacterDefinition,
@@ -48,29 +53,34 @@ export async function createJourney(input: {
     ],
     async () => {
       const profile = await getProfile(input.save.id, input.era);
+      const computedFixedLore = input.save.metadata.storyContextV2
+        ? createFixedLoreSnapshot(
+            filterBooksByEnabledEntries(input.worldBooks ?? [], [
+              ...(input.save.metadata.enabledWorldBookEntries ?? []),
+              ...characterLoreEntryUids(input.save.metadata.characterDefinitions ?? []),
+            ]),
+            {
+              characterName: input.character.name,
+              userName: input.save.metadata.userName,
+              agentId: isDirectMode(input.save.metadata.generationMode) ? 'direct_main' : 'story',
+            },
+            {
+              location: input.character.location,
+              gameTime: profile.gameTime,
+              recentText: '',
+            },
+          )
+        : undefined;
+      const persistedFixedLore =
+        isStrictPackVerificationEnabled() && isProtectedContentInstalled()
+          ? (stripProtectedFixedLore(computedFixedLore) ?? {})
+          : computedFixedLore;
       const save: SaveSlot = input.save.metadata.storyContextV2
         ? {
             ...input.save,
             metadata: {
               ...input.save.metadata,
-              fixedLore: createFixedLoreSnapshot(
-                filterBooksByEnabledEntries(input.worldBooks ?? [], [
-                  ...(input.save.metadata.enabledWorldBookEntries ?? []),
-                  ...characterLoreEntryUids(input.save.metadata.characterDefinitions ?? []),
-                ]),
-                {
-                  characterName: input.character.name,
-                  userName: input.save.metadata.userName,
-                  agentId: isDirectMode(input.save.metadata.generationMode)
-                    ? 'direct_main'
-                    : 'story',
-                },
-                {
-                  location: input.character.location,
-                  gameTime: profile.gameTime,
-                  recentText: '',
-                },
-              ),
+              fixedLore: persistedFixedLore,
             },
           }
         : input.save;
