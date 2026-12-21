@@ -17,7 +17,7 @@
 - 📌 2026-11-19 逐节演出（交互式推进）：全局设置 `stagedNarrative`（默认 true，「设置 → 消息显示 → 正文演出」）。纯状态机 `lib/stage-playback.ts`（字符偏移游标，流式中只放出完整节，断点缺席按段落临时切）与 `lib/stage-entrance.ts`（`resolveEntrances`：开楼名册里的名字不演，不拿本楼新建名单过滤）。登场规则是**演过就不再撤回**：卡片一旦播出就按当时的名字（含别名）钉进这条消息的账本，名册回读、接纳状态、是否在生成都不再撤掉它，位置按当前节重新定位、换位时静态显示；还没演的只在所在节是新放出的时候演；进度簿 `composables/useStagedPlayback.ts`（只演本次会话新到的直出正文，草稿进度交接给正式消息不回退不重放，`holdOptions` 让 `InputBar` 暂扣选项）。组件 `game/StagedNarrative.vue`（每节一个 `BeautifiedNarrative`）、`game/CharacterEntrance.vue`（立牌链，无素材只浮现名字题签，`mask-position` 动画是 `docs/design.md` §6.4 登记的例外）、`game/combat/CombatBeatCard.vue`（`combat-view.ts` 的 `parseCombatBeat`）。🔴 与 `ActionPanel` 的分工：`<action_info>` 默认一律交给 `ActionPanel`；只有面板里有 `|行动者|` 行（直出正文战斗逐拍契约）时由 `CombatBeatCard` 接管 —— 认行复用 `lib/action-panel.ts` 的 `parseActionPanel`，`parseCombatBeat` 只吃它摊平后的格，别再写第二个面板解析器。📌 2026-11-23（未真机验证）：上一句「CombatBeatCard 分工」已作废 —— `CombatBeatCard.vue` 与 `parseCombatBeat` 已删，`<action_info>` 一律交给 `ActionPanel`，有 `|行动者|` 行的面板由它按 `view.kind = exchange` 画成交锋；ChatFlow 的 `STAGE_YIELD_SELECTOR` 去掉了 `.combat-beat`（`.action-panel-card` 仍在）。`BeautifiedNarrative` 不再给面板叠 `fx-ink-block`，改传 `entrance`（`reveal === 'once' && onceActive`，闸门关 / 历史消息不播）让面板播当前样式自己的入场。认行仍只有 `parseActionPanel` 一个入口，别再写第二个面板解析器。🔴 `BeautifiedNarrative` 的 `imageSlice` 属性：插画 occurrence 按整条消息计数，每节要加上前面各节的图数，生图侧取整条正文，消息末尾图带只挂末节；缺省时行为不变。`lib/game-pipeline.ts` 的 `StoryChunkCallback` 第三参 `stage` 只在直出主笔给出，`GamePage` 同帧提交 `streamingStage`。键盘与点击在 `ChatFlow.vue`：Space / Enter 推进、按住 Ctrl 快进（单独按住约 300ms 才进入，期间按别的键或滚轮即取消，单按一下不推进）、End 全部显示、左键点正文推进，让路清单 `STAGE_YIELD_SELECTOR` 加右键菜单 / `hasOpenDialog()` / `activeModal` / `isInCombat` / 选字 / 输入法。小条「全文」直接把 `stagedNarrative` 设为 false（关闭时 DOM 与引入前一致）。📌 2026-11-20：小条不再挂在 `StagedNarrative` 末尾，改为 `game/StageControls.vue`，由 ChatFlow 挂在 `InputBar` 正上方（`.stage-dock` 高度 0、内层绝对定位，出现 / 收起都不挤动布局；`.chat-messages` 底部留 56px 免得盖住最后一条消息的操作条）；可收起成「演出」标签，状态存 `UiSettings.stagedControlsCollapsed`（默认 false）。设计见 [交互式推进设计](../../docs/planning/2026-11-19-interactive-progression-design.md)。
 - 📌 2026-11-22 实验性变量协议（状态树，分支 `experimental-variables`，**未经真实模型与真机游玩验证**）：全局设置 `stateProtocol: 'legacy' | 'tree'`（`stores/settings-types.ts` + `settings-store.ts` 两处声明，经 `main.ts` 接到引擎设置缝；「设置 → 开发者 → 实验性变量协议（状态树）」开关，`DeveloperSection.vue`，缺省 legacy）。`lib/game-pipeline.ts` 接纳直出时把存档档案交给 `buildDirectPatches`、用返回的 `deltaTime`，tree 下把更新记录写到本楼 assistant 消息 `stateUpdates`，并在拍回合快照前清掉更早楼层记录里的前值 / 后值；`stateWriteStats` 补全后进调试记录。新组件 `game/StateEditorPanel.vue`（变量修改器，`activeModal === 'variables'`）与 `game/StateUpdateBlock.vue`（每楼更新块），各配纯函数 `state-editor-view.ts` / `state-update-view.ts`；`lib/status-view.ts` 是状态时长显示的唯一真源（`durationText` 优先）。`stores/game-store.ts` 新增：`readStateEditorSnapshot`、`commitStateEdit`、`undoLastStateEdit`（撤销栈 `stateEditUndoStack` 只在内存、存引擎撤销凭据，换回合清空，`clearStateEditUndo`；📌 2026-11-25 审查 R4 改）、`openStateEditorAt` / `stateEditorFocusPath` / `consumeStateEditorFocus`、`planStateUpdateRevision`、`commitStateUpdateRevision`；写入全走引擎 `StateManager.commitPlayerEdit`。🔴 已知限制：从修改器撤销一次更新块修订只还原状态、不还原该楼记录，之后再修订该行会按现值报冲突。📌 2026-11-25 此条已作废（审查 R4，`refactor/state-edit-snapshot-undo`）：修改器撤销改为内核快照整体还原（`StateManager.undoPlayerEdit`，指纹不符即拒绝）；更新块修订的状态提交与该楼记录写回在同一事务（`commitPlayerEdit` 的 `record` 参数），撤销时该楼记录一并还原，之后再修订该行不报冲突。📌 2026-11-25（审查 R6，`refactor/state-editor-split`）：`readStateEditorSnapshot` / `commitStateEdit` / `undoLastStateEdit` / `stateEditUndoStack` / `clearStateEditUndo` / `openStateEditorAt` / `stateEditorFocusPath` / `consumeStateEditorFocus` / `planStateUpdateRevision` / `commitStateUpdateRevision` 已从 `game-store` 搬到 `stores/state-edit-store.ts`（`useStateEditStore`），名字不变（上文「`stores/game-store.ts` 新增」按此读）。`game-store` 只留 `sessionEpoch` 世代号，切存档 / 时间线恢复时新 store 同步清空撤销栈与定位路径；提交在途时世代变了，旧撤销凭据不压进新会话。「最新一楼」只认 `state-update-view.ts` 的 `latestUpdateFloorId`。设计见 [状态树投影协议设计](../../docs/planning/2026-11-22-mvu-projection-protocol-design.md)。
 - 📌 2026-11-20 露骨内容开关：全局设置 `nsfwContent`（默认 false，「设置 → 内容包 → 露骨内容」）。游戏界面显示内容包文本经 `composables/useNsfwText.ts`；🔴 世界书编辑器与 Agent / 预设提示词编辑器是「直接查看原文」，**不许**过滤（`WorldBookEditor` 只加 NSFW 徽章）。建档页的 `summary()` 必须先过滤再剥 HTML 标签。插画分级上限读 `effectiveMaxRating(imageMaxRating, nsfwContent)`，别直接读 `imageMaxRating`。`game-pipeline.loadActiveWorldBooks` 与 `create-store` 两处世界书加载经 `filterNsfwBooks`。设计见 [露骨内容开关](../../docs/planning/2026-11-20-explicit-content-switch-design.md)。
-- 新档只开放 `direct` 和 `direct_cached`。原卡入口由 `TurnGame.vue` 和 `lib/use-turn-game.ts` 将模式写入开场，`TurnPresetPanel.vue` 区分本机默认和本档覆盖。旧版设置以 `generationSettingsGroups` 控制可见项，仅载入旧 Agent 档时开放其兼容配置。
+- 2026-12-21 起，本机固定资料和发行内容包共用 `GamePage.vue`、`ChatFlow.vue`、`InputBar.vue`、场景和状态面板。`__TURN_SOURCE__` 只指明资料来源。经 `lib/use-turn-game.ts` 从楼层快照读写，新档开放 `direct` 和 `direct_cached`。`TurnPresetPanel.vue` 区分本机默认和本档覆盖。
 - 旧版缓存直出为 `direct_cached`，配置页单列缓存主生成的连接、参数、预设与渠道策略，运行时仍是 `direct_main`。`DebugPanel` 区分缓存读取、写入、普通输入与总输入，缺字段保持未知。详见 [缓存直出](../../docs/reference/direct-generation-cache.md)。
 
 - 原生角色：`stores/content-store.ts` 载入 `characters` 分节；`create-store.ts` 选择并冻结作者定义；`lib/game-pipeline.ts` 暂存主叙事更新，在回合接纳后经 `StateManager` 提交。`CharacterViewerModal.vue` 内嵌 `CharacterChronicleTab.vue`，支持重要筛选、搜索、排序和来源详情；协议与边界见 [角色系统](../../docs/reference/character-system.md)。
@@ -1201,13 +1201,16 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │       测试位于 tests/ui/components/create/ ← AttributeEditor / PointsBar / SelectableCard / CreateSteps /
 │   │                                   CreateStepDestinyCore / CreateStepConfirm.assets
 │   ├── game/
-│   │   ├── TurnGame.vue             ← 指定原卡的新档主页面，lib/use-turn-game.ts 只通过楼层快照读写
+│   │   ├── TurnDialogs.vue / TurnComposer.vue / TurnBranches.vue ← 复用游戏页与通用弹窗，提供建档、行动、草稿与分支操作
+│   │   │   lib/use-turn-controls.ts 连接菜单、输入和弹窗。lib/use-turn-game.ts 负责读写、取消与草稿恢复
+│   │   │   lib/turn-chat.ts 和 lib/turn-overview.ts 从当前分支提取聊天、场景与角色显示字段
 │   │   ├── TurnNarrative.vue / TurnArchiveReader.vue / TurnSaveRemoval.vue ← 正文面板、只读分支和备份核对后删除
 │   │   │   lib/turn-rules.ts 读取本机或包内原卡，lib/turn-preset-source.ts 校验当前包和授权
 │   │   ├── TurnChoices.vue / TurnJournal.vue ← 通用行动选项、按分支管理讨论和总结
 │   │   ├── TurnActions.vue / TurnInspector.vue / TurnCharacterSheet.vue  ← 原卡操作、记录与角色
 │   │   ├── TurnReplay.vue           ← 单独的离线样本回放页
-│   │   ├── GamePage.vue             ← 游戏页主布局（三栏 + **10 个页面级弹窗**；持有 --rail-w）
+│   │   ├── GamePage.vue             ← 共用游戏页，宽屏三栏，窄屏用故事、场景、状态、工具切换同一组组件
+│   │   │                               原卡用 TurnDialogs 连接工具栏和存档窗口。以下 activeModal 仅针对原有引擎调用
 │   │   │                               `game.activeModal` 是**单选位**，十个取值：items / characters /
 │   │   │                               quests / plot / memory / snapshots / gallery / workshop / map /
 │   │   │                               debug（最后一个还要 `s.developerMode`）
@@ -1229,9 +1232,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                                  store 侧 `fullscreenStatus` / `toggleFullscreen` 一并删除
 │   │   │                               两级面板（主菜单 / 帮助说明）用一个 `panel` 状态机 + `watch(open)`
 │   │   │                               归位，**不按 `open` 重挂组件**
-│   │   │                               🔴 「存档管理」**不导航**：`ui.openSaveManager()` 打开 App.vue
-│   │   │                                  常驻的 `shared/SaveManager.vue`，GamePage 保持挂载；切换存档时
-│   │   │                                  App.vue 的 view key 才随 `activeSaveId` 改变并重挂 GamePage
+│   │   │                               「存档管理」在游戏页内打开 shared/SaveManager.vue。原卡由会话提供列表与操作，
+│   │   │                                  切换活动存档时不重挂 GamePage，也不调用旧库的 loadSaves
 │   │   │                               🔴 帮助说明里的键位与交互**逐条对着代码写**（改键位时两处一起改）
 │   │   ├── MapPanel.vue / TopBar.vue / SideToolbar.vue / ScenePanel.vue / ChatFlow.vue / InputBar.vue
 │   │   │                               [游戏菜单 2026-09-13] TopBar 只剩存档名 + 轮数 + 那颗入口按钮
@@ -1712,6 +1714,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 共享 `AppModal` 经 `lib/modal-focus.ts` 管理嵌套焦点、Tab 环绕、Escape 与焦点归还；Toast 使用 live region，点击型 AppCard 支持键盘。存档选择与背景选择使用独立原生按钮，避免包裹行内其他交互控件。
 
 ### 2026-09-13 游戏菜单与 Esc 分层补注
+
+> 2026-12-21 补充。原卡沿用此菜单，Esc 先交给顶层弹窗或音乐播放器。窄屏当前为场景、状态或工具时，Esc 先返回故事。设置和扩展往返仅在同档、同一楼和同一版本时恢复未发送的行动。
 
 游戏页的三颗常驻按钮（「← 首页」「设置」「全屏」）与侧栏「设置」合并成 `GameMenu` 一颗入口：点击或按 `Esc` 呼出，五项 = 设置 / 扩展 / 存档管理 / 返回首页 / 帮助说明。`Esc` 的裁决在 **`GamePage.vue` 的 `onEscapeCapture`**，挂在 **window + capture**：
 

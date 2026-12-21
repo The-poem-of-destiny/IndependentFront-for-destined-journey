@@ -32,6 +32,7 @@ function apiSourcesMock(): { initialized: boolean } {
 
 const mocks = vi.hoisted(() => ({
   turnCardEnabled: false,
+  saveIndex: vi.fn<() => Promise<{ id: string; updatedAt: number }[]>>(),
   game: {
     saves: [] as Array<{
       id: string;
@@ -86,9 +87,18 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@engine/turn/floor-store', () => ({
+  FloorStore: class {
+    saveIndex = mocks.saveIndex;
+    close() {}
+  },
+}));
 vi.mock('../../../../src/ui/lib/turn-route', () => ({
   get turnCardEnabled() {
     return mocks.turnCardEnabled;
+  },
+  get turnSource() {
+    return mocks.turnCardEnabled ? 'pack' : undefined;
   },
   TURN_LIST: '@list',
 }));
@@ -160,6 +170,7 @@ async function mountHome() {
 
 beforeEach(() => {
   mocks.turnCardEnabled = false;
+  mocks.saveIndex.mockReset().mockResolvedValue([]);
   mocks.game.saves.length = 0;
   mocks.game.loadSaves.mockReset().mockResolvedValue();
   mocks.ui.navigate.mockReset();
@@ -194,19 +205,40 @@ afterEach(() => {
 });
 
 describe('HomePage 主存档按钮', () => {
-  it('原卡配置的开局和继续只进楼层页，旧档保留独立入口', async () => {
+  it('原卡配置的首页只提供一个存档入口，开局和存档目录共用游戏页', async () => {
     mocks.turnCardEnabled = true;
     mocks.game.saves.push({ id: '旧存档', updatedAt: 300 });
     const home = await mountHome();
     expect(mocks.game.loadSaves).not.toHaveBeenCalled();
-    expect(home.findComponent(HomeOnboarding).exists()).toBe(false);
+    const guide = home.getComponent(HomeOnboarding).props('model');
+    expect(guide.steps[0]).toMatchObject({ required: true, status: 'todo' });
+    expect(guide.steps[1].sub).toBeUndefined();
+    expect(guide.steps[2].hint).toContain('缓存直出');
+    expect(guide.doneCount).toBe(0);
     await home.get('.btn-new-game').trigger('click');
     expect(mocks.ui.navigate).toHaveBeenCalledWith('turn');
-    await home.get('.btn-turn-saves').trigger('click');
+    expect(home.find('.btn-legacy-saves').exists()).toBe(false);
+    await home.get('.btn-load').trigger('click');
     expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn', '@list');
-    await home.get('.btn-legacy-saves').trigger('click');
-    expect(mocks.ui.openSaveManager).toHaveBeenCalledOnce();
+    expect(mocks.ui.openSaveManager).not.toHaveBeenCalled();
     expect(mocks.ui.navigate).toHaveBeenCalledTimes(2);
+  });
+
+  it('首页继续最近更新的原卡存档，忽略实验数据，仍可直接新建', async () => {
+    mocks.turnCardEnabled = true;
+    mocks.saveIndex.mockResolvedValue([
+      { id: 'card-first', updatedAt: 5 },
+      { id: 'lab-probe', updatedAt: 9 },
+      { id: 'card-second', updatedAt: 3 },
+    ]);
+    const home = await mountHome();
+    expect(home.get('.btn-new-game').text().replace(/\s/g, '')).toBe('✦继续');
+    await home.get('.btn-new-game').trigger('click');
+    expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn', 'card-first');
+    await home.get('.btn-new-save').trigger('click');
+    expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn');
+    expect(mocks.saveIndex).toHaveBeenCalledOnce();
+    expect(mocks.game.loadSaves).not.toHaveBeenCalled();
   });
 
   it('无存档时显示“新建存档”并进入创角页', async () => {

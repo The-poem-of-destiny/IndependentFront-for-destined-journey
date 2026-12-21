@@ -1,3 +1,4 @@
-/** 仅由装载了固定原卡的构建开启，不从 URL 或玩家设置切换。 */
-export const turnCardEnabled = typeof __TURN_CARD__ !== 'undefined' && __TURN_CARD__;
+/** 当前游戏以楼层存档为准。本机使用固定原卡，普通发行包按授权读取已安装的内容。 */
+export const turnSource = typeof __TURN_SOURCE__ === 'undefined' ? undefined : __TURN_SOURCE__;
+export const turnCardEnabled = turnSource !== undefined;
 export const TURN_LIST = '@list';

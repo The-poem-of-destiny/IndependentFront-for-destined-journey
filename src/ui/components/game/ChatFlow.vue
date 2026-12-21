@@ -2,6 +2,9 @@
 import { effectiveMaxRating } from '@engine/image/image-prompt';
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import InputBar from './InputBar.vue';
+import TurnNarrative from './TurnNarrative.vue';
+import { useNsfwText } from '@ui/composables/useNsfwText';
+import { turnChatMessages, type TurnChatBinding } from '@ui/lib/turn-chat';
 import type { AgentActivityRun, ChatMessage, SystemEvent } from '@engine/types/types';
 import { isDirectMode } from '@engine/story/generation-mode';
 import { escapeHtml } from '@engine/story/beautifier';
@@ -64,6 +67,7 @@ const CARD_COMPONENTS: Record<string, Component> = {
 
 const props = defineProps<{
   messages?: ChatMessage[];
+  turn?: TurnChatBinding;
   isGenerating?: boolean;
   systemEventsVisible?: boolean;
   systemEventFilters?: Record<string, boolean>;
@@ -73,6 +77,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  'update:input': [value: string];
   send: [content: string];
   'select-option': [text: string];
   stop: [];
@@ -86,11 +91,19 @@ const ui = useUIStore();
 const sceneImages = useSceneImageStore();
 
 const container = ref<HTMLDivElement>();
+const inputBar = ref<InstanceType<typeof InputBar>>();
+const filter = useNsfwText();
+// 单独依赖 history，原卡的按键、赠礼、流式帧均不重新投影整段历史。
+const history = computed(() => props.turn?.history);
+const renderMessages = computed<ReturnType<typeof turnChatMessages>>(() =>
+  history.value ? turnChatMessages(history.value, filter) : (props.messages ?? []),
+);
 const expandedIds = ref<Record<string, boolean>>({});
 const pinnedToBottom = ref(true);
 const messageDepths = computed(() => computeConversationalDepths(props.messages ?? []));
 const activityRunsByMessage = computed(() => {
   const grouped = new Map<string, AgentActivityRun[]>();
+  if (props.turn) return grouped;
   for (const run of game.agentActivityRuns ?? []) {
     if (!run.sourceMessageId) continue;
     const runs = grouped.get(run.sourceMessageId);
@@ -102,29 +115,66 @@ const activityRunsByMessage = computed(() => {
 
 /** 滚到底部（进存档 / 新消息 / 快照回退时调用）。nextTick 等本轮 DOM 落定。 */
 function scrollToBottom() {
+  pinnedToBottom.value = true;
   nextTick(() => {
     const el = container.value;
     if (el) el.scrollTop = el.scrollHeight;
   });
 }
 
+// 只滚动正文栏；定位有输入的楼层时，先让玩家行动出现在视口里。
+function scrollToFloor(index: number) {
+  if (!Number.isInteger(index) || index < 0) return;
+  nextTick(() => {
+    const el = container.value;
+    const target = el?.querySelector<HTMLElement>(
+      '[data-floor-input="' + index + '"], [data-floor="' + index + '"]',
+    );
+    if (!el || !target) return;
+    const padding = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - padding;
+    handleChatScroll();
+  });
+}
+
+function focusInput() {
+  nextTick(() => inputBar.value?.focusInput());
+}
+
+function locateLastFloor() {
+  if (history.value?.length) scrollToFloor(history.value.length - 1);
+  else scrollToBottom();
+}
+
+// 同一楼的后台刷新不抢走阅读位置；切到同深度的另一条分支也必须定位。
+const head = computed(() => history.value?.[history.value.length - 1]);
+watch([() => head.value?.saveId, () => head.value?.id], locateLastFloor);
+watch(
+  () => props.turn?.canCancel,
+  (canCancel) => {
+    if (canCancel) scrollToBottom();
+  },
+);
+
 // 新消息是 `messages.value.push` —— 数组原地变更，只有 length 会变，靠它触发。
 watch(
-  () => props.messages?.length,
+  () => (props.turn ? undefined : props.messages?.length),
   () => scrollToBottom(),
 );
 
 // 载入存档 / 快照回退是 `messages.value = await getMessages(...)` —— 整体换数组，
 // **长度可能完全不变**（回到同一轮），length watcher 不会触发，必须盯数组引用。
 watch(
-  () => props.messages,
+  () => (props.turn ? undefined : props.messages),
   () => scrollToBottom(),
 );
 
 watch(
   () => props.streamingText,
-  () => {
-    if (pinnedToBottom.value) handleNarrativeResize();
+  (text) => {
+    // 原卡落盘后由楼层定位接管，清空预览时不能再次把长正文滚到末尾。
+    if (props.turn && !text) return;
+    handleNarrativeResize();
   },
 );
 
@@ -258,7 +308,8 @@ function mentionsFor(msg: ChatMessage): { names: readonly string[]; index: NameI
  * 只对「开关开 × 直出模式 × 本次会话新到的故事正文」演出；其余一律原渲染（关掉开关时 DOM 与引入前一致）。
  * 进度簿在 `useStagedPlayback`，这里只管名册、输入与快进节拍。
  */
-const stagedEnabled = () => s.stagedNarrative !== false && isDirectMode(game.generationMode);
+const stagedEnabled = () =>
+  !props.turn && s.stagedNarrative !== false && isDirectMode(game.generationMode);
 const staged = useStagedPlayback({
   enabled: stagedEnabled,
   messages: () => props.messages,
@@ -306,7 +357,8 @@ let generationRoster: StageRosterEntry[] | null = null;
 watch(
   () => !!props.isGenerating,
   (generating, was) => {
-    if (generating && !was) generationRoster = (game.characters ?? []).map(rosterEntryOf);
+    if (!props.turn && generating && !was)
+      generationRoster = (game.characters ?? []).map(rosterEntryOf);
   },
   { flush: 'sync' },
 );
@@ -456,8 +508,10 @@ function showFullText() {
 
 /** 发送新输入：先把还在演的全部放完，再交给 GamePage */
 function sendInput(content: string) {
-  stopFastForward();
-  staged.skipEverything();
+  if (!props.turn) {
+    stopFastForward();
+    staged.skipEverything();
+  }
   emit('send', content);
 }
 
@@ -656,6 +710,7 @@ function findPressTarget(): ChatMessage | undefined {
 watch(
   () => !!props.isGenerating,
   (generating, wasGenerating) => {
+    if (props.turn) return;
     if (generating) {
       if (!wasGenerating) generationBaselineId = latestAssistantMsg.value?.id ?? null;
       return;
@@ -711,7 +766,7 @@ const latestAssistantMsg = computed<ChatMessage | undefined>(() => {
  * 已废弃的尝试（GAME-10）：重试后旧输出被标成 failed 但仍在列表里。连续的几条折成
  * 一行「已废弃的尝试（N）」，默认收起；它们没有操作条、没有右键、不画插画。
  */
-const discarded = computed(() => groupDiscardedAttempts(props.messages ?? []));
+const discarded = computed(() => groupDiscardedAttempts(props.turn ? [] : (props.messages ?? [])));
 const discardedOpen = ref<Record<string, boolean>>({});
 function toggleDiscarded(id: string) {
   discardedOpen.value = { ...discardedOpen.value, [id]: !discardedOpen.value[id] };
@@ -737,6 +792,7 @@ function activityRunsForMessage(messageId: string) {
  * 友好文案（presentToolActivity 的 label）。无活动时兜底「正在构思…」。
  */
 const thinkingText = computed(() => {
+  if (props.turn) return props.turn.status || '正在处理…';
   const run = game.currentAgentActivityRun;
   if (!run) return '正在构思…';
   // 最新 running step（没有则取整个 run 的最后一个 step）
@@ -795,11 +851,13 @@ const latestTurnMsg = computed<ChatMessage | undefined>(() => {
  * 从持久化状态推导出来，在那条输入下面立一条「上一回合未完成」横幅。
  */
 const unfinishedTurn = computed(() =>
-  findUnfinishedTurn(props.messages ?? [], {
-    isGenerating: !!props.isGenerating,
-    hasLiveRecord: (id) =>
-      activityRunsForMessage(id).some((run) => activityRunSideTaskLabel(run) === null),
-  }),
+  props.turn
+    ? undefined
+    : findUnfinishedTurn(props.messages ?? [], {
+        isGenerating: !!props.isGenerating,
+        hasLiveRecord: (id) =>
+          activityRunsForMessage(id).some((run) => activityRunSideTaskLabel(run) === null),
+      }),
 );
 
 const UNFINISHED_MESSAGES = {
@@ -810,7 +868,9 @@ const UNFINISHED_MESSAGES = {
 
 /** 操作条显示在这条消息下面吗（生成中 / 战斗中整条收起，那时一个都点不了） */
 function showTurnActions(msg: ChatMessage): boolean {
-  return latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat;
+  return (
+    !props.turn && latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat
+  );
 }
 
 function menuFor(msg: ChatMessage): {
@@ -844,7 +904,7 @@ function menuFor(msg: ChatMessage): {
 
 /** 这条消息上右键有没有事可做（也决定要不要把美化框里的右键转发上来） */
 function canOpenMenu(msg: ChatMessage): boolean {
-  if (game.isAgentCombat || props.isGenerating) return false;
+  if (props.turn || game.isAgentCombat || props.isGenerating) return false;
   const can = menuFor(msg);
   return can.canRollback || can.canImage || can.canRewrite || can.canRestore;
 }
@@ -1104,7 +1164,17 @@ function handleScrollClose() {
   closeCtxMenu();
 }
 
+// 窄屏切换面板、横竖屏转换或键盘弹出都会改变可读高度。只让原本停在底部的对话跟随。
+let chatSize: ResizeObserver | undefined;
 onMounted(() => {
+  if (props.turn && container.value && typeof ResizeObserver !== 'undefined') {
+    chatSize = new ResizeObserver(() => {
+      if (!container.value?.clientHeight) return;
+      if (pinnedToBottom.value) handleNarrativeResize();
+      else handleChatScroll();
+    });
+    chatSize.observe(container.value);
+  }
   window.addEventListener('click', handleGlobalClick);
   window.addEventListener('keydown', handleEsc);
   window.addEventListener('scroll', handleScrollClose, true); // capture：捕获容器内滚动
@@ -1114,9 +1184,10 @@ onMounted(() => {
   window.addEventListener('wheel', onStageWheel, { capture: true, passive: true });
   // 进存档时消息早已就位，两个 watcher 都不会触发 —— 必须显式滚一次。
   // 后续插画字节异步装载会触发 resize（pinnedToBottom 初值 true），自动保持钉底。
-  scrollToBottom();
+  locateLastFloor();
 });
 onUnmounted(() => {
+  chatSize?.disconnect();
   window.removeEventListener('click', handleGlobalClick);
   window.removeEventListener('keydown', handleEsc);
   window.removeEventListener('scroll', handleScrollClose, true);
@@ -1133,7 +1204,12 @@ onUnmounted(() => {
  * 游戏页要读这一层：Esc 是分层的，游戏菜单在最底下 —— 右键菜单开着时菜单必须让路，
  * 否则一次 Esc 会同时关掉右键菜单并把游戏菜单弹出来。
  */
-defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
+defineExpose({
+  ctxMenuOpen: computed(() => ctxMenu.value !== null),
+  focusInput,
+  scrollToFloor,
+  scrollToBottom,
+});
 </script>
 
 <template>
@@ -1141,21 +1217,26 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
     <div
       ref="container"
       class="chat-messages"
+      :aria-label="turn ? '当前分支' : undefined"
       tabindex="0"
       @scroll="handleChatScroll"
       @click="onStageClick"
     >
-      <div v-if="!messages || messages.length === 0" class="chat-empty">
+      <div v-if="!renderMessages.length" class="chat-empty">
         <span class="chat-empty-glyph" aria-hidden="true">❦</span>
         <p>等待冒险开始...</p>
         <p class="chat-empty-hint">在下方输入你的行动来推进故事</p>
       </div>
 
-      <template v-for="msg in messages" :key="msg.id">
+      <template v-for="msg in renderMessages" :key="turn ? msg.role + ':' + msg.id : msg.id">
         <!-- 用户消息 -->
         <template v-if="msg.role === 'user'">
           <!-- 不挂原生 title：右键提示反复弹在正文上（GAME-22），可见入口改为下方操作条 -->
-          <div class="bubble-row bubble-row-player" @contextmenu="onContextMenu($event, msg)">
+          <div
+            class="bubble-row bubble-row-player"
+            :data-floor-input="turn ? msg.turn : undefined"
+            @contextmenu="onContextMenu($event, msg)"
+          >
             <div class="bubble bubble-player">
               <span class="bubble-prefix">你:</span>
               <!-- 内容先过 escapeHtml()，再只把换行还原成 <br>。别把 escapeHtml 摘掉 -->
@@ -1256,14 +1337,26 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
         <div
           v-else-if="msg.role === 'assistant' && !discarded.memberIds.has(msg.id)"
           :data-message-id="msg.id"
+          :data-floor="turn ? msg.turn : undefined"
           class="bubble-row bubble-row-narrative"
           :class="{ 'bubble-row-settled': skipsEnter(msg) }"
           @contextmenu="onContextMenu($event, msg)"
         >
           <div class="bubble bubble-narrative-full">
+            <template v-if="turn && msg.floor">
+              <div class="floor-heading">
+                <span>{{ msg.floor.label }}</span>
+                <span v-if="msg.floor.location">{{ msg.floor.location }}</span>
+              </div>
+              <TurnNarrative class="narrative-body" :text="msg.content" />
+              <details v-if="msg.floor.summary" class="floor-summary">
+                <summary>本楼摘要</summary>
+                {{ msg.floor.summary }}
+              </details>
+            </template>
             <!-- 逐节演出（交互式推进）：只给本次会话新到的直出正文；其余与引入前一致 -->
             <StagedNarrative
-              v-if="stagedViewOf(msg)"
+              v-else-if="stagedViewOf(msg)"
               class="narrative-body"
               :view="stagedViewOf(msg)!"
               :content="msg.content"
@@ -1302,14 +1395,22 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
             <span v-if="msg.timestamp" class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
 
             <!-- 本楼状态更新（状态树协议 §12）：已接纳、带记录、逐节演出放完才出现；默认收起 -->
-            <StateUpdateBlock v-if="showsUpdateBlock(msg)" :message="msg" />
+            <StateUpdateBlock v-if="!turn && showsUpdateBlock(msg)" :message="msg" />
 
             <!--
               最新一回合的可见操作条（GAME-04）：常显但压低，悬停 / 聚焦时才提亮 ——
               正文优先，这一行不跟叙事抢视线。右键菜单保留为快捷方式。
             -->
             <div
-              v-if="showTurnActions(msg)"
+              v-if="turn && msg.turn === turn.history.length - 1 && $slots['turn-actions']"
+              class="turn-actions current-actions"
+              role="group"
+              aria-label="这一回合的操作"
+            >
+              <slot name="turn-actions" />
+            </div>
+            <div
+              v-else-if="showTurnActions(msg)"
               class="turn-actions"
               role="group"
               aria-label="这一回合的操作"
@@ -1442,7 +1543,14 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
         class="bubble-row bubble-row-narrative"
       >
         <div class="bubble bubble-narrative-full">
+          <TurnNarrative
+            v-if="turn"
+            class="narrative-body streaming-content"
+            :text="filter(streamingText)"
+            streaming
+          />
           <BeautifiedNarrative
+            v-else
             class="narrative-body streaming-content"
             :text="streamingText"
             streaming
@@ -1468,7 +1576,15 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
           />
         </div>
       </div>
+      <slot name="after-messages" />
     </div>
+
+    <div v-if="turn && !pinnedToBottom" class="latest-dock">
+      <AppButton variant="secondary" size="sm" @click="scrollToBottom">
+        <i class="fa-solid fa-arrow-down" aria-hidden="true" /> 到最新
+      </AppButton>
+    </div>
+    <slot name="before-input" />
 
     <!-- 润色进行中锁住发送（GAME-07）：润色结果会写回最新正文，期间开新回合会两头打架 -->
     <!-- 演出控制条：浮在输入框上沿，只给正在演的那一条；可收起（设置 stagedControlsCollapsed） -->
@@ -1486,10 +1602,18 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
     </Transition>
 
     <InputBar
-      :disabled="isGenerating"
-      :stopping="game.currentAgentActivityRun?.status === 'stopping'"
-      :locked-reason="game.isRewriting ? '正在润色正文，完成后再继续…' : undefined"
+      ref="inputBar"
+      :model-value="turn?.input"
+      :hint="turn?.hint"
+      :disabled="turn ? turn.canCancel : isGenerating"
+      :locked="turn?.blocked"
+      :send-disabled="!!turn && !turn.canSend"
+      :send-label="turn?.revising ? '生成新分支' : '发送'"
+      :stop-label="turn ? '取消生成' : undefined"
+      :stopping="!turn && game.currentAgentActivityRun?.status === 'stopping'"
+      :locked-reason="!turn && game.isRewriting ? '正在润色正文，完成后再继续…' : undefined"
       :hold-options="holdStageOptions"
+      @update:model-value="emit('update:input', $event)"
       @send="sendInput"
       @stop="emit('stop')"
     />
@@ -1497,7 +1621,7 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
     <!-- 右键菜单（回退只在最新一条；配图哪条都行，off 档下整项不出现） -->
     <Teleport to="body">
       <div
-        v-if="ctxMenu"
+        v-if="!turn && ctxMenu"
         ref="ctxMenuEl"
         class="ctx-menu"
         role="menu"
@@ -1604,6 +1728,43 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
   flex-direction: column;
   gap: 22px;
 }
+.floor-heading,
+.floor-summary {
+  color: var(--theme-text-secondary);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.floor-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--theme-spacing-sm);
+  margin-bottom: var(--theme-spacing-sm);
+}
+.floor-heading span:first-child {
+  color: var(--theme-primary);
+  font-family: var(--theme-font-title);
+}
+.floor-summary {
+  margin-top: var(--theme-spacing-sm);
+  white-space: pre-line;
+}
+.floor-summary summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.latest-dock {
+  position: relative;
+  height: 0;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 1;
+}
+.latest-dock > * {
+  min-height: 36px;
+  margin-bottom: var(--theme-spacing-sm);
+}
 .chat-empty {
   display: flex;
   flex-direction: column;
@@ -1700,6 +1861,7 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
 }
 /* 玩家发言 — 手稿旁注: 淡金底 + 整圈细描边 */
 .bubble-player {
+  overflow-wrap: anywhere;
   background: color-mix(in srgb, var(--theme-primary) 6%, var(--theme-card-bg));
   color: var(--theme-text-primary);
   text-align: left;
@@ -1914,6 +2076,17 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
   opacity: 0.6;
   transition: opacity 150ms ease;
 }
+.turn-actions.current-actions {
+  opacity: 1;
+}
+.turn-actions.current-actions :deep(.turn-action:not(:disabled)) {
+  color: var(--theme-text-secondary);
+}
+@media (max-width: 899px) {
+  .turn-actions.current-actions :deep(.turn-action) {
+    min-height: 44px;
+  }
+}
 .turn-actions-player {
   justify-content: flex-start;
   padding: 0 var(--theme-spacing-sm, 8px);
@@ -1923,8 +2096,9 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
 .turn-actions:focus-within {
   opacity: 1;
 }
-.turn-action {
+.turn-actions :deep(.turn-action) {
   display: inline-flex;
+  min-height: 36px;
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
@@ -1939,21 +2113,21 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
     background 150ms ease,
     border-color 150ms ease;
 }
-.turn-action:hover:not(:disabled) {
+.turn-actions :deep(.turn-action:hover:not(:disabled)) {
   color: var(--theme-text-primary);
   background: var(--theme-surface-hover, var(--theme-card-bg));
   border-color: var(--theme-card-border);
 }
-.turn-action:focus-visible {
+.turn-actions :deep(.turn-action:focus-visible) {
   outline: 2px solid var(--theme-primary);
   outline-offset: 1px;
   color: var(--theme-text-primary);
 }
-.turn-action:disabled {
+.turn-actions :deep(.turn-action:disabled) {
   cursor: not-allowed;
   opacity: 0.5;
 }
-.turn-action i {
+.turn-actions :deep(.turn-action i) {
   font-size: 0.6875rem;
   opacity: 0.85;
 }
@@ -1974,7 +2148,7 @@ defineExpose({ ctxMenuOpen: computed(() => ctxMenu.value !== null) });
 }
 @media (prefers-reduced-motion: reduce) {
   .turn-actions,
-  .turn-action {
+  .turn-actions :deep(.turn-action) {
     transition: none;
   }
 }

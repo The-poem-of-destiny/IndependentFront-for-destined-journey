@@ -142,7 +142,7 @@ function cancel() {
     <h4>原卡存档备份</h4>
     <p>
       导出所有原卡存档及其分支、原始回复和请求记录，受保护预设不保留请求正文。草稿、API
-      设置、预设助手偏好与旧版存档需另行保存。首次恢复跟随默认预设，重复导入保留本机已有进度和偏好。只恢复可信来源的备份。
+      设置与预设助手偏好需另行保存。首次恢复跟随默认预设，重复导入保留本机已有进度和偏好。只恢复可信来源的备份。
     </p>
     <div v-if="!preview" class="actions">
       <AppButton size="sm" :disabled="working" @click="browse">查阅原卡存档</AppButton>

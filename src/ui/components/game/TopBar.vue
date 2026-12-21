@@ -5,7 +5,9 @@ import { useFxEnabled } from '../../lib/fx-gate';
 import { settledTurnOf } from '../../lib/fx-game-state';
 import FxTurnOrnament from '../fx/FxTurnOrnament.vue';
 
+const props = defineProps<{ turn?: { title: string; index: number } }>();
 const game = useGameStore();
+const saveName = computed(() => props.turn?.title ?? game.activeSave?.name ?? '冒险之途');
 
 /**
  * 游戏页**唯一**的常驻入口按钮（2026-09-13）：原来的「← 首页」「设置」「全屏」三颗
@@ -16,6 +18,7 @@ const game = useGameStore();
 const emit = defineEmits<{ openMenu: [] }>();
 
 const turnCount = computed(() => {
+  if (props.turn) return props.turn.index;
   const last = [...game.messages]
     .reverse()
     .find((m) => m.role === 'user' || m.role === 'assistant');
@@ -24,22 +27,24 @@ const turnCount = computed(() => {
 
 // 界面特效：回合纹饰只在闸门打开时挂载；回合数取「已落定」口径（生成中 / 已废弃不算）
 const fxEnabled = useFxEnabled();
-const settledTurn = computed(() => (fxEnabled.value ? settledTurnOf(game.messages ?? []) : 0));
+const settledTurn = computed(
+  () => props.turn?.index ?? (fxEnabled.value ? settledTurnOf(game.messages ?? []) : 0),
+);
 </script>
 
 <template>
   <div class="top-bar">
     <!-- 左: 存档名 -->
     <div class="top-left">
-      <span class="top-save-name" :title="game.activeSave?.name ?? '冒险之途'">
-        {{ game.activeSave?.name ?? '冒险之途' }}
-      </span>
+      <span class="top-save-name" :title="saveName">{{ saveName }}</span>
     </div>
 
     <!-- 中: 轮数 -->
     <span class="top-title">
       <span class="top-title-rule" aria-hidden="true" />
-      <span class="top-title-text">第 {{ turnCount }} 轮对话</span>
+      <span class="top-title-text">{{
+        turn ? (turnCount ? '第 ' + turnCount + ' 楼' : '序章') : '第 ' + turnCount + ' 轮对话'
+      }}</span>
       <span class="top-title-rule" aria-hidden="true" />
       <FxTurnOrnament v-if="fxEnabled" :settled-turn="settledTurn" />
     </span>

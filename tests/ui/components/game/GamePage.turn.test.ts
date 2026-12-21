@@ -6,12 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FloorStore, type FloorDraft } from '@engine/turn/floor-store';
 import type { ReplayRules } from '@engine/turn/replay';
 import type { TurnSession } from '@engine/turn/session';
-import TurnGame from '@ui/components/game/TurnGame.vue';
+import GamePage from '@ui/components/game/GamePage.vue';
+import { installRuntimePack } from '@engine/content/pack-runtime';
 import { TURN_LIST } from '@ui/lib/turn-route';
 import { useUIStore } from '@ui/stores/ui-store';
 
 const mocks = vi.hoisted(() => ({
   dbName: '',
+  confirm: vi.fn(async () => true),
   loadDefault: vi.fn(async () => ({ name: '测试预设', mode: 'direct', warnings: [] })),
   fromPack: false,
   generate: vi.fn<TurnSession['generate']>(),
@@ -43,7 +45,24 @@ vi.mock('@ui/lib/turn-rules', () => ({
       apply: (stat) => ({ stat, runtime: { endpointId: 'first' }, warnings: [] }),
     }) satisfies ReplayRules,
 }));
-vi.mock('@ui/stores/game-store', () => ({ useGameStore: () => ({ clearActive: vi.fn() }) }));
+vi.mock('@ui/lib/confirm-dialog', () => ({ confirmDialog: mocks.confirm }));
+vi.mock('openseadragon', () => ({ default: vi.fn() }));
+vi.mock('@ui/stores/content-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@ui/stores/content-store')>()),
+  useContentStore: () => ({ ensurePackLeaseActive: async () => true }),
+}));
+vi.mock('@ui/stores/game-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@ui/stores/game-store')>()),
+  useGameStore: () => ({
+    clearActive: vi.fn(),
+    messages: [],
+    pendingOptions: [],
+    activeModal: null,
+    characters: [],
+    news: [],
+    saves: [],
+  }),
+}));
 vi.mock('@ui/stores/settings-store', () => ({
   useSettingsStore: () => ({
     settings: {
@@ -76,6 +95,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   mocks.dbName = 'turn-game-test-' + crypto.randomUUID();
   mocks.fromPack = false;
+  mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.loadDefault.mockClear();
   mocks.generate.mockReset().mockResolvedValue({ status: 'cancelled' });
   mocks.client.mockClear();
@@ -84,25 +104,32 @@ beforeEach(() => {
 
 afterEach(async () => {
   page?.unmount();
+  installRuntimePack(undefined, false);
   store.close();
   await Dexie.delete(mocks.dbName);
 });
 
-function display() {
-  page = mount(TurnGame, {
+function display(realModals = false) {
+  page = mount(GamePage, {
     global: {
       stubs: {
+        FxGameLayer: true,
+        MiniPlayer: true,
         TurnActions: true,
+        StatusHUD: true,
+        ScenePanel: true,
         TurnPresetPanel: {
           props: ['saveId', 'turn'],
           template: `<button class="apply-default" @click="$emit('saved')">{{saveId || turn ? '应用到本档' : '应用为默认'}}</button>`,
         },
         TurnNarrative: { props: ['text'], template: '<span>{{ text }}</span>' },
         TurnInspector: true,
-        AppModal: {
-          props: { open: Boolean },
-          template: `<div v-if="open"><button @click="$emit('update:open', false)">关闭</button><slot /></div>`,
-        },
+        AppModal: realModals
+          ? false
+          : {
+              props: { open: Boolean },
+              template: `<div v-if="open"><button @click="$emit('update:open', false)">关闭</button><slot /></div>`,
+            },
       },
     },
   });
@@ -111,9 +138,16 @@ function display() {
 const input = () => page.get<HTMLTextAreaElement>('textarea[aria-label="玩家行动"]');
 const endpoint = () => page.get<HTMLSelectElement>('select[aria-label="对话连接"]').element.value;
 function button(label: string) {
-  const target = page.findAll('button').find((el) => el.text() === label);
+  const target = page
+    .findAll('button')
+    .find((el) => el.text() === label || el.attributes('aria-label') === label);
   if (!target) throw new Error('未找到按钮 ' + label);
   return target;
+}
+
+async function menu(id: 'settings' | 'saves' | 'home') {
+  await page.get('button.menu-btn').trigger('click');
+  await page.get('button[data-menu="' + id + '"]').trigger('click');
 }
 
 async function start() {
@@ -123,7 +157,7 @@ async function start() {
   await vi.waitFor(() => expect(button('开始旅程').attributes('disabled')).toBeUndefined());
   await button('开始旅程').trigger('click');
   await vi.waitFor(() => expect(endpoint()).toBe('first'));
-  expect(page.get('article').text()).toContain('抵达驿站');
+  expect(page.get('[data-floor="0"]').text()).toContain('抵达驿站');
   expect(ui.turnSaveId).toMatch(/^card-/);
   return ui.turnSaveId!;
 }
@@ -158,11 +192,15 @@ it('建档确认前不写开场，两种直出共用存档入口，缓存档进�
   await page.get('input[value="direct_cached"]').setValue(true);
   await button('开始旅程').trigger('click');
   await vi.waitFor(() => expect(endpoint()).toBe('first'));
+  expect(page.find('.game-page-layout .top-bar').exists()).toBe(true);
+  expect(page.find('.game-body .side-toolbar [data-tool="preset"]').exists()).toBe(true);
+  expect(page.find('.game-body .chat-flow .input-bar').exists()).toBe(true);
+  expect(page.find('.turn-page').exists()).toBe(false);
   expect((await store.branch(ui.turnSaveId!))?.floor.data.runtime.generationMode).toBe(
     'direct_cached',
   );
   await input().setValue('查看周围');
-  await button('设置').trigger('click');
+  await menu('settings');
   expect(ui.turnComposer).toMatchObject({
     generationMode: 'direct_cached',
     input: '查看周围',
@@ -171,11 +209,32 @@ it('建档确认前不写开场，两种直出共用存档入口，缓存档进�
   });
 });
 
+it.each(['', 'second'])(
+  '进入设置再返回时保留行动框选中的连接「%s」，包括跟随默认',
+  async (selected) => {
+    await start();
+    const ui = useUIStore();
+    await page.get('select[aria-label="对话连接"]').setValue(selected);
+    await input().setValue('检查选择的模型');
+    await menu('settings');
+    expect(ui.turnEndpointId).toBe(selected);
+    page.unmount();
+    ui.back();
+    display();
+    await vi.waitFor(() => expect(input().element.value).toBe('检查选择的模型'));
+    expect(endpoint()).toBe(selected);
+    expect(ui.turnEndpointId).toBe(selected);
+    await button('发送').trigger('click');
+    await vi.waitFor(() => expect(mocks.client).toHaveBeenCalled());
+    expect(mocks.client.mock.calls[0][1]).toBe(selected);
+  },
+);
+
 it('从原卡存档目录修复新档默认预设时不传当前档，不覆盖原档的行动', async () => {
   mocks.fromPack = true;
   const id = await start();
   await input().setValue('尚未发送的行动');
-  await button('存档').trigger('click');
+  await menu('saves');
   await vi.waitFor(() => expect(button('新建存档').element.disabled).toBe(false));
   mocks.loadDefault.mockRejectedValueOnce(new Error('默认偏好损坏'));
   await button('新建存档').trigger('click');
@@ -194,7 +253,7 @@ it('新建后从设置返回和从存档目录继续都沿用同一原卡档', a
   const id = await start();
   const ui = useUIStore();
   await input().setValue('先记下这段未发送的行动');
-  await button('设置').trigger('click');
+  await menu('settings');
   expect(ui.currentView).toBe('settings');
   expect(ui.consumeSettingsSectionRequest()).toBe('api');
   expect(ui.activeSaveId).toBeNull();
@@ -207,13 +266,19 @@ it('新建后从设置返回和从存档目录继续都沿用同一原卡档', a
   expect(input().element.value).toBe('先记下这段未发送的行动');
   expect(ui.turnComposer).toBeUndefined();
 
-  await button('首页').trigger('click');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await menu('home');
+  await vi.waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+  expect(ui.currentView).toBe('turn');
+  expect(input().element.value).toBe('先记下这段未发送的行动');
+  await menu('home');
+  await vi.waitFor(() => expect(ui.currentView).toBe('home'));
   page.unmount();
   ui.navigate('turn', TURN_LIST);
   display();
   await vi.waitFor(() => expect(button('继续').element.disabled).toBe(false));
   await button('继续').trigger('click');
-  await vi.waitFor(() => expect(page.get('article').text()).toContain('抵达驿站'));
+  await vi.waitFor(() => expect(page.get('[data-floor="0"]').text()).toContain('抵达驿站'));
   expect(input().element.value).toBe('');
   expect(ui.turnSaveId).toBe(id);
   expect(await store.list()).toHaveLength(1);
@@ -234,6 +299,11 @@ it('不匹配的旧版本只允许查阅和导出，不创建新档或推进指�
   ui.navigate('home');
   ui.navigate('turn', TURN_LIST);
   display();
+  await vi.waitFor(() => expect(page.findAll('.save-select').length).toBe(2));
+  await page
+    .findAll('.save-select')
+    .find((el) => el.text().includes('过去的旅程'))!
+    .trigger('click');
   await vi.waitFor(() => expect(button('只读查看').element.disabled).toBe(false));
   await button('只读查看').trigger('click');
   await vi.waitFor(() => expect(page.text()).toContain('只读模式'));
@@ -301,7 +371,7 @@ it('旧版本草稿不影响当前分支在设置往返时恢复未发的行动'
   display();
   await vi.waitFor(() => expect(endpoint()).toBe('first'));
   await input().setValue('新分支行动');
-  await button('设置').trigger('click');
+  await menu('settings');
   expect(useUIStore().turnComposer?.pendingDraft).toBe(false);
   page.unmount();
   useUIStore().back();
@@ -330,5 +400,87 @@ it('另一页推进后又回到同一楼，旧版本草稿只可查看，丢弃�
   await vi.waitFor(() => expect(page.text()).not.toContain('其他版本的草稿'));
   expect(input().element.value).toBe('');
   expect(await store.readDraft(id)).toBeUndefined();
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('游玩中从存档管理新建，真正的建档弹窗位于存档窗口上方且可取消', async () => {
+  const id = await start();
+  page.unmount();
+  display(true);
+  await vi.waitFor(() => expect(endpoint()).toBe('first'));
+  await page.get('.menu-btn').trigger('click');
+  document.querySelector<HTMLButtonElement>('button[data-menu="saves"]')!.click();
+  const findStart = () =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.save-panel-header button')).find(
+      (b) => b.textContent?.trim() === '新建存档',
+    );
+  await vi.waitFor(() => expect(findStart()?.disabled).toBe(false));
+  findStart()!.click();
+  const dialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[role=dialog]'));
+  await vi.waitFor(() => expect(dialogs()).toHaveLength(2));
+  expect(dialogs()[0].querySelector('.save-panel')).not.toBeNull();
+  expect(dialogs()[1].querySelector('.mode-choices')).not.toBeNull();
+  dialogs()[1].querySelector<HTMLButtonElement>('.modal-close')!.click();
+  await vi.waitFor(() => expect(dialogs()).toHaveLength(1));
+  expect(useUIStore().turnSaveId).toBe(id);
+  expect(await store.list()).toHaveLength(1);
+});
+
+async function startStory() {
+  const id = await start();
+  page.unmount();
+  const { head, floor } = (await store.branch(id))!;
+  await store.commit(id, head, floor.id, 'story-1', {
+    ...floor.data,
+    raw: '原始回复',
+    input: '推门',
+    text: '廊下听雨',
+    runtime: { ...floor.data.runtime, kind: 'story' },
+  });
+  display();
+  await vi.waitFor(() => expect(page.get('[data-floor="1"]').text()).toContain('廊下听雨'));
+  return id;
+}
+
+it('内容包重新解锁时，原地读取同一楼保留未发行动和选择的连接', async () => {
+  const id = await start();
+  await page.get('select[aria-label="对话连接"]').setValue('second');
+  await input().setValue('等到雨停再出门');
+  installRuntimePack(undefined, true);
+  await vi.waitFor(() => expect(page.find('.chat-flow').exists()).toBe(false));
+  installRuntimePack(undefined, false);
+  await button('重新读取').trigger('click');
+  await vi.waitFor(() => expect(input().element.value).toBe('等到雨停再出门'));
+  expect(endpoint()).toBe('second');
+  expect((await store.branch(id))?.head.revision).toBe(0);
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('修正中内容包锁定，保留手写修改供复制，锁定期间不能提交', async () => {
+  const id = await startStory();
+  await button('修正回复').trigger('click');
+  const field = () => page.get<HTMLTextAreaElement>('textarea[aria-label="修正已保存的完整回复"]');
+  await field().setValue('尚未保存的手写修改');
+  expect(button('校验并另存分支').element.disabled).toBe(false);
+  installRuntimePack(undefined, true);
+  await vi.waitFor(() => expect(button('校验并另存分支').element.disabled).toBe(true));
+  expect(field().element.value).toBe('尚未保存的手写修改');
+  expect(page.find('.chat-flow').exists()).toBe(false);
+  expect((await store.branch(id))?.floor.data.raw).toBe('原始回复');
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('回退和分支切换更新同一聊天区，保留兄弟楼层，不调用生成', async () => {
+  const id = await startStory();
+  expect(page.findAll('.current-actions')).toHaveLength(1);
+  await button('回退').trigger('click');
+  await vi.waitFor(() => expect(page.find('[data-floor="1"]').exists()).toBe(false));
+  expect((await store.branch(id))?.head.headId).toBe('0');
+  await page.get('[data-tool="branches"]').trigger('click');
+  await page.get('input[aria-label="搜索存档正文"]').setValue('听雨');
+  expect(page.findAll('button.branch')).toHaveLength(1);
+  await page.get('button.branch').trigger('click');
+  await vi.waitFor(() => expect(page.get('[data-floor="1"]').text()).toContain('廊下听雨'));
+  expect((await store.branch(id))?.head.headId).toBe('story-1');
   expect(mocks.generate).not.toHaveBeenCalled();
 });

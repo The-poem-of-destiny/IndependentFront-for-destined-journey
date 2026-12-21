@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { GENERATION_MODE_LABELS, resolveGenerationMode } from '@engine/story/generation-mode';
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, proxyRefs, ref, shallowRef, watch } from 'vue';
+import type { TurnControls } from '../../lib/use-turn-controls';
+import { turnNarrativeText } from '../../lib/turn-narrative';
+import { useNsfwText } from '../../composables/useNsfwText';
+import TurnArchiveReader from '../game/TurnArchiveReader.vue';
+import TurnSaveRemoval from '../game/TurnSaveRemoval.vue';
 import type { FullBackup } from '@engine/persistence/database';
 import type { SessionBackup } from '@engine/persistence/session-backup';
 import { useGameStore } from '../../stores/game-store';
@@ -28,11 +33,51 @@ import AppButton from './AppButton.vue';
 import AppModal from './AppModal.vue';
 
 /**
- * 应用级存档管理窗口（2026-09-13）。
- *
- * 它常驻在 App.vue，不属于首页或游戏页。首页与游戏菜单只负责打开同一个 store 状态，
- * 因而从游戏菜单进入时不会先导航到首页，也不会卸载正在游玩的 GamePage。
+ * 首页与游戏菜单共用这个窗口。传入原卡会话时，目录和操作只使用该会话的楼层库。
  */
+const props = defineProps<{ turn?: TurnControls }>();
+const emit = defineEmits<{ closeTurn: [] }>();
+const turn = props.turn && proxyRefs(props.turn);
+const filter = useNsfwText();
+const picker = ref<HTMLInputElement>();
+const readerId = ref('');
+const selectedTurnId = ref('');
+const selectedTurn = computed(() => {
+  const rows = turn?.directory;
+  return (
+    rows?.find((item) => item.saveId === selectedTurnId.value) ??
+    rows?.find((item) => item.saveId === turn?.active?.saveId) ??
+    rows?.[0]
+  );
+});
+const title = !turn && turnCardEnabled ? '旧档管理' : '存档管理';
+
+function turnTitle(id: string) {
+  const stamp = /^card-(\d+)-/.exec(id)?.[1];
+  return stamp ? new Date(Number(stamp)).toLocaleString('zh-CN') : '恢复档 · ' + id.slice(-8);
+}
+
+// 持久化的待修复回复会随存档继续保留，不属于需要确认放弃的临时输入。
+async function canSwitch(reason: string) {
+  if (!turn) return true;
+  if (!turn.canLeave) return false;
+  if (turn.draft && !turn.stale) return true;
+  return !turn.input.trim() || (await turn.confirmReplace(reason));
+}
+
+async function resumeTurn(saveId: string) {
+  if (!turn || turn.busy) return;
+  if (turn.active?.saveId === saveId) return close();
+  if (await canSwitch('即将切换到另一个存档。')) await turn.resume(saveId);
+}
+
+async function importTurn(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (file && turn && (await canSwitch('导入后会打开恢复档。'))) await turn.restore(file);
+}
+
 const game = useGameStore();
 const ui = useUIStore();
 const cfg = useSettingsStore();
@@ -48,6 +93,10 @@ const saveManagerIntent = ref<'browse' | 'rename'>('browse');
 const renamingSaveId = ref<string | null>(null);
 const renameDraft = ref('');
 const saveManagerHint = computed(() => {
+  if (turn) {
+    if (turn.busy) return turn.status || '正在处理存档…';
+    return '选择存档继续游玩，或从备份恢复全部分支。';
+  }
   if (saveManagerIntent.value === 'rename') return '为选中的存档输入新名称并保存。';
   if (turnCardEnabled) return '这里只管理旧档。原卡存档可在首页继续游玩或恢复备份。';
   return '选择一个存档查看详情，或继续游戏。';
@@ -114,7 +163,7 @@ watch(selectedSaveId, async (id) => {
 });
 
 watch(
-  () => ui.saveManagerOpen,
+  () => !turn && ui.saveManagerOpen,
   async (open) => {
     if (!open) return;
     await ensureSavesLoaded();
@@ -138,6 +187,8 @@ async function ensureSavesLoaded() {
 }
 
 function close() {
+  if (turn?.busy) return;
+  if (turn) return emit('closeTurn');
   saveManagerIntent.value = 'browse';
   cancelRenameSave();
   ui.closeSaveManager();
@@ -424,30 +475,97 @@ function formatTime(timestamp: number) {
 
 <template>
   <AppModal
-    :open="ui.saveManagerOpen"
-    :title="turnCardEnabled ? '旧档管理' : '存档管理'"
+    :open="turn?.library ?? ui.saveManagerOpen"
+    :closable="!turn?.busy"
+    :title="title"
     size="xl"
     bare
     @update:open="!$event && close()"
   >
-    <section class="save-panel">
+    <section class="save-panel" :class="{ 'turn-library': turn }">
       <header class="save-panel-header">
         <div class="save-panel-heading">
-          <h2 class="save-panel-title">{{ turnCardEnabled ? '旧档管理' : '存档管理' }}</h2>
+          <h2 class="save-panel-title">{{ title }}</h2>
           <p class="save-panel-hint" role="status">{{ saveManagerHint }}</p>
         </div>
         <div class="save-panel-header-actions">
-          <AppButton variant="ghost" size="sm" @click="newGame">{{
-            turnCardEnabled ? '新建原卡存档' : '新建存档'
-          }}</AppButton>
-          <AppButton variant="ghost" size="sm" @click="importSave">导入存档</AppButton>
-          <button class="save-panel-close" aria-label="关闭" @click="close">✕</button>
+          <template v-if="turn">
+            <AppButton
+              v-if="turn.rules"
+              variant="ghost"
+              size="sm"
+              :disabled="!turn.canLeave"
+              @click="turn.newGame"
+              >新建存档</AppButton
+            >
+            <AppButton
+              v-else
+              variant="ghost"
+              size="sm"
+              :disabled="!turn.canLeave"
+              @click="turn.settings('content-pack')"
+              >管理内容包</AppButton
+            >
+            <AppButton variant="ghost" size="sm" :disabled="!turn.canLeave" @click="picker?.click()"
+              >导入备份</AppButton
+            >
+            <input
+              ref="picker"
+              type="file"
+              hidden
+              accept=".json,application/json"
+              @change="importTurn"
+            />
+          </template>
+          <template v-else>
+            <AppButton variant="ghost" size="sm" @click="newGame">{{
+              turnCardEnabled ? '新建原卡存档' : '新建存档'
+            }}</AppButton>
+            <AppButton variant="ghost" size="sm" @click="importSave">导入存档</AppButton>
+          </template>
+          <button class="save-panel-close" :disabled="turn?.busy" aria-label="关闭" @click="close">
+            ✕
+          </button>
         </div>
       </header>
 
+      <p v-if="turn?.error" class="save-error" role="alert">{{ filter(turn.error) }}</p>
       <div class="save-panel-body">
         <div class="save-panel-left">
-          <div v-if="game.saves.length === 0" class="empty-saves">
+          <template v-if="turn">
+            <p v-if="!turn.busy && !turn.directory.length" class="empty-saves">尚无原卡存档</p>
+            <div v-else class="save-list motion-stagger">
+              <button
+                v-for="item in turn.directory"
+                :key="item.saveId"
+                type="button"
+                class="save-item save-select"
+                :class="{ 'save-item-active': selectedTurn?.saveId === item.saveId }"
+                :aria-pressed="selectedTurn?.saveId === item.saveId"
+                :disabled="turn.busy"
+                @click="selectedTurnId = item.saveId"
+              >
+                <span class="save-avatar" aria-hidden="true"
+                  ><i class="fa-solid fa-book-open"
+                /></span>
+                <span class="save-info">
+                  <span class="save-name"
+                    >{{ turnTitle(item.saveId) }}
+                    <span
+                      v-if="turn.active?.saveId === item.saveId"
+                      class="save-badge save-badge-playing"
+                      >游玩中</span
+                    >
+                    <span v-if="!turn.compatible(item.contentId)" class="save-badge">只读</span>
+                  </span>
+                  <span class="save-meta text-muted save-excerpt">{{
+                    turnNarrativeText(filter(item.text)).slice(0, 65)
+                  }}</span>
+                </span>
+              </button>
+            </div>
+          </template>
+          <div v-else-if="game.saves.length === 0" class="empty-saves">
             <div class="empty-icon" aria-hidden="true"></div>
             <p class="text-muted">{{ turnCardEnabled ? '还没有旧档' : '还没有存档' }}</p>
             <AppButton v-if="!turnCardEnabled" variant="primary" size="sm" @click="newGame"
@@ -527,7 +645,58 @@ function formatTime(timestamp: number) {
         </div>
 
         <div class="save-panel-right">
-          <template v-if="selectedSave && selectedSaveData">
+          <template v-if="turn">
+            <template v-if="selectedTurn">
+              <div :key="selectedTurn.saveId" class="turn-details">
+                <div class="save-preview-header">
+                  <div class="preview-avatar" aria-hidden="true">
+                    <i class="fa-solid fa-book-open" />
+                  </div>
+                  <div class="preview-info">
+                    <h3>{{ turnTitle(selectedTurn.saveId) }}</h3>
+                    <p v-if="!turn.compatible(selectedTurn.contentId)" class="text-muted text-sm">
+                      需要匹配的原卡版本才能继续游玩。
+                    </p>
+                  </div>
+                </div>
+                <p class="turn-preview">
+                  {{ turnNarrativeText(filter(selectedTurn.text)).slice(0, 240) }}
+                </p>
+                <p class="text-muted text-sm">
+                  备份包含各分支的私人剧情、原始回复和请求记录。受保护预设不保留请求正文。请另存草稿与预设设置。
+                </p>
+              </div>
+              <div class="save-preview-actions">
+                <AppButton
+                  v-if="turn.compatible(selectedTurn.contentId)"
+                  variant="primary"
+                  :disabled="!turn.canLeave"
+                  @click="resumeTurn(selectedTurn.saveId)"
+                  >继续</AppButton
+                >
+                <AppButton v-else :disabled="turn.busy" @click="readerId = selectedTurn.saveId"
+                  >只读查看</AppButton
+                >
+                <AppButton
+                  variant="ghost"
+                  :disabled="turn.busy || !selectedTurn.contentId"
+                  @click="turn.backup(selectedTurn.saveId)"
+                  >导出备份</AppButton
+                >
+                <TurnSaveRemoval
+                  :save-id="selectedTurn.saveId"
+                  :disabled="
+                    turn.busy ||
+                    turn.active?.saveId === selectedTurn.saveId ||
+                    !selectedTurn.contentId
+                  "
+                  @removed="turn.openLibrary"
+                />
+              </div>
+            </template>
+            <div v-else-if="!turn.busy" class="save-preview-empty">可新建存档或导入备份</div>
+          </template>
+          <template v-else-if="selectedSave && selectedSaveData">
             <div class="save-preview-header">
               <div class="preview-avatar">{{ (selectedSaveData.characterName || '?')[0] }}</div>
               <div class="preview-info">
@@ -631,6 +800,8 @@ function formatTime(timestamp: number) {
     </section>
   </AppModal>
 
+  <TurnArchiveReader v-if="readerId" :save-id="readerId" @close="readerId = ''" />
+
   <AppModal
     :open="showSessionWarnModal"
     title="导入前请确认"
@@ -684,6 +855,48 @@ function formatTime(timestamp: number) {
   overflow: hidden;
   background: var(--theme-window-bg);
   border-radius: inherit;
+}
+.turn-library .save-panel-right {
+  overflow: hidden;
+}
+.turn-details {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.turn-library .save-preview-actions {
+  flex-shrink: 0;
+  padding-top: var(--theme-spacing-sm);
+}
+.turn-library .save-panel-header-actions :deep(button),
+.turn-library .save-preview-actions :deep(button) {
+  min-height: 2.25rem;
+}
+.save-error {
+  padding-inline: var(--theme-spacing-md);
+  overflow: auto;
+  max-height: 12vh;
+  color: var(--theme-error);
+  overflow-wrap: anywhere;
+}
+.save-item.save-select {
+  flex: none;
+  padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+  border: 1px solid transparent;
+}
+.save-item.save-select.save-item-active {
+  border-color: var(--theme-primary);
+}
+.save-excerpt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.turn-preview {
+  white-space: pre-line;
+  line-height: 1.7;
+  font-family: var(--theme-font-title);
+  overflow-wrap: anywhere;
 }
 .save-panel-header {
   display: flex;
@@ -882,6 +1095,7 @@ function formatTime(timestamp: number) {
 }
 .save-panel-right {
   display: flex;
+  min-width: 0;
   flex: 1;
   flex-direction: column;
   padding: var(--theme-spacing-xl) var(--theme-spacing-2xl);
@@ -1059,11 +1273,14 @@ function formatTime(timestamp: number) {
   }
   .save-panel-header {
     align-items: flex-start;
+    flex-wrap: wrap;
+    gap: var(--theme-spacing-sm);
     padding: var(--theme-spacing-md) var(--theme-spacing-lg);
   }
   .save-panel-header-actions {
     flex-wrap: wrap;
     justify-content: flex-end;
+    flex: 1;
   }
   .save-panel-body {
     flex-direction: column;
@@ -1076,6 +1293,34 @@ function formatTime(timestamp: number) {
   }
   .save-panel-right {
     padding: var(--theme-spacing-lg);
+  }
+  .turn-library .save-panel-header-actions {
+    flex: 1 0 100%;
+    justify-content: flex-start;
+  }
+  .turn-library .save-panel-right,
+  .turn-library .save-panel-left {
+    padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+  }
+  .turn-library .save-preview-header {
+    margin-bottom: var(--theme-spacing-sm);
+  }
+  .turn-library .save-preview-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--theme-spacing-xs);
+  }
+  .turn-library .save-preview-actions :deep(button),
+  .turn-library .save-panel-header-actions :deep(button) {
+    min-height: 44px;
+    padding-inline: var(--theme-spacing-xs);
+  }
+  .turn-library .save-preview-actions :deep(button) {
+    font-size: 0.85rem;
+  }
+  .turn-library .save-panel-close {
+    margin-inline-start: auto;
+    min-width: 44px;
   }
   .save-preview-stats {
     grid-template-columns: repeat(2, 1fr);

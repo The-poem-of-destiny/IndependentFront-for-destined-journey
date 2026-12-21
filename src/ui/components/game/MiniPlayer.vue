@@ -338,6 +338,19 @@ onBeforeUnmount(() => {
   color: var(--theme-text-primary);
 }
 
+@media (max-width: 899px) {
+  .mini-player {
+    inset-inline: 0;
+    margin-inline: auto;
+    max-width: calc(100vw - 2 * var(--theme-spacing-md));
+    max-height: calc(100dvh - 2 * var(--theme-spacing-lg));
+    overflow-y: auto;
+  }
+  .mini-player > * {
+    flex-shrink: 0;
+  }
+}
+
 /* ── 标题 ── */
 .mp-head {
   display: flex;

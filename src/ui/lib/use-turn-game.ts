@@ -79,7 +79,6 @@ export function useTurnGame() {
   );
   const correction = ref('');
   const preview = ref('');
-  let returnToSave = ui.turnSaveId;
   const selection = ref(ui.turnEndpointId || '');
   watch(selection, (value) => {
     if (ui.currentView === 'turn') ui.turnEndpointId = value;
@@ -196,10 +195,7 @@ export function useTurnGame() {
       const binding =
         row(row(related?.runtime?.request).sampling).endpointId ??
         next.floor.data.runtime.endpointId;
-      if (!related && ui.turnEndpointId && saveId === returnToSave)
-        selection.value = ui.turnEndpointId;
-      else selection.value = typeof binding === 'string' ? binding : '';
-      returnToSave = null;
+      selection.value = typeof binding === 'string' ? binding : '';
     }
   }
 
@@ -601,7 +597,8 @@ export function useTurnGame() {
   }
   async function initialize() {
     if (ui.turnSaveId === TURN_LIST || library.value) await list();
-    if (isProtectedContentInstalled() && !(await useContentStore().ensurePackLeaseActive()))
+    // 冷启动也要等本机内容包读完；此时内存里的授权标记不一定已经就绪。
+    if (!(await useContentStore().ensurePackLeaseActive()))
       throw new Error('请先在内容包设置中解锁当前内容包。');
     const pack = getActivePackPayload();
     const loaded = await loadReferenceRules();
@@ -621,7 +618,8 @@ export function useTurnGame() {
       engine = new TurnSession(store, { ...rules.value, contentId: live.floor.data.contentId });
       return;
     }
-    if (ui.turnSaveId) await read(ui.turnSaveId, true);
+    // 原地重新解锁时仍在同一档，保留未发送的行动及连接。
+    if (ui.turnSaveId) await read(ui.turnSaveId, active.value?.saveId !== ui.turnSaveId);
     else await prepareNew();
   }
   onMounted(() => {

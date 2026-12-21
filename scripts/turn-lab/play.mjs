@@ -7,7 +7,7 @@ const port = Number(process.env.POD_TURN_PORT || 5173);
 const origin = 'http://localhost:' + port;
 const catalog = presetCatalogPath();
 const server = await createServer({
-  define: { __TURN_CARD__: true },
+  define: { __TURN_SOURCE__: JSON.stringify('pinned') },
   // 原卡模块只在内存中，开发服务器的文件扫描无法保证提前发现这两项依赖。
   optimizeDeps: { include: ['lodash', 'zod'] },
   server: {

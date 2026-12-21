@@ -26,8 +26,11 @@ import {
   type PackUpdateInfo,
 } from '../../lib/content-pack-updater';
 import { confirmAndUninstallPack } from './pack-uninstall-flow';
+import { useCardSettings } from './card-settings';
+import { turnSource } from '../../lib/turn-route';
 import { PACK_SAVES_IN_USE_MESSAGE } from '../../lib/save-tab-lock';
 
+const cardSettings = useCardSettings();
 const cfg = useSettingsStore();
 const ui = useUIStore();
 
@@ -288,11 +291,15 @@ async function requestUninstall() {
   try {
     const result = await confirmAndUninstallPack({
       protectedPack: content.protectedPack,
+      cardSession: cardSettings.value,
       uninstallPack: (opts) => content.uninstallPack(opts),
     });
     if (result.status === 'cancelled') return;
     if (result.status === 'uninstalled') {
-      ui.toast('内容包已卸载，已回到演示级占位内容', 'success');
+      ui.toast(
+        cardSettings.value ? '内容包已卸载，存档已保留' : '内容包已卸载，已回到演示级占位内容',
+        'success',
+      );
       await cfg.loadAgentProjectDefaults();
     } else if (result.status === 'busy') {
       ui.toast('另一次内容包操作正在进行，请稍后再试', 'error');
@@ -326,7 +333,14 @@ function showSuccessNotes(notes: unknown[]): void {
 <template>
   <section class="section centered">
     <h3>内容包</h3>
-    <p class="section-desc">
+    <p v-if="cardSettings" class="section-desc">
+      {{
+        turnSource === 'pinned'
+          ? '正在使用本机固定的原卡资料。安装内容包后，预设助手会优先读取包内预设。'
+          : '原卡、规则和预设由内容包提供。安装并解锁后即可新建或继续存档。'
+      }}
+    </p>
+    <p v-else class="section-desc">
       游戏的完整内容（世界书、Agent
       提示词、预设与目录数据）来自内容包。未装包时运行在演示级占位内容上。
     </p>
@@ -338,10 +352,11 @@ function showSuccessNotes(notes: unknown[]): void {
           >已安装（{{ suppressedPack.packId }} v{{
             suppressedPack.packVersion
           }}），已被开发内容源开关暂停启用</template
+        ><template v-else-if="cardSettings">未安装内容包</template
         ><template v-else>未安装，正在使用演示级占位内容</template>
       </h4>
       <DiscordPackAccess />
-      <p class="text-muted text-sm">
+      <p v-if="!cardSettings" class="text-muted text-sm">
         导入内容包以加载完整的世界书、Agent 提示词、预设与目录数据。<template
           v-if="activePackVersion"
           >当前：{{ activePackVersion }}。</template

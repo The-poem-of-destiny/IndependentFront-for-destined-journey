@@ -357,7 +357,7 @@ export function getSortedQuests(profile: SaveProfile): [string, Quest][] {
  * `done` = 状态是「已完成」或「失败」的任务。
  * 两组各自按关注度 高→中→低 排序，同关注度按名称。
  */
-export function getGroupedQuests(profile: SaveProfile): {
+export function getGroupedQuests(profile: Pick<SaveProfile, 'quests'>): {
   active: [string, Quest][];
   done: [string, Quest][];
 } {
