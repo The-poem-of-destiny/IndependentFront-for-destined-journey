@@ -87,7 +87,12 @@ type Message = FloorSummary & {
 type Snapshot = Pick<Floor, 'id' | 'saveId'> &
   Pick<FloorData, 'runtime' | 'stat' | 'operations'> & { requestId?: string };
 type StoredRequest = { saveId: string; id: string; request: unknown };
-type StoredHead = Head & { saveId: string; formatVersion: number; importedFrom?: string };
+type StoredHead = Head & {
+  saveId: string;
+  formatVersion: number;
+  updatedAt: number;
+  importedFrom?: string;
+};
 const FORMAT_VERSION = 1;
 const ROOT_ID = '0';
 
@@ -308,6 +313,7 @@ export class FloorStore {
           headId: ROOT_ID,
           revision: 0,
           formatVersion: FORMAT_VERSION,
+          updatedAt: Date.now(),
         });
       },
       [{ id: ROOT_ID, parentId: null, saveId, data: snapshot }],
@@ -335,9 +341,20 @@ export class FloorStore {
   }
 
   /** 只读目录。其他格式的存档由各自的读取器管理。 */
+  private async orderedHeads() {
+    return (await this.heads.toArray())
+      .filter((head) => head.formatVersion === FORMAT_VERSION)
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+  }
+
+  /** 首页只读存档指针，避免为「继续」加载每个存档的正文和快照。 */
+  async saveIndex() {
+    return (await this.orderedHeads()).map(({ saveId, updatedAt }) => ({ id: saveId, updatedAt }));
+  }
+
   async list() {
     return this.db.transaction('r', this.heads, this.floors, async () => {
-      const heads = (await this.heads.toArray()).filter((h) => h.formatVersion === FORMAT_VERSION);
+      const heads = await this.orderedHeads();
       const rows = await this.floors.bulkGet(heads.map((h) => [h.saveId, h.headId]));
       return heads.map((h, i) => {
         const row = rows[i];
@@ -737,6 +754,7 @@ export class FloorStore {
           saveId,
           ...head,
           formatVersion: FORMAT_VERSION,
+          updatedAt: Date.now(),
           importedFrom: digest,
         });
       },
@@ -784,7 +802,12 @@ export class FloorStore {
           await this.drafts.delete(saveId);
         }
         await insert(head.revision + 1);
-        await this.heads.put({ ...head, headId: turnId, revision: head.revision + 1 });
+        await this.heads.put({
+          ...head,
+          headId: turnId,
+          revision: head.revision + 1,
+          updatedAt: Date.now(),
+        });
       },
       [{ id: turnId, parentId, saveId, data: snapshot }],
     );
@@ -797,7 +820,12 @@ export class FloorStore {
       const target = await this.floors.get([saveId, id]);
       if (!target) throw new Error('本存档中没有指定的楼层');
       await this.hydrate(target);
-      await this.heads.put({ ...head, headId: id, revision: head.revision + 1 });
+      await this.heads.put({
+        ...head,
+        headId: id,
+        revision: head.revision + 1,
+        updatedAt: Date.now(),
+      });
     });
   }
 }

@@ -39,11 +39,11 @@ onMounted(() => {
   // void：用量与经验档位互不依赖，不必串成一条链；失败已在各自函数内自吞，
   // 裸调会漏成 unhandled rejection（.vue 不在类型感知 lint 档内，闸门看不见）
   void loadStorageUsage();
-  void loadExperienceMode();
+  if (!turnCardEnabled) void loadExperienceMode();
 });
 
 const showClearConfirm = ref(false);
-const storageInfo = ref<{ used: number; quota: number; pct: number } | null>(null);
+const storageInfo = ref<{ used: number; quota: number; pct: number } | null>();
 async function loadStorageUsage() {
   try {
     storageInfo.value = await cfg.getStorageUsage();
@@ -146,7 +146,7 @@ async function loadSceneUsage() {
   const { getSceneImageUsage } = await import('@engine/persistence/database');
   sceneUsage.value = await getSceneImageUsage(saveId);
 }
-onMounted(loadSceneUsage);
+if (!turnCardEnabled) onMounted(loadSceneUsage);
 async function cleanSceneImages() {
   const saveId = ui.activeSaveId;
   if (!saveId) return;
@@ -264,48 +264,54 @@ async function clearAll() {
 <template>
   <section class="section centered">
     <h3>数据与备份</h3>
-    <p class="section-desc">原卡存档独立保存。请按存档类型分别备份。</p>
+    <p v-if="!turnCardEnabled" class="section-desc">原卡存档独立保存。请按存档类型分别备份。</p>
     <details class="archive-access" :open="turnCardEnabled">
       <summary>原卡存档 · 查阅、备份与恢复</summary>
       <TurnArchivePanel />
     </details>
-    <h3>旧档与应用数据</h3>
-    <p class="data-note">以下导入、导出及清除操作均不包含原卡存档和预设助手偏好。</p>
-    <!--
+    <p v-if="turnCardEnabled" class="data-note">
+      存档备份不含内容包、素材和音频。换设备时请安装匹配的内容包，重新配置 API。
+      上传的素材和音频可在「素材」中单独导出。
+    </p>
+    <template v-else>
+      <h3>旧档与应用数据</h3>
+      <p class="data-note">以下导入、导出及清除操作均不包含原卡存档和预设助手偏好。</p>
+      <!--
     两处遗漏必须明说（素材设计 §4.5）: 存档导出是一份 JSON，字节类的库进不去，
     所以音频与素材都不在里面 —— 各自另有出口。写在分区正文里而不是 tooltip 里，
     是因为换设备时才发现"东西没跟过来"已经太晚了。
   -->
-    <p class="data-note">
-      存档导出/导入<strong>不包含音频库与素材库</strong> —— 两者是全局资源，不随存档走。
-      它们各有出口：素材与上传的音频可在「素材」分区打包成 zip
-      导出；「音频」分区的音乐文件夹本就把文件留在磁盘上。
-      <span class="data-note-em">「清除所有数据」会一并删除这两个库。</span>
-    </p>
-    <!--
+      <p class="data-note">
+        存档导出/导入<strong>不包含音频库与素材库</strong> —— 两者是全局资源，不随存档走。
+        它们各有出口：素材与上传的音频可在「素材」分区打包成 zip
+        导出；「音频」分区的音乐文件夹本就把文件留在磁盘上。
+        <span class="data-note-em">「清除所有数据」会一并删除这两个库。</span>
+      </p>
+      <!--
     内容-引擎分离波 1 / D18：存档备份同样不含**内容包本体**（contentPacks.payload）——
     payload 进备份 = 每份日常备份都是可自由转发的完整内容包 + 体积翻倍。恢复后引擎会自动
     对账（reconcilePackState）：内容包拥有的世界书 / 预设若在恢复中缺失或被替换，会在内容
     状态横幅提示需要处理，给你「本地重放 / 卸载回占位」二选，不会自动改你的东西。
   -->
-    <p class="data-note">
-      存档导出<strong>不含内容包本体</strong> ——
-      恢复后若发现内容包拥有的世界书或预设与本地不一致，会在内容状态处提示，可一键从本地内容包重放。
-    </p>
-    <p class="data-note">
-      <strong>API 端点与 API 密钥不包含在备份中。</strong>
-      导入不会覆盖本机已保存的 API 凭据；换到新设备后需要重新配置 API。
-    </p>
+      <p class="data-note">
+        存档导出<strong>不含内容包本体</strong> ——
+        恢复后若发现内容包拥有的世界书或预设与本地不一致，会在内容状态处提示，可一键从本地内容包重放。
+      </p>
+      <p class="data-note">
+        <strong>API 端点与 API 密钥不包含在备份中。</strong>
+        导入不会覆盖本机已保存的 API 凭据；换到新设备后需要重新配置 API。
+      </p>
+    </template>
     <!-- S-01：内容包卡搬去独立分区后，留一行指路给按旧习惯来这里找的人 -->
     <p class="pack-pointer">
       <i class="fa-solid fa-box-open" aria-hidden="true"></i>
-      <span>内容包已移至「内容包」分区。</span>
+      <span v-if="!turnCardEnabled">内容包已移至「内容包」分区。</span>
       <AppButton variant="ghost" size="sm" @click="ui.openSettings('content-pack')"
         >前往内容包</AppButton
       >
     </p>
     <div class="data-actions">
-      <AppCard padding="md"
+      <AppCard v-if="!turnCardEnabled" padding="md"
         ><h4>导出数据</h4>
         <p class="text-muted text-sm">
           将所有存档、角色、记忆、剧情导出为 JSON 文件（不含音频库、素材库、API 端点与密钥）
@@ -313,7 +319,7 @@ async function clearAll() {
         <AppButton variant="secondary" size="sm" class="card-action" @click="exportAll"
           >导出全部数据</AppButton
         ></AppCard
-      ><AppCard padding="md"
+      ><AppCard v-if="!turnCardEnabled" padding="md"
         ><h4>导入数据</h4>
         <p class="text-muted text-sm">
           从 JSON 文件恢复数据；备份中的数据会替换现有内容，本机 API 凭据不会被覆盖
@@ -337,8 +343,10 @@ async function clearAll() {
           </p>
           <p class="text-xs text-muted">IndexedDB + localStorage</p>
         </div>
-        <p v-else class="text-muted text-sm">获取中…</p></AppCard
-      ><AppCard padding="md" class="mode-card"
+        <p v-else class="text-muted text-sm">
+          {{ storageInfo === undefined ? '获取中…' : '浏览器无法提供存储用量' }}
+        </p></AppCard
+      ><AppCard v-if="!turnCardEnabled" padding="md" class="mode-card"
         ><h4>经验档位</h4>
         <p v-if="ui.activeSaveId" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
         <p class="text-muted text-sm">
@@ -356,7 +364,7 @@ async function clearAll() {
         <p v-if="!ui.activeSaveId" class="text-muted text-sm">
           未载入存档 —— 经验档位按存档保存，进入游戏后可在此切换。
         </p></AppCard
-      ><AppCard padding="md"
+      ><AppCard v-if="!turnCardEnabled" padding="md"
         ><h4>本存档插画</h4>
         <p v-if="ui.activeSaveId" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
         <!-- 一张都没有时照常显示「0 张 / 0 B」，不把这一行藏起来 ——
@@ -390,7 +398,12 @@ async function clearAll() {
       危险区（S-01）：全应用破坏力最大的那个按钮单独放到分区底部，用分隔线与红色描边
       和日常卡片拉开 —— 不再与导出 / 导入 / 内容包排在同一个网格里。
     -->
-    <div class="danger-zone" role="group" aria-labelledby="data-danger-zone-title">
+    <div
+      v-if="!turnCardEnabled"
+      class="danger-zone"
+      role="group"
+      aria-labelledby="data-danger-zone-title"
+    >
       <h4 id="data-danger-zone-title" class="danger-zone-title">
         <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 危险操作
       </h4>
@@ -405,6 +418,7 @@ async function clearAll() {
       >
     </div>
     <AppModal
+      v-if="!turnCardEnabled"
       :open="showClearConfirm"
       title="确认清除"
       size="sm"
@@ -425,6 +439,7 @@ async function clearAll() {
       整库导入确认：备份包含的数据会被替换，设备本地凭据保留，点之前必须先说清楚。
     -->
     <AppModal
+      v-if="!turnCardEnabled"
       :open="showImportConfirm"
       title="确认导入"
       size="sm"
@@ -468,6 +483,7 @@ async function clearAll() {
       少了 ① 用户会以为在删回忆而不敢点，少了 ② 用户会以为随手可恢复而乱点。
     -->
     <AppModal
+      v-if="!turnCardEnabled"
       :open="showImageCleanConfirm"
       title="确认清理插画图片"
       size="sm"
@@ -534,7 +550,7 @@ async function clearAll() {
 }
 .data-actions {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 14px;
 }
 .data-actions h4 {

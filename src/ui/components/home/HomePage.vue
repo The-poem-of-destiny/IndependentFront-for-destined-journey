@@ -13,6 +13,7 @@ import {
 } from '../../lib/onboarding';
 import HomeOnboarding from './HomeOnboarding.vue';
 import { VERSION } from '@engine/index';
+import { FloorStore } from '@engine/turn/floor-store';
 import { hasExtensionWork } from '../workshop/workshop-lock';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
@@ -21,7 +22,8 @@ import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
-import { turnCardEnabled, TURN_LIST } from '../../lib/turn-route';
+import { getActivePackPayload } from '@engine/content/pack-runtime';
+import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
 
 const game = useGameStore();
 const ui = useUIStore();
@@ -85,7 +87,8 @@ const showExtensionEntry = computed(() =>
 );
 
 const savesLoaded = ref(false);
-const latestSave = computed(() => (turnCardEnabled ? null : findLatestSave(game.saves)));
+const turnSaves = ref<{ id: string; updatedAt: number }[]>([]);
+const latestSave = computed(() => findLatestSave(turnCardEnabled ? turnSaves.value : game.saves));
 
 // === 开始前的三步（引导面板）===
 // 完成状态全由真实状态推导（lib/onboarding.ts）：内容包看 content-store、API 看
@@ -103,13 +106,15 @@ const contentBannerEl = () => contentBanner.value?.$el ?? null;
 
 const onboardingModel = computed(() =>
   deriveOnboardingSteps({
+    turnSource,
+    hasTurnRuntime: turnSource === 'pack' && !!getActivePackPayload()?.turnPresets?.runtime,
     contentLoaded: contentLoaded.value,
     contentStatus: content.contentStatus,
     activePackId: content.activePackId,
     apiLoaded: apiSources.initialized,
     apiPool: settingsStore.settings.apiPool ?? [],
     savesLoaded: savesLoaded.value,
-    saveCount: game.saves.length,
+    saveCount: turnCardEnabled ? turnSaves.value.length : game.saves.length,
   }),
 );
 const onboardingState = computed(() =>
@@ -161,16 +166,13 @@ onMounted(async () => {
   // 引导面板的两份前置数据：两个调用都幂等（与启动链共用同一个 Promise）。
   // 内容态读失败按「已读完、未装包」处理；API 源读失败则保持未知，面板不出现。
   apiSources.initialize().catch(() => undefined);
-  // 固定原卡已经包含开局资料。旧内容包引导和旧存档排序只服务旧版首页。
-  if (!turnCardEnabled) {
-    content
-      .hydratePackState()
-      .catch(() => undefined)
-      .finally(() => {
-        contentLoaded.value = true;
-      });
-    await ensureSavesLoaded();
-  }
+  content
+    .hydratePackState()
+    .catch(() => undefined)
+    .finally(() => {
+      contentLoaded.value = true;
+    });
+  void ensureSavesLoaded();
   // 风味文字循环。
   // 🔴 取模前先挡住空数组：内容包可以显式给 `subtitles: []`（刻意关掉轮播），
   //    `x % 0` 是 NaN，索引成 NaN 之后这一行永远渲染空白且再也回不来。
@@ -195,13 +197,23 @@ function exitApp() {
 }
 
 function loadGame(saveId: string) {
-  ui.navigate('game', saveId);
+  ui.navigate(turnCardEnabled ? 'turn' : 'game', saveId);
 }
 
-async function ensureSavesLoaded() {
-  if (savesLoaded.value) return;
+let loadingSaves: Promise<void> | undefined;
+function ensureSavesLoaded() {
+  return (loadingSaves ??= loadSaves());
+}
+async function loadSaves() {
   try {
-    await game.loadSaves();
+    if (turnCardEnabled) {
+      const store = new FloorStore();
+      try {
+        turnSaves.value = (await store.saveIndex()).filter((save) => !save.id.startsWith('lab-'));
+      } finally {
+        store.close();
+      }
+    } else await game.loadSaves();
   } catch {
     /* IndexedDB 不可用时按无存档处理 */
   } finally {
@@ -210,7 +222,6 @@ async function ensureSavesLoaded() {
 }
 
 async function startOrContinue() {
-  if (turnCardEnabled) return newGame();
   // 首页刚挂载时存档列表仍可能在读取中；点击不能因此误入新建流程。
   await ensureSavesLoaded();
 
@@ -309,17 +320,7 @@ async function startOrContinue() {
           <!-- 主按钮在有存档时变成「继续」，这里补回一级「新建存档」入口（UIL-03），
                否则开新档要绕进存档管理窗口 -->
           <AppButton
-            v-if="turnCardEnabled"
-            variant="secondary"
-            size="lg"
-            block
-            class="btn-load btn-turn-saves"
-            @click="ui.navigate('turn', TURN_LIST)"
-          >
-            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>继续 · 原卡存档
-          </AppButton>
-          <AppButton
-            v-else-if="latestSave"
+            v-if="latestSave"
             variant="secondary"
             size="lg"
             block
@@ -332,15 +333,14 @@ async function startOrContinue() {
             variant="secondary"
             size="lg"
             block
-            :class="turnCardEnabled ? 'btn-new-save btn-legacy-saves' : 'btn-load'"
-            @click="ui.openSaveManager()"
+            class="btn-load"
+            @click="turnCardEnabled ? ui.navigate('turn', TURN_LIST) : ui.openSaveManager()"
           >
-            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i
-            >{{ turnCardEnabled ? '旧 档 管 理' : '存 档 管 理' }}
+            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>存 档 管 理
           </AppButton>
           <!-- 入口显隐：见 script 里的 showExtensionEntry（H-02） -->
           <AppButton
-            v-if="!turnCardEnabled && showExtensionEntry"
+            v-if="showExtensionEntry"
             variant="secondary"
             size="lg"
             block
@@ -381,7 +381,6 @@ async function startOrContinue() {
         </div>
         <!-- 开始前的三步：🔴 放在 .btn-column 之外（那一列的事件委托会触发背景脉冲） -->
         <HomeOnboarding
-          v-if="!turnCardEnabled"
           :model="onboardingModel"
           :state="onboardingState"
           :top-guard="contentBannerEl"
@@ -852,7 +851,8 @@ async function startOrContinue() {
   .home-stage-ui {
     justify-content: flex-start;
     width: min(88vw, 380px);
-    min-height: 100vh;
+    min-height: calc(100dvh - 2.75rem);
+    padding-bottom: var(--theme-spacing-lg);
     margin: 0 auto;
     padding-top: 6vh;
   }
@@ -866,9 +866,11 @@ async function startOrContinue() {
   }
 
   .home-footer {
-    left: 50%;
+    position: relative;
+    inset: auto;
+    margin: 0 auto var(--theme-spacing-lg);
+    flex-shrink: 0;
     width: min(88vw, 380px);
-    transform: translateX(-50%);
   }
 }
 

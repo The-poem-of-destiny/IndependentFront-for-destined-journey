@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onMounted, onBeforeUnmount, proxyRefs, ref, watch } from 'vue';
+import { useTurnControls } from '../../lib/use-turn-controls';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { row } from '@engine/turn/actions/shared';
+import TurnDialogs from './TurnDialogs.vue';
+import TurnComposer from './TurnComposer.vue';
+import TurnChoices from './TurnChoices.vue';
 import {
   useGameStore,
   setRewriteLoadoutImpl,
@@ -76,10 +82,43 @@ const pluginRuntime = usePluginRuntimeStore();
 /** 角色外貌的会话副本（D56）—— 基线在 imagePresets，这一份随存档走 */
 const charAppearance = useCharacterAppearanceStore();
 const s = settings.settings;
+const filter = useNsfwText();
+const chatFlowRef = ref<InstanceType<typeof ChatFlow> | null>(null);
+const mobileTabs = [
+  { id: 'chat', label: '故事', icon: 'fa-book-open' },
+  { id: 'scene', label: '场景', icon: 'fa-compass' },
+  { id: 'status', label: '状态', icon: 'fa-user' },
+  { id: 'tools', label: '工具', icon: 'fa-toolbox' },
+] as const;
+const mobileTab = ref<(typeof mobileTabs)[number]['id']>('chat');
+function showStory() {
+  mobileTab.value = 'chat';
+}
+
+// 路由仅决定由谁读写存档。固定在本次挂载，避免离场过渡时改接另一条生成管线。
+const session = ui.currentView === 'turn' ? useTurnControls(chatFlowRef, showStory) : undefined;
+const turn = session && proxyRefs(session);
+const turnTitle = computed(() => {
+  if (!turn) return;
+  const location = turn.ready ? row(turn.active?.data.stat.世界).地点 : undefined;
+  return {
+    title:
+      typeof location === 'string' && location
+        ? filter(location).split('-').pop() || '冒险之途'
+        : '冒险之途',
+    index: turn.ready && turn.view ? turn.view.history.length - 1 : 0,
+  };
+});
+
+function editReply() {
+  if (!turn?.active || turn.blocked) return;
+  turn.clearError();
+  turn.savedEdit = turn.active.data.raw;
+}
 
 // 🆕 自动存档（2026-10-05）：活表（消息/角色/档案/事件）一有改动，静默数秒后把当前状态
 //    覆写进「本轮那张快照」—— 手动润色 / 重铸等不再因回档而丢。卸载即停定时器。
-useAutosave();
+if (!turn) useAutosave();
 
 let pipeline: GamePipeline | null = null;
 let disposed = false;
@@ -97,8 +136,6 @@ const streamingStage = ref<StreamingStoryStage | null>(null);
 const loadingSave = ref(true);
 /** 二级菜单开合（顶栏统一入口按钮 / Esc 两处都能开）。 */
 const menuOpen = ref(false);
-/** 消息右键菜单的开合由 ChatFlow 自持 —— 这里只读它，见 `onEscapeCapture`。 */
-const chatFlowRef = ref<InstanceType<typeof ChatFlow> | null>(null);
 let streamingFrame: number | null = null;
 let pendingStreamingText = '';
 let pendingStreamingStage: StreamingStoryStage | null = null;
@@ -130,8 +167,9 @@ function handleStoryChunk(chunk: string, isComplete: boolean, stage?: StreamingS
 }
 
 onMounted(async () => {
-  window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keydown', onEscapeCapture, true);
+  if (turn) return;
+  window.addEventListener('keydown', onKeyDown);
   console.log('[GamePage] onMounted, activeSaveId:', ui.activeSaveId);
   if (requestedSaveId) {
     try {
@@ -343,7 +381,7 @@ function leavePluginRuntime() {
 
 // 活跃存档在本页存续期间换掉（或被清空）：插件运行时跟着离开，不再对着旧存档跑
 watch(
-  () => game.activeSaveId,
+  () => (turn ? null : game.activeSaveId),
   (id) => {
     if (pluginSaveEntered !== null && id !== pluginSaveEntered) leavePluginRuntime();
   },
@@ -351,7 +389,7 @@ watch(
 
 // 插件经 `ui.fillInput` 请求回填输入框：**只填不发**（§5.7），消费后置回 null
 watch(
-  () => pluginRuntime.pendingInputFill,
+  () => (turn ? null : pluginRuntime.pendingInputFill),
   (text) => {
     if (text === null) return;
     game.fillInput(text);
@@ -389,7 +427,7 @@ async function injectChatFlowTest() {
 
 // 暴露到全局，方便控制台调用: window.__injectChatFlowTest__()
 // 🔒 P1-14: 仅 DEV 构建暴露 —— 生产构建不该有可注入测试数据的入口（会污染真实存档）
-if (import.meta.env.DEV && typeof window !== 'undefined') {
+if (!turn && import.meta.env.DEV && typeof window !== 'undefined') {
   (window as any).__injectChatFlowTest__ = injectChatFlowTest;
 }
 
@@ -407,7 +445,27 @@ if (import.meta.env.DEV && typeof window !== 'undefined') {
 function onEscapeCapture(e: KeyboardEvent) {
   if (e.key !== 'Escape') return;
   if (menuOpen.value) return; // 菜单开着：交给 AppModal 自己关，Esc 的开关两半走两条路
-  if (hasOpenDialog() || game.activeModal !== null) return;
+  if (hasOpenDialog()) return;
+  if (turn) {
+    if (
+      turn.panel ||
+      turn.creating ||
+      turn.library ||
+      turn.editor ||
+      turn.confirming ||
+      turn.savedEdit !== undefined ||
+      showMiniPlayer.value ||
+      chatFlowRef.value?.ctxMenuOpen
+    )
+      return;
+    if (mobileTab.value !== 'chat' && window.matchMedia?.('(max-width: 899px)').matches) {
+      showStory();
+      return;
+    }
+    menuOpen.value = true;
+    return;
+  }
+  if (game.activeModal !== null) return;
   // 插件界面（§5.7）：有获得过焦点的插件界面时，Esc 关掉它（最近聚焦的那个），不开菜单。
   // 焦点在插件帧**里面**时按键根本到不了宿主 —— 那时 Esc 归插件自己处理。
   const focusedSurface = pluginRuntime.focusedSurfaceId;
@@ -440,7 +498,7 @@ const showDebug = ref(false);
 watch(
   () => s.developerMode,
   (enabled) => {
-    if (enabled) return;
+    if (turn || enabled) return;
     showDebug.value = false;
     if (game.activeModal === 'debug') game.closeModal();
   },
@@ -449,6 +507,8 @@ watch(
 
 onBeforeUnmount(() => {
   disposed = true;
+  window.removeEventListener('keydown', onEscapeCapture, true);
+  if (turn) return;
   // 等本档在飞的管线收尾再放锁：否则另一个标签页可能赶在本页最后几次写入落库前进档
   const lock = saveTabLock;
   saveTabLock = null;
@@ -460,7 +520,6 @@ onBeforeUnmount(() => {
   // 变量修改器的撤销栈只在内存里，离开游戏页即清空（设计 §11.4）
   stateEdit.clearStateEditUndo();
   window.removeEventListener('keydown', onKeyDown);
-  window.removeEventListener('keydown', onEscapeCapture, true);
   // 🧩 插件运行时离档（§5.5 `save.leave`）：拆帧、放锁、摘提示词 provider
   leavePluginRuntime();
   // 🔴 COR-02（2026-08-09 审查）：**先 abort 再清 isGenerating**。
@@ -489,6 +548,10 @@ onBeforeUnmount(() => {
 });
 
 async function handleSend(content: string) {
+  if (turn) {
+    turn.send();
+    return;
+  }
   // 润色进行中不开新回合（GAME-07）：输入框已锁，这里是第二道闸
   if (game.isGenerating || game.isRewriting || !pipeline) return;
   cancelStreamingPreview();
@@ -504,13 +567,14 @@ async function handleRetry(messageId: string) {
 }
 
 function handleStop() {
+  if (turn) return turn.cancel();
   if (pipeline?.abort()) cancelStreamingPreview();
 }
 
 // ⚔️ C6 结算「继续」：pipeline 终局落定后把玩家输入推进 store，这里消费它并作为
 //    下一回合的玩家输入续写正文（走与输入框同一条 handleSend 缝，不开第二条写路径）。
 watch(
-  () => game.combatContinue,
+  () => (turn ? null : game.combatContinue),
   (text) => {
     if (!text) return;
     game.clearCombatContinue();
@@ -524,6 +588,7 @@ function handleToolClick(id: string) {
     showMiniPlayer.value = !showMiniPlayer.value;
     return;
   }
+  if (turn) return turn.openTool(id);
   if (id === 'debug' && !s.developerMode) return;
   game.showModal(id);
 }
@@ -532,6 +597,7 @@ function handleToolClick(id: string) {
 const showMiniPlayer = ref(false);
 
 function handleSelectOption(text: string) {
+  if (turn) return void turn.pickChoice(text, false);
   game.fillInput(text);
 }
 
@@ -544,186 +610,280 @@ function onModalOpenChange(v: boolean) {
   <div class="game-page-layout">
     <!-- 界面特效（闸门关时整段不渲染，布局与今天一致）；fixed 覆盖层，不是 flex 项 -->
     <FxGameLayer v-if="fxEnabled" />
-    <TopBar @open-menu="menuOpen = true" />
-    <div class="game-body" :class="{ 'rail-collapsed': game.sidebarCollapsed }">
-      <SideToolbar @tool-click="handleToolClick" />
-      <ScenePanel />
-      <div v-if="loadingSave" class="save-loading" role="status">
-        正在加载存档，等待上一回合收尾…
-      </div>
-      <ChatFlow
-        v-else
-        ref="chatFlowRef"
-        :messages="game.messages"
-        :is-generating="game.isGenerating"
-        :system-events-visible="s.systemEventsVisible"
-        :system-event-filters="s.systemEventFilters"
-        :streaming-text="streamingText"
-        :streaming-stage="streamingStage"
-        @send="handleSend"
-        @select-option="handleSelectOption"
-        @stop="handleStop"
-        @retry-turn="handleRetry"
-      />
-      <StatusHUD />
-      <!-- 插件界面图层（§5.7）：overlay 铺满游戏区，所以必须在这个定位容器里 -->
-      <PluginSurfaceLayer />
+    <TopBar :turn="turnTitle" @open-menu="menuOpen = true" />
+    <div v-if="session && !turn?.ready" class="save-loading turn-loading" role="status">
+      <TurnComposer :session="session" />
     </div>
+    <template v-else>
+      <nav class="game-tabs" aria-label="游戏面板">
+        <button
+          v-for="tab in mobileTabs"
+          :key="tab.id"
+          type="button"
+          :aria-pressed="mobileTab === tab.id"
+          @click="mobileTab = tab.id"
+        >
+          <i class="fa-solid" :class="tab.icon" aria-hidden="true"></i>{{ tab.label }}
+        </button>
+      </nav>
+      <div
+        class="game-body"
+        :class="{ 'rail-collapsed': game.sidebarCollapsed }"
+        :data-pane="mobileTab"
+      >
+        <SideToolbar
+          :turn="!!turn"
+          :busy="turn && !turn.canLeave"
+          :blocked="turn?.blocked"
+          @tool-click="handleToolClick"
+        />
+        <ScenePanel
+          :turn-floor="turn?.active?.data"
+          :turn-busy="turn?.busy"
+          @tool-click="handleToolClick"
+        />
+        <div v-if="!turn && loadingSave" class="save-loading" role="status">
+          正在加载存档，等待上一回合收尾…
+        </div>
+        <ChatFlow
+          v-else
+          ref="chatFlowRef"
+          :turn="turn?.chat"
+          :messages="turn ? undefined : game.messages"
+          :is-generating="turn ? turn.busy : game.isGenerating"
+          :system-events-visible="s.systemEventsVisible"
+          :system-event-filters="s.systemEventFilters"
+          :streaming-text="turn ? turn.preview : streamingText"
+          :streaming-stage="streamingStage"
+          @update:input="
+            (value) => {
+              if (turn) turn.input = value;
+            }
+          "
+          @send="handleSend"
+          @select-option="handleSelectOption"
+          @stop="handleStop"
+          @retry-turn="handleRetry"
+        >
+          <template v-if="turn?.active" #turn-actions>
+            <button
+              v-if="turn.active.parentId"
+              class="turn-action"
+              type="button"
+              :disabled="turn.blocked"
+              @click="turn.switchFloor(turn.active.parentId)"
+            >
+              <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>回退
+            </button>
+            <template v-if="turn.active.data.runtime.kind === 'story' && !turn.revise">
+              <button
+                type="button"
+                class="turn-action"
+                :disabled="turn.blocked"
+                @click="turn.resample"
+              >
+                <i class="fa-solid fa-rotate" aria-hidden="true"></i>同条件重抽
+              </button>
+              <button
+                type="button"
+                class="turn-action"
+                :disabled="turn.blocked"
+                @click="turn.beginRebuild"
+              >
+                <i class="fa-solid fa-code-branch" aria-hidden="true"></i>重新组装
+              </button>
+              <button type="button" class="turn-action" :disabled="turn.blocked" @click="editReply">
+                <i class="fa-solid fa-pen" aria-hidden="true"></i>修正回复
+              </button>
+            </template>
+            <button type="button" class="turn-action" @click="handleToolClick('records')">
+              <i class="fa-solid fa-book-open" aria-hidden="true"></i>回合记录
+            </button>
+          </template>
+          <template
+            v-if="turn && turn.options.length && !turn.blocked && !turn.revise"
+            #after-messages
+          >
+            <TurnChoices
+              :items="turn.options"
+              :input="turn.input"
+              :disabled="turn.busy"
+              :can-request="!turn.endpointMissing && !!turn.endpoints.length"
+              @pick="turn.pickChoice"
+            />
+          </template>
+          <template v-if="session" #before-input><TurnComposer :session="session" /></template>
+        </ChatFlow>
+        <StatusHUD
+          :turn-floor="turn?.active?.data"
+          :turn-user="turn?.rules?.prompt?.user"
+          :turn-busy="turn?.busy"
+          @tool-click="handleToolClick"
+        />
+        <PluginSurfaceLayer v-if="!turn" />
+      </div>
+    </template>
 
     <MiniPlayer :open="showMiniPlayer" @close="showMiniPlayer = false" />
+    <GameMenu
+      :open="menuOpen"
+      :turn="!!turn"
+      :locked="turn && !turn.canLeave"
+      @close="menuOpen = false"
+      @navigate="turn?.navigate($event)"
+    />
+    <TurnDialogs v-if="session" :session="session" />
+    <template v-else>
+      <!-- 「预设」抽屉：占 activeModal 单选位（取值 preset），焦点 / Esc 走 ownModalFocus -->
+      <PresetDrawer :open="game.activeModal === 'preset'" @close="game.closeModal()" />
 
-    <!-- 「预设」抽屉：占 activeModal 单选位（取值 preset），焦点 / Esc 走 ownModalFocus -->
-    <PresetDrawer :open="game.activeModal === 'preset'" @close="game.closeModal()" />
+      <!-- M5 战斗面板（isInCombat 驱动，覆盖层） -->
+      <CombatPanel />
 
-    <!-- 二级菜单（顶栏统一入口 / Esc 呼出）→ 设置 / 扩展 / 存档管理 / 返回首页 / 帮助说明 -->
-    <GameMenu :open="menuOpen" @close="menuOpen = false" />
+      <AppModal
+        title="背包 / 装备 / 技能"
+        :open="game.activeModal === 'items'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <ItemsPanel />
+      </AppModal>
+      <AppModal
+        title="角色列表"
+        :open="game.activeModal === 'characters'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <CharacterListPanel />
+      </AppModal>
+      <AppModal
+        title="任务"
+        :open="game.activeModal === 'quests'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <QuestsPanel />
+      </AppModal>
+      <AppModal
+        title="剧情规划"
+        :open="game.activeModal === 'plot'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <PlotPanel />
+      </AppModal>
+      <AppModal
+        title="记忆"
+        :open="game.activeModal === 'memory'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <MemoryPanel />
+      </AppModal>
+      <AppModal
+        title="快照"
+        :open="game.activeModal === 'snapshots'"
+        size="md"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <SnapshotPanel />
+      </AppModal>
+      <AppModal
+        title="CG 图鉴"
+        :open="game.activeModal === 'gallery'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <CgGalleryPanel />
+      </AppModal>
+      <AppModal
+        title="地图"
+        :open="game.activeModal === 'map'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <MapPanel />
+      </AppModal>
+      <AppModal
+        title="日历"
+        :open="game.activeModal === 'calendar'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <CalendarPanel />
+      </AppModal>
+      <!-- 变量修改器（状态树协议 T11）：通栏版式，页头与关闭按钮由面板自己画；Esc / 点遮罩照常关 -->
+      <AppModal
+        title="变量"
+        :open="game.activeModal === 'variables'"
+        size="full"
+        bare
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <StateEditorPanel @close="game.closeModal()" />
+      </AppModal>
+      <AppModal
+        title="调试 & 导出"
+        :open="s.developerMode && game.activeModal === 'debug'"
+        size="xxl"
+        closable
+        @close="game.closeModal()"
+        @update:open="onModalOpenChange"
+      >
+        <DebugPanel />
+      </AppModal>
 
-    <!-- M5 战斗面板（isInCombat 驱动，覆盖层） -->
-    <CombatPanel />
-
-    <AppModal
-      title="背包 / 装备 / 技能"
-      :open="game.activeModal === 'items'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <ItemsPanel />
-    </AppModal>
-    <AppModal
-      title="角色列表"
-      :open="game.activeModal === 'characters'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <CharacterListPanel />
-    </AppModal>
-    <AppModal
-      title="任务"
-      :open="game.activeModal === 'quests'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <QuestsPanel />
-    </AppModal>
-    <AppModal
-      title="剧情规划"
-      :open="game.activeModal === 'plot'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <PlotPanel />
-    </AppModal>
-    <AppModal
-      title="记忆"
-      :open="game.activeModal === 'memory'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <MemoryPanel />
-    </AppModal>
-    <AppModal
-      title="快照"
-      :open="game.activeModal === 'snapshots'"
-      size="md"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <SnapshotPanel />
-    </AppModal>
-    <AppModal
-      title="CG 图鉴"
-      :open="game.activeModal === 'gallery'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <CgGalleryPanel />
-    </AppModal>
-    <AppModal
-      title="地图"
-      :open="game.activeModal === 'map'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <MapPanel />
-    </AppModal>
-    <AppModal
-      title="日历"
-      :open="game.activeModal === 'calendar'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <CalendarPanel />
-    </AppModal>
-    <!-- 变量修改器（状态树协议 T11）：通栏版式，页头与关闭按钮由面板自己画；Esc / 点遮罩照常关 -->
-    <AppModal
-      title="变量"
-      :open="game.activeModal === 'variables'"
-      size="full"
-      bare
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <StateEditorPanel @close="game.closeModal()" />
-    </AppModal>
-    <AppModal
-      title="调试 & 导出"
-      :open="s.developerMode && game.activeModal === 'debug'"
-      size="xxl"
-      closable
-      @close="game.closeModal()"
-      @update:open="onModalOpenChange"
-    >
-      <DebugPanel />
-    </AppModal>
-
-    <!-- 调试面板 (Alt+Shift+D) -->
-    <Teleport to="body">
-      <div v-if="s.developerMode && showDebug" class="debug-drawer">
-        <div class="debug-header">
-          <span>Debug Panel</span>
-          <button @click="showDebug = false">✕</button>
+      <!-- 调试面板 (Alt+Shift+D) -->
+      <Teleport to="body">
+        <div v-if="s.developerMode && showDebug" class="debug-drawer">
+          <div class="debug-header">
+            <span>Debug Panel</span>
+            <button @click="showDebug = false">✕</button>
+          </div>
+          <div class="debug-section">
+            <h4>Messages ({{ game.messages.length }})</h4>
+            <pre>{{ JSON.stringify(game.messages.slice(-5), null, 2) }}</pre>
+          </div>
+          <div class="debug-section">
+            <h4>Save Profile</h4>
+            <pre>{{ JSON.stringify(game.saveProfile, null, 2) }}</pre>
+          </div>
+          <div class="debug-section">
+            <h4>Characters ({{ game.characters.length }})</h4>
+            <pre>{{
+              JSON.stringify(
+                game.characters.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+                null,
+                2,
+              )
+            }}</pre>
+          </div>
+          <div class="debug-section">
+            <h4>Pending Options</h4>
+            <pre>{{ JSON.stringify(game.pendingOptions, null, 2) }}</pre>
+          </div>
         </div>
-        <div class="debug-section">
-          <h4>Messages ({{ game.messages.length }})</h4>
-          <pre>{{ JSON.stringify(game.messages.slice(-5), null, 2) }}</pre>
-        </div>
-        <div class="debug-section">
-          <h4>Save Profile</h4>
-          <pre>{{ JSON.stringify(game.saveProfile, null, 2) }}</pre>
-        </div>
-        <div class="debug-section">
-          <h4>Characters ({{ game.characters.length }})</h4>
-          <pre>{{
-            JSON.stringify(
-              game.characters.map((c) => ({ id: c.id, name: c.name, type: c.type })),
-              null,
-              2,
-            )
-          }}</pre>
-        </div>
-        <div class="debug-section">
-          <h4>Pending Options</h4>
-          <pre>{{ JSON.stringify(game.pendingOptions, null, 2) }}</pre>
-        </div>
-      </div>
-    </Teleport>
+      </Teleport>
+    </template>
   </div>
 </template>
 
@@ -736,12 +896,21 @@ function onModalOpenChange(v: boolean) {
   text-align: center;
 }
 
+.turn-loading {
+  width: min(100%, 32rem);
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .game-page-layout {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  width: 100vw;
-  min-width: 900px;
+  height: 100dvh;
+  width: 100%;
+  min-width: 0;
   background: var(--theme-window-bg);
   color: var(--theme-text-primary);
   overflow: hidden;
@@ -759,6 +928,76 @@ function onModalOpenChange(v: boolean) {
 }
 .game-body.rail-collapsed {
   --rail-w: 1.925rem;
+}
+.game-tabs {
+  display: none;
+}
+/* 同一组面板按可用宽度折叠，切换时保留各自的滚动位置与输入。 */
+@media (max-width: 899px) {
+  .game-tabs {
+    display: flex;
+    flex: none;
+    border-bottom: 1px solid var(--theme-card-border);
+    background: var(--theme-tab-bar-bg);
+  }
+  .game-tabs button {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    flex: 1;
+    gap: var(--theme-spacing-sm);
+    min-height: 2.75rem;
+    padding: var(--theme-spacing-xs);
+    color: var(--theme-text-secondary);
+    font-family: var(--theme-font-title);
+    font-size: 0.875rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    background: transparent;
+    transition: color var(--theme-transition-fast);
+  }
+  .game-tabs button[aria-pressed='true'] {
+    color: var(--theme-primary);
+    border-bottom-color: var(--theme-primary);
+  }
+  .game-body:not([data-pane='tools']) > :deep(.side-toolbar),
+  .game-body:not([data-pane='scene']) > :deep(.scene-panel),
+  .game-body:not([data-pane='chat']) > :deep(.chat-flow),
+  .game-body:not([data-pane='status']) > :deep(.status-hud) {
+    display: none;
+  }
+  .game-body > :deep(.scene-panel),
+  .game-body > :deep(.status-hud) {
+    width: 100%;
+    min-width: 0;
+    zoom: 1;
+    border: 0;
+  }
+  .game-body > :deep(.side-toolbar) {
+    width: 100%;
+    display: grid;
+    align-content: start;
+    grid-template-columns: repeat(auto-fit, minmax(5.75rem, 1fr));
+    gap: var(--theme-spacing-md);
+    padding: var(--theme-spacing-lg);
+    border: 0;
+  }
+  .game-body :deep(.side-toolbar .tool-btn) {
+    min-height: 4.5rem;
+    justify-content: center;
+    margin: 0;
+    gap: var(--theme-spacing-sm);
+  }
+  .game-body :deep(.side-toolbar .tool-label) {
+    display: block !important;
+  }
+  .game-body :deep(.side-toolbar .collapse-toggle) {
+    display: none;
+  }
+  .game-body :deep(.chat-messages) {
+    padding: var(--theme-spacing-lg) var(--theme-spacing-md);
+  }
 }
 .placeholder-panel {
   padding: 2.5rem;

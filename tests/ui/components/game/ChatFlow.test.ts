@@ -15,6 +15,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import type { AgentActivityRun, ChatMessage } from '@engine/types/types';
+import { turnChatMessages, type TurnChatBinding } from '@ui/lib/turn-chat';
 import ChatFlow from '../../../../src/ui/components/game/ChatFlow.vue';
 import BeautifiedNarrative from '../../../../src/ui/components/game/BeautifiedNarrative.vue';
 import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
@@ -1070,5 +1071,213 @@ describe('ChatFlow 特效层（新消息浮现 / 流式交接 / 名字下划线 
     const marks = narrativeRow(wrapper, 'a2').findAll('.fx-first-name');
     expect(marks.map((m) => m.text())).toEqual(['艾琳娜']);
     expect(narrativeRow(wrapper, 'a1').findAll('.fx-first-name')).toHaveLength(0);
+  });
+});
+
+describe('ChatFlow 原卡会话', () => {
+  function session(): TurnChatBinding {
+    return {
+      history: [
+        {
+          id: '0',
+          parentId: null,
+          saveId: 'card-test',
+          kind: 'opening',
+          data: { text: '推门进屋。', input: '', contentId: 'card', raw: '私有开场' },
+        },
+        {
+          id: 'next',
+          parentId: '0',
+          saveId: 'card-test',
+          kind: 'local',
+          data: {
+            text: '看见一本书。<think>不要展示</think><char_info>姓名：来客</char_info><nsfw>隐藏内容</nsfw>',
+            input: '拾起 <img src=x> <nsfw>隐藏输入</nsfw>',
+            raw: '私有回复',
+            contentId: 'card',
+          },
+          presentation: {
+            location: '窗边<nsfw>隐藏地点</nsfw>',
+            summary: '拿到了书。<UpdateVariable>变量原文</UpdateVariable>',
+          },
+        },
+      ],
+      input: '继续阅读',
+      blocked: false,
+      canSend: true,
+      canCancel: false,
+      hint: '输入行动',
+      revising: false,
+    };
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.clearAllMocks();
+    game.generationMode = 'direct';
+    game.pendingOptions = ['旧档行动'];
+    game.pendingInput = '旧档待填内容';
+    game.isRewriting = true;
+    useSettingsStore().settings.nsfwContent = false;
+  });
+
+  afterEach(() => {
+    game.pendingOptions = [];
+    game.pendingInput = null;
+    game.isRewriting = false;
+    game.generationMode = 'agent';
+  });
+
+  it('原卡在窗口尺寸变化时跟随末尾，向上阅读时保持原位，卸载后停止观察', async ({
+    onTestFinished,
+  }) => {
+    let resize!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const wrapper = mount(ChatFlow, { props: { turn: session() } });
+    await flushPromises();
+    const box = wrapper.get('.chat-messages');
+    const el = box.element;
+    Object.defineProperties(el, { scrollHeight: { value: 1100 }, clientHeight: { value: 370 } });
+    resize();
+    await flushPromises();
+    expect(el.scrollTop).toBe(1100);
+    el.scrollTop = 220;
+    await box.trigger('scroll');
+    resize();
+    await flushPromises();
+    expect(el.scrollTop).toBe(220);
+    expect(wrapper.find('.latest-dock').exists()).toBe(true);
+    wrapper.unmount();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('共用原版气泡与输入栏，只投影活动分支的可见字段，消息工具不接管原卡', async () => {
+    const turn = session();
+    const lines = turnChatMessages(turn.history, (s) => s ?? '');
+    expect(lines.map((m) => m.role)).toEqual(['assistant', 'user', 'assistant']);
+    expect(JSON.stringify(lines)).not.toContain('私有');
+    const wrapper = mount(ChatFlow, {
+      global: { stubs: { teleport: true } },
+      props: { turn, messages: [assistantMsg('next', '旧档正文')] },
+      slots: {
+        'after-messages': '<button>原卡选项</button>',
+        'before-input': '<span>场外讨论</span>',
+        'turn-actions': '<button class="turn-action">同条件重抽</button>',
+      },
+    });
+    expect(wrapper.get('[data-floor="0"]').text()).toContain('序章');
+    expect(wrapper.get('.bubble-player').text()).toContain('拾起 <img src=x>');
+    expect(wrapper.find('img').exists()).toBe(false);
+    const row = wrapper.get('[data-floor="1"]');
+    expect(row.text()).toContain('第 1 楼 · 本地行动');
+    expect(row.text()).toContain('窗边');
+    expect(row.get('.narrative-body .story-text').text()).toContain('看见一本书');
+    expect(row.get('.sheet summary').text()).toContain('来客');
+    expect(row.get('.floor-summary').text()).toContain('拿到了书');
+    expect(wrapper.text()).not.toMatch(/私有|旧档|隐藏|变量原文|不要展示|润色/);
+    expect(wrapper.get('.chat-messages').text()).toContain('原卡选项');
+    expect(wrapper.get('.chat-flow').text()).toContain('场外讨论');
+    expect(wrapper.findAll('.turn-actions')).toHaveLength(1);
+    expect(row.get('.turn-actions').text()).toBe('同条件重抽');
+    await row.trigger('contextmenu');
+    expect(wrapper.find('.ctx-menu').exists()).toBe(false);
+    expect(wrapper.find('[title="可选行动"]').exists()).toBe(false);
+    expect(game.clearPendingInput).not.toHaveBeenCalled();
+    useSettingsStore().settings.nsfwContent = true;
+    await flushPromises();
+    expect(wrapper.text()).toContain('隐藏内容');
+    expect(wrapper.text()).toContain('隐藏地点');
+  });
+
+  it('受控行动回填不丢草稿，禁用发送和停止按钮分别由会话控制', async () => {
+    const turn = session();
+    const wrapper = mount(ChatFlow, { props: { turn }, attachTo: document.body });
+    wrapper.vm.focusInput();
+    await flushPromises();
+    const field = wrapper.get<HTMLTextAreaElement>('textarea[aria-label="玩家行动"]');
+    expect(document.activeElement).toBe(field.element);
+    expect(field.element.value).toBe('继续阅读');
+    await field.setValue('坐到窗边');
+    expect(wrapper.emitted('update:input')).toEqual([['坐到窗边']]);
+    const edited = { ...turn, input: '坐到窗边', revising: true };
+    await wrapper.setProps({ turn: { ...edited, canSend: false } });
+    expect(field.element.disabled).toBe(false);
+    expect(wrapper.get<HTMLButtonElement>('[aria-label="生成新分支"]').element.disabled).toBe(true);
+    await field.trigger('keydown', { key: 'Enter' });
+    expect(wrapper.emitted('send')).toBeUndefined();
+    await wrapper.setProps({ turn: edited });
+    await field.trigger('keydown', { key: 'Enter', isComposing: true });
+    await field.trigger('keydown', { key: 'Enter', shiftKey: true });
+    await field.trigger('keydown', { key: 'Enter', ctrlKey: true });
+    expect(wrapper.emitted('send')).toEqual([['坐到窗边']]);
+    expect(wrapper.emitted('update:input')).toHaveLength(1);
+    expect(field.element.value).toBe('坐到窗边');
+    await wrapper.setProps({ turn: { ...edited, blocked: true }, isGenerating: true });
+    expect(field.element.disabled).toBe(true);
+    expect(wrapper.find('.stop-btn').exists()).toBe(false);
+    await wrapper.setProps({ turn: { ...edited, blocked: true, canCancel: true } });
+    await wrapper.get('[aria-label="取消生成"]').trigger('click');
+    expect(wrapper.emitted('stop')).toHaveLength(1);
+    await wrapper.setProps({ turn: { ...turn, input: '' }, isGenerating: false });
+    expect(field.element.value).toBe('');
+  });
+
+  it('流式预览沿用原卡过滤，原档演出、活动和隐藏信息不会进正文', async () => {
+    const turn = { ...session(), status: '正在书写', blocked: true, canCancel: true };
+    const wrapper = mount(ChatFlow, { props: { turn, isGenerating: true } });
+    expect(wrapper.get('.thinking-text').text()).toBe('正在书写');
+    await wrapper.setProps({ streamingText: '屋外下雨。<nsfw>隐藏文字</nsfw><think>未完成' });
+    expect(wrapper.get('.streaming-content').text()).toBe('屋外下雨。');
+    expect(wrapper.find('.staged-narrative').exists()).toBe(false);
+    await wrapper.setProps({ streamingText: '屋外下雨。<UpdateVariable><JSONPatch>隐藏变量' });
+    expect(wrapper.get('.streaming-content').text()).toBe('屋外下雨。');
+  });
+
+  it('按当前分支定位、输入时不抢滚动、同深度换支后重新定位，保留到最新入口', async ({
+    onTestFinished,
+  }) => {
+    const turn = session();
+    const wrapper = mount(ChatFlow, { props: { turn } });
+    await flushPromises();
+    const el = wrapper.get('.chat-messages').element;
+    Object.defineProperties(el, { scrollHeight: { value: 900 }, clientHeight: { value: 350 } });
+    const bounds = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute('data-floor-input')) return new DOMRect(0, 360 - el.scrollTop, 0, 0);
+        if (this.hasAttribute('data-floor')) return new DOMRect(0, 20 - el.scrollTop, 0, 0);
+        return new DOMRect();
+      });
+    onTestFinished(() => {
+      bounds.mockRestore();
+    });
+    wrapper.vm.scrollToFloor(0);
+    await flushPromises();
+    expect(el.scrollTop).toBe(20);
+    await wrapper.setProps({ turn: { ...turn, input: '另一个想法' } });
+    expect(el.scrollTop).toBe(20);
+    await wrapper.setProps({ turn: { ...turn, history: [...turn.history] } });
+    expect(el.scrollTop).toBe(20);
+    const sibling = { ...turn.history[1], id: 'sibling' };
+    await wrapper.setProps({ turn: { ...turn, history: [turn.history[0], sibling] } });
+    await flushPromises();
+    expect(el.scrollTop).toBe(360);
+    await wrapper.get('.latest-dock button').trigger('click');
+    await flushPromises();
+    expect(el.scrollTop).toBe(900);
+    expect(wrapper.find('.latest-dock').exists()).toBe(false);
   });
 });

@@ -14,6 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick } from 'vue';
+import { ref } from 'vue';
+import { cardSettingsKey } from '@ui/components/settings/card-settings';
 import ContentPackSection from '../../../../src/ui/components/settings/ContentPackSection.vue';
 import PackInstallConfirmModal from '../../../../src/ui/components/settings/PackInstallConfirmModal.vue';
 import { useContentStore } from '../../../../src/ui/stores/content-store';
@@ -105,9 +107,10 @@ afterEach(() => {
   wrapper?.unmount();
 });
 
-function mountSection() {
+function mountSection(card = false) {
   wrapper = mount(ContentPackSection, {
     global: {
+      provide: { [cardSettingsKey as symbol]: ref(card) },
       stubs: { teleport: true, DiscordPackAccess: true, PackInstallConfirmModal: true },
     },
   });
@@ -130,6 +133,24 @@ async function checkUpdate() {
 }
 
 describe('ContentPackSection 分区外形', () => {
+  it('原卡分区说明实际需要的资料，卸载前告知分支保留和继续游玩条件', async () => {
+    const content = useContentStore();
+    content.activePackId = null;
+    content.activePackVersion = null;
+    mountSection(true);
+    await flushPromises();
+    expect(wrapper.text()).toContain('原卡、规则和预设');
+    expect(wrapper.text()).not.toMatch(/演示级占位|Agent/);
+    content.activePackId = 'fixture';
+    content.activePackVersion = '1.0.0';
+    await flushPromises();
+    confirmDialogMock.mockResolvedValueOnce(false);
+    await wrapper.get('.pack-uninstall').trigger('click');
+    await flushPromises();
+    expect(confirmDialogMock.mock.calls[0][0].message).toContain('分支会保留');
+    expect(content.uninstallPack).not.toHaveBeenCalled();
+  });
+
   it('单根 section.section.centered（父级 .centered 只能命中子组件根节点）', async () => {
     mountSection();
     await flushPromises();

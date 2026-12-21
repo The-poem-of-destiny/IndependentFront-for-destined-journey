@@ -11,10 +11,15 @@ import { atlas } from '@engine/turn/actions/world';
 import { qualityVar } from '@ui/lib/quality-colors';
 import AppButton from '../shared/AppButton.vue';
 
-const props = defineProps<{ floor: FloorData; busy: boolean; geo: Record<string, unknown> }>();
+const props = defineProps<{
+  floor: FloorData;
+  busy: boolean;
+  geo: Record<string, unknown>;
+  initialTab?: '地图' | '行装' | '战斗';
+}>();
 const emit = defineEmits<{ action: [action: LocalAction]; gift: [intent: GiftIntent] }>();
 const tabs = ['行装', '资产', '地图', '战斗', '角色管理'];
-const tab = ref(tabs[0]);
+const tab = ref(props.initialTab ?? tabs[0]);
 const restriction = computed(() =>
   blockedReason(
     props.floor,

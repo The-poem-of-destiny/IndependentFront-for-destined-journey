@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 
 const emit = defineEmits<{
+  'update:modelValue': [content: string];
   send: [content: string];
   stop: [];
 }>();
 
 const props = defineProps<{
+  /** 传入时由外部会话管理输入与提交后的清理，不消费当前旧档的待填内容。 */
+  modelValue?: string;
+  hint?: string;
+  locked?: boolean;
+  sendDisabled?: boolean;
+  sendLabel?: string;
+  stopLabel?: string;
   disabled?: boolean;
   stopping?: boolean;
   /**
@@ -23,16 +31,25 @@ const props = defineProps<{
 }>();
 
 const placeholder = computed(
-  () => props.lockedReason || '输入你的行动…（Enter 发送 · Shift+Enter 换行）',
+  () => props.lockedReason || props.hint || '输入你的行动…（Enter 发送 · Shift+Enter 换行）',
 );
 
 const game = useGameStore();
-const input = ref('');
+const controlled = computed(() => props.modelValue !== undefined);
+const locked = computed(() => props.disabled || props.locked || !!props.lockedReason);
+const localInput = ref('');
+const input = computed({
+  get: () => props.modelValue ?? localInput.value,
+  set: (value: string) => {
+    if (controlled.value) emit('update:modelValue', value);
+    else localInput.value = value;
+  },
+});
 const showOptions = ref(false);
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 
 /** vars_update 解析出的动态行动选项 */
-const dynamicOptions = computed(() => game.pendingOptions);
+const dynamicOptions = computed(() => (controlled.value ? [] : game.pendingOptions));
 
 // 演出开始暂扣时，已打开的选项浮层一并收起
 watch(
@@ -44,7 +61,7 @@ watch(
 
 // 监听 ChatFlow 选项点击 → 填入输入框
 watch(
-  () => game.pendingInput,
+  () => (controlled.value ? null : game.pendingInput),
   (v) => {
     if (v) {
       input.value = v;
@@ -65,12 +82,19 @@ function autoResize() {
   el.style.height = `${el.scrollHeight}px`;
 }
 
+// 赠礼、选项、回填和会话确认发送均由外部更新，等 textarea 写入后再测高度。
+watch(() => props.modelValue, autoResize, { flush: 'post' });
+onMounted(() => {
+  if (controlled.value) autoResize();
+});
+defineExpose({ focusInput: () => textareaRef.value?.focus() });
+
 function handleKeydown(e: KeyboardEvent) {
   // 🔴 输入法选字时按回车是在确认候选词，不是发送（GAME-11）。macOS 的 Chrome/Safari
   //    与部分 Linux 输入法此时仍报 `Enter`，只能靠 isComposing / keyCode 229 认出来
   if (e.isComposing || e.keyCode === 229) return;
-  // 纯 Enter（不带 Shift / Ctrl / Meta）= 发送；Shift+Enter 留给 textarea 原生换行
-  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+  // 保留原卡 Ctrl/Cmd+Enter 快捷键。两种会话均支持 Enter 发送、Shift+Enter 换行。
+  if (e.key === 'Enter' && !e.shiftKey && (controlled.value || (!e.ctrlKey && !e.metaKey))) {
     e.preventDefault();
     handleSend();
   }
@@ -82,12 +106,14 @@ function selectOption(option: string) {
 }
 
 function handleSend() {
-  if (props.disabled || props.lockedReason) return;
+  if (locked.value || props.sendDisabled) return;
   const text = input.value.trim();
   if (!text) return;
   emit('send', text);
-  input.value = '';
-  autoResize();
+  if (!controlled.value) {
+    input.value = '';
+    autoResize();
+  }
 }
 
 function handleStop() {
@@ -97,7 +123,7 @@ function handleStop() {
 
 <template>
   <div class="input-bar">
-    <div v-if="showOptions" class="options-popup" role="listbox">
+    <div v-if="!controlled && showOptions" class="options-popup" role="listbox">
       <div class="options-title">可选行动</div>
       <button
         v-for="(opt, i) in dynamicOptions"
@@ -129,8 +155,9 @@ function handleStop() {
       class="input-field"
       rows="1"
       :placeholder="placeholder"
-      :disabled="props.disabled || !!props.lockedReason"
-      @input="autoResize"
+      aria-label="玩家行动"
+      :disabled="locked"
+      @input="!controlled && autoResize()"
       @keydown="handleKeydown"
     />
 
@@ -138,9 +165,9 @@ function handleStop() {
     <button
       v-if="!props.disabled"
       class="input-btn send-btn"
-      title="发送"
-      aria-label="发送"
-      :disabled="!!props.lockedReason"
+      :title="sendLabel || '发送'"
+      :aria-label="sendLabel || '发送'"
+      :disabled="locked || sendDisabled"
       @click="handleSend"
     >
       <i class="fa-solid fa-paper-plane" />
@@ -150,8 +177,8 @@ function handleStop() {
     <button
       v-if="props.disabled"
       class="input-btn stop-btn"
-      :title="props.stopping ? '正在停止' : '停止生成'"
-      :aria-label="props.stopping ? '正在停止' : '停止生成'"
+      :title="props.stopping ? '正在停止' : stopLabel || '停止生成'"
+      :aria-label="props.stopping ? '正在停止' : stopLabel || '停止生成'"
       :disabled="props.stopping"
       @click="handleStop"
     >
@@ -212,6 +239,7 @@ function handleStop() {
 }
 .input-field {
   flex: 1;
+  min-width: 0;
   min-height: 36px;
   max-height: 9.75rem; /* 约 6 行（36px + 5×行高），超出内部滚动 */
   padding: 8px 12px;

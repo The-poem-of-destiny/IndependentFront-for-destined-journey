@@ -17,11 +17,11 @@ import { dirname, join } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
-const args = process.argv.slice(2).filter((value) => value !== '--legacy');
-// 只在已配置原卡资源的本机默认使用新入口。可移植发行包及无私有资源的环境走原启动器。
+const args = process.argv.slice(2).filter((value) => value !== '--pack');
+// 两个启动器使用同一套界面。--pack 跳过本机固定资料，便于验证内容包。
 const cardScript = join(HERE, 'turn-lab', 'play.mjs');
 const localCard =
-  !process.argv.includes('--legacy') &&
+  !process.argv.includes('--pack') &&
   existsSync(cardScript) &&
   existsSync(process.env.POD_RULES_DIR || join(ROOT, '..', 'turn-data', 'rules')) &&
   existsSync(process.env.POD_REFERENCE_DIR || join(ROOT, '..', '..', 'POD-Reference'));

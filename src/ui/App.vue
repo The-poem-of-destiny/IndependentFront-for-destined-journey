@@ -166,9 +166,8 @@ const views = createViewRegistry<AppView>({
   home: () => import('./components/home/HomePage.vue'),
   create: () => import('./components/create/CreatePage.vue'),
   game: () => import('./components/game/GamePage.vue'),
-  turn: turnCardEnabled
-    ? () => import('./components/game/TurnGame.vue')
-    : () => import('./components/home/HomePage.vue'),
+  // 两个路由只区分存档来源，页面与输入、导航共用。
+  turn: () => import('./components/game/GamePage.vue'),
   settings: () => import('./components/settings/SettingsPage.vue'),
   extensions: () => import('./components/workshop/ExtensionManagementPage.vue'),
   workshop: () => import('./components/workshop/WorkshopPage.vue'),
@@ -217,7 +216,7 @@ const viewProps = computed(() =>
     <transition name="view" mode="out-in">
       <component :is="viewComponent" :key="viewKey" v-bind="viewProps" />
     </transition>
-    <SaveManager />
+    <SaveManager v-if="!turnCardEnabled && ui.currentView !== 'turn'" />
     <ToastContainer />
     <ConfirmDialogHost />
     <ApiRateLimitWaitPopup />

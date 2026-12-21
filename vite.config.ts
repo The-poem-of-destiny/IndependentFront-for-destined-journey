@@ -63,7 +63,8 @@ function attachCanary(httpServer: unknown): void {
 
 export default defineConfig({
   define: {
-    __TURN_CARD__: false,
+    // 默认从已安装的内容包读取规则。本机开发入口只覆盖资料来源。
+    __TURN_SOURCE__: JSON.stringify('pack'),
     __ENGINE_VERSION__: JSON.stringify(pkg.version),
     __POEM_CONTENT_DIR__: JSON.stringify(poemContentDir !== null),
   },
@@ -212,6 +213,6 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist-ui',
-    sourcemap: true,
+    sourcemap: false,
   },
 });

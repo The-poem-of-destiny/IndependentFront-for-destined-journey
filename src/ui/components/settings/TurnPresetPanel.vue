@@ -484,7 +484,7 @@ function inspect() {
       <p v-if="draft.protected">受保护的预设可调整选项，不开放原文编辑、导出或完整请求预览。</p>
       <p v-else-if="protectedPack">当前内容包受保护，完整请求预览已停用。</p>
       <p v-for="(warning, i) of draft.warnings" :key="i" class="warning">{{ warning }}</p>
-      <AppTabs :tabs="tabs" :active="page" @select="page = $event" />
+      <AppTabs class="preset-pages" :tabs="tabs" :active="page" @select="page = $event" />
       <TurnPresetEditor
         v-if="page === 'advanced' && !draft.protected"
         v-model="draft"
@@ -697,6 +697,15 @@ summary {
   max-height: 18vh;
   overflow: auto;
   padding-top: var(--theme-spacing-xs);
+}
+/* 助手也嵌在游戏的窄弹窗内。所有分组都要能直接看见。 */
+.preset-pages :deep(.tab-list) {
+  flex-wrap: wrap;
+}
+.preset-pages :deep(.tab-item) {
+  flex: 1 0 5rem;
+  min-height: 2.75rem;
+  padding-inline: var(--theme-spacing-xs);
 }
 @media (max-width: 520px) {
   .assistant,

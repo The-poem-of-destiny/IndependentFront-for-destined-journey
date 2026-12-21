@@ -5,6 +5,7 @@ import { useAudioStore } from '../../stores/audio-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { usePluginContributions } from '../../composables/usePluginContributions';
 
+const props = defineProps<{ turn?: boolean; busy?: boolean; blocked?: boolean }>();
 const game = useGameStore();
 const audio = useAudioStore();
 const settings = useSettingsStore().settings;
@@ -32,9 +33,22 @@ const allTools = [
   { id: 'audio', label: '音乐', icon: 'fa-solid fa-music' },
   { id: 'debug', label: '调试', icon: 'fa-solid fa-bug' },
 ];
-// 原始请求、响应、思维链与工具参数只在用户明确开启开发者模式后出现。
+// 原卡沿用工具栏与弹窗入口，操作只落到当前分支支持的功能。
+const cardTools = [
+  ...allTools.filter(({ id }) => ['items', 'characters', 'map'].includes(id)),
+  { id: 'actions', label: '行动', icon: 'fa-solid fa-hand-sparkles' },
+  { id: 'journal', label: '讨论', icon: 'fa-solid fa-comments' },
+  { id: 'branches', label: '分支', icon: 'fa-solid fa-code-branch' },
+  { id: 'records', label: '记录', icon: 'fa-solid fa-book-open' },
+  ...allTools.filter(({ id }) => ['preset', 'audio'].includes(id)),
+];
+// 原始请求等诊断明细只在玩家明确开启开发者模式后出现。
 const tools = computed(() =>
-  settings.developerMode ? allTools : allTools.filter((tool) => tool.id !== 'debug'),
+  props.turn
+    ? cardTools
+    : settings.developerMode
+      ? allTools
+      : allTools.filter((tool) => tool.id !== 'debug'),
 );
 
 /**
@@ -57,6 +71,7 @@ function handleClick(id: string) {
       :key="tool.id"
       class="tool-btn"
       :data-tool="tool.id"
+      :disabled="turn && ((tool.id === 'journal' && blocked) || (tool.id === 'preset' && busy))"
       :title="tool.label"
       :aria-label="tool.label"
       @click="handleClick(tool.id)"
@@ -65,7 +80,7 @@ function handleClick(id: string) {
       <span v-show="!game.sidebarCollapsed" class="tool-label">{{ tool.label }}</span>
     </button>
     <button
-      v-for="entry in pluginButtons"
+      v-for="entry in turn ? [] : pluginButtons"
       :key="entry.key"
       class="tool-btn plugin-tool"
       :data-plugin-tool="entry.key"
@@ -128,7 +143,11 @@ function handleClick(id: string) {
   padding: 8px 2px;
   margin: 0 2px;
 }
-.tool-btn:hover {
+.tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tool-btn:enabled:hover {
   background: var(--theme-tab-hover-bg);
   color: var(--theme-tab-active-text);
 }
