@@ -3,7 +3,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { nextTick } from 'vue';
+import { nextTick, ref } from 'vue';
+import { cardSettingsKey } from '@ui/components/settings/card-settings';
 import DeveloperSection from '../../../../src/ui/components/settings/DeveloperSection.vue';
 import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
 
@@ -18,6 +19,14 @@ describe('DeveloperSection worldbook history setting', () => {
     settings.settings.storyContextV2Enabled = true;
   });
   afterEach(() => settings.$dispose());
+
+  it('原卡设置不展示或清除旧档世界书检索选项', () => {
+    const wrapper = mount(DeveloperSection, {
+      global: { provide: { [cardSettingsKey]: ref(true) } },
+    });
+    expect(wrapper.text()).not.toContain('世界书检索历史消息数');
+    expect(settings.settings.storyContextV2Enabled).toBe(true);
+  });
 
   it('defaults to two messages, persists edits and restores them after reload', async () => {
     const wrapper = mount(DeveloperSection);

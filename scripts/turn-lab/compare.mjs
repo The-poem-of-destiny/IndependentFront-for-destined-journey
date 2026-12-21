@@ -35,7 +35,7 @@ export async function compareLocal(ready, assemble) {
   const yaml = await assemble(ready, action, referenceYaml);
   const json = await assemble(ready, action);
   const inspect = ({ messages, trace }, decode) => {
-    assert.ok(trace.prime, '未使用 Prime 消息组装器');
+    assert.ok(trace.sources.length, '未记录消息来源');
     assert.equal(trace.sources.filter((source) => source.ids.includes('input')).length, 1);
     const text = messages.map((message) => message.content).join('\n');
     assert.equal(text.split(action).length, 2, '当前行动缺失或重复');

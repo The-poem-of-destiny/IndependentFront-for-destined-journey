@@ -25,7 +25,7 @@ const list = ref<HTMLElement>();
 const entries = computed(() => draft.value.entries);
 const selectedModels = computed(() => {
   try {
-    const variant = resolvedModel(draft.value.values.model, props.currentModel);
+    const variant = resolvedModel(draft.value, props.currentModel);
     return new Set(modelEntries(draft.value, variant).map((entry) => entry.id));
   } catch {
     // 导入的组合不完整时也应允许浏览条目，发送前仍会拒绝该组合。
@@ -35,7 +35,7 @@ const selectedModels = computed(() => {
 const explicit = useNsfwEnabled();
 const isEnabled = (item: PresetEntry) => presetEntryActive(item, selectedModels.value, explicit());
 const selectedByUser = (item: PresetEntry) =>
-  item.group === 'models' && draft.value.adapter === 'prime'
+  item.group === 'models' && draft.value.adapter === 'plugin'
     ? selectedModels.value.has(item.id)
     : item.enabled;
 // 搜索命中正文时，玩家改掉关键词也必须留在原条目，否则下一个字符可能写到别处。

@@ -232,7 +232,7 @@ describe('原卡回合的请求、草稿与分支', () => {
       template: { macros: { 次数: '1' }, locals: { 行动: '买面包' }, sticky: { 甲: 3 } },
       changes: [{ path: '/主角/金钱', before: 10, after: 9 }],
       request: {
-        sampling: { maxTokens: 128, temperature: 0.5 },
+        sampling: { maxTokens: 128, temperature: 1 },
         messages: transport.mock.calls[0][0].messages,
       },
       metrics,
@@ -312,7 +312,7 @@ describe('原卡回合的请求、草稿与分支', () => {
   it('场外讨论即使返回合法补丁也不能写入草稿、变量或楼层', async () => {
     const prompt = rules.prompt!;
     client.preset = {
-      prompt: { ...prompt, prime: { discussion: true, slots: {}, summary: false, retell: false } },
+      prompt: { ...prompt, discussion: true },
       snapshot: {
         name: '讨论',
         model: 'generic',
@@ -322,7 +322,7 @@ describe('原卡回合的请求、草稿与分支', () => {
       },
     };
     transport.mockResolvedValueOnce({
-      raw: '<recorder_body>答复</recorder_body>' + reply(delta(-4)),
+      raw: '<reasoning>内部</reasoning><analyze>草稿</analyze>答复' + reply(delta(-4)).slice(2),
       metrics,
     });
     const result = await session.discuss({
@@ -334,6 +334,9 @@ describe('原卡回合的请求、草稿与分支', () => {
       signal: controller.signal,
     });
     expect(result).toBe('答复');
+    expect(await store.journal(saveId, ['0'])).toMatchObject([
+      { kind: 'discussion', text: '答复', input: '解释任务' },
+    ]);
     expect((await current()).head).toEqual(initial);
     expect(await store.readDraft(saveId)).toBeUndefined();
     await expect(generate()).rejects.toThrow('讨论');
@@ -357,6 +360,41 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
     await generate((await current()).head, { mode: 'rebuild' });
     expect(transport.mock.calls[2][0].sampling.topP).toBe(0.5);
+  });
+
+  it('普通楼层在旧插件不可用时仍能校验和复用原请求，不能套入新插件或绕过请求核验', async () => {
+    client.preset = {
+      prompt: rules.prompt!,
+      snapshot: {
+        name: '旧',
+        model: 'generic',
+        pluginId: 'original',
+        explicit: false,
+        enabled: [],
+        patch: { id: 'old', version: '1', entries: [], values: {} },
+      },
+    };
+    const plan = async () => ({
+      version: 1,
+      groups: [],
+      sampling: { maxTokens: 128 },
+      estimatedTokens: 20,
+      fingerprint: 'v1',
+    });
+    client.transport.plan = plan;
+    await generate();
+    const original = await current();
+    client.preset.snapshot.pluginId = 'new';
+    await expect(generate(original.head, { mode: 'resample' })).rejects.toThrow('原预设');
+    delete client.preset;
+    delete client.transport.plan;
+    await expect(generate(original.head, { mode: 'resample' })).rejects.toThrow('原预设');
+    client.transport.plan = plan;
+    expect(await generate(original.head, { mode: 'resample' })).toMatchObject({ status: 'saved' });
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+    expect((await current()).floor.data.runtime.report).toMatchObject({
+      notice: expect.stringContaining('旧版插件'),
+    });
   });
 
   it('受保护预设不把请求正文和临时宏持久化', async () => {

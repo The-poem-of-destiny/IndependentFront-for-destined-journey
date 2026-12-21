@@ -50,6 +50,22 @@ describe('原卡回合的 ST 预设目录', () => {
   };
   const catalog = { defaultId: row.id, items: [row] };
 
+  it('旧版随包条目不阻断解锁，不得执行未声明的插件', () => {
+    const legacy = {
+      defaultId: 'legacy-1.2.3',
+      items: [{ ...row, id: 'legacy-1.2.3', adapter: 'legacy' }],
+    };
+    const notes = validatePackOrThrow({ ...minimalPack(), turnPresets: legacy });
+    expect(notes).toContainEqual(
+      expect.objectContaining({ level: 'warning', code: 'legacy-turn-presets' }),
+    );
+    expect(notes.filter((n) => n.level === 'error')).toEqual([]);
+    const untrusted = { ...legacy, items: [{ ...legacy.items[0], plugin: { modules: ['x'] } }] };
+    expect(validatePackOrThrow({ ...minimalPack(), turnPresets: untrusted })).toContainEqual(
+      expect.objectContaining({ level: 'error', code: 'bad-turn-presets-section' }),
+    );
+  });
+
   it('整节随包保留，旧预设库不增加条目', () => {
     const pack = { ...minimalPack(), turnPresets: catalog };
     const plan = planPackInstall(pack, {});

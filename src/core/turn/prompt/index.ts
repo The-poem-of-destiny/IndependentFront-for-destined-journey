@@ -1,6 +1,7 @@
 import type { FloorData } from '../floor-store';
+import type { JournalProjection } from '../preset-journal';
 import type { ReplayRules } from '../replay';
-import type { TurnMessage } from '../transport';
+import type { TurnMessage, OutputTool } from '../transport';
 import type {
   CardPrompt,
   MessagePiece as Piece,
@@ -14,7 +15,7 @@ import { historyText } from '../settle';
 import { createMacros } from './macros';
 import { renderTemplates } from './templates';
 import { selectLore } from './world';
-import { presetFields, primeAppearance, primeMessages } from './prime-messages';
+import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
 
 type Injection = TurnMessage & {
@@ -24,6 +25,7 @@ type Injection = TurnMessage & {
   position: string;
 };
 type Options = {
+  journal?: JournalProjection;
   cache?: { scope: string; history: CommittedHistory };
   seed: number;
   context?: number;
@@ -124,7 +126,22 @@ export async function assemblePrompt(
     parent.runtime.template ?? { macros: {}, locals: {}, sticky: {} },
   ) as TemplateState;
   const expand = createMacros(card, state.macros, trace);
-  const past = historyMessages(card, history, input, trace, options.cache);
+  const hidden = new Set(options.journal?.hiddenIds ?? []);
+  const past = historyMessages(
+    card,
+    history.filter((h) => !h.id || !hidden.has(h.id)),
+    input,
+    trace,
+    options.cache,
+  );
+  for (const record of options.journal?.discussions ?? []) {
+    past.splice(
+      past.length - 1,
+      0,
+      { role: 'user', content: record.input, ids: ['discussion.' + record.id + '.question'] },
+      { role: 'assistant', content: record.text, ids: ['discussion.' + record.id + '.answer'] },
+    );
+  }
   const injections = (parent.runtime.prompts ?? []) as Injection[];
   const { selected, sticky } = selectLore(
     card.lore,
@@ -162,6 +179,7 @@ export async function assemblePrompt(
     });
     groups.set(slot, list);
   }
+  const fieldVariables: Record<string, Record<string, string>> = {};
   const before: Piece[] = [];
   const after: Piece[] = [];
   let slot = before;
@@ -184,8 +202,11 @@ export async function assemblePrompt(
       continue;
     }
     const id = 'preset.' + b.id;
-    const expanded = expand(id, b.content);
-    const content = card.prime || card.dataOnly ? presetFields(expanded, state.macros) : expanded;
+    const content = expand(id, b.content);
+    if (card.dataOnly && content.includes('<%')) {
+      if (!card.plugin) throw new Error('导入预设的模板脚本不可执行');
+      fieldVariables[id] = { ...state.macros };
+    }
     if (!content.trim()) continue;
     const piece = { role: b.role, content, ids: [id] };
     if (b.depth !== null) inject(b.depth, { ...piece, content: content.trim() });
@@ -193,19 +214,6 @@ export async function assemblePrompt(
   }
   for (const [name, items] of groups) {
     if (!/^\d+$/.test(name)) continue;
-    if (card.prime?.appearance || card.plainAppearance) {
-      const panel = items.find((p) => p.ids[0] === 'lore.827089');
-      if (panel && card.prime?.appearance) {
-        trace.reads.push('chat.角色外貌档位', 'chat.角色外貌性征', 'chat.角色体型池');
-        panel.content = primeAppearance(
-          panel.content,
-          state.macros,
-          card.prime.appearance.explicit,
-        );
-      } else if (panel && card.plainAppearance) {
-        panel.content = primeAppearance(panel.content, { 角色外貌档位: '标准' }, false);
-      }
-    }
     inject(Number(name), merge(items, true));
   }
   for (const p of injections) {
@@ -231,7 +239,7 @@ export async function assemblePrompt(
       p.content.includes('<%') &&
       !p.ids[0].startsWith('rule.') &&
       p.ids[0] !== 'local' &&
-      (!(card.prime || card.dataOnly) || p.ids[0].startsWith('lore.')),
+      (!card.dataOnly || p.ids[0].startsWith('lore.')),
   );
   const rendered = await renderTemplates(
     templates.map((p) => ({ uid: p.ids.join('/'), content: p.content })),
@@ -264,12 +272,15 @@ export async function assemblePrompt(
       ...local,
     ]);
   }
+  // 已确认的分层记忆只作为纯文本插入，不能触发模板、世界书或宏。
+  for (const item of options.journal?.injections ?? [])
+    inject(item.depth, { role: 'system', content: item.content, ids: ['summary.' + item.id] });
   const cost = (p: Piece) => estimateTokens(p.content) + 4;
   const context = options.context ?? card.context;
-  const output = options.reserve ?? card.sampling.maxTokens;
+  const output = options.reserve ?? Number(card.sampling.maxTokens);
   const limit = context - output;
   let originalTokens = 0;
-  if (!card.prime) {
+  if (!card.plugin) {
     const fixedTokens = allPieces().reduce((n, p) => n + cost(p), 0);
     let total = fixedTokens + past.reduce((n, p) => n + cost(p), 0);
     originalTokens = total;
@@ -292,18 +303,28 @@ export async function assemblePrompt(
     if (past[i]) pieces.push(past[i]);
   }
   pieces.push(...after);
-  // Prime 依赖原始消息深度和角色，须在合并、压缩后按实际送出的内容裁剪。
-  if (card.prime) {
-    ({ pieces, originalTokens } = primeMessages(pieces, card.prime, trace, card.user, limit));
+  // 插件在世界书模板执行完毕后接收纯文本，插件输出永不重新作为模板执行。
+  let outputTool: OutputTool | undefined;
+  if (card.plugin) {
+    ({ pieces, originalTokens, outputTool } = await assemblePluginMessages(
+      card.plugin,
+      pieces,
+      trace,
+      card.user,
+      limit,
+      state.macros,
+      fieldVariables,
+    ));
   }
   if (pieces.filter((p) => p.ids.includes('input')).length !== 1)
     throw new Error('本轮输入位置不唯一');
   trace.sources = pieces.map((p) => ({ ids: p.ids, estimatedTokens: cost(p) }));
   const total = trace.sources.reduce((n, p) => n + p.estimatedTokens, 0);
+  if (!Number.isFinite(limit) || total > limit) throw new Error('组装后的消息超过上下文预算');
   trace.estimatedTokens = total;
-  trace.budget = { context, output, omittedTokens: originalTokens - total };
+  trace.budget = { context, output, omittedTokens: Math.max(0, originalTokens - total) };
   trace.reads = [...new Set(trace.reads)];
   trace.writes = [...new Set(trace.writes)];
   const messages = pieces.map(({ role, content }) => ({ role, content }));
-  return { messages, trace, state };
+  return { messages, trace, state, ...(outputTool ? { outputTool } : {}) };
 }

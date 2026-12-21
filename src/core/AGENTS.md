@@ -62,8 +62,9 @@
 src/core/                    ← 核心引擎
 ├── turn/                    ← 指定原卡的新档回合，独立于旧档 Agent 和直出写入
 │   ├── session.ts / transport.ts / provider-messages.ts  ← 候选、重抽、单次主请求与协议适配
-│   ├── presets.ts / preset-config.ts / preset-adapter.ts / body-pool.ts ← ST 配置、按档差异、模型组合、历史过滤与权重
-│   ├── prompt/              ← 包内预设、世界书、宏、QuickJS 投影及 Prime 消息重排
+│   ├── presets.ts / preset-config.ts / preset-adapter.ts ← ST 通用字段、按档差异、插件配置编译
+│   ├── preset-plugin.ts / output-tool.ts / preset-journal.ts ← 隔离插件、单次正文工具、讨论与分层总结
+│   ├── prompt/              ← 包内预设、世界书、宏、QuickJS 投影与消息编排接口
 │   ├── replay.ts / settle.ts / patch.ts / changes.ts    ← 开局、更新块、MVU 操作与实际差异
 │   ├── actions/             ← 本地操作和双扣保护
 │   └── floor-store.ts / floor-backup.ts / archive.ts    ← 指针与草稿并发校验、只读分支、备份、恢复及删除预检

@@ -3,8 +3,7 @@ import {
   list,
   modelEntries,
   orderFor,
-  helperData,
-  historyFilters,
+  resolvedModel,
   type PresetDraft,
   type PresetEntry,
   type PresetValues,
@@ -70,7 +69,23 @@ export function applyPresetPatch(
   if (patch.id !== base.id) throw new Error('不能跨预设套用旧版配置');
   const changed = version !== patch.version;
   if (changed) d.warnings.push('预设版本已更新，已按条目标识迁移可用设置，请检查选项。');
-  Object.assign(d.values, patch.values);
+  for (const [key, value] of Object.entries(patch.values)) {
+    const control = d.controls?.find((c) => c.key === key);
+    const aliases = control?.aliases;
+    if (
+      aliases &&
+      typeof value === 'string' &&
+      Object.prototype.hasOwnProperty.call(aliases, value)
+    ) {
+      const mapped = aliases[value];
+      if (!control?.options?.some((o) => o.value === mapped)) throw new Error('预设迁移目标无效');
+      d.values[key] = mapped;
+      d.warnings.push(
+        control.label + ' 已迁移为 ' + control.options.find((o) => o.value === mapped)!.label,
+      );
+    } else if (Object.prototype.hasOwnProperty.call(d.values, key)) d.values[key] = value;
+    else if (!changed) throw new Error('设置字段无效 · ' + key);
+  }
   const entries = new Map(d.entries.map((e) => [e.id, e]));
   const single = new Set(d.groups.filter((g) => g.kind === 'single').map((g) => g.id));
   for (const { id, group, change } of patch.entries) {
@@ -79,6 +94,14 @@ export function applyPresetPatch(
       d.warnings.push('跳过版本不匹配的条目 ' + id);
       continue;
     }
+    // 存档和导入的差异没有编译期类型保证，禁止修改宿主确定的标识、内容分级和结构。
+    if (
+      !change ||
+      typeof change !== 'object' ||
+      Array.isArray(change) ||
+      Object.keys(change).some((key) => !Object.prototype.hasOwnProperty.call(fields(entry), key))
+    )
+      throw new Error('预设条目含不可编辑字段');
     if (change.enabled && single.has(group))
       for (const e of d.entries) if (e.group === group) e.enabled = false;
     Object.assign(entry, change);
@@ -116,10 +139,21 @@ export function exportEditedPreset(source: Record<string, unknown>, draft: Prese
   const prompts = new Map(list(result.prompts).map((p) => [p.identifier, p]));
   const order = orderFor(result);
   const slots = new Map(list(order.order).map((s) => [s.identifier, s]));
-  const selected =
-    draft.adapter === 'prime' && draft.values.model !== 'auto'
-      ? modelEntries(draft, draft.values.model)
-      : null;
+  // 导出时没有连接名。自动模式沿用源预设已启用的模型组合，再应用选中的尾部。
+  const active = new Set(
+    draft.entries.filter((e) => e.enabled && e.group === 'models').map((e) => e.id),
+  );
+  const family =
+    draft.values.model === 'auto' &&
+    draft.modelRules?.find(
+      (rule) =>
+        rule.entries.length > 0 &&
+        rule.entries.every((id) => active.has(id)) &&
+        (!rule.choice || Object.values(rule.choice.ids).some((id) => active.has(id))),
+    );
+  const selected = draft.modelRules?.length
+    ? modelEntries(draft, family ? family.id : resolvedModel(draft, ''))
+    : null;
   order.order = draft.entries.map((e) => {
     const p = prompts.get(e.id)!;
     if (!e.locked) {
@@ -135,13 +169,9 @@ export function exportEditedPreset(source: Record<string, unknown>, draft: Prese
     return { ...slots.get(e.id), enabled };
   });
   const v = draft.values;
-  if (draft.adapter === 'prime') {
-    const filters = historyFilters(result);
-    for (const key of ['latestInputOnly', 'skipRecentSummary', 'compressOlder'] as const) {
-      const rule = filters[key];
-      if (rule && typeof v[key] === 'boolean') rule.disabled = !v[key];
-    }
-  }
+  result.openai_max_context = v.context;
+  result.top_k = v.topK;
+  result.reasoning_effort = v.reasoningEffort;
   result.temperature = v.temperature;
   result.top_p = v.topP;
   result.openai_max_tokens = v.maxTokens;
@@ -156,24 +186,7 @@ export function exportEditedPreset(source: Record<string, unknown>, draft: Prese
     maxTokens: v.maxTokens,
     newGameMode: v.newGameMode,
     cachePolicy: v.cachePolicy,
+    stop: v.stop,
   };
-  const data = helperData(result);
-  if (data.managed_values) {
-    data.managed_values = {
-      ...row(data.managed_values),
-      body_language: v.bodyLanguage,
-      thinking_language: v.thinkingLanguage,
-      narration_person: v.person,
-      length_mode: v.lengthMode,
-      min_hanzi: String(v.min),
-      max_hanzi: String(v.max),
-      combat_rounds: String(v.rounds),
-      dialogue_ratio: String(v.dialogueRatio),
-      dialogue_round_trips: String(v.dialogueTurns),
-      global_settings: v.globalSettings,
-      user_additional_settings: v.userSettings,
-      ...(v.bodyPool ? { body_pool: structuredClone(v.bodyPool) } : {}),
-    };
-  }
   return result;
 }

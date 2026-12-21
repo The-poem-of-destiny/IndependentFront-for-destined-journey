@@ -21,9 +21,9 @@ const hidden = new Set([
   'think',
   'thinking',
   'analysis',
-  'recorder_thinking',
-  'recorder_after_format',
 ]);
+const hiddenTag = (name: string) =>
+  hidden.has(name) || /^[a-z][\w-]{0,63}_(?:thinking|after_format)$/i.test(name);
 const block =
   /^(?:p|br|hr|div|li|dt|dd|h[1-6]|section|header|footer|article|aside|tr|table|blockquote|figcaption|summary|details)$/;
 const entities = new Map([
@@ -106,11 +106,11 @@ export function splitTurnNarrative(source: string, streaming = false): TurnSegme
     const close = !!token[1];
     const end = tagEnd(source, tags.lastIndex);
     if (end < 0) {
-      cursor = streaming || hidden.has(name) ? source.length : token.index;
+      cursor = streaming || hiddenTag(name) ? source.length : token.index;
       break;
     }
     cursor = tags.lastIndex = end + 1;
-    if (hidden.has(name)) {
+    if (hiddenTag(name)) {
       if (!close && source[end - 1] !== '/') {
         // 名称只可能来自上面的固定白名单。未闭合时不展示内部内容。
         const stop = new RegExp('</\\s*' + name + '\\s*>', 'ig');

@@ -6,6 +6,7 @@ import {
   list,
   resolvedModel,
   presetEntryActive,
+  validateDraft,
 } from '../../../src/core/turn/presets';
 import {
   makePatch,
@@ -17,266 +18,210 @@ import { compilePreset } from '../../../src/core/turn/preset-adapter';
 import type { CardPrompt } from '../../../src/core/turn/prompt/types';
 
 function example(): TurnPresetItem {
-  const entry = (identifier: string, name: string, group: string, enabled = true) => ({
-    identifier,
-    name,
-    enabled,
-    role: 'system',
-    content: identifier,
-    extra: { destined_ui: { group } },
-  });
   const prompts = [
-    { identifier: 'chatHistory', marker: true, name: '历史', enabled: true, role: 'system' },
-    entry('RECORDER_VARIABLE_UPDATE', '主接口变量', 'variable-mode'),
-    entry('external', '额外接口变量', 'variable-mode', false),
-    entry('slow', '慢', 'pace'),
-    entry('fast', '快', 'pace', false),
-    ...['Gemini', 'Claude'].flatMap((family) =>
-      ['头部', '思维链', family === 'Gemini' ? '非预填充' : '尾部'].map((suffix, i) =>
-        entry(family + i, family + suffix, 'model-adapter', family === 'Gemini'),
-      ),
-    ),
+    { identifier: 'chatHistory', marker: true, name: '历史', role: 'system' },
+    { identifier: 'slow', role: 'system', content: '慢', enabled: false },
+    { identifier: 'fast', role: 'system', content: '快', enabled: true },
+    { identifier: 'extra', role: 'system', content: '正文', nsfw: true },
+    ...['start', 'end', 'alt'].map((identifier) => ({
+      identifier,
+      role: 'system',
+      content: identifier,
+    })),
   ];
   return {
-    id: 'synthetic',
+    id: 'fixture',
     name: '合成样本',
-    adapter: 'prime',
+    adapter: 'st',
     preset: {
       prompts,
       prompt_order: [
         {
           character_id: 100001,
-          order: prompts.map(({ identifier, enabled }) => ({ identifier, enabled })),
+          order: prompts.map(({ identifier }) => ({ identifier, enabled: identifier !== 'fast' })),
         },
       ],
+      openai_max_context: 200000,
+      openai_max_tokens: 60000,
       extensions: {
-        destined_author: { blocks: [{ id: 'pace', label: '推进', kind: 'single', page: 'daily' }] },
         unknown: { keep: 1 },
+        tavern_helper: { scripts: [{ content: 'throw new Error()' }] },
       },
     },
   };
 }
+const card: CardPrompt = {
+  context: 1024,
+  blocks: [],
+  sampling: { maxTokens: 128 },
+  projection: 1,
+  lore: [],
+  regex: [],
+  user: '甲',
+  character: '乙',
+  preset: '基础',
+};
+
+function pluginSample() {
+  const item = example();
+  item.adapter = 'plugin';
+  item.plugin = {
+    apiVersion: 1,
+    id: 'sample',
+    version: '1',
+    modules: [
+      'function presetMain({hook,input}){if(hook==="compile")return {options:{},stop:["end"]};' +
+        'if(hook==="editor")return {pages:[{id:"tools",label:"设置"}],groups:[{id:"tempo",label:"推进",kind:"single",page:"tools",allowNone:false}],' +
+        'entries:input.entries.map(e=>["start","end","alt"].includes(e.id)?{...e,group:"models",locked:true}:["fast","slow"].includes(e.id)?{...e,group:"tempo"}:e),' +
+        'values:{format:"plain"},controls:[{key:"format",type:"select",section:"测试",label:"格式",page:"tools",options:[{value:"plain",label:"普通"},{value:"alt",label:"结构化"}]}],' +
+        'modelRules:[{id:"generic",contains:[],entries:["start"],choice:{key:"format",ids:{plain:"end",alt:"alt"}}}]};return true;}',
+    ],
+  };
+  return item;
+}
 
 describe('内容包内的预设与差异设置', () => {
-  it('流式、缓存和采样设置随 JSON 往返，跨预设不自动覆盖', () => {
-    const item = example();
-    const base = parsePreset(item);
-    const edited = structuredClone(base);
+  it('旧存档差异不能覆盖结构和内容分级，也不能写入错误的字段类型', async () => {
+    const d = await parsePreset(example());
+    const entry = d.entries.find((e) => e.id === 'extra')!;
+    const apply = (change: object) =>
+      applyPresetPatch(
+        d,
+        {
+          id: d.id,
+          version: 'v',
+          values: {},
+          entries: [{ id: entry.id, group: entry.group, change }],
+        },
+        'v',
+      );
+    for (const change of [
+      { nsfw: false },
+      { id: 'fast' },
+      { locked: true },
+      { enabled: 'true' },
+      { content: 23 },
+      JSON.parse('{"__proto__":{}}'),
+    ])
+      expect(() => apply(change)).toThrow('字段');
+    expect(apply({ enabled: false }).entries.find((e) => e.id === 'extra')).toMatchObject({
+      enabled: false,
+      nsfw: true,
+    });
+  });
+  it('生成参数使用预设本身的上限，流式、缓存、停止词和采样随 JSON 往返', async () => {
+    const item = example(),
+      base = await parsePreset(item),
+      edited = structuredClone(base);
+    expect(base.values.maxTokens).toBe(60000);
     Object.assign(edited.values, {
       stream: false,
       newGameMode: 'direct_cached',
       cachePolicy: 'anthropic',
+      topK: 64,
+      temperature: 0,
+      topP: 0.9,
+      reasoningEffort: 'low',
+      stop: '终止\n结束',
       presencePenalty: 0.1,
       frequencyPenalty: -0.2,
     });
-    const patch = makePatch(base, edited, 'v1');
-    expect(() => applyPresetPatch({ ...base, id: '另一套' }, patch, 'v2')).toThrow('跨预设');
-    const exported = exportEditedPreset(item.preset, edited);
-    expect(exported.stream_openai).toBe(false);
-    expect(parsePreset({ ...item, preset: exported }).values).toEqual(edited.values);
+    const patch = makePatch(base, edited, '1');
+    const { prompt } = await compilePreset(card, item, edited, patch, 'gemini-3.8-flash');
+    expect(prompt.stream).toBe(false);
+    expect(prompt.stop).toEqual(['终止', '结束']);
+    expect(prompt.sampling).toMatchObject({
+      topK: 64,
+      reasoningEffort: 'low',
+      maxTokens: 60000,
+      temperature: 0,
+    });
+    expect(prompt.plugin).toBeUndefined();
+    expect(
+      (await parsePreset({ ...item, preset: exportEditedPreset(item.preset, edited) })).values,
+    ).toEqual(edited.values);
+    expect(() => applyPresetPatch({ ...base, id: '另一个' }, patch, '1')).toThrow('跨预设');
     expect(base.values.newGameMode).toBe('direct');
   });
-  it('高级编辑与实际发送遵守同一组内容偏好，原条目不丢失', () => {
-    const item = example();
-    const slow = list(item.preset.prompts).find((p) => p.identifier === 'slow')!;
-    slow.nsfw = true;
-    const draft = parsePreset(item);
-    const entry = draft.entries.find((p) => p.id === 'slow')!;
-    expect(presetEntryActive(entry, new Set(), false)).toBe(false);
-    expect(presetEntryActive(entry, new Set(), true)).toBe(true);
-    expect(entry.enabled).toBe(true);
+  it('尊重内容偏好，条目的原始开关仍保留', async () => {
+    const item = example(),
+      d = await parsePreset(item);
+    const extra = d.entries.find((e) => e.id === 'extra')!;
+    expect(presetEntryActive(extra, new Set(), false)).toBe(false);
+    expect(presetEntryActive(extra, new Set(), true)).toBe(true);
+    expect(extra.enabled).toBe(true);
+    expect(
+      (await compilePreset(card, item, d, makePatch(d, d, '1'), 'gemini-3.8-flash')).snapshot
+        .enabled,
+    ).not.toContain('extra');
   });
-  it('锁定正文协议开头并忽略旧的关闭记录，普通酒馆预设仍按源开关处理', () => {
-    const item = example();
-    const prompts = item.preset.prompts as Record<string, unknown>[];
-    prompts.push({
-      name: '语言与字数',
-      identifier: 'length',
-      content: '<VOID_body_protocols target="recorder_body">{{#setvar 字数}}范围{{/setvar}}',
-    });
-    (orderFor(item.preset).order as unknown[]).push({ identifier: 'length', enabled: false });
-    const draft = parsePreset(item);
-    const migrated = applyPresetPatch(
-      draft,
-      {
-        id: draft.id,
-        version: 'v1',
-        values: {},
-        entries: [{ id: 'length', group: 'reply', change: { enabled: false } }],
-      },
-      'v1',
-    );
-    expect(migrated.warnings).toHaveLength(1);
-    expect(migrated.entries[migrated.entries.length - 1]).toMatchObject({
-      group: 'structure',
-      enabled: true,
-      locked: true,
-    });
-    const st = parsePreset({ ...item, adapter: 'st' });
-    expect(st.entries[st.entries.length - 1]).toMatchObject({
-      enabled: false,
-      locked: false,
-    });
-  });
-  it('正常 Prime 生成绑定唯一的只读最终模板，普通酒馆预设无需该模板', () => {
-    const item = example();
-    const base: CardPrompt = {
-      user: '玩家',
-      character: '向导',
-      context: 10000,
-      sampling: {},
-      preset: '合成',
-      blocks: [],
-      lore: [],
-      regex: [],
-      projection: 1,
-    };
-    function compile(source: TurnPresetItem) {
-      const d = parsePreset(source);
-      return compilePreset(base, source, d, makePatch(d, d, '1'), 'Gemini').prompt;
-    }
-    expect(() => compile(item)).toThrow('最终输出模板');
-    expect(compile({ ...item, adapter: 'st' }).prime).toBeUndefined();
-    (item.preset.prompts as unknown[]).push({
-      name: '输出模板',
-      identifier: 'final',
-      content: '{{getvar::变量1}}',
-      extra: { destined_ui: { control: 'readonly' } },
-    });
-    (orderFor(item.preset).order as unknown[]).push({ identifier: 'final', enabled: true });
-    expect(compile(item).prime?.outputTemplateId).toBe('final');
-    const d = parsePreset(item);
-    Object.assign(d.values, {
-      person: 'second',
-      min: 1300,
-      max: 1900,
-      lengthMode: 'range',
-      dialogueTurns: 0,
-      globalSettings: [{ id: 'a', enabled: true, text: '{{user}}同行\n<bot>记事' }],
-      userSettings: [{ id: 'b', enabled: true, text: '{{char}}提示' }],
-    });
-    const selected = compilePreset(base, item, d, makePatch(parsePreset(item), d, '1'), 'Gemini');
-    expect(selected.prompt.prime?.slots).toMatchObject({
-      人称: 'second',
-      人称要求: '必须以第二人称有限视角创作正文',
-      字数: '1300',
-      字数要求: '1300—1900',
-      对白轮次: '0',
-      全局偏好: '- 玩家同行\n  向导记事',
-      全局设定: '- 玩家同行\n  向导记事',
-      用户附加设定: '- 向导提示',
-    });
-  });
-  it('独立开关与体型权重随 ST 数据往返，保留未知脚本原文', () => {
-    const item = example();
-    item.bodyPool = {
-      female_build: { 甲: 1, 乙: 4 },
-      female_bust: { 丙: 1 },
-      male_build: { 丁: 1 },
-    };
-    list(item.preset.prompts)[3].content += '<|女性体型池|><|男性体型池|>';
-    Object.assign(item.preset.extensions as object, {
-      tavern_helper: { scripts: [{ data: { managed_values: {} } }] },
-      regex_scripts: [
-        {
-          scriptName: '仅保留最新',
-          promptOnly: true,
-          placement: [1],
-          minDepth: 1,
-          disabled: false,
-        },
-        {
-          scriptName: '近层不发送',
-          promptOnly: true,
-          placement: [2],
-          maxDepth: 10,
-          disabled: true,
-        },
-        {
-          scriptName: '远层仅发送',
-          promptOnly: true,
-          placement: [2],
-          minDepth: 11,
-          disabled: false,
-        },
-        { scriptName: '未识别', disabled: false, findRegex: '保留原文' },
-      ],
-    });
-    const d = parsePreset(item);
-    expect(d.values).toMatchObject({
-      latestInputOnly: true,
-      skipRecentSummary: false,
-      compressOlder: true,
-    });
-    d.values.latestInputOnly = false;
-    d.values.skipRecentSummary = true;
-    d.values.compressOlder = false;
-    d.values.bodyPool!.female_build.乙 = 0;
+  it('以实际顺序为准，并保留未知扩展和未执行的源脚本', async () => {
+    const item = example(),
+      copy = structuredClone(item);
+    const d = await parsePreset(item);
+    expect(d.entries.find((e) => e.id === 'slow')?.enabled).toBe(true);
     const exported = exportEditedPreset(item.preset, d);
-    const loaded = parsePreset({ ...item, preset: exported });
-    expect(loaded.values).toMatchObject({
-      latestInputOnly: false,
-      skipRecentSummary: true,
-      compressOlder: false,
-      bodyPool: { female_build: { 甲: 1, 乙: 0 } },
-    });
-    expect(loaded.defaultBodyPool?.female_build.乙).toBe(4);
-    expect((exported.extensions as { regex_scripts: unknown[] }).regex_scripts[3]).toEqual({
-      scriptName: '未识别',
-      disabled: false,
-      findRegex: '保留原文',
-    });
-    expect(parsePreset(item).values.bodyPool?.female_build.乙).toBe(4);
+    expect(exported.extensions).toMatchObject(copy.preset.extensions as object);
+    expect(item).toEqual(copy);
+    expect(list(orderFor(exported).order)).toEqual(list(orderFor(item.preset).order));
   });
-  it('以实际顺序开关为准，并保留未知扩展和源文件', () => {
-    const item = example();
-    list(item.preset.prompts)[3].enabled = false;
-    const draft = parsePreset(item);
-    expect(draft.entries.find((e) => e.id === 'slow')?.enabled).toBe(true);
-    const edited = exportEditedPreset(item.preset, draft);
-    expect(edited.extensions).toMatchObject({ unknown: { keep: 1 } });
-    expect(list(item.preset.prompts)[3].enabled).toBe(false);
-  });
-  it('显式切换模型后两份 ST 开关与实际三项组合一致', () => {
-    const item = example();
-    const draft = parsePreset(item);
-    draft.values.model = 'Claude';
-    const edited = exportEditedPreset(item.preset, draft);
-    const selected = modelEntries(draft, resolvedModel('auto', 'claude-test')).map((e) => e.id);
-    expect(selected).toEqual(['Claude0', 'Claude1', 'Claude2']);
-    for (const rows of [list(edited.prompts), list(orderFor(edited).order)]) {
+  it('切换组合后正文和两份 ST 开关保持一致，缺失选项在发送前阻断', async () => {
+    const item = pluginSample(),
+      d = await parsePreset(item);
+    d.values.format = 'alt';
+    const selected = modelEntries(d, resolvedModel(d, 'gemini-3.8-flash')).map((e) => e.id);
+    expect(selected).toEqual(['start', 'alt']);
+    const exported = exportEditedPreset(item.preset, d);
+    for (const values of [list(exported.prompts), list(orderFor(exported).order)])
       expect(
-        rows
-          .filter((p) => p.enabled && /^(Claude|Gemini)/.test(String(p.identifier)))
+        values
+          .filter((p) => p.enabled && /^(start|alt|end)$/.test(String(p.identifier)))
           .map((p) => p.identifier),
       ).toEqual(selected);
-    }
+    const compiled = await compilePreset(
+      card,
+      item,
+      d,
+      makePatch(await parsePreset(item), d, '1'),
+      'gemini-3.8-flash',
+    );
+    expect(compiled.prompt.blocks.map((e) => e.id)).not.toContain('end');
+    expect(compiled.prompt.stop).toEqual(['end']);
+    d.entries.pop();
+    expect(() => modelEntries(d, 'generic')).toThrow('完整');
   });
-  it('只保存用户修改，新版未修改的正文继续生效', () => {
-    const base = parsePreset(example());
-    const draft = structuredClone(base);
-    for (const e of draft.entries) if (e.group === 'pace') e.enabled = e.id === 'fast';
-    draft.values.rounds = 2;
-    const patch = makePatch(base, draft, 'v1');
-    expect(patch.values).toEqual({ rounds: 2 });
-    expect(JSON.stringify(patch)).not.toContain('RECORDER_VARIABLE_UPDATE');
-    base.entries.find((e) => e.id === 'fast')!.content = '新版内容';
-    const migrated = applyPresetPatch(base, patch, 'v2');
-    expect(
-      migrated.entries.filter((e) => e.group === 'pace' && e.enabled).map((e) => e.content),
-    ).toEqual(['新版内容']);
-    expect(migrated.warnings).toHaveLength(1);
+  it('只保存玩家修改，更新后保留未改动的新条目，锁定内容无法被旧记录替换', async () => {
+    const base = await parsePreset(pluginSample()),
+      edited = structuredClone(base);
+    edited.entries[1].enabled = false;
+    edited.entries[2].enabled = true;
+    edited.values.format = 'alt';
+    const patch = makePatch(base, edited, '旧版');
+    expect(patch.values).toEqual({ format: 'alt' });
+    expect(JSON.stringify(patch)).not.toMatch(/presetMain|modules|慢/);
+    base.entries[1].content = '后来更新';
+    patch.entries.push({ id: 'start', group: 'models', change: { content: '替换' } });
+    const updated = applyPresetPatch(base, patch, '新版');
+    expect(updated.entries[1]).toMatchObject({ content: '后来更新', enabled: false });
+    expect(updated.entries.find((e) => e.id === 'start')?.content).toBe('start');
+    expect(updated.warnings.length).toBeGreaterThan(0);
   });
-  it('阻止改写受保护条目、重复顺序和缺失必选项', () => {
-    const item = example();
-    const base = parsePreset(item);
-    const draft = structuredClone(base);
-    draft.entries[0].enabled = false;
-    expect(() => makePatch(base, draft, '1')).toThrow('受保护');
-    const order = list(orderFor(item.preset).order);
-    order[3].enabled = false;
-    expect(() => parsePreset(item)).toThrow('单选');
-    order[3].identifier = order[0].identifier;
-    expect(() => parsePreset(item)).toThrow('重复');
+  it('拒绝改写结构、重复顺序、无效组合和超出预算的生成请求', async () => {
+    const item = pluginSample(),
+      d = await parsePreset(item);
+    const edited = structuredClone(d);
+    edited.entries[0].enabled = false;
+    expect(() => makePatch(d, edited, 'v')).toThrow('保护');
+    d.entries[2].enabled = true;
+    expect(() => validateDraft(d)).toThrow('单选');
+    d.entries[2].enabled = false;
+    d.values.format = '错误';
+    expect(() => validateDraft(d)).toThrow('格式');
+    d.values.format = 'plain';
+    d.values.maxTokens = d.values.context;
+    expect(() => validateDraft(d)).toThrow('上下文');
+    const order = orderFor(item.preset).order as unknown[];
+    order.push(order[0]);
+    await expect(parsePreset(item)).rejects.toThrow('重复');
   });
 });

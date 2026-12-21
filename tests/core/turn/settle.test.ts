@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  discussionText,
   historyText,
   settle,
   storyPreview,
@@ -13,6 +14,31 @@ const update = (s: string) => '<UpdateVariable>' + s + '</UpdateVariable>';
 const gain = block('[{"op":"delta","path":"/主角/金钱","value":1}]');
 
 describe('原卡更新区域', () => {
+  it('展示与讨论只读取真正的答复，跳过示例、代码、内部推理和状态更新', () => {
+    for (const name of ['example', 'reasoning', 'analyze', 'code', 'pre', 'thinking']) {
+      const before =
+        '<' +
+        name +
+        '><gametxt>例</gametxt><action_options>1. 隐藏</action_options></' +
+        name +
+        '>';
+      expect(historyText(before + '<gametxt>故事</gametxt>' + update(gain))).toBe(
+        '<gametxt>故事</gametxt>',
+      );
+      expect(discussionText(before + '回答' + update(gain))).toBe('回答');
+      expect(discussionText('回答<' + name + '>未闭合')).toBe('回答');
+    }
+  });
+  it('多个正文或两份相同文档无法重复执行状态更新，示例里的标签不计入', () => {
+    const raw = '<letter_output><gametxt>正文</gametxt>' + update(gain) + '</letter_output>';
+    const validate = vi.fn(normalize);
+    for (const source of [raw + raw, '<gametxt>其他</gametxt>' + raw])
+      expect(() => settle(initial, source, validate)).toThrow('多份正文');
+    expect(validate).not.toHaveBeenCalled();
+    expect(
+      settle(initial, '<x-test_thinking>' + raw + '</x-test_thinking>' + raw, normalize).stat,
+    ).toHaveProperty('主角.金钱', 11);
+  });
   it('行动选项支持属性，损坏的模块只提示，不扣住整楼或污染下一轮', () => {
     const story = '<gametxt>前往港口。</gametxt>';
     const options = '<options id="next">1. 进城\n2. 等待</options>';

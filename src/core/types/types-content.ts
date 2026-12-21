@@ -129,18 +129,28 @@ export interface PackAgentDefaultsSection {
 export type PackPresetsSection = readonly ChatPreset[];
 
 /** 原卡回合保留 ST 原始对象。扩展脚本只作数据保存，读取端不执行。 */
+/** 只允许从当前内容包读取。导入的 ST 文件无法提供或替换可执行模块。 */
+export interface TurnPresetPlugin {
+  apiVersion: 1;
+  id: string;
+  version: string;
+  modules: string[];
+  defaults?: Record<string, unknown>;
+}
+
 export interface TurnPresetItem {
   id: string;
   name: string;
-  adapter: 'prime' | 'st';
-  /** 助手提供的权重，保持上游预设文件原样。 */
-  bodyPool?: import('../turn/body-pool').BodyPool;
+  adapter: 'plugin' | 'st';
+  plugin?: TurnPresetPlugin;
   preset: Record<string, unknown>;
 }
 
 export interface TurnPresetCatalog {
   defaultId: string;
   items: TurnPresetItem[];
+  /** 原卡运行资料只从当前内容包读取，固定摘要同时覆盖初始数据与隔离规则。 */
+  runtime?: { apiVersion: 1; sample: string; module: string };
 }
 
 /**

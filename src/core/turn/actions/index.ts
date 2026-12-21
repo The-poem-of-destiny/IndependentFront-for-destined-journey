@@ -242,6 +242,7 @@ export function applyLocalAction(
     'correction',
     'originalRaw',
     'choices',
+    'report',
   ])
     delete runtime[field];
   return {

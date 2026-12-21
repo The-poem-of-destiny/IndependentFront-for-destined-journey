@@ -19,7 +19,11 @@ export function pinnedCard(options) {
       const file = normalizePath(source);
       if (file === id) return moduleSource;
       if (file === binding)
-        return "export { referenceRules } from '/scripts/turn-lab/adapter.mjs';";
+        return [
+          "import { referenceRules } from '/scripts/turn-lab/adapter.mjs';",
+          'export { referenceRules };',
+          'export async function loadReferenceRules() { return referenceRules; }',
+        ].join('\n');
     },
   };
 }

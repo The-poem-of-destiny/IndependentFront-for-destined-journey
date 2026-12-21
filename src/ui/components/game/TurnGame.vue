@@ -10,6 +10,8 @@ import { row } from '@engine/turn/actions/shared';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import TurnInspector from './TurnInspector.vue';
+import TurnJournal from './TurnJournal.vue';
+import TurnChoices from './TurnChoices.vue';
 import TurnActions from './TurnActions.vue';
 import TurnArchiveReader from './TurnArchiveReader.vue';
 import TurnSaveRemoval from './TurnSaveRemoval.vue';
@@ -23,6 +25,15 @@ const {
   compatible,
   question,
   answer,
+  journal,
+  summaryEnabled,
+  summarizing,
+  openJournal,
+  saveJournalEntry,
+  editSummary,
+  setJournalVisibility,
+  summarize,
+  cancelSummary,
   discuss,
   view,
   active,
@@ -66,6 +77,28 @@ const {
   resume,
 } = useTurnGame();
 
+const qualityNote = computed(() => {
+  const runtime = draft.value?.runtime ?? active.value?.data.runtime;
+  if (runtime?.kind === 'local' || runtime?.correction) return '';
+  const report = row(runtime?.report);
+  if (typeof report.notice === 'string') return report.notice;
+  const q = row(report.quality);
+  if (typeof q.visible !== 'number' || typeof q.minimum !== 'number' || q.level === 'ok') return '';
+  const label =
+    q.level === 'suspected'
+      ? '高度疑似路由降级'
+      : q.level === 'short'
+        ? '回复明显偏短'
+        : '回复略短';
+  return (
+    label +
+    ' · 有效正文 ' +
+    q.visible +
+    ' 字，要求至少 ' +
+    q.minimum +
+    ' 字。字数仅作提示，未自动重试。'
+  );
+});
 const panels = ['角色', '行动', '分支', '记录'] as const;
 const assistantOpen = ref(false);
 const readerId = ref('');
@@ -136,8 +169,11 @@ const location = computed(() =>
     .pop(),
 );
 const options = computed(() => {
-  const list = active.value?.data.runtime.choices;
-  return Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string') : [];
+  const runtime = active.value?.data.runtime;
+  if (!runtime || runtime.kind === 'local') return [];
+  const report = runtime.correction ? {} : row(runtime.report);
+  if (Array.isArray(report.choices)) return report.choices;
+  return Array.isArray(runtime.choices) ? runtime.choices.filter((c) => typeof c === 'string') : [];
 });
 const onPath = computed(() => new Set(view.value?.history.map((f) => f.id)));
 const branchRows = computed(() => {
@@ -186,6 +222,19 @@ function trackScroll() {
   const el = transcript.value;
   if (el) following.value = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
 }
+async function locateJournal(floorId: string) {
+  const index = view.value?.history.findIndex((floor) => floor.id === floorId) ?? -1;
+  if (index < 0) return;
+  discussionOpen.value = false;
+  mobileDetails.value = false;
+  await nextTick();
+  const scroll = transcript.value;
+  const article = scroll?.querySelectorAll<HTMLElement>('article[data-floor]')[index];
+  if (scroll && article) {
+    scroll.scrollTop = article.offsetTop;
+    trackScroll();
+  }
+}
 function latest() {
   const el = transcript.value;
   if (el) el.scrollTop = el.scrollHeight;
@@ -231,6 +280,20 @@ function choose(text: string) {
   input.value = text;
   gift.value = undefined;
   composer.value?.focus();
+}
+async function pickChoice(text: string, immediate: boolean) {
+  if (blocked.value || revise.value) return;
+  if (immediate) {
+    if (
+      endpointMissing.value ||
+      !endpoints.value.length ||
+      !(await confirmReplace('选中的行动会立即发送。'))
+    )
+      return;
+    if (blocked.value || revise.value) return;
+  }
+  choose(text);
+  if (immediate) send();
 }
 async function offer(intent: GiftIntent) {
   const head = view.value?.head;
@@ -394,6 +457,9 @@ function settings(section: 'api' | 'content-pack') {
       <AppButton size="sm" :disabled="busy" @click="refresh">重新读取</AppButton>
     </div>
     <div v-if="notice" class="notice" role="status">{{ notice }}</div>
+    <div v-if="qualityNote && !library && !creating && !busy" class="notice" role="status">
+      {{ qualityNote }}
+    </div>
     <section v-if="!rules && draft && unsaved" class="recovery">
       <p role="alert">
         本页还有未保存的回复。请重新读取内容包，或先查看并复制回复再丢弃。离开页面将丢失这份回复。
@@ -427,6 +493,7 @@ function settings(section: 'api' | 'content-pack') {
             <article
               v-for="(item, i) in view.history"
               :key="item.id"
+              :data-floor="i"
               :class="{ local: item.kind === 'local' }"
             >
               <header class="floor-title">
@@ -436,21 +503,26 @@ function settings(section: 'api' | 'content-pack') {
                 }}</span>
               </header>
               <p v-if="item.data.input" class="player">{{ filter(item.data.input) }}</p>
+              <p v-if="item.presentation?.location" class="subtle meta">
+                {{ filter(item.presentation.location) }}
+              </p>
               <div class="prose"><TurnNarrative :text="filter(item.data.text)" /></div>
+              <details v-if="item.presentation?.summary" class="subtle meta">
+                <summary>本楼摘要</summary>
+                <p>{{ filter(item.presentation.summary) }}</p>
+              </details>
             </article>
             <div v-if="preview" class="prose preview">
               <TurnNarrative :text="filter(preview)" streaming />
             </div>
-            <div v-if="options.length && !blocked && !revise" class="options">
-              <button
-                v-for="(item, index) in options"
-                :key="index"
-                type="button"
-                @click="choose(item)"
-              >
-                {{ filter(item) }}
-              </button>
-            </div>
+            <TurnChoices
+              v-if="options.length && !blocked && !revise"
+              :items="options"
+              :input="input"
+              :disabled="busy"
+              :can-request="!endpointMissing && !!endpoints.length"
+              @pick="pickChoice"
+            />
           </div>
         </div>
         <div class="footer">
@@ -497,6 +569,7 @@ function settings(section: 'api' | 'content-pack') {
                   @click="
                     discussionOpen = true;
                     clearError();
+                    openJournal();
                   "
                   >场外讨论</AppButton
                 >
@@ -684,36 +757,32 @@ function settings(section: 'api' | 'content-pack') {
     <AppModal
       v-if="discussionOpen"
       :open="discussionOpen"
-      title="场外讨论"
+      title="场外讨论与总结"
       size="lg"
       :closable="!busy"
       @update:open="discussionOpen = $event"
     >
-      <div class="discussion">
-        <p class="subtle">
-          使用当前分支和对话连接单独提问。回答仅在这里显示，不写入故事或变量，不影响行动草稿。
-        </p>
-        <textarea
-          v-model="question"
-          :disabled="busy"
-          aria-label="讨论问题"
-          placeholder="例如，你觉得当前任务还有哪些线索？"
-          rows="3"
-        />
-        <div class="tools">
-          <AppButton v-if="busy" variant="danger" @click="cancel">取消生成</AppButton>
-          <AppButton
-            v-else
-            variant="primary"
-            :disabled="!question.trim() || !currentModel"
-            @click="discuss"
-            >发送问题</AppButton
-          >
-          <span role="status">{{ status || currentModel || '请先设置对话连接' }}</span>
-        </div>
-        <p v-if="error" role="alert">{{ filter(error) }}</p>
-        <div v-if="answer" class="prose">{{ filter(answer) }}</div>
-      </div>
+      <TurnJournal
+        v-model:question="question"
+        :floor-ids="view?.history.map((h) => h.id)"
+        :entries="journal"
+        :busy="busy || summarizing"
+        :current-model="currentModel"
+        :answer="answer"
+        :can-cancel="canCancel || summarizing"
+        :summary-enabled="summaryEnabled"
+        :status="summarizing ? '正在后台总结' : status"
+        @locate="locateJournal"
+        @edit="editSummary"
+        @visibility="setJournalVisibility"
+        @discuss="discuss"
+        @cancel="summarizing ? cancelSummary() : cancel()"
+        @summarize="summarize($event)"
+        @retry="summarize(undefined, $event)"
+        @toggle="saveJournalEntry($event)"
+        @remove="saveJournalEntry($event, true)"
+      />
+      <p v-if="error" role="alert">{{ filter(error) }}</p>
     </AppModal>
 
     <AppModal
@@ -1053,6 +1122,16 @@ article {
   height: 1px;
   background: var(--theme-card-border);
 }
+.meta {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  margin-block: var(--theme-spacing-md);
+}
+.meta summary {
+  cursor: pointer;
+  width: fit-content;
+}
 .prose,
 .player {
   white-space: pre-wrap;
@@ -1082,6 +1161,9 @@ article {
 }
 .tools {
   flex-wrap: wrap;
+}
+.footer .tools {
+  column-gap: var(--theme-spacing-xs);
 }
 .tools select {
   margin-right: auto;
@@ -1129,8 +1211,7 @@ textarea {
   font-family: monospace;
 }
 .library,
-.recovery,
-.options {
+.recovery {
   display: grid;
   gap: var(--theme-spacing-md);
   overflow-wrap: anywhere;
@@ -1176,8 +1257,7 @@ aside {
 }
 .tabs button,
 .mobile-nav button,
-.branch,
-.options button {
+.branch {
   background: transparent;
   border: 0;
   color: var(--theme-text-secondary);
@@ -1192,13 +1272,11 @@ aside {
 }
 button[aria-pressed='true'],
 .branch[aria-current='step'],
-.options button:hover,
 .branch:enabled:hover {
   color: var(--theme-primary);
   background: var(--theme-primary-bg);
 }
-.branch,
-.options button {
+.branch {
   display: grid;
   text-align: start;
   width: 100%;
@@ -1209,18 +1287,6 @@ button[aria-pressed='true'],
 }
 .branch:disabled {
   cursor: default;
-}
-.options {
-  margin-top: var(--theme-spacing-lg);
-}
-.discussion {
-  display: grid;
-  gap: var(--theme-spacing-md);
-  overflow-wrap: anywhere;
-}
-.discussion textarea {
-  width: 100%;
-  min-height: 6rem;
 }
 @media (max-width: 800px) {
   .workspace {

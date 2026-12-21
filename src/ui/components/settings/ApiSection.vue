@@ -9,7 +9,7 @@
  *    且 `api` 是默认分区，所以进设置页仍然会立刻跑一次；切走再回来会多调一次，
  *    那次直接命中已解密的缓存。
  */
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue';
 import AppCard from '../shared/AppCard.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
@@ -22,6 +22,8 @@ import {
 import { useUIStore } from '../../stores/ui-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { isLlmPoolEntry } from '../../lib/endpoint-resolver';
+import { createTurnClient } from '../../lib/turn-client';
+import { useCardSettings } from './card-settings';
 import { agentDisplayName } from './agent/agent-list';
 import { fetchModels } from '@engine/api/api-tools';
 import { credentialIdFor } from '@engine/api/api-rpm-limiter';
@@ -38,6 +40,14 @@ const cfg = useSettingsStore();
 const sourceStore = useApiSourceStore();
 const s = cfg.settings;
 const ui = useUIStore();
+const cardSettings = useCardSettings();
+const visibleApis = computed(() =>
+  cardSettings.value ? s.apiPool.filter(isLlmPoolEntry) : s.apiPool,
+);
+const rpmSources = computed(() =>
+  cardSettings.value ? visibleApis.value : [...s.apiPool, ...sourceStore.imageConnections],
+);
+const showRpm = ref(false);
 
 onMounted(async () => {
   await sourceStore.initialize();
@@ -143,7 +153,7 @@ let rpmRefreshSeq = 0;
 async function refreshRpmRows() {
   const seq = ++rpmRefreshSeq;
   const grouped = new Map<string, RpmRow>();
-  for (const entry of [...s.apiPool, ...sourceStore.imageConnections]) {
+  for (const entry of rpmSources.value) {
     const credentialId = await credentialIdFor({
       baseUrl: entry.baseUrl,
       apiKey: entry.apiKey,
@@ -157,7 +167,7 @@ async function refreshRpmRows() {
         credentialId,
         names: [entry.name],
         baseUrl: entry.baseUrl.replace(/\/+$/, ''),
-        maskedKey: ('maskedKey' in entry ? entry.maskedKey : '') || maskKey(entry.apiKey),
+        maskedKey: maskKey(entry.apiKey),
       });
     }
   }
@@ -174,15 +184,7 @@ async function refreshRpmRows() {
 }
 
 watch(
-  () => [
-    ...s.apiPool.map((entry) => [entry.id, entry.baseUrl, entry.apiKey, entry.name]),
-    ...sourceStore.imageConnections.map((entry) => [
-      entry.id,
-      entry.baseUrl,
-      entry.apiKey,
-      entry.name,
-    ]),
-  ],
+  () => rpmSources.value.map((entry) => [entry.id, entry.baseUrl, entry.apiKey, entry.name]),
   () => void refreshRpmRows(),
   { deep: true },
 );
@@ -216,7 +218,7 @@ async function saveRpmLimits() {
 }
 
 function maskKey(key: string): string {
-  if (!key || key.length < 8) return key ? key.slice(0, 3) + '***' : '';
+  if (!key || key.length < 8) return key ? '***' : '';
   return key.slice(0, 3) + '***' + key.slice(-4);
 }
 function onApiKeyInput() {
@@ -335,11 +337,35 @@ function draftEndpointForModelList(): ApiEndpoint {
   };
 }
 
-async function testApiAndFetch() {
+// 测试使用当前草稿。切换弹窗、修改连接或离开页面时，旧响应不得覆盖新密钥或误报成功。
+let activeProbe: AbortController | undefined;
+function cancelProbe() {
+  activeProbe?.abort();
+}
+watch([apiForm, showAddApi], cancelProbe, { flush: 'sync' });
+onUnmounted(cancelProbe);
+
+async function testConnection() {
+  const probe = new AbortController();
+  activeProbe = probe;
   apiFormTesting.value = true;
   try {
     const source = draftSource();
-    if (source.kind === 'llm') {
+    if (cardSettings.value) {
+      // 与新回合使用同一连接策略。保留旧存档的参数，但不应用到此次测试。
+      const client = createTurnClient([source]);
+      await client.transport(
+        {
+          provider: client.provider,
+          model: client.model,
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+          stream: false,
+          sampling: { ...client.sampling, maxTokens: 128 },
+        },
+        probe.signal,
+        () => {},
+      );
+    } else if (source.kind === 'llm') {
       const result = await new AgentClient({
         endpoint: sourceForStorage(source),
         agentId: 'connection_test',
@@ -352,11 +378,14 @@ async function testApiAndFetch() {
     } else {
       await requestRerank(source, 'connection test', ['relevant document', 'other document'], 1);
     }
+    if (probe.signal.aborted) return;
+    activeProbe = undefined;
     apiForm._realKey = source.apiKey;
     apiForm.apiKey = maskKey(source.apiKey);
     apiForm._masked = true;
     ui.toast('连接测试通过', 'success');
   } catch (e: any) {
+    if (probe.signal.aborted) return;
     const msg = (e?.message || '').slice(0, 80);
     const hint =
       msg.indexOf('401') >= 0
@@ -365,10 +394,12 @@ async function testApiAndFetch() {
           ? '（模型名或接口路径不对，检查 baseUrl/模型）'
           : '';
     ui.toast('连接测试失败：' + msg + hint, 'error');
+  } finally {
+    activeProbe = undefined;
+    apiFormTesting.value = false;
   }
-  apiFormTesting.value = false;
 }
-async function fetchModelList(opts: { fromConnectionTest?: boolean; silentFail?: boolean } = {}) {
+async function fetchModelList() {
   if (!apiForm.baseUrl) {
     return;
   }
@@ -391,23 +422,14 @@ async function fetchModelList(opts: { fromConnectionTest?: boolean; silentFail?:
     }
     if (models.length > 0) {
       apiModels.value = [...new Set(models)];
-      console.log('[fetchModelList] remote → unique models:', JSON.stringify(apiModels.value));
       ui.toast(
         '已获取 ' + apiModels.value.length + ' 个模型，点击输入框下拉选择或手动填写',
         'success',
       );
-    } else if (!opts.silentFail) {
+    } else {
       const msg = (error || 'unknown').slice(0, 100);
       if (msg.indexOf('404') >= 0) {
-        // 404 独立分支：不是 key 问题——要么端点根本没实现 /models（Cline 等属常态），
-        // 要么主链接填错。从「测试连接」进来时降级为 info（列表只是顺手拉，
-        // 连接测试的权威结果是后面那条 chat 请求），单独点「获取模型」时用 warning。
-        ui.toast(
-          opts.fromConnectionTest
-            ? '该端点没有 /models 模型列表接口（或主链接不正确），已用手填模型继续测试连接'
-            : '该端点没有 /models 模型列表接口（或主链接不正确），请手动填写模型 id',
-          opts.fromConnectionTest ? 'info' : 'warning',
-        );
+        ui.toast('找不到模型列表接口，请检查接口地址或手动填写模型 ID', 'warning');
       } else {
         const hint =
           msg.indexOf('401') >= 0
@@ -419,7 +441,7 @@ async function fetchModelList(opts: { fromConnectionTest?: boolean; silentFail?:
       }
     }
   } catch (e: any) {
-    if (!opts.silentFail) ui.toast('获取失败: ' + (e.message || '').slice(0, 100), 'error');
+    ui.toast('获取失败: ' + (e.message || '').slice(0, 100), 'error');
   }
   apiFormFetchingModels.value = false;
 }
@@ -440,6 +462,7 @@ function applyDeepSeekPrefixPreset() {
   ui.toast('已填入 DeepSeek beta 模板，请填写 API Key', 'success');
 }
 function openAddApi() {
+  showAdvancedApi.value = false;
   editingApiId.value = null;
   apiForm.name = '';
   apiForm.baseUrl = '';
@@ -467,6 +490,7 @@ function openAddApi() {
   showAddApi.value = true;
 }
 async function openEditApi(ep: ApiEntry) {
+  showAdvancedApi.value = false;
   await sourceStore.initialize();
   const source = sourceStore.sources.find((entry) => entry.id === ep.id);
   const hydrated = s.apiPool.find((entry) => entry.id === ep.id) ?? ep;
@@ -608,8 +632,11 @@ async function deleteApi(ep: ApiEntry) {
   <section class="section centered">
     <div class="section-head">
       <div>
-        <h3>API 池管理</h3>
-        <p class="section-desc">按用途与协议管理 LLM、Embedding 和 Reranker 来源。</p>
+        <h3>{{ cardSettings ? '对话 API' : 'API 池管理' }}</h3>
+        <p v-if="cardSettings" class="section-desc">
+          在这里管理模型连接。生成参数请在「预设助手」中调整。
+        </p>
+        <p v-else class="section-desc">按用途与协议管理 LLM、Embedding 和 Reranker 来源。</p>
       </div>
       <AppButton variant="primary" size="sm" @click="openAddApi">+ 添加 API</AppButton>
     </div>
@@ -618,7 +645,21 @@ async function deleteApi(ep: ApiEntry) {
         API 密钥安全存储不可用。旧密钥仍保留且本次会话不会覆盖原设置；请检查浏览器存储后重新加载。
       </p>
     </AppCard>
-    <AppCard padding="md" class="rpm-card">
+    <button
+      v-if="cardSettings && visibleApis.length"
+      class="advanced-toggle"
+      type="button"
+      :aria-expanded="showRpm"
+      @click="showRpm = !showRpm"
+    >
+      <i
+        class="fa-solid"
+        :class="showRpm ? 'fa-chevron-up' : 'fa-chevron-down'"
+        aria-hidden="true"
+      />
+      请求限速
+    </button>
+    <AppCard v-if="!cardSettings || (visibleApis.length && showRpm)" padding="md" class="rpm-card">
       <div class="rpm-card-head">
         <div>
           <h4>全局 RPM 限制</h4>
@@ -662,7 +703,11 @@ async function deleteApi(ep: ApiEntry) {
       </div>
     </AppCard>
     <div class="api-pool">
-      <AppCard v-if="sourceStore.invalidSourceIds.length" padding="md" class="invalid-api-card">
+      <AppCard
+        v-if="!cardSettings && sourceStore.invalidSourceIds.length"
+        padding="md"
+        class="invalid-api-card"
+      >
         <p class="text-sm" style="margin: 0 0 6px">
           检测到 <strong>{{ sourceStore.invalidSourceIds.length }}</strong> 条旧版本的 API
           配置无法识别（缺少「用途」等字段），已跳过、不影响使用。这些旧配置需要重新添加；也可以直接清理掉。
@@ -671,7 +716,7 @@ async function deleteApi(ep: ApiEntry) {
           >清理 {{ sourceStore.invalidSourceIds.length }} 条无效配置</AppButton
         >
       </AppCard>
-      <AppCard v-for="ep in s.apiPool" :key="ep.id" padding="md"
+      <AppCard v-for="ep in visibleApis" :key="ep.id" padding="md"
         ><div class="api-card-body">
           <div class="api-card-info">
             <span class="api-card-name">{{ ep.name }}</span
@@ -679,7 +724,8 @@ async function deleteApi(ep: ApiEntry) {
               ep.model || '未选择模型'
             }}</span
             ><span class="text-muted text-xs"
-              >{{ ep.kind || 'llm' }} · {{ ep.protocol || 'openai-chat' }}</span
+              >{{ cardSettings ? '' : (ep.kind || 'llm') + ' · '
+              }}{{ ep.protocol || 'openai-chat' }}</span
             ><span class="api-card-url text-muted text-xs">{{ ep.baseUrl }}</span>
           </div>
           <div class="api-card-actions">
@@ -688,15 +734,15 @@ async function deleteApi(ep: ApiEntry) {
           </div>
         </div></AppCard
       >
-      <div v-if="s.apiPool.length === 0" class="empty-tab">
-        还没有配置任何 API 端点
+      <div v-if="visibleApis.length === 0" class="empty-tab">
+        {{ cardSettings ? '还没有对话连接' : '还没有配置任何 API 端点' }}
         <span class="empty-tab-hint">
           点击右上角「＋ 添加 API」，填写服务地址、密钥并选择对话模型。
         </span>
       </div>
     </div>
     <!-- 模型推荐 -->
-    <AppCard padding="md" class="embedding-hint">
+    <AppCard v-if="!cardSettings" padding="md" class="embedding-hint">
       <p class="text-sm text-muted" style="margin: 0 0 6px"><strong>模型推荐</strong></p>
       <p class="text-sm text-muted" style="margin: 0 0 4px">
         对话模型：推荐 <strong>DeepSeek V4 Flash</strong>（快速便宜）或
@@ -720,11 +766,8 @@ async function deleteApi(ep: ApiEntry) {
     >
       <div class="api-form">
         <label class="form-label"
-          >名称<input
-            v-model="apiForm.name"
-            class="form-input"
-            placeholder="如: DeepSeek 生产" /></label
-        ><label class="form-label"
+          >名称<input v-model="apiForm.name" class="form-input" placeholder="连接名称" /></label
+        ><label v-if="!cardSettings" class="form-label"
           >用途<select v-model="apiForm.kind" class="form-input">
             <option value="llm">文字 LLM</option>
             <option value="embedding">向量嵌入 (Embedding)</option>
@@ -747,7 +790,7 @@ async function deleteApi(ep: ApiEntry) {
           </select>
           <p class="form-hint">协议必须与上游真实接口一致，不会按模型名或域名自动猜测。</p></label
         >
-        <div class="form-label">
+        <div v-if="!cardSettings" class="form-label">
           <AppButton variant="secondary" size="sm" @click="applyDeepSeekPrefixPreset"
             >填入 DeepSeek 前缀续写模板</AppButton
           >
@@ -757,10 +800,10 @@ async function deleteApi(ep: ApiEntry) {
           </p>
         </div>
         <label class="form-label"
-          >主链接<input
+          >接口地址<input
             v-model="apiForm.baseUrl"
             class="form-input"
-            placeholder="https://api.deepseek.com/v1"
+            placeholder="服务商提供的基础地址"
         /></label>
         <label class="form-label"
           >API Key
@@ -770,7 +813,7 @@ async function deleteApi(ep: ApiEntry) {
               class="form-input"
               :type="showKey ? 'text' : 'password'"
               autocomplete="off"
-              placeholder="API Key（按服务商提供，不一定是 sk- 开头）"
+              placeholder="填写服务商提供的密钥"
               @input="onApiKeyInput"
             /><button
               type="button"
@@ -787,15 +830,12 @@ async function deleteApi(ep: ApiEntry) {
             ><AppButton
               variant="secondary"
               size="sm"
-              :disabled="apiFormFetchingModels"
+              :disabled="apiFormFetchingModels || !apiForm.baseUrl.trim()"
               @click="fetchModelList"
               >{{ apiFormFetchingModels ? '获取中...' : '获取模型' }}</AppButton
             >
           </div>
-          <p class="form-hint">
-            可手动填写模型 id，或点「获取模型」拉取列表后选择。获取失败时按服务商文档手动填（如 z.ai
-            填 glm-4.6）。
-          </p></label
+          <p class="form-hint">可以手动填写模型 ID，也可以获取列表后选择。</p></label
         ><label class="form-label"
           >模型
           <div class="key-row">
@@ -803,7 +843,7 @@ async function deleteApi(ep: ApiEntry) {
               <input
                 v-model="apiForm.model"
                 class="form-input"
-                placeholder="如 glm-4.6 / deepseek-chat"
+                placeholder="模型 ID"
                 autocomplete="off"
                 @focus="showModelList = true"
                 @blur="onModelBlur"
@@ -823,18 +863,21 @@ async function deleteApi(ep: ApiEntry) {
             <AppButton
               variant="secondary"
               size="sm"
-              :disabled="apiFormTesting"
-              @click="testApiAndFetch"
+              :disabled="apiFormTesting || !apiForm.baseUrl.trim() || !apiForm.model.trim()"
+              @click="testConnection"
               >{{ apiFormTesting ? '测试中...' : '测试连接' }}</AppButton
             >
           </div>
-          <p class="form-hint">
-            编辑已有 API 时密钥默认隐藏。点击测试连接验证密钥并获取模型列表。
+          <p v-if="cardSettings" class="form-hint">
+            测试会向当前模型发送一条简短消息，可能产生费用。
+          </p>
+          <p v-else class="form-hint">
+            编辑已有 API 时密钥默认隐藏。测试连接和获取模型可分别进行。
           </p></label
         >
         <!-- 🆕 源级默认采样参数（「参数跟随模型」）：配一次，所有绑定此池的 Agent 皆生效；
              Agent 设置里**显式改过**的字段仍优先。留空 = 不设置该键（回落到内容包默认）。 -->
-        <div v-if="isLlmEntry" class="default-params">
+        <div v-if="isLlmEntry && !cardSettings" class="default-params">
           <p class="default-params-title">默认采样参数（跟随此 API 池）</p>
           <div
             class="form-grid"
@@ -901,13 +944,16 @@ async function deleteApi(ep: ApiEntry) {
               />
             </label>
           </div>
-          <p class="form-hint">
-            留空时沿用预设默认值。填写后会覆盖原卡预设的同名参数。旧版「生成配置」中单独设置的参数仍然优先。
-          </p>
+          <p class="form-hint">此处的默认值只用于旧版。「生成配置」中单独设置的参数优先。</p>
         </div>
         <!-- 高级设置（可折叠） -->
         <div class="advanced-section">
-          <button class="advanced-toggle" type="button" @click="showAdvancedApi = !showAdvancedApi">
+          <button
+            class="advanced-toggle"
+            type="button"
+            :aria-expanded="showAdvancedApi"
+            @click="showAdvancedApi = !showAdvancedApi"
+          >
             <i class="fa-solid" :class="showAdvancedApi ? 'fa-chevron-up' : 'fa-chevron-down'" />
             高级设置
           </button>
@@ -926,7 +972,10 @@ async function deleteApi(ep: ApiEntry) {
                 placeholder="留空 = 不判断"
               />
             </label>
-            <p v-if="isLlmEntry" class="form-hint">
+            <p v-if="cardSettings" class="form-hint">
+              可选。填写服务商允许的最大上下文容量，预设预算在「预设助手」中调整。
+            </p>
+            <p v-else-if="isLlmEntry" class="form-hint">
               按实际 provider 配置填写（如 128000）。Delta 会话在请求接近此上限时自动重基线； 留空 =
               不做主动预算判断。
             </p>
@@ -940,7 +989,7 @@ async function deleteApi(ep: ApiEntry) {
                 step="1"
               />
             </label>
-            <label class="form-label form-label-stacked">
+            <label v-if="!cardSettings" class="form-label form-label-stacked">
               自定义请求体参数（JSON）
               <textarea
                 v-model="apiForm.bodyOverrides"
@@ -950,7 +999,7 @@ async function deleteApi(ep: ApiEntry) {
               ></textarea>
               <span class="form-hint">源参数优先；输入、模型、工具和鉴权等结构字段受保护。</span>
             </label>
-            <label class="form-label form-label-stacked">
+            <label v-if="!cardSettings" class="form-label form-label-stacked">
               省略字段（JSON Pointer，每行一条）
               <textarea
                 v-model="apiForm.bodyOmitPaths"
@@ -990,7 +1039,7 @@ async function deleteApi(ep: ApiEntry) {
       <template #footer
         ><AppButton variant="ghost" size="sm" @click="showAddApi = false">取消</AppButton
         ><AppButton variant="primary" size="sm" @click="saveApi">{{
-          editingApiId ? '保存修改' : '添加'
+          editingApiId ? '保存修改' : cardSettings ? '保存' : '添加'
         }}</AppButton></template
       >
     </AppModal>
@@ -1154,6 +1203,8 @@ async function deleteApi(ep: ApiEntry) {
 }
 .api-card-info {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: 2px;
 }
@@ -1176,6 +1227,7 @@ async function deleteApi(ep: ApiEntry) {
 }
 .advanced-toggle {
   display: flex;
+  min-height: 36px;
   align-items: center;
   gap: 6px;
   padding: 6px 0;
@@ -1237,6 +1289,9 @@ async function deleteApi(ep: ApiEntry) {
   color: var(--theme-text-secondary);
   cursor: pointer;
   transition: color var(--theme-transition-fast);
+}
+.key-row .form-input {
+  min-width: 0;
 }
 .key-toggle:hover {
   color: var(--theme-text-primary);
