@@ -9,6 +9,7 @@ const io = vi.hoisted(() => ({
   loadPresetEditor: vi.fn(),
   savePreset: vi.fn(),
   previewPreset: vi.fn(),
+  validatePresetRequest: vi.fn(),
   resetPreset: vi.fn(),
   followPresetDefault: vi.fn(),
   saveProfile: vi.fn(),
@@ -31,16 +32,16 @@ function entry(id: string, group: string, enabled: boolean): PresetEntry {
     role: 'system',
     description: '',
     marker: id === 'chatHistory',
-    content: id === '协议' ? 'RECORDER_VARIABLE_UPDATE' : id + '原文',
+    content: id + '原文',
     depth: null,
-    locked: group === 'structure',
+    locked: group === 'structure' || group === 'models',
   };
 }
 function sample(id = '甲'): PresetDraft {
   return {
     id,
     name: '样本' + id,
-    adapter: 'prime',
+    adapter: 'plugin',
     warnings: [],
     pages: [
       { id: 'daily', label: '日常' },
@@ -50,7 +51,7 @@ function sample(id = '甲'): PresetDraft {
     groups: [
       { id: 'difficulty', label: '难度', page: 'daily', kind: 'single', allowNone: false },
       {
-        id: 'user-additional',
+        id: 'extra',
         label: '附加设定',
         page: 'custom-settings',
         kind: 'builtin',
@@ -62,21 +63,58 @@ function sample(id = '甲'): PresetDraft {
       entry('普通', 'difficulty', true),
       entry('困难', 'difficulty', false),
       entry('协议', 'structure', true),
-      entry('玩家设定', 'user-additional', true),
+      entry('玩家设定', 'extra', true),
+      entry('甲末段', 'models', true),
+      entry('乙末段', 'models', false),
+    ],
+    modelRules: [
+      {
+        id: '组合甲',
+        contains: ['flash'],
+        entries: [],
+        choice: { key: 'ending', ids: { left: '甲末段', right: '乙末段' } },
+      },
+    ],
+    controls: [
+      {
+        key: 'model',
+        type: 'select',
+        label: '提示组合',
+        section: '模型匹配',
+        page: 'tools',
+        options: [
+          { value: 'auto', label: '自动' },
+          { value: '组合甲', label: '组合甲' },
+        ],
+      },
+      {
+        key: 'ending',
+        type: 'select',
+        label: '结尾',
+        section: '模型匹配',
+        page: 'tools',
+        options: [
+          { value: 'left', label: '甲尾部' },
+          { value: 'right', label: '乙尾部' },
+        ],
+      },
+      {
+        key: 'instructions',
+        type: 'notes',
+        label: '自选设定',
+        section: '',
+        page: 'custom-settings',
+        group: 'extra',
+      },
     ],
     values: {
       model: 'auto',
-      bodyLanguage: '简体中文',
-      thinkingLanguage: '简体中文',
-      person: 'third',
-      lengthMode: 'minimum',
-      min: 1500,
-      max: 2500,
-      rounds: 1,
-      dialogueRatio: 40,
-      dialogueTurns: 3,
-      globalSettings: [],
-      userSettings: [],
+      ending: 'left',
+      instructions: [],
+      context: 65536,
+      topK: 0,
+      reasoningEffort: 'auto',
+      stop: '',
       maxTokens: 8192,
       temperature: 1,
       topP: 0.95,
@@ -107,7 +145,7 @@ afterEach(() => {
 });
 async function display(saveId?: string) {
   view = mount(TurnPresetPanel, {
-    props: { saveId, currentModel: 'claude-sample' },
+    props: { saveId, currentModel: 'gemini-3.8-flash' },
     global: {
       stubs: {
         AppModal: { props: ['open'], template: '<div v-if="open"><slot/></div>' },
@@ -126,13 +164,13 @@ describe('原卡预设助手', () => {
     await display('档甲');
     await view.findAll('input[type=radio]')[1].setValue(true);
     await button('工具').trigger('click');
-    expect(view.text()).toContain('Claude');
+    expect(view.text()).toContain('gemini-3.8-flash · 组合甲');
     await button('预览请求').trigger('click');
     await flushPromises();
     expect(io.previewPreset).toHaveBeenCalledWith(
       expect.objectContaining({ id: '甲' }),
       '档甲',
-      'claude-sample',
+      'gemini-3.8-flash',
       undefined,
     );
     expect(view.text()).toContain('已展开');
@@ -158,6 +196,7 @@ describe('原卡预设助手', () => {
     };
     await view.setProps({ turn: { ...turn, pendingDraft: true } });
     expect(button('预览请求').attributes('disabled')).toBeDefined();
+    expect(button('验证预设').attributes('disabled')).toBeDefined();
     expect(view.text()).toContain('请先处理当前草稿');
     expect(button('应用到本档').attributes('disabled')).toBeUndefined();
     await view.setProps({ turn });
@@ -167,7 +206,7 @@ describe('原卡预设助手', () => {
     expect(io.previewPreset).toHaveBeenCalledWith(
       expect.objectContaining({ id: '甲' }),
       '档乙',
-      'claude-sample',
+      'gemini-3.8-flash',
       turn,
     );
     expect(view.text()).toContain('尚未应用的预设修改');
@@ -213,6 +252,21 @@ describe('原卡预设助手', () => {
     expect(view.text()).not.toContain('高级编辑');
     expect(button('导出 JSON').attributes('disabled')).toBeDefined();
     expect(button('预览请求').attributes('disabled')).toBeDefined();
+    io.validatePresetRequest.mockResolvedValueOnce('本机校验已通过');
+    await button('验证预设').trigger('click');
+    await flushPromises();
+    expect(io.validatePresetRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ protected: true }),
+      undefined,
+      'gemini-3.8-flash',
+      undefined,
+    );
+    expect(view.text()).toContain('本机校验已通过');
+    expect(view.text()).not.toContain('协议原文');
+    expect(io.previewPreset).not.toHaveBeenCalled();
+    expect(io.savePreset).not.toHaveBeenCalled();
+    await view.findAll('input[type=radio]')[1].setValue(true);
+    expect(view.text()).not.toContain('本机校验已通过');
   });
   it('运行态锁定时清空显示，即使旧预览稍后完成也不显示内容', async () => {
     let finish!: (value: unknown) => void;
@@ -232,6 +286,36 @@ describe('原卡预设助手', () => {
     expect(view.text()).toContain('已锁定');
     expect(io.loadPresetEditor).toHaveBeenCalledTimes(1);
   });
+  it('本机校验期间锁包则丢弃迟到结果，并保留锁定提示', async () => {
+    let finish!: (result: string) => void;
+    io.validatePresetRequest.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await display();
+    await button('验证预设').trigger('click');
+    installRuntimePack(undefined, true);
+    finish('过期验证');
+    await flushPromises();
+    expect(view.text()).not.toContain('过期验证');
+    expect(view.text()).toContain('已锁定');
+  });
+  it('模型组合的候选项联动高级编辑，切换后只展示实际选中的尾部', async () => {
+    await display();
+    await button('工具').trigger('click');
+    await view
+      .findAll('select')
+      .find((el) => el.text().includes('乙尾部'))!
+      .setValue('right');
+    await button('高级编辑').trigger('click');
+    await view.get('.editor .tools input[type=checkbox]').setValue(true);
+    const list = view.get('[aria-label="提示词列表"]');
+    expect(list.text()).toContain('乙末段');
+    expect(list.text()).not.toContain('甲末段');
+  });
+
   it('高级编辑不允许修改协议或跨越锁定条目，搜索命中后改写正文不影响其他条目', async () => {
     await display();
     await button('高级编辑').trigger('click');
@@ -251,14 +335,14 @@ describe('原卡预设助手', () => {
   it('保存跨档方案不套用到当前存档，新增的设定随方案保存', async () => {
     await display('档甲');
     await button('设定').trigger('click');
-    await button('添加用户附加设定').trigger('click');
+    await button('添加自选设定').trigger('click');
     await view.get('textarea').setValue('从车站出发');
     await view.get('input[placeholder="输入新名称或同名覆盖"]').setValue('短途');
     await button('保存方案').trigger('click');
     await flushPromises();
     const [name, saved] = io.saveProfile.mock.calls[0] as [string, PresetDraft];
     expect(name).toBe('短途');
-    expect(saved.values.userSettings[0]).toMatchObject({ enabled: true, text: '从车站出发' });
+    expect(saved.values.instructions).toMatchObject([{ enabled: true, text: '从车站出发' }]);
     expect(io.savePreset).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,8 @@ export interface LlmBuildInput {
   temperature?: number;
   maxTokens?: number;
   topP?: number;
+  topK?: number;
+  reasoningEffort?: string;
   frequencyPenalty?: number;
   presencePenalty?: number;
   stop?: string[];

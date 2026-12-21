@@ -88,6 +88,7 @@ function sample() {
       metrics: {},
       originalRaw: '旧原文',
       choices: ['选项'],
+      report: { quality: { level: 'short' }, choices: [{ text: '上楼建议' }] },
       changes: [],
       template: { 版本: 1 },
       prompts: [],
@@ -304,7 +305,15 @@ describe('本地行动的候选与读取', () => {
     });
     expect(worn.runtime).toMatchObject({ messageId: 6, kind: 'local', date: { 记录: 1 } });
     expect(worn.runtime).toMatchObject({ template: { 版本: 1 }, prompts: [] });
-    for (const field of ['request', 'metrics', 'sources', 'prepared', 'originalRaw', 'choices'])
+    for (const field of [
+      'request',
+      'metrics',
+      'sources',
+      'prepared',
+      'originalRaw',
+      'choices',
+      'report',
+    ])
       expect(worn.runtime).not.toHaveProperty(field);
     expect(worn.runtime.changes).toContainEqual({
       path: '/主角/背包/甲~1乙~0/数量',

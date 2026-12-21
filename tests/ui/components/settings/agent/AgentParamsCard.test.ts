@@ -1,7 +1,8 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
+import { cardSettingsKey } from '@ui/components/settings/card-settings';
 import AgentParamsCard from '../../../../../src/ui/components/settings/agent/AgentParamsCard.vue';
 import type { WorldBook, WorldBookEntry } from '@engine/types/types';
 import type { AgentSettingsEntry } from '../../../../../src/ui/stores/agent-settings';
@@ -70,6 +71,15 @@ function card(agentId = 'story') {
 }
 
 describe('AgentParamsCard 只读权限范围', () => {
+  it('原卡图像设置不展示旧版世界书范围', () => {
+    const wrapper = mount(AgentParamsCard, {
+      props: { agentId: 'image_prompt' },
+      global: { provide: { [cardSettingsKey]: ref(true) } },
+    });
+    wrappers.push(wrapper);
+    expect(wrapper.text()).not.toContain('世界书读取范围');
+  });
+
   it('只计启用且可读的条目，尊重条目覆盖和显式空范围，无授权控件', () => {
     state.wb.books = [
       book({

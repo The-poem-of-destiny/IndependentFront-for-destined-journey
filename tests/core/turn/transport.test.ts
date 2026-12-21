@@ -229,6 +229,28 @@ describe('单次主生成', () => {
     expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
   });
 
+  it('结束帧后立即返回，给 HTTP 正常收尾的机会，持续保活的流会回收', async () => {
+    vi.useFakeTimers();
+    for (const close of [true, false]) {
+      const cancel = vi.fn();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text('正文', 'stop') + end));
+          if (close) setTimeout(() => controller.close(), 15);
+        },
+        cancel,
+      });
+      const fetch = fakeResponse(body);
+      expect((await send(request, signal(), vi.fn())).raw).toBe('正文');
+      expect(cancel).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(501);
+      expect(cancel).toHaveBeenCalledTimes(close ? 0 : 1);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
   it('流中停滞会取消挂起的读取并报超时', async () => {
     vi.useFakeTimers();
     const cancel = vi.fn();

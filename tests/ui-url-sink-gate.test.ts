@@ -339,6 +339,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '预设导出：宿主序列化可导出预设后创建的 JSON Blob 的 object URL',
   },
   {
+    file: 'src/ui/components/settings/TurnPresetNotes.vue',
+    snippet: 'a.href = url;',
+    note: '设定备份：仅为未保护草稿的可编辑设定列表创建本地 JSON Blob 的 object URL',
+  },
+  {
     file: 'src/ui/lib/engine-log-export.ts',
     snippet: 'anchor.href = url;',
     note: '导出下载：triggerDownload 对本地生成的 JSONL 日志 Blob 创建 object URL',

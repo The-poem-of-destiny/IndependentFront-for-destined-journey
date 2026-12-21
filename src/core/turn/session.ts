@@ -5,7 +5,11 @@ import { assemblePrompt } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
 import { assertGiftOutcome, giftInput, type GiftIntent } from './gift';
-import { stripUnopenedThinking } from './settle';
+import { discussionText, historyText } from './settle';
+import { TransportError } from './transport';
+import { runPresetPlugin } from './preset-plugin';
+import { projectJournal } from './preset-journal';
+import { z } from 'zod';
 import { replay, type ReplayRules } from './replay';
 import { applyLocalAction, type LocalAction } from './actions';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
@@ -102,9 +106,12 @@ function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt 
 /** 保护包只保存复原请求所需的版本、随机种子和摘要，不将提示正文或临时宏写进草稿和备份。 */
 function forStorage(prompt: SavedPrompt): SavedPrompt {
   if (!prompt.presetSnapshot?.protected) return prompt;
+  const request: TurnRequest = { ...prompt.request, messages: [] };
+  delete request.outputTool;
+  delete request.stop;
   return {
     ...prompt,
-    request: { ...prompt.request, messages: [] },
+    request,
     template: { ...prompt.template, macros: {} },
   };
 }
@@ -144,6 +151,10 @@ export class TurnSession {
     }
     const base = parent.floor.data;
     const original = retry || mode === 'resample';
+    const journal =
+      card.plugin && (card.plugin.background || card.discussion)
+        ? await projectJournal(this.store, parent, card.plugin, !!card.discussion)
+        : undefined;
     if (!original && this.rules.presetFromPack && !client.preset)
       throw new Error('尚未加载内容包预设');
     const draft = attempt(
@@ -152,20 +163,42 @@ export class TurnSession {
       retry?.input ?? (original ? reply.data.input : input.trim()),
       retry,
     );
-    const sampling = { ...card.sampling, ...client.sampling };
+    const { endpointId, endpointRevision } = client.sampling;
+    const connection = {
+      ...(endpointId !== undefined ? { endpointId } : {}),
+      ...(endpointRevision !== undefined ? { endpointRevision } : {}),
+    };
+    const sampling: Record<string, unknown> = { ...card.sampling, ...connection };
+    const context = Math.min(card.context, client.context ?? card.context);
     if (!original && args.gift && giftInput(base.stat, args.gift) !== draft.input)
       throw new Error('赠礼行动已修改，请重新选择赠礼或改为自由输入');
     let prompt: SavedPrompt;
     if (original) {
       prompt = structuredClone(savedPrompt(retry ? retry.runtime : reply.data.runtime));
       const request = prompt.request;
+      // 新版显式记录 false。旧请求只在原采样、连接修订和实际请求摘要一致时重放。
+      const legacy = request.legacySource !== false;
+      if (legacy) request.legacySource = true;
+      const canReuseWire =
+        !client.preset &&
+        !prompt.presetSnapshot?.protected &&
+        request.wire &&
+        client.transport.plan;
+      if (
+        prompt.presetSnapshot?.pluginId &&
+        !canReuseWire &&
+        (client.preset?.snapshot.pluginId !== prompt.presetSnapshot.pluginId ||
+          !deepEqualVars(prompt.presetSnapshot.patch, client.preset.snapshot.patch))
+      )
+        throw new Error('原预设插件或设置不可用，请重新组装');
+      const savedConnection = legacy ? client.sampling : connection;
       if (
         request.model !== client.model ||
         request.provider !== client.provider ||
         (prompt.presetSnapshot?.explicit === true && !nsfwEnabled()) ||
         (prompt.presetSnapshot?.connection
-          ? !deepEqualVars(prompt.presetSnapshot.connection, client.sampling)
-          : !deepEqualVars(request.sampling, sampling))
+          ? !deepEqualVars(prompt.presetSnapshot.connection, savedConnection)
+          : !deepEqualVars(request.sampling, { ...card.sampling, ...savedConnection }))
       )
         throw new Error('连接、模型或采样参数已变化，请重新组装');
       if (prompt.presetSnapshot?.protected) {
@@ -183,17 +216,20 @@ export class TurnSession {
           draft.input,
           {
             seed: prompt.sources.seed,
-            context: client.context,
+            journal,
+            context: legacy ? client.context : context,
             reserve: request.wire.sampling.maxTokens,
           },
         );
         request.messages = rebuilt.messages;
+        if (rebuilt.outputTool) request.outputTool = rebuilt.outputTool;
+        if (card.stop?.length) request.stop = card.stop;
       }
     } else {
       const reserve = client.transport.budget?.(sampling) ?? sampling.maxTokens;
       if (typeof reserve !== 'number' || !Number.isSafeInteger(reserve) || reserve <= 0)
         throw new Error('生成上限必须是正整数');
-      const cached = base.runtime.generationMode === 'direct_cached' && !card.prime?.discussion;
+      const cached = base.runtime.generationMode === 'direct_cached' && !card.discussion;
       // 缓存分区仅作路由。分支逐楼比较原文和输入，线上的实际请求仍由 wire 摘要核对。
       const scope = cached
         ? await hashMediaBytes(
@@ -221,8 +257,9 @@ export class TurnSession {
         draft.input,
         {
           seed: seed(),
+          journal,
           reserve,
-          context: client.context,
+          context,
           ...(scope ? { cache: { scope, history: this.history } } : {}),
         },
       );
@@ -235,6 +272,9 @@ export class TurnSession {
           model: client.model,
           provider: client.provider,
           sampling,
+          legacySource: false,
+          contextLimit: context,
+          ...(assembled.outputTool ? { outputTool: assembled.outputTool } : {}),
           ...(card.stream === false ? { stream: false } : {}),
           ...(scope
             ? {
@@ -245,14 +285,12 @@ export class TurnSession {
                 },
               }
             : {}),
-          ...(card.prime?.stop?.length ? { stop: card.prime.stop } : {}),
+          ...(card.stop?.length ? { stop: card.stop } : {}),
           messages: assembled.messages,
         },
         sources: assembled.trace,
         template: assembled.state,
-        ...(client.preset
-          ? { presetSnapshot: { ...client.preset.snapshot, connection: client.sampling } }
-          : {}),
+        ...(client.preset ? { presetSnapshot: { ...client.preset.snapshot, connection } } : {}),
       };
     }
     if (original && prompt.gift && giftInput(base.stat, prompt.gift) !== draft.input)
@@ -261,10 +299,11 @@ export class TurnSession {
       const wire = await client.transport.plan(prompt.request);
       if (original && !deepEqualVars(wire, prompt.request.wire))
         throw new Error('实际请求或连接已变化，请重新组装');
-      if (wire.estimatedTokens + (wire.sampling.maxTokens ?? 0) > (client.context ?? card.context))
+      if (wire.estimatedTokens + (wire.sampling.maxTokens ?? 0) > context)
         throw new Error('适配后的消息超出连接上下文，请核对模型窗口与输出上限');
       prompt.request.wire = wire;
     }
+    await client.preset?.ensureCurrent?.();
     // 只带可持久化的请求数据，不携带连接对象。
     checkFloorValues(prompt);
     draft.runtime = { ...forStorage(prompt) };
@@ -281,6 +320,9 @@ export class TurnSession {
       ...forStorage(prompt),
       endpointId: prompt.request.sampling.endpointId,
       ...(draft.runtime?.metrics ? { metrics: draft.runtime.metrics } : {}),
+      ...(draft.runtime?.report && !draft.runtime.correction
+        ? { report: draft.runtime.report }
+        : {}),
       ...(draft.runtime?.correction ? { correction: true } : {}),
       ...(draft.runtime?.originalRaw === undefined
         ? {}
@@ -332,7 +374,7 @@ export class TurnSession {
   }
 
   async generate(args: TurnInput): Promise<TurnOutcome> {
-    if (args.client.preset?.prompt.prime?.discussion) throw new Error('讨论不能进入剧情结算');
+    if (args.client.preset?.prompt.discussion) throw new Error('讨论不能进入剧情结算');
     const { signal, onStage, onText, saveId } = args;
     onStage?.('prepare');
     const prepared = await this.prepare(args);
@@ -342,19 +384,38 @@ export class TurnSession {
     draft.stage = 'generate';
     onStage?.('generate');
     try {
-      const response = await args.client.transport(prompt.request, signal, (delta) => {
-        if (signal.aborted) return;
-        draft.raw += delta;
-        if (prompt.request.stream !== false) onText?.(draft.raw);
-      });
+      const response = await args.client.transport(
+        prompt.request,
+        signal,
+        (delta) => {
+          if (signal.aborted) return;
+          draft.raw += delta;
+          if (prompt.request.stream !== false) onText?.(draft.raw);
+        },
+        args.client.preset?.ensureCurrent,
+      );
       if (signal.aborted) return { status: 'cancelled' };
       draft.raw = response.raw;
       draft.runtime = { ...forStorage(prompt), metrics: response.metrics };
+      await args.client.preset?.ensureCurrent?.();
       onStage?.('settle');
+      draft.stage = 'settle';
+      const plugin = args.client.preset?.prompt.plugin;
+      if (plugin) {
+        draft.runtime.report = await parsePluginReply(plugin, historyText(response.raw));
+      } else if (prompt.presetSnapshot?.pluginId) {
+        draft.runtime.report = {
+          notice: '已按原请求生成。旧版插件不可用，本楼未执行插件展示和总结。',
+        };
+      }
+      await args.client.preset?.ensureCurrent?.();
+      if (signal.aborted) return { status: 'cancelled' };
       this.settle(prepared);
       if (signal.aborted) return { status: 'cancelled' };
     } catch (error) {
       if (signal.aborted) return { status: 'cancelled' };
+      if (error instanceof TransportError && error.metrics)
+        draft.runtime = { ...draft.runtime, metrics: error.metrics };
       return this.failed(saveId, draft, error);
     }
     onStage?.('save');
@@ -363,20 +424,44 @@ export class TurnSession {
 
   /** 场外讨论只消费当前分支的副本。即使模型输出了合法补丁，也没有提交或草稿路径。 */
   async discuss(args: TurnInput): Promise<string> {
-    if (!args.client.preset?.prompt.prime?.discussion || args.retry || args.mode !== 'next')
+    if (!args.client.preset?.prompt.discussion || args.retry || args.mode !== 'next')
       throw new Error('场外讨论需要独立的讨论预设');
     args.onStage?.('prepare');
     const prepared = await this.prepare(args);
     if (args.signal.aborted) return '';
     args.onStage?.('generate');
-    const response = await args.client.transport(prepared.prompt.request, args.signal, () => {});
-    if (args.signal.aborted) return '';
-    const raw = stripUnopenedThinking(response.raw).replace(
-      /<(recorder_thinking|think|thinking|analysis)\b[^>]*>[\s\S]*?<\/\1>/gi,
-      '',
+    const selection = args.client.preset;
+    const response = await args.client.transport(
+      prepared.prompt.request,
+      args.signal,
+      () => {},
+      selection.ensureCurrent,
     );
-    const answer = /<recorder_body\b[^>]*>([\s\S]*?)<\/recorder_body>/i.exec(raw)?.[1] ?? raw;
-    return answer.replace(/<UpdateVariable\b[^>]*>[\s\S]*?(?:<\/UpdateVariable>|$)/gi, '').trim();
+    if (args.signal.aborted) return '';
+    await selection.ensureCurrent?.();
+    const plugin = selection.prompt.plugin;
+    const raw = discussionText(response.raw);
+    const answer = plugin ? (await parsePluginReply(plugin, raw)).answer : raw;
+    if (!answer || args.signal.aborted) return '';
+    await selection.ensureCurrent?.();
+    if (args.signal.aborted) return '';
+    await this.store.putJournal(
+      {
+        id: crypto.randomUUID(),
+        saveId: args.saveId,
+        floorId: args.expected.headId,
+        kind: 'discussion',
+        input: args.input.trim(),
+        text: answer,
+        createdAt: Date.now(),
+        status: 'done',
+        pluginId: plugin?.definition.id,
+        metrics: response.metrics,
+      },
+      args.expected,
+      null,
+    );
+    return answer;
   }
 
   /** 手动修正已接纳的回复只增加兄弟楼。校验失败留在编辑器，旧楼和其它草稿不动。 */
@@ -437,4 +522,30 @@ export class TurnSession {
     draft.data = data;
     return this.commit(saveId, draft);
   }
+}
+
+const pluginReply = z.object({
+  answer: z.string().max(1048576).optional(),
+  summary: z.string().max(65536).optional(),
+  location: z.string().max(8192).optional(),
+  choices: z
+    .array(z.object({ text: z.string().min(1).max(8192), tag: z.string().max(128).optional() }))
+    .max(64)
+    .optional(),
+  quality: z
+    .object({
+      visible: z.number().int().nonnegative(),
+      minimum: z.number().int().positive(),
+      threshold: z.number().int().min(1).max(100),
+      level: z.enum(['ok', 'slight', 'short', 'suspected']),
+    })
+    .optional(),
+});
+async function parsePluginReply(plugin: import('./prompt/types').PromptPlugin, raw: string) {
+  const result = pluginReply.safeParse(
+    await runPresetPlugin(plugin.definition, 'response', { raw, options: plugin.options }),
+  );
+  if (!result.success) throw new Error('预设返回的展示字段格式不正确');
+  checkFloorValues(result.data);
+  return result.data;
 }

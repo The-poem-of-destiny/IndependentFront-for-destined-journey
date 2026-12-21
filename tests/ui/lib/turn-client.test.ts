@@ -25,7 +25,7 @@ describe('新档模型连接', () => {
     expect(config).toEqual({
       provider: 'openai-chat',
       model: 'local-model:4b',
-      sampling: { endpointId: 'local', endpointRevision: 3, maxTokens: 256, temperature: 0 },
+      sampling: { endpointId: 'local', endpointRevision: 3 },
     });
     const fetch = vi
       .fn()
@@ -35,17 +35,40 @@ describe('新档模型连接', () => {
         ),
       );
     vi.stubGlobal('fetch', fetch);
-    const result = await transport({ ...config, messages }, new AbortController().signal, vi.fn());
+    const preset = { maxTokens: 1024, temperature: 0.75, topP: 0.8, frequencyPenalty: 0.4 };
+    const result = await transport(
+      { ...config, messages, sampling: { ...config.sampling, ...preset } },
+      new AbortController().signal,
+      vi.fn(),
+    );
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe('/api/llm/openai-chat/generate');
     expect(init.headers['X-Target-Base-URL']).toBe(local.baseUrl);
-    expect(JSON.parse(init.body)).toMatchObject({ temperature: 0, max_tokens: 256, top_p: 0.9 });
-    expect(result.metrics.sampling).toMatchObject({ maxTokens: 256, temperature: 0, topP: 0.9 });
-    expect(result.metrics.sampling).not.toHaveProperty('frequencyPenalty');
+    expect(JSON.parse(init.body)).toMatchObject({
+      temperature: 0.75,
+      max_tokens: 1024,
+      top_p: 0.8,
+      frequency_penalty: 0.4,
+    });
+    expect(JSON.parse(init.body)).not.toHaveProperty('extra');
+    expect(result.metrics.sampling).toMatchObject(preset);
     expect(JSON.stringify([config, result, createTurnClient(pool, 'remote')])).not.toMatch(
       /secret|https?:|Authorization/iu,
     );
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('只有明确重放旧楼才按旧连接生成原请求摘要', async () => {
+    const client = createTurnClient([local], 'local', true);
+    const wire = await client.transport.plan!({
+      provider: client.provider,
+      model: client.model,
+      sampling: client.sampling,
+      messages,
+      legacySource: true,
+    });
+    expect(wire.sampling).toMatchObject({ maxTokens: 256, temperature: 0, topP: 0.9 });
+    expect(wire.sampling).not.toHaveProperty('frequencyPenalty');
   });
 
   it('无可用对话模型、显式绑定丢失或配置缺失时拒绝回退', () => {

@@ -6,6 +6,7 @@
     "server/standalone.ts",
     "scripts/*.{mjs,cjs}",
     "scripts/turn-lab/main.mjs",
+    "scripts/turn-lab/runtime-entry.mjs",
     "**/*.test.ts"
   ],
   "project": ["src/**/*.{ts,vue}", "server/**/*.ts", "tests/**/*.ts", "scripts/**/*.{mjs,cjs}"],

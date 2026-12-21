@@ -12,7 +12,7 @@ import { useUIStore } from '@ui/stores/ui-store';
 
 const mocks = vi.hoisted(() => ({
   dbName: '',
-  loadDefault: vi.fn(async () => ({ name: 'Prime 2.4.2', mode: 'direct', warnings: [] })),
+  loadDefault: vi.fn(async () => ({ name: '测试预设', mode: 'direct', warnings: [] })),
   fromPack: false,
   generate: vi.fn<TurnSession['generate']>(),
   client: vi.fn((_pool: unknown, endpointId: string) => ({ endpointId })),
@@ -30,17 +30,18 @@ vi.mock('@engine/turn/floor-store', async (importActual) => {
   };
 });
 vi.mock('@ui/lib/turn-rules', () => ({
-  referenceRules: {
-    get presetFromPack() {
-      return mocks.fromPack;
-    },
-    contentId: 'test',
-    plan: { version: 'test' },
-    initial: {},
-    opening: '抵达驿站<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>',
-    normalize: structuredClone,
-    apply: (stat) => ({ stat, runtime: { endpointId: 'first' }, warnings: [] }),
-  } satisfies ReplayRules,
+  loadReferenceRules: async () =>
+    ({
+      get presetFromPack() {
+        return mocks.fromPack;
+      },
+      contentId: 'test',
+      plan: { version: 'test' },
+      initial: {},
+      opening: '抵达驿站<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>',
+      normalize: structuredClone,
+      apply: (stat) => ({ stat, runtime: { endpointId: 'first' }, warnings: [] }),
+    }) satisfies ReplayRules,
 }));
 vi.mock('@ui/stores/game-store', () => ({ useGameStore: () => ({ clearActive: vi.fn() }) }));
 vi.mock('@ui/stores/settings-store', () => ({
@@ -264,7 +265,7 @@ it('恢复草稿时优先回填原行动和原连接，重新生成携带该草�
   expect(button('发送').element.disabled).toBe(true);
   await button('重新生成').trigger('click');
   await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-  expect(mocks.client).toHaveBeenCalledWith(expect.any(Array), 'second');
+  expect(mocks.client).toHaveBeenCalledWith(expect.any(Array), 'second', true);
   expect(mocks.generate.mock.calls[0][0]).toMatchObject({
     saveId: id,
     input: draft.input,

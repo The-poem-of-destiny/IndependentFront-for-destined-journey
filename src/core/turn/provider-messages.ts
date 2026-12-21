@@ -8,16 +8,23 @@ export type ProviderGroup = {
   wrapped: number[];
 };
 
-export function providerMessages(messages: TurnMessage[], protocol: LlmProtocol) {
+export function providerMessages(messages: TurnMessage[], protocol: LlmProtocol, model = '') {
   const groups: ProviderGroup[] = [];
   const adapted: TurnMessage[] = [];
+  // 与酒馆的原生 Gemini 适配一致。禁止末尾预填充的模型需要以用户消息收尾。
+  const asUser =
+    protocol === 'gemini' &&
+    /^(?:models\/)?gemini-(?:(?:4|helium)(?:-|$)|3\.[678]-flash|3\.5-flash-lite)/i.test(model);
   const first = messages.findIndex((m) => m.role !== 'system');
   // Claude / Gemini 只接收顶部系统指令。以助手开局时将最后一段前置背景作为会话起点。
   const start = first > 0 && messages[first].role === 'assistant' ? first - 1 : first;
   for (const [index, m] of messages.entries()) {
     const fold = protocol !== 'openai-chat';
     const wrapped = fold && index >= start && m.role === 'system';
-    const role = wrapped ? 'user' : m.role;
+    const role =
+      wrapped || (asUser && m.role === 'assistant' && index === messages.length - 1)
+        ? 'user'
+        : m.role;
     const content = wrapped ? '<system_context>\n' + m.content + '\n</system_context>' : m.content;
     const previous = adapted[adapted.length - 1];
     if (fold && previous?.role === role) {

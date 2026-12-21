@@ -10,7 +10,7 @@
  * 自己的模板与子组件的**根节点**，够不到根节点里面，所以那份共用规则由各分区
  * （含本页）各自 `<style scoped src>` 引入 —— 一份源码，各自作用域。
  */
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, provide } from 'vue';
 import { getActivePackPayload, subscribePackRuntime } from '@engine/content/pack-runtime';
 import { useUIStore } from '../../stores/ui-store';
 import type { SettingsAnchor, SettingsSection } from '../../stores/ui-store';
@@ -38,6 +38,7 @@ import {
   type AgentBindingState,
 } from '../../lib/endpoint-resolver';
 import ApiSection from './ApiSection.vue';
+import { cardSettingsKey } from './card-settings';
 import ContentPackSection from './ContentPackSection.vue';
 import WorldBookSection from './WorldBookSection.vue';
 import PlotSection from './PlotSection.vue';
@@ -121,6 +122,7 @@ const inLegacyGame = computed(
   () => !!game.activeSave || !!ui.activeSaveId || ui.previousView === 'create',
 );
 const cardSettings = computed(() => turnCardEnabled && !inLegacyGame.value);
+provide(cardSettingsKey, cardSettings);
 const legacySections: readonly Section[] = ['agent', 'worldbook', 'plot', 'memory'];
 const allItems: { key: Section; label: string; icon: string }[] = [
   { key: 'api', label: 'API 配置', icon: 'fa-solid fa-plug' },
@@ -394,7 +396,11 @@ onMounted(() => {
           <div :key="activeSection" class="section-wrapper">
             <!-- ========== API 池 ========== -->
             <!-- motion-stagger：分区根（单根 section.section）的直接子块依次入场（动效 v1） -->
-            <ApiSection v-if="activeSection === 'api'" class="motion-stagger" />
+            <ApiSection
+              v-if="activeSection === 'api'"
+              :key="cardSettings ? 'card-api' : 'legacy-api'"
+              class="motion-stagger"
+            />
 
             <!-- ========== 内容包 ========== -->
             <ContentPackSection v-if="activeSection === 'content-pack'" class="motion-stagger" />

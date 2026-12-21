@@ -115,6 +115,13 @@ const diagnostics = computed(() => [
     show(metric.value.firstTokenMs) + ' / ' + show(metric.value.durationMs),
   ],
   ['结束原因', show(metric.value.finishReason)],
+  ['响应模型', show(metric.value.modelVersion ?? metric.value.model)],
+  ['响应编号', show(metric.value.responseId)],
+  ['工具调用次数', show(metric.value.toolCalls)],
+  [
+    '工具返回文本兜底',
+    metric.value.toolFallback === true ? '是' : metric.value.toolFallback === false ? '否' : '—',
+  ],
   ['输入 / 输出 token', show(usage.value.inputTokens) + ' / ' + show(usage.value.outputTokens)],
   ['总 token', show(usage.value.totalTokens)],
   [
@@ -128,6 +135,11 @@ const diagnostics = computed(() => [
 ]);
 const sections = computed(() =>
   [
+    [
+      '生成质量与摘要',
+      runtime.value.kind === 'local' || runtime.value.correction ? undefined : runtime.value.report,
+    ],
+    ['请求用量明细', metric.value.requests],
     ['原始回复', props.floor.raw],
     ['修正前原文', runtime.value.originalRaw],
     ['本轮赠礼', runtime.value.gift],
@@ -138,7 +150,7 @@ const sections = computed(() =>
     ['结算警告', warnings.value.length ? warnings.value : undefined],
     ['模型输入', request.value.messages],
     ['预设版本、开关与偏好', runtime.value.presetSnapshot],
-    ['历史摘要与输入筛选', trace.value.prime],
+    ['历史摘要与输入筛选', trace.value.filters],
     ['请求采样', request.value.sampling],
     ['渠道消息分组与请求摘要', request.value.wire],
     ['实际采样', metric.value.sampling],

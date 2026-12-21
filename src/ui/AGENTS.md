@@ -1203,7 +1203,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   ├── game/
 │   │   ├── TurnGame.vue             ← 指定原卡的新档主页面，lib/use-turn-game.ts 只通过楼层快照读写
 │   │   ├── TurnNarrative.vue / TurnArchiveReader.vue / TurnSaveRemoval.vue ← 正文面板、只读分支和备份核对后删除
-│   │   │   lib/turn-rules.ts 接入本机原卡，lib/turn-preset-source.ts 读取当前内容包预设
+│   │   │   lib/turn-rules.ts 读取本机或包内原卡，lib/turn-preset-source.ts 校验当前包和授权
+│   │   ├── TurnChoices.vue / TurnJournal.vue ← 通用行动选项、按分支管理讨论和总结
 │   │   ├── TurnActions.vue / TurnInspector.vue / TurnCharacterSheet.vue  ← 原卡操作、记录与角色
 │   │   ├── TurnReplay.vue           ← 单独的离线样本回放页
 │   │   ├── GamePage.vue             ← 游戏页主布局（三栏 + **10 个页面级弹窗**；持有 --rail-w）

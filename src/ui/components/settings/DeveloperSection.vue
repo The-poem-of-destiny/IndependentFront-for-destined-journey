@@ -14,7 +14,9 @@ import { confirmDialog } from '../../lib/confirm-dialog';
 import { ENGINE_LOG_LEVELS } from '@engine/runtime/engine-logger';
 import { clearEngineLogs, countEngineLogs } from '@engine/persistence/engine-log-store';
 import { exportEngineLogs } from '../../lib/engine-log-export';
+import { useCardSettings } from './card-settings';
 
+const cardSettings = useCardSettings();
 const s = useSettingsStore().settings;
 const game = useGameStore();
 const ui = useUIStore();
@@ -258,6 +260,7 @@ async function onClearEngineLogs() {
     </AppCard>
 
     <AppCard
+      v-if="!cardSettings"
       padding="md"
       class="developer-mode-card"
       :class="{ 'is-enabled': s.storyContextV2Enabled }"
