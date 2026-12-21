@@ -22,9 +22,13 @@ describe('SettingsPage 扩展管理入口', () => {
   });
 
   it('不混进 navItems（它不是分区，没有对应的 activeSection 值）', () => {
-    const start = source.indexOf('const navItems');
-    const table = source.slice(start, source.indexOf('];', start));
+    // navItems 按存档类型过滤 allItems，分区声明在过滤前的数组中。
+    const start = source.indexOf('const allItems');
+    const end = source.indexOf('];', start);
     expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const table = source.slice(start, end);
+    expect(table).toContain("key: 'api'");
     expect(table).not.toContain('extensions');
   });
 

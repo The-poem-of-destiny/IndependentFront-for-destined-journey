@@ -128,6 +128,21 @@ export interface PackAgentDefaultsSection {
  */
 export type PackPresetsSection = readonly ChatPreset[];
 
+/** 原卡回合保留 ST 原始对象。扩展脚本只作数据保存，读取端不执行。 */
+export interface TurnPresetItem {
+  id: string;
+  name: string;
+  adapter: 'prime' | 'st';
+  /** 助手提供的权重，保持上游预设文件原样。 */
+  bodyPool?: import('../turn/body-pool').BodyPool;
+  preset: Record<string, unknown>;
+}
+
+export interface TurnPresetCatalog {
+  defaultId: string;
+  items: TurnPresetItem[];
+}
+
 /**
  * 美化规则分节（§4）。
  *
@@ -307,6 +322,8 @@ export interface ContentPack {
   worldBooks?: PackWorldBooksSection;
   agentDefaults?: PackAgentDefaultsSection;
   presets?: PackPresetsSection;
+  /** 独立于旧版 agent 的出厂预设，整节随当前内容包启用或撤下。 */
+  turnPresets?: TurnPresetCatalog;
   beautifierRules?: PackBeautifierRulesSection;
   mapMarkers?: PackMapMarkersSection;
   catalog?: PackCatalogSection;
@@ -485,6 +502,7 @@ export interface PackInstallPlan {
   sections: {
     worldBooks?: PackSectionPlan<WorldBook>;
     presets?: PackSectionPlan<ChatPreset>;
+    turnPresets?: PackSectionPlan<TurnPresetCatalog>;
     beautifierRules?: PackSectionPlan<BeautifierRule>;
     mapMarkers?: PackSectionPlan<MapMarker>;
     catalog?: PackSectionPlan<unknown>;

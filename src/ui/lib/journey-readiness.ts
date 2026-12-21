@@ -29,7 +29,10 @@ export function checkJourneyReadiness(
       return [
         ...modeIssues,
         {
-          message: `${agentDisplayName('story')}：需要选择对话 API。`,
+          message:
+            generationMode === 'agent'
+              ? `${agentDisplayName('story')}：需要选择对话 API。`
+              : '需要选择对话 API，请添加可用的对话模型。',
           section: 'api',
           blocking: true,
         },

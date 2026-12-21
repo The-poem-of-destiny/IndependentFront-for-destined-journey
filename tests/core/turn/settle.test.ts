@@ -1,0 +1,153 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  historyText,
+  settle,
+  storyPreview,
+  stripUnopenedThinking,
+} from '../../../src/core/turn/settle';
+
+const initial = { 主角: { 金钱: 10, 种族: '' } };
+const normalize = (v: Record<string, unknown>) => v;
+const block = (json: string) => '<JSONPatch>' + json + '</JSONPatch>';
+const update = (s: string) => '<UpdateVariable>' + s + '</UpdateVariable>';
+const gain = block('[{"op":"delta","path":"/主角/金钱","value":1}]');
+
+describe('原卡更新区域', () => {
+  it('行动选项支持属性，损坏的模块只提示，不扣住整楼或污染下一轮', () => {
+    const story = '<gametxt>前往港口。</gametxt>';
+    const options = '<options id="next">1. 进城\n2. 等待</options>';
+    expect(settle(initial, story + options + update(gain), normalize).choices).toEqual([
+      '进城',
+      '等待',
+    ]);
+    const raw = story + '<options>1. 过期选择</action_options>' + update(gain);
+    const result = settle(initial, raw, normalize);
+    expect(result.stat).toHaveProperty('主角.金钱', 11);
+    expect(result.choices).toBeUndefined();
+    expect(result.warnings).toEqual([expect.stringContaining('行动选项')]);
+    expect(historyText(raw)).toBe(story);
+  });
+  it.each([
+    ['recorder_thinking', '<recorder_body>', '</recorder_body>'],
+    ['thinking', '<tp>时间</tp>', ''],
+    ['think', '', ''],
+  ])('缺少 %s 开标签时，首段示例补丁不进入正文、历史和结算', (name, start, end) => {
+    const prefix = '内部示例' + update(gain) + '</' + name + '>\n';
+    const text = start + '<gametxt>正文</gametxt>' + end;
+    const raw = prefix + text + update(gain);
+    expect(storyPreview(raw, true)).toBe('正文');
+    expect(historyText(raw)).toBe(text);
+    const result = settle(initial, raw, normalize);
+    expect(result.text).toBe('正文');
+    expect(result.operations).toHaveLength(1);
+    expect(result.stat).toHaveProperty('主角.金钱', 11);
+    expect(() => settle(initial, prefix + text, normalize)).toThrow('缺少 UpdateVariable');
+  });
+  it('Prime 流式预览等待正文边界，单独的正文容器也可显示', () => {
+    expect(storyPreview('首段没有开标签', true)).toBe('');
+    expect(storyPreview('内部</think><recorder_bo', true)).toBe('');
+    expect(storyPreview('内部</think><recorder_body><tp>时间', true)).toBe('');
+    expect(storyPreview('内部</think><recorder_body><tp>时间</tp>正文', true)).toBe('正文');
+    expect(storyPreview('内部</think><recorder_body>正文</recorder_body>', true)).toBe('正文');
+  });
+  it('不从正文、示例区或补丁字符串里截取伪装的边界', () => {
+    const marker = '</think><gametxt>示例</gametxt>';
+    for (const raw of [
+      '<gametxt>正文</gametxt>' + marker,
+      '<recorder_body>正文' + marker,
+      '<example>' + marker + '</example>正文',
+      '<!-- ' + marker + ' -->正文',
+      '正文</think>其他文字<gametxt>正文</gametxt>',
+      '正文</think><gametxt-example>例子</gametxt-example>',
+    ])
+      expect(stripUnopenedThinking(raw)).toBe(raw);
+    const value = '</JSONPatch>' + marker;
+    const raw =
+      '正文' + update(block(JSON.stringify([{ op: 'replace', path: '/主角/种族', value }])));
+    expect(stripUnopenedThinking(raw)).toBe(raw);
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.种族', value);
+    expect(historyText(raw)).toBe('正文');
+  });
+  it('流式预览跨过正文内面板，屏蔽思考、注释与正文后的协议', () => {
+    const prefix =
+      '<recorder_output><recorder_thinking>内部</recorder_thinking><recorder_body>位置';
+    expect(storyPreview(prefix)).toBe('');
+    const start = prefix + '<gametxt><!-- 计算过程 --><scene_info>庭院</scene_info>推开门';
+    expect(storyPreview(start + '<cha')).toBe('<scene_info>庭院</scene_info>推开门');
+    expect(
+      storyPreview(start + '</gametxt></recorder_body><summary>摘要</summary>' + update(gain)),
+    ).toBe('<scene_info>庭院</scene_info>推开门');
+    expect(storyPreview('普通正文<UpdateVar')).toBe('普通正文');
+    const panel = '<details><summary>线索</summary>一封信</details>推开门';
+    expect(storyPreview('<gametxt>' + panel + '</gametxt><summary>尾注')).toBe(panel);
+  });
+  it('无正文标签时不显示隐藏区的文本，也不接纳未闭合区域', () => {
+    const raw = '<thinking>内部文字</thinking>可见正文' + update(gain);
+    expect(settle(initial, raw, normalize).text).toBe('可见正文');
+    expect(() => settle(initial, raw + '<example>', normalize)).toThrow('未闭合');
+  });
+  it('按原文顺序只执行有效补丁，数据中的闭合标签、旧命令和示例不执行', () => {
+    const race = '</JSONPatch> _.add("金钱",5) <!-- 示例 --> ' + update(gain);
+    const example = update(gain);
+    const raw =
+      '<think>' +
+      example +
+      '</think><!-- ' +
+      example +
+      ' -->' +
+      '<example>' +
+      example +
+      '</example>' +
+      '```' +
+      example +
+      '```' +
+      '<gametxt>正文</gametxt>' +
+      update(
+        '<Analysis>_.add("金钱",2)</Analysis>' +
+          block(
+            JSON.stringify([
+              { op: 'replace', path: '/主角/种族', value: race },
+              { op: 'replace', path: '/主角/金钱', value: 5 },
+            ]),
+          ) +
+          gain,
+      ) +
+      update(gain) +
+      '<StatusPlaceHolderImpl/>';
+    const result = settle(initial, raw, normalize);
+    expect(result.text).toBe('正文');
+    expect(result.stat).toEqual({ 主角: { 金钱: 7, 种族: race } });
+    expect(result.operations).toHaveLength(4);
+  });
+
+  it('区分空更新和缺少更新，空更新不重跑转换', () => {
+    const fn = vi.fn(normalize);
+    const result = settle(initial, '拒绝。' + update(block('[]')), fn);
+    expect(result).toEqual({ stat: initial, text: '拒绝。', warnings: [], operations: [] });
+    expect(result.stat).not.toBe(initial);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['无块', '没有更新', /缺少/],
+    ['仅有说明', update('<Analysis>无</Analysis>'), /缺少/],
+    ['缺少外层', gain, /区域/],
+    ['截断 JSON', update(block('[{')), /JSON 无效/],
+    ['损坏第二块', update(gain + block('[1,')), /第 2 个/],
+    ['第二块未闭合', update(gain) + '<UpdateVariable><JSONPatch>[', /第 2 个/],
+    ['截断外层', '<UpdateVariable>' + gain, /未闭合/],
+    ['对象冒充数组', update(block('{}')), /数组/],
+    ['旧协议混用', update(gain + '_.set("金钱", 1)'), /混用/],
+    ['两套更新', update(gain) + '<direct_updates>{}</direct_updates>', /混用/],
+  ] as const)('%s 时整楼拒收', (_, raw, error) => {
+    const fn = vi.fn(normalize);
+    expect(() => settle(initial, raw, fn)).toThrow(error);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('未知操作标出序号和路径，保留基准', () => {
+    const raw = update(gain + block('[{"op":"未知","path":"/主角/金钱"}]'));
+    expect(() => settle(initial, raw, normalize)).toThrow(/操作 2 .*金钱.*未知/);
+    expect(initial.主角.金钱).toBe(10);
+  });
+});

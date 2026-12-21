@@ -16,6 +16,7 @@ import {
   isStoryContextV2Save,
 } from '@engine/story/story-context-mode';
 import { storyContextRejectionMessage } from '../../lib/story-context-admission';
+import { turnCardEnabled } from '../../lib/turn-route';
 import {
   FULL_IMPORT_LOCKED_MESSAGE,
   SAVE_DELETE_LOCKED_MESSAGE,
@@ -48,6 +49,7 @@ const renamingSaveId = ref<string | null>(null);
 const renameDraft = ref('');
 const saveManagerHint = computed(() => {
   if (saveManagerIntent.value === 'rename') return '为选中的存档输入新名称并保存。';
+  if (turnCardEnabled) return '这里只管理旧档。原卡存档可在首页继续游玩或恢复备份。';
   return '选择一个存档查看详情，或继续游戏。';
 });
 
@@ -157,7 +159,7 @@ function continuePlaying() {
 
 function newGame() {
   close();
-  ui.navigate('create');
+  ui.navigate(turnCardEnabled ? 'turn' : 'create');
 }
 
 function loadGame(saveId: string) {
@@ -255,21 +257,25 @@ function safeFileName(name: string): string {
 
 async function exportSave(saveId: string) {
   try {
+    // 行内按钮可以直接导出其他存档，不能从活动存档或右侧详情推断生成方式。
+    const save = game.saves.find((candidate) => candidate.id === saveId);
+    if (!save) throw new Error('找不到要导出的存档');
+    const mode = resolveGenerationMode(save);
     const { exportSessionSave } = await import('@engine/persistence/session-backup');
     const opts: { storyPreset?: { id: string; name: string } } = {};
-    // 导出的是**生效**的 story 预设（选择为空/失效时即内容默认），与运行时同一个解析器
+    // storyPreset 是备份兼容字段。三种旧存档分别解析运行时生效的预设。
     const { getPresets } = await import('@engine/persistence/database');
     const { effectivePresetFrom } = await import('../../composables/usePresets');
     const effective = effectivePresetFrom(
       cfg.settings,
-      'story',
+      mode === 'agent' ? 'story' : mode,
       (await getPresets()) ?? [],
       cfg.projectAgentDefaults?.agents,
     );
     if (effective.preset)
       opts.storyPreset = { id: effective.preset.id, name: effective.preset.name };
     const backup = await exportSessionSave(saveId, opts);
-    const name = safeFileName(game.saves.find((save) => save.id === saveId)?.name || '未命名存档');
+    const name = safeFileName(save.name || '未命名存档');
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -419,7 +425,7 @@ function formatTime(timestamp: number) {
 <template>
   <AppModal
     :open="ui.saveManagerOpen"
-    title="存档管理"
+    :title="turnCardEnabled ? '旧档管理' : '存档管理'"
     size="xl"
     bare
     @update:open="!$event && close()"
@@ -427,11 +433,13 @@ function formatTime(timestamp: number) {
     <section class="save-panel">
       <header class="save-panel-header">
         <div class="save-panel-heading">
-          <h2 class="save-panel-title">存档管理</h2>
+          <h2 class="save-panel-title">{{ turnCardEnabled ? '旧档管理' : '存档管理' }}</h2>
           <p class="save-panel-hint" role="status">{{ saveManagerHint }}</p>
         </div>
         <div class="save-panel-header-actions">
-          <AppButton variant="ghost" size="sm" @click="newGame">新建存档</AppButton>
+          <AppButton variant="ghost" size="sm" @click="newGame">{{
+            turnCardEnabled ? '新建原卡存档' : '新建存档'
+          }}</AppButton>
           <AppButton variant="ghost" size="sm" @click="importSave">导入存档</AppButton>
           <button class="save-panel-close" aria-label="关闭" @click="close">✕</button>
         </div>
@@ -441,8 +449,10 @@ function formatTime(timestamp: number) {
         <div class="save-panel-left">
           <div v-if="game.saves.length === 0" class="empty-saves">
             <div class="empty-icon" aria-hidden="true"></div>
-            <p class="text-muted">还没有存档</p>
-            <AppButton variant="primary" size="sm" @click="newGame">创建第一个存档</AppButton>
+            <p class="text-muted">{{ turnCardEnabled ? '还没有旧档' : '还没有存档' }}</p>
+            <AppButton v-if="!turnCardEnabled" variant="primary" size="sm" @click="newGame"
+              >创建第一个存档</AppButton
+            >
           </div>
           <div v-else class="save-list motion-stagger">
             <div

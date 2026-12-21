@@ -16,7 +16,7 @@
 
 import { filterNsfwBooks, nsfwEnabled } from '@engine/content/nsfw-filter';
 import { defineStore } from 'pinia';
-import { requireGenerationMode, type GenerationMode } from '@engine/story/generation-mode';
+import { isDirectMode, type GenerationMode } from '@engine/story/generation-mode';
 import { ref, computed, watch, onScopeDispose } from 'vue';
 import {
   getActivePackPayload,
@@ -203,10 +203,6 @@ function isWizardDraft(v: unknown): v is WizardDraft {
   );
 }
 
-function isGenerationMode(v: unknown): v is GenerationMode {
-  return v === 'agent' || v === 'direct' || v === 'direct_cached';
-}
-
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
@@ -259,7 +255,7 @@ function backgroundTemplate(v: unknown): BackgroundTemplate | null {
 // ===== Store =====
 
 export const useCreateStore = defineStore('create', () => {
-  const generationMode = ref<'' | import('@engine/story/generation-mode').GenerationMode>('');
+  const generationMode = ref<'' | GenerationMode>('');
   // ═══════════════════════════════════════════════════════
   // 步骤控制
   // ═══════════════════════════════════════════════════════
@@ -273,7 +269,7 @@ export const useCreateStore = defineStore('create', () => {
    */
   const stepMissing = computed<Record<number, string[]>>(() => {
     const basic: string[] = [];
-    if (generationMode.value === '') basic.push('生成模式');
+    if (!isDirectMode(generationMode.value)) basic.push('生成模式');
     if (name.value.trim().length === 0) basic.push('角色名');
     if (race.value === '' || (race.value === '自定义' && customRace.value.trim() === '')) {
       basic.push('种族');
@@ -1752,18 +1748,19 @@ export const useCreateStore = defineStore('create', () => {
     const packRevision = getPackRuntimeRevision();
     await useSettingsStore().initApiSecrets();
     // 🔴 F10：端点解析失败时区分「还没配」与「绑定了但已失效」——
-    //    前者让人去配置，后者是设置页里那个池被删了，指引到 Agent 配置重选。
+    //    前者让人去配置，后者是设置页里那个池被删了，指引到生成配置重选。
     const resolved = resolvePlotOutlineEndpoint();
     if (!resolved.ok) {
       plotGenerationError.value =
         resolved.reason === 'stale-binding'
-          ? `「大纲生成」Agent 绑定的 API 池已失效（原 id: ${resolved.requestedPoolId ?? ''}），请在设置 → Agent 配置重新选择`
-          : '未配置 API 端点或模型，请在设置页为「大纲生成」Agent 配置 API';
+          ? `「大纲生成」绑定的 API 池已失效（原 id: ${resolved.requestedPoolId ?? ''}），请在设置 → 生成配置重新选择`
+          : '未配置 API 端点或模型，请在设置 → 生成配置中为「大纲生成」选择 API';
       return false;
     }
     const endpoint = resolved.endpoint;
     if (!endpoint.defaultModel) {
-      plotGenerationError.value = '未配置 API 端点或模型，请在设置页为「大纲生成」Agent 配置 API';
+      plotGenerationError.value =
+        '未配置 API 端点或模型，请在设置 → 生成配置中为「大纲生成」选择 API';
       return false;
     }
 
@@ -2164,7 +2161,7 @@ export const useCreateStore = defineStore('create', () => {
   // 开场提示词只交代「需要创作的开局」，正文由引擎纯函数 `prompts/opening-prompt.ts` 构造，
   // 这里只负责把捏人页的选择解析成它的输入（自定义身份 / 性别与 buildCharacterState 同口径）。
 
-  /** 当前建档输入对应的默认开场提示词（未选生成模式时按 agent 口径预览） */
+  /** 未选择时按普通直出预览，建档仍须显式选择。 */
   function buildOpeningPrompt(): string {
     const scenario = selectedBackground.value
       ? { title: selectedBackground.value.name, text: selectedBackground.value.fullText }
@@ -2173,7 +2170,7 @@ export const useCreateStore = defineStore('create', () => {
         : null;
     const coreName = selectedSystemCoreEntry.value?.name || selectedWorkshopCore.value?.name || '';
     return buildEngineOpeningPrompt({
-      generationMode: generationMode.value === '' ? 'agent' : generationMode.value,
+      generationMode: isDirectMode(generationMode.value) ? generationMode.value : 'direct',
       name: name.value,
       identity: identity.value === '自定义' ? customIdentity.value || '非贵族平民' : identity.value,
       gender: gender.value === '自定义' ? customGender.value : gender.value,
@@ -2250,8 +2247,9 @@ export const useCreateStore = defineStore('create', () => {
       currentStep.value = firstStep;
       throw new Error(`${MISSING_FIELDS_PREFIX}${missing.join('、')}`);
     }
-    // 上面已保证模式非空；这里仅为类型收窄（以及防御未来改动漏掉清单项）
-    requireGenerationMode(generationMode.value);
+    // 老档的 Agent 模式仍可读取，但新建入口仅接纳两种直出。
+    const mode = generationMode.value;
+    if (!isDirectMode(mode)) throw new Error(`${MISSING_FIELDS_PREFIX}生成模式`);
 
     const saveId = crypto.randomUUID();
     const charState = buildCharacterState(saveId);
@@ -2273,7 +2271,7 @@ export const useCreateStore = defineStore('create', () => {
       updatedAt: Date.now(),
       activeSnapshotId: null,
       metadata: {
-        generationMode: generationMode.value,
+        generationMode: mode,
         characterName: charState.name,
         userName: '玩家',
         gameStartTime: new Date().toISOString(),
@@ -2532,7 +2530,8 @@ export const useCreateStore = defineStore('create', () => {
 
   function applyWizardDraft(d: WizardDraft) {
     draftId.value = d.draftId;
-    generationMode.value = isGenerationMode(d.generationMode) ? d.generationMode : '';
+    // 旧向导只需重新选择生成模式，角色、开场、大纲和进度仍按原样恢复。
+    generationMode.value = isDirectMode(d.generationMode) ? d.generationMode : '';
     difficulty.value = null;
     reincarnationPoints.value = 1000;
     if (typeof d.difficultyId === 'string') selectDifficulty(d.difficultyId);

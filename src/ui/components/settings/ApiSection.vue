@@ -691,7 +691,7 @@ async function deleteApi(ep: ApiEntry) {
       <div v-if="s.apiPool.length === 0" class="empty-tab">
         还没有配置任何 API 端点
         <span class="empty-tab-hint">
-          点击右上角「＋ 添加 API」填入端点地址与密钥，Agent 才能选到模型
+          点击右上角「＋ 添加 API」，填写服务地址、密钥并选择对话模型。
         </span>
       </div>
     </div>
@@ -752,8 +752,8 @@ async function deleteApi(ep: ApiEntry) {
             >填入 DeepSeek 前缀续写模板</AppButton
           >
           <p class="form-hint">
-            用于「正文润色」：填入 DeepSeek 的 /beta 端点。API Key 请自行填写（思考模式由该 Agent
-            自行开启，无需在此配置）。
+            用于旧版「正文润色」。填入 DeepSeek 的 /beta 端点后请自行填写 API
+            Key，润色时自动开启思考模式。
           </p>
         </div>
         <label class="form-label"
@@ -902,9 +902,7 @@ async function deleteApi(ep: ApiEntry) {
             </label>
           </div>
           <p class="form-hint">
-            一般留空即可：留空的项使用内容包为各 Agent 调好的默认值。只有想让所有用这个 API 的 Agent
-            统一换成某个值时才填写 —— 填了就会盖过内容包默认；Agent
-            设置里单独改过的项仍然优先于这里。
+            留空时沿用预设默认值。填写后会覆盖原卡预设的同名参数。旧版「生成配置」中单独设置的参数仍然优先。
           </p>
         </div>
         <!-- 高级设置（可折叠） -->

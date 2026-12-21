@@ -300,7 +300,7 @@ export class EndpointBindingError extends Error {
   ) {
     super(
       `Agent「${agentId}」绑定的 API 池已失效（原 id: ${requestedPoolId}）。` +
-        '本轮已停止发送请求（fail-closed，不会换用别的 provider）——请到设置 → Agent 配置重新选择 API 池。',
+        '本轮已停止发送请求（fail-closed，不会换用别的 provider）——请到设置 → 生成配置重新选择 API 池。',
     );
     this.name = 'EndpointBindingError';
   }
@@ -2393,7 +2393,7 @@ export class GamePipeline {
       // 用户显式选择的池没了 → 跳过即可，但跳过必须是**可见**的，不是静默换 provider
       console.error(
         `[GamePipeline] 侧链 Agent "${agentId}" 显式绑定的 API 池已不存在（原 id: ${resolution.requestedId}）。` +
-          '按 fail-closed 策略跳过该侧链（绝不换用别的 provider），请到设置 → Agent 配置重新选择 API 池',
+          '按 fail-closed 策略跳过该侧链（绝不换用别的 provider），请到设置 → 生成配置重新选择 API 池',
       );
       return undefined;
     }

@@ -314,21 +314,18 @@ describe('草稿等级截断提示', () => {
   });
 });
 
-describe('暂不开放的生成模式', () => {
-  it.each(['agent', 'direct_cached'])(
-    '★ 旧草稿里残留的锁定模式 %s 被清空，等玩家重新选择',
-    async (mode) => {
-      create.generationMode = mode;
-      mountCreatePage();
-      await flushPromises();
-      expect(create.generationMode).toBe('');
-    },
-  );
-
-  it('开放的直出（无缓存优化）原样保留', async () => {
-    create.generationMode = 'direct';
+describe('建档草稿的生成模式', () => {
+  it('旧草稿中的 Agent 模式清空，等待玩家重选', async () => {
+    create.generationMode = 'agent';
     mountCreatePage();
     await flushPromises();
-    expect(create.generationMode).toBe('direct');
+    expect(create.generationMode).toBe('');
+  });
+
+  it.each(['direct', 'direct_cached'])('直出草稿 %s 原样保留', async (mode) => {
+    create.generationMode = mode;
+    mountCreatePage();
+    await flushPromises();
+    expect(create.generationMode).toBe(mode);
   });
 });

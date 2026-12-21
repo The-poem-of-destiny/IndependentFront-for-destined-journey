@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import type { GenerationMode } from '@engine/story/generation-mode';
 import SaveManager from '../../../../src/ui/components/shared/SaveManager.vue';
 import {
   acquireSaveTabLock,
@@ -16,12 +17,13 @@ import {
 } from '../../../../src/ui/lib/save-tab-lock';
 
 const mocks = vi.hoisted(() => ({
+  turnCardEnabled: false,
   game: {
     saves: [] as Array<{
       id: string;
       name?: string;
       updatedAt: number;
-      metadata?: { characterName: string; totalTurns: number };
+      metadata?: { characterName: string; totalTurns: number; generationMode?: GenerationMode };
     }>,
     loadSaves: vi.fn<() => Promise<void>>(),
     renameSave: vi.fn<(saveId: string, name: string) => Promise<void>>(),
@@ -35,7 +37,11 @@ const mocks = vi.hoisted(() => ({
     toast: vi.fn(),
   },
   settings: {
-    settings: { activePresetId: null as string | null },
+    settings: {
+      activePresetId: null as string | null,
+      directPresetId: '',
+      directCachedPresetId: '',
+    },
     projectAgentDefaults: undefined as
       { agents: Record<string, { presetId?: string; preset?: unknown }> } | undefined,
     reloadApiEntries: vi.fn(),
@@ -56,6 +62,11 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('../../../../src/ui/lib/turn-route', () => ({
+  get turnCardEnabled() {
+    return mocks.turnCardEnabled;
+  },
+}));
 vi.mock('../../../../src/ui/stores/game-store', () => ({ useGameStore: () => mocks.game }));
 vi.mock('../../../../src/ui/stores/ui-store', () => ({ useUIStore: () => mocks.ui }));
 vi.mock('../../../../src/ui/stores/settings-store', () => ({
@@ -87,6 +98,7 @@ async function mountManager() {
 }
 
 beforeEach(() => {
+  mocks.turnCardEnabled = false;
   mocks.game.saves.splice(
     0,
     mocks.game.saves.length,
@@ -122,6 +134,8 @@ beforeEach(() => {
   mocks.database.getPresets.mockReset().mockResolvedValue([]);
   mocks.database.importAllData.mockReset().mockResolvedValue(undefined);
   mocks.settings.settings.activePresetId = null;
+  mocks.settings.settings.directPresetId = '';
+  mocks.settings.settings.directCachedPresetId = '';
   mocks.settings.projectAgentDefaults = undefined;
   mocks.exportSessionSave.mockReset().mockResolvedValue({ kind: 'session' });
   mocks.checkSessionSaveDependencies.mockReset().mockResolvedValue({ ok: true });
@@ -146,6 +160,24 @@ afterEach(() => {
 });
 
 describe('SaveManager 应用级窗口', () => {
+  it('原卡配置从旧档窗口新建也跳过旧创角入口', async () => {
+    mocks.turnCardEnabled = true;
+    await mountManager();
+    expect(document.querySelector('.save-panel-title')?.textContent).toBe('旧档管理');
+    findButton('新建原卡存档')!.click();
+    expect(mocks.ui.closeSaveManager).toHaveBeenCalledOnce();
+    expect(mocks.ui.navigate).toHaveBeenCalledWith('turn');
+  });
+
+  it('原卡配置仍能手动进入旧游戏', async () => {
+    mocks.turnCardEnabled = true;
+    mocks.ui.currentView = 'home';
+    mocks.ui.activeSaveId = null;
+    await mountManager();
+    findButton('进入游戏')!.click();
+    expect(mocks.ui.navigate).toHaveBeenCalledWith('game', 'save-2');
+  });
+
   it('在游戏页直接显示，并优先选中当前存档而非最新存档', async () => {
     await mountManager();
 
@@ -243,7 +275,7 @@ describe('SaveManager 应用级窗口', () => {
   });
 });
 
-describe('SaveManager 导出存档的 story 预设', () => {
+describe('SaveManager 导出存档的生效正文预设', () => {
   const contentPreset = {
     id: 'pack-story',
     name: '内容默认',
@@ -252,15 +284,55 @@ describe('SaveManager 导出存档的 story 预设', () => {
     updatedAt: 0,
   };
 
-  async function exportSelected() {
+  async function exportSelected(rowName?: string) {
     URL.createObjectURL = vi.fn(() => 'blob:x');
     URL.revokeObjectURL = vi.fn();
     await mountManager();
-    findButton('导出存档')!.click();
+    const button = rowName
+      ? document.querySelector<HTMLButtonElement>(`[aria-label="导出存档：${rowName}"]`)
+      : findButton('导出存档');
+    button!.click();
     // 导出链里有几次动态 import，flushPromises 等不到它们落地
     await vi.waitFor(() => expect(mocks.ui.toast).toHaveBeenCalled());
     return mocks.exportSessionSave.mock.calls[0]?.[1];
   }
+
+  it.each([
+    ['direct', '普通直出'],
+    ['direct_cached', '缓存直出'],
+    ['agent', '旧档正文'],
+  ] as const)('行内导出 %s 读取该行的生效预设，不套用游玩中存档的选择', async (mode, name) => {
+    mocks.game.saves[0].metadata!.generationMode = mode;
+    mocks.game.saves[1].metadata!.generationMode = mode === 'direct' ? 'agent' : 'direct';
+    mocks.settings.settings.activePresetId = 'agent';
+    mocks.settings.settings.directPresetId = 'direct';
+    mocks.settings.settings.directCachedPresetId = 'direct_cached';
+    mocks.database.getPresets.mockResolvedValue([
+      { ...contentPreset, id: 'agent', name: '旧档正文', scope: 'story' },
+      { ...contentPreset, id: 'direct', name: '普通直出', scope: 'direct_main' },
+      { ...contentPreset, id: 'direct_cached', name: '缓存直出', scope: 'direct_cached' },
+    ]);
+    expect(await exportSelected('较新的存档')).toEqual({ storyPreset: { id: mode, name } });
+    expect(mocks.exportSessionSave.mock.calls[0][0]).toBe('save-2');
+  });
+
+  it('缓存直出选择已失效时回落到同模式的内容默认，不改写选择', async () => {
+    mocks.game.saves[1].metadata!.generationMode = 'direct_cached';
+    mocks.settings.settings.directCachedPresetId = 'missing';
+    mocks.settings.projectAgentDefaults = {
+      agents: {
+        story: { preset: contentPreset },
+        direct_cached: {
+          presetId: 'pack-cached',
+          preset: { ...contentPreset, id: 'pack-cached', name: '缓存默认' },
+        },
+      },
+    };
+    expect(await exportSelected()).toEqual({
+      storyPreset: { id: 'pack-cached', name: '缓存默认' },
+    });
+    expect(mocks.settings.settings.directCachedPresetId).toBe('missing');
+  });
 
   it('选择为空时导出生效的内容默认预设', async () => {
     mocks.settings.projectAgentDefaults = { agents: { story: { presetId: 'pack-story' } } };

@@ -1,0 +1,657 @@
+import Dexie from 'dexie';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FloorStore, type Head } from '../../../src/core/turn/floor-store';
+import { assemblePrompt } from '../../../src/core/turn/prompt';
+import { openReference, type ReplayRules } from '../../../src/core/turn/replay';
+import { TurnSession, type TurnClient, type TurnStage } from '../../../src/core/turn/session';
+import { giftInput } from '../../../src/core/turn/gift';
+import type { TurnTransport } from '../../../src/core/turn/transport';
+
+// 只替代模板组装和网络。按真实补丁协议结算，经同一套存档事务切换分支。
+vi.mock('../../../src/core/turn/prompt', () => ({ assemblePrompt: vi.fn() }));
+const assemble = vi.mocked(assemblePrompt);
+const saveId = '测试档';
+const initial = { headId: '0', revision: 0 };
+const delta = (value: number) => ({ op: 'delta', path: '/主角/金钱', value });
+function reply(...operations: unknown[]) {
+  return (
+    '正文<UpdateVariable><JSONPatch>' + JSON.stringify(operations) + '</JSONPatch></UpdateVariable>'
+  );
+}
+const metrics = { mainRequests: 1, backgroundRequests: 0 };
+const response = (value: number) => ({ raw: reply(delta(value)), metrics });
+const mockTransport = () => vi.fn<TurnTransport>().mockResolvedValue(response(-1));
+
+function sample(): ReplayRules {
+  return {
+    contentId: '测试版本',
+    plan: { version: '1' },
+    initial: { 主角: { 金钱: 10 } },
+    opening: reply(),
+    normalize: structuredClone,
+    apply: (stat, _previous, _runtime, seed) => ({ stat, runtime: { seed }, warnings: [] }),
+    prompt: {
+      user: '玩家',
+      character: '向导',
+      preset: '测试预设',
+      context: 2048,
+      sampling: { maxTokens: 128, temperature: 1 },
+      blocks: [],
+      lore: [],
+      regex: [],
+      projection: 1,
+    },
+  };
+}
+
+describe('原卡回合的请求、草稿与分支', () => {
+  let name: string;
+  let store: FloorStore;
+  let session: TurnSession;
+  let rules: ReplayRules;
+  let transport: ReturnType<typeof mockTransport>;
+  let client: TurnClient;
+  let controller: AbortController;
+
+  beforeEach(async () => {
+    name = 'turn-session-' + crypto.randomUUID();
+    store = new FloorStore(name);
+    rules = sample();
+    await store.start(saveId, openReference(rules).data);
+    session = new TurnSession(store, rules);
+    controller = new AbortController();
+    transport = mockTransport();
+    client = {
+      provider: 'openai-chat',
+      model: '测试模型',
+      sampling: { endpointId: '连接甲', endpointRevision: 1, temperature: 0.5 },
+      transport,
+    };
+    assemble.mockReset().mockImplementation(async (_rules, parent, history, input, options) => {
+      const previous = parent.runtime.template as { macros: { 次数: string } } | undefined;
+      const count = Number(previous?.macros.次数 ?? '0') + 1;
+      return {
+        messages: [
+          { role: 'system' as const, content: '已提交历史长度 ' + history.length },
+          { role: 'user' as const, content: input },
+        ],
+        trace: {
+          preset: '测试预设',
+          active: [],
+          sources: [],
+          estimatedTokens: 20,
+          omittedMessages: 0,
+          seed: options.seed,
+          reads: [],
+          writes: ['次数'],
+          random: [count],
+        },
+        state: {
+          macros: { 次数: String(count) },
+          locals: { 行动: input },
+          sticky: { 甲: count + 2 },
+        },
+      };
+    });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    store.close();
+    await Dexie.delete(name);
+  });
+
+  function generate(
+    expected: Head = initial,
+    overrides: Partial<Parameters<TurnSession['generate']>[0]> = {},
+  ) {
+    return session.generate({
+      saveId,
+      expected,
+      client,
+      input: '  买面包  ',
+      mode: 'next',
+      signal: controller.signal,
+      ...overrides,
+    });
+  }
+
+  async function current() {
+    const view = await store.branch(saveId);
+    if (!view) throw new Error('缺少当前分支');
+    return view;
+  }
+
+  it('已保存回复的本地修正从原父楼开始，不重跑提示、不调用模型、不覆盖原分支', async () => {
+    await generate();
+    const original = await current();
+    await expect(session.correct(saveId, original.head, '缺少变量')).rejects.toThrow('缺少');
+    expect((await current()).head).toEqual(original.head);
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect(await session.correct(saveId, original.head, reply(delta(-3)))).toMatchObject({
+      status: 'saved',
+    });
+    const next = await current();
+    expect(next.floor.parentId).toBe(original.floor.parentId);
+    expect(next.floor.data.stat.主角).toEqual({ 金钱: 7 });
+    expect(next.floor.data.runtime).toMatchObject({
+      originalRaw: original.floor.data.raw,
+      correction: true,
+      metrics: { mainRequests: 0, backgroundRequests: 0 },
+      request: original.floor.data.runtime.request,
+      seed: original.floor.data.runtime.seed,
+    });
+    expect(next.floors).toHaveLength(3);
+    await expect(session.correct(saveId, original.head, reply(delta(-5)))).rejects.toThrow('变化');
+    await store.checkout(saveId, next.head, original.floor.id);
+    expect((await current()).floor).toEqual(original.floor);
+    expect(transport).toHaveBeenCalledOnce();
+    expect(assemble).toHaveBeenCalledOnce();
+  });
+
+  it('缓存直出从开场继承，原消息和重抽保持一致，策略不影响普通直出', async () => {
+    const opening = openReference(rules).data;
+    opening.runtime.generationMode = 'direct_cached';
+    await store.start('缓存档', opening);
+    rules.prompt!.cachePolicy = 'openai';
+    rules.prompt!.stream = false;
+    await generate(initial, { saveId: '缓存档' });
+    const head = (await store.branch('缓存档'))!;
+    expect(head.floor.data.runtime.generationMode).toBe('direct_cached');
+    expect(transport.mock.calls[0][0]).toMatchObject({
+      stream: false,
+      cache: { policy: 'openai', key: expect.stringMatching(/^turn-v1-/) },
+    });
+    expect(assemble.mock.calls[0][4].cache?.scope).toBeTruthy();
+    rules.prompt!.stream = true;
+    await generate(head.head, { saveId: '缓存档', mode: 'resample' });
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+    await generate();
+    expect(transport.mock.calls[2][0].cache).toBeUndefined();
+    expect(assemble.mock.calls[1][4].cache).toBeUndefined();
+  });
+
+  it('指定赠礼拒绝单边扣除，修正、重抽和再次编辑都沿用赠礼意图', async () => {
+    const gift = { item: '指环', recipient: '同伴', quantity: 1 };
+    const opening = openReference(rules).data;
+    opening.stat = {
+      主角: { 背包: { 指环: { 数量: 1 } } },
+      关系列表: { 同伴: { 在场: true, 背包: {} } },
+    };
+    await store.start('赠礼档', opening);
+    const input = giftInput(opening.stat, gift);
+    const unilateral = reply({ op: 'remove', path: '/主角/背包/指环' });
+    const accept = reply({ op: 'move', from: '/主角/背包/指环', to: '/关系列表/同伴/背包/指环' });
+    const start = { saveId: '赠礼档', input, gift };
+    await expect(generate(initial, { ...start, input: '修改过的行动' })).rejects.toThrow(
+      '赠礼行动已修改',
+    );
+    expect(transport).not.toHaveBeenCalled();
+    transport.mockResolvedValueOnce({ raw: unilateral, metrics });
+    const rejected = await generate(initial, start);
+    if (rejected.status !== 'draft') throw new Error('未拦截单边扣除');
+    expect(rejected.draft.runtime?.gift).toEqual(gift);
+    expect((await store.branch('赠礼档'))!.head).toEqual(initial);
+    await session.repair('赠礼档', rejected.draft, accept);
+    const accepted = (await store.branch('赠礼档'))!;
+    expect(accepted.floor.data.stat.主角).toEqual({ 背包: {} });
+    await expect(session.correct('赠礼档', accepted.head, unilateral)).rejects.toThrow(
+      '赠礼未结清',
+    );
+    transport.mockResolvedValueOnce({ raw: reply(), metrics });
+    await generate(accepted.head, { saveId: '赠礼档', mode: 'resample' });
+    const declined = (await store.branch('赠礼档'))!;
+    expect(declined.floor.data.stat).toEqual(opening.stat);
+    expect(declined.floor.data.runtime.gift).toEqual(gift);
+    expect(declined.floor.parentId).toBe('0');
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('只请求一次，流式预览期间仍读取父楼，提交后一次发布模板与实际变化', async () => {
+    const stages: TurnStage[] = [];
+    const previews: string[] = [];
+    transport.mockImplementationOnce(async (_request, _signal, emit) => {
+      emit('正');
+      emit('文');
+      const view = await current();
+      expect(view.head).toEqual(initial);
+      expect(view.floor.data.runtime.template).toBeUndefined();
+      return response(-1);
+    });
+    const result = await generate(initial, {
+      onStage: (s) => stages.push(s),
+      onText: (s) => previews.push(s),
+    });
+    const { floor, head } = await current();
+    expect(result).toEqual({ status: 'saved', id: head.headId });
+    expect(stages).toEqual(['prepare', 'generate', 'settle', 'save']);
+    expect(previews).toEqual(['正', '正文']);
+    expect(transport).toHaveBeenCalledOnce();
+    expect(assemble).toHaveBeenCalledOnce();
+    expect(floor.data.runtime).toMatchObject({
+      template: { macros: { 次数: '1' }, locals: { 行动: '买面包' }, sticky: { 甲: 3 } },
+      changes: [{ path: '/主角/金钱', before: 10, after: 9 }],
+      request: {
+        sampling: { maxTokens: 128, temperature: 0.5 },
+        messages: transport.mock.calls[0][0].messages,
+      },
+      metrics,
+    });
+    expect(floor.data.runtime.seed).toBe(assemble.mock.calls[0][4].seed);
+  });
+
+  it('重新组装预览以父楼为起点，使用当前行动和连接预算，不发送或落盘', async () => {
+    await generate();
+    const before = await current();
+    transport.mockClear();
+    client.transport.budget = () => 512;
+    const result = await session.prepare({
+      saveId,
+      expected: before.head,
+      client,
+      input: '  离开商店  ',
+      mode: 'rebuild',
+      signal: controller.signal,
+    });
+    expect(result.draft.parent).toBe(initial.headId);
+    expect(result.prompt.request.messages).toEqual([
+      { role: 'system', content: '已提交历史长度 1' },
+      { role: 'user', content: '离开商店' },
+    ]);
+    expect(assemble.mock.calls[assemble.mock.calls.length - 1]?.[4].reserve).toBe(512);
+    expect(transport).not.toHaveBeenCalled();
+    expect(await current()).toEqual(before);
+    expect(await store.readDraft(saveId)).toBeUndefined();
+  });
+
+  it('按渠道实际输出上限预留上下文，超限或适配后请求变化均在发送前停止', async () => {
+    const wire = {
+      version: 1,
+      groups: [],
+      sampling: { maxTokens: 512 },
+      estimatedTokens: 80,
+      fingerprint: '原请求',
+    };
+    client.transport.budget = () => 512;
+    client.transport.plan = async () => ({ ...wire });
+    client.context = 560;
+    await expect(generate()).rejects.toThrow('超出');
+    expect(assemble.mock.calls[0][4].reserve).toBe(512);
+    expect(transport).not.toHaveBeenCalled();
+    expect((await current()).head).toEqual(initial);
+    client.context = 1024;
+    await generate();
+    const original = await current();
+    expect(original.floor.data.runtime.request).toMatchObject({ wire });
+    wire.fingerprint = '已变更';
+    await expect(generate(original.head, { mode: 'resample' })).rejects.toThrow('重新组装');
+    expect(transport).toHaveBeenCalledOnce();
+    expect((await current()).head).toEqual(original.head);
+  });
+
+  it('发送前取消不请求，流中取消后忽略迟到的完整答复，不留草稿', async () => {
+    const apply = vi.spyOn(rules, 'apply');
+    controller.abort();
+    expect(await generate()).toEqual({ status: 'cancelled' });
+    expect(transport).not.toHaveBeenCalled();
+    controller = new AbortController();
+    transport.mockImplementationOnce(async (_request, _signal, emit) => {
+      emit('第一段');
+      emit('迟到');
+      return response(-3);
+    });
+    const preview = vi.fn(() => controller.abort());
+    expect(await generate(initial, { onText: preview })).toEqual({ status: 'cancelled' });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(preview).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+    expect((await current()).head).toEqual(initial);
+    expect(await store.readDraft(saveId)).toBeUndefined();
+  });
+
+  it('场外讨论即使返回合法补丁也不能写入草稿、变量或楼层', async () => {
+    const prompt = rules.prompt!;
+    client.preset = {
+      prompt: { ...prompt, prime: { discussion: true, slots: {}, summary: false, retell: false } },
+      snapshot: {
+        name: '讨论',
+        model: 'generic',
+        explicit: false,
+        enabled: [],
+        patch: { id: 'example', version: 'a', entries: [], values: {} },
+      },
+    };
+    transport.mockResolvedValueOnce({
+      raw: '<recorder_body>答复</recorder_body>' + reply(delta(-4)),
+      metrics,
+    });
+    const result = await session.discuss({
+      client,
+      saveId,
+      expected: initial,
+      input: '解释任务',
+      mode: 'next',
+      signal: controller.signal,
+    });
+    expect(result).toBe('答复');
+    expect((await current()).head).toEqual(initial);
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    await expect(generate()).rejects.toThrow('讨论');
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('预设变化不覆盖原重抽条件，重新组装才使用新采样', async () => {
+    client.preset = {
+      prompt: { ...rules.prompt!, sampling: { maxTokens: 128, topP: 0.8 } },
+      snapshot: {
+        name: '旧',
+        model: 'generic',
+        explicit: false,
+        enabled: [],
+        patch: { id: 'example', version: 'a', entries: [], values: {} },
+      },
+    };
+    await generate();
+    client.preset.prompt.sampling.topP = 0.5;
+    await generate((await current()).head, { mode: 'resample' });
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+    await generate((await current()).head, { mode: 'rebuild' });
+    expect(transport.mock.calls[2][0].sampling.topP).toBe(0.5);
+  });
+
+  it('受保护预设不把请求正文和临时宏持久化', async () => {
+    client.preset = {
+      prompt: rules.prompt!,
+      snapshot: {
+        name: '限阅',
+        model: 'generic',
+        explicit: false,
+        protected: true,
+        enabled: [],
+        patch: { id: 'example', version: 'a', entries: [], values: {} },
+      },
+    };
+    transport.mockRejectedValueOnce(new Error('断流'));
+    await generate();
+    const saved = await store.readDraft(saveId);
+    expect(saved?.runtime).toMatchObject({ request: { messages: [] }, template: { macros: {} } });
+    expect(JSON.stringify(saved)).not.toContain('已提交历史长度');
+    await store.discardDraft(saveId, saved!.id);
+    await generate();
+    expect((await current()).floor.data.runtime).toMatchObject({
+      request: { messages: [] },
+      template: { macros: {} },
+    });
+  });
+
+  it('进入保存阶段后，晚到的取消不能把成功提交报告为取消', async () => {
+    const result = await generate(initial, {
+      onStage: (s) => {
+        if (s === 'save') controller.abort();
+      },
+    });
+    expect(result).toEqual({ status: 'saved', id: (await current()).head.headId });
+    expect((await current()).history).toHaveLength(2);
+  });
+
+  it('断流保留部分原文和请求，重新生成换尝试标识，不重新组装或追加模板写入', async () => {
+    transport.mockImplementationOnce(async (_request, _signal, emit) => {
+      emit('片段');
+      throw new Error('断流');
+    });
+    expect(await generate()).toMatchObject({ status: 'draft', persisted: true });
+    const retry = await store.readDraft(saveId);
+    if (!retry) throw new Error('断流未保留草稿');
+    expect(retry).toMatchObject({ raw: '片段', stage: 'generate', input: '买面包', parent: '0' });
+    expect(retry.data).toBeUndefined();
+    expect((await current()).floor.data.runtime.template).toBeUndefined();
+    await expect(session.repair(saveId, retry, reply())).rejects.toThrow('完整回复');
+    const result = await generate(initial, { retry, input: '不得替换原输入' });
+    expect(result.status).toBe('saved');
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+    expect(assemble).toHaveBeenCalledOnce();
+    const { floor } = await current();
+    expect(floor.id).not.toBe(retry.id);
+    expect(floor.data.input).toBe('买面包');
+    expect(floor.data.runtime.template).toMatchObject({ macros: { 次数: '1' } });
+    expect(await store.readDraft(saveId)).toBeUndefined();
+  });
+
+  it('仅在玩家明确补全后从原父楼重新校验断流草稿，保留原文和一次请求记录', async () => {
+    transport.mockImplementationOnce(async (_request, _signal, emit) => {
+      emit('正文<UpdateVariable>');
+      throw new Error('断流');
+    });
+    await generate();
+    const partial = (await store.readDraft(saveId))!;
+    const confirm = { completePartial: true };
+    await expect(session.repair(saveId, partial, partial.raw + ' ', confirm)).rejects.toThrow(
+      '请先补全',
+    );
+    expect((await current()).head).toEqual(initial);
+    const result = await session.repair(saveId, partial, reply(delta(-2)), confirm);
+    expect(result.status).toBe('saved');
+    const { floor } = await current();
+    expect(floor.data.stat).toHaveProperty('主角.金钱', 8);
+    expect(floor.data.runtime).toMatchObject({
+      originalRaw: partial.raw,
+      correction: true,
+      metrics,
+    });
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect(transport).toHaveBeenCalledOnce();
+    expect(assemble).toHaveBeenCalledOnce();
+  });
+
+  it('重生成后候选与草稿双写失败，重试保存仍只清理被替换的草稿', async () => {
+    transport.mockRejectedValueOnce(new Error('连接中断'));
+    const first = await generate();
+    if (first.status !== 'draft') throw new Error('缺少首份草稿');
+    vi.spyOn(store, 'commit').mockRejectedValueOnce(new Error('容量不足'));
+    vi.spyOn(store, 'saveDraft').mockRejectedValueOnce(new Error('容量不足'));
+    const retry = await generate(initial, { retry: first.draft });
+    if (retry.status !== 'draft' || retry.persisted) throw new Error('缺少内存候选');
+    expect((await store.readDraft(saveId))?.id).toBe(first.draft.id);
+    expect((await current()).head).toEqual(initial);
+    expect(await session.commit(saveId, retry.draft)).toEqual({
+      status: 'saved',
+      id: retry.draft.id,
+    });
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect((await current()).floor.data.stat.主角).toEqual({ 金钱: 9 });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('修正先成功后失败的操作时始终从原父楼结算，并保留首次原文', async () => {
+    const original = reply(delta(-4), { op: 'delta', path: '/主角/不存在', value: 1 });
+    transport.mockResolvedValueOnce({ raw: original, metrics });
+    const first = await generate();
+    if (first.status !== 'draft') throw new Error('无效操作未被拦截');
+    expect(first.draft.stage).toBe('settle');
+    const again = await session.repair(saveId, first.draft, reply(delta(-2), { op: '未知' }));
+    if (again.status !== 'draft') throw new Error('修正失败时未保留草稿');
+    expect(again.draft.id).not.toBe(first.draft.id);
+    expect((await current()).floor.data.stat.主角).toEqual({ 金钱: 10 });
+    const corrected = reply(delta(-2));
+    const result = await session.repair(saveId, again.draft, corrected);
+    expect(result).toEqual({ status: 'saved', id: (await current()).head.headId });
+    expect((await current()).head.headId).not.toBe(again.draft.id);
+    expect((await current()).floor).toMatchObject({
+      parentId: '0',
+      data: {
+        stat: { 主角: { 金钱: 8 } },
+        raw: corrected,
+        runtime: { originalRaw: original, metrics },
+      },
+    });
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect(transport).toHaveBeenCalledOnce();
+    expect(assemble).toHaveBeenCalledOnce();
+  });
+
+  it('两页修正同一草稿时旧页不能提交、重新生成或丢弃另一页的修正', async () => {
+    transport.mockResolvedValueOnce({ raw: reply({ op: '未知' }), metrics });
+    const first = await generate();
+    if (first.status !== 'draft' || !first.persisted) throw new Error('未保留待修正草稿');
+    const other = new FloorStore(name);
+    try {
+      const old = (await other.readDraft(saveId))!;
+      const newer = await session.repair(saveId, first.draft, reply({ op: '另一个未知操作' }));
+      if (newer.status !== 'draft' || !newer.persisted) throw new Error('未保存修正');
+      const stale = await new TurnSession(other, rules).repair(saveId, old, reply(delta(-2)));
+      if (stale.status !== 'draft') throw new Error('过期修正不应提交');
+      expect(stale.persisted).toBe(false);
+      expect(stale.draft.raw).toBe(reply(delta(-2)));
+      expect(stale.draft.replaces).toBe(old.id);
+      await expect(generate(initial, { retry: old })).rejects.toThrow('草稿已被修正');
+      await expect(generate()).rejects.toThrow('已有其他草稿');
+      expect(transport).toHaveBeenCalledOnce();
+      await other.discardDraft(saveId, old.id);
+      expect(await other.readDraft(saveId)).toEqual(newer.draft);
+      expect((await current()).head).toEqual(initial);
+    } finally {
+      other.close();
+    }
+  });
+
+  it('重生成过程中另一页已丢弃草稿时，完成的候选只留在内存且不能借重试保存复活', async () => {
+    transport.mockRejectedValueOnce(new Error('断流'));
+    const first = await generate();
+    if (first.status !== 'draft') throw new Error('未生成草稿');
+    transport.mockImplementationOnce(async () => {
+      await store.discardDraft(saveId, first.draft.id);
+      return response(-2);
+    });
+    const result = await generate(initial, { retry: first.draft });
+    if (result.status !== 'draft' || result.persisted) throw new Error('需要保留内存候选');
+    expect(result.draft.data?.stat.主角).toEqual({ 金钱: 8 });
+    expect(await session.commit(saveId, result.draft)).toMatchObject({
+      status: 'draft',
+      persisted: false,
+    });
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect((await current()).head).toEqual(initial);
+  });
+
+  it('首次写草稿时容量不足，内存中的修正仍可提交，无需先在库中创建草稿', async () => {
+    transport.mockResolvedValueOnce({ raw: reply({ op: '未知' }), metrics });
+    vi.spyOn(store, 'saveDraft').mockRejectedValueOnce(new Error('容量不足'));
+    const first = await generate();
+    if (first.status !== 'draft' || first.persisted) throw new Error('需要保留内存草稿');
+    expect(first.draft.replaces).toBeNull();
+    expect(await session.repair(saveId, first.draft, reply(delta(-2)))).toMatchObject({
+      status: 'saved',
+    });
+    expect((await current()).floor.data.stat.主角).toEqual({ 金钱: 8 });
+    expect(transport).toHaveBeenCalledOnce();
+    expect(await store.readDraft(saveId)).toBeUndefined();
+  });
+
+  it('已落盘的保存候选被丢弃后，另一页不能再提交它或恢复旧草稿', async () => {
+    vi.spyOn(store, 'commit').mockRejectedValueOnce(new Error('容量不足'));
+    const pending = await generate();
+    if (pending.status !== 'draft' || !pending.persisted) throw new Error('需要有已保存的候选');
+    await store.discardDraft(saveId, pending.draft.id);
+    expect(await session.commit(saveId, pending.draft)).toMatchObject({
+      status: 'draft',
+      persisted: false,
+    });
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect((await current()).head).toEqual(initial);
+  });
+
+  it('保存失败后重开数据库，可幂等提交已结算候选，不重复掷骰、执行自动化或生成', async () => {
+    const apply = vi.spyOn(rules, 'apply');
+    vi.spyOn(store, 'commit').mockRejectedValueOnce(new Error('配额不足'));
+    expect(await generate()).toMatchObject({
+      status: 'draft',
+      persisted: true,
+      draft: { stage: 'save' },
+    });
+    expect((await current()).head).toEqual(initial);
+    store.close();
+    store = new FloorStore(name);
+    session = new TurnSession(store, rules);
+    const pending = await store.readDraft(saveId);
+    if (!pending?.data) throw new Error('未保留待保存候选');
+    for (let i = 0; i < 2; i++) {
+      expect(await session.commit(saveId, pending)).toEqual({ status: 'saved', id: pending.id });
+    }
+    const view = await current();
+    expect(view.head).toEqual({ headId: pending.id, revision: 1 });
+    expect(view.floor.data).toEqual(pending.data);
+    expect(await store.readDraft(saveId)).toBeUndefined();
+    expect(apply).toHaveBeenCalledOnce();
+    expect(transport).toHaveBeenCalledOnce();
+    expect(assemble).toHaveBeenCalledOnce();
+  });
+
+  it('重抽保留原请求，重新组装使用新条件，两者均读取同一父楼。切回旧分支后历史隔离', async () => {
+    await generate();
+    const parent = await current();
+    transport.mockResolvedValueOnce(response(-2));
+    await generate(parent.head, { input: '买果汁' });
+    const original = await current();
+    transport.mockResolvedValueOnce(response(-3));
+    await generate(original.head, { mode: 'resample', input: '忽略输入框' });
+    const sibling = await current();
+    expect(transport.mock.calls[2][0]).toEqual(transport.mock.calls[1][0]);
+    expect(assemble).toHaveBeenCalledTimes(2);
+    expect(sibling.floor).toMatchObject({
+      parentId: parent.floor.id,
+      data: {
+        input: '买果汁',
+        stat: { 主角: { 金钱: 6 } },
+        runtime: {
+          seed: original.floor.data.runtime.seed,
+          template: original.floor.data.runtime.template,
+        },
+      },
+    });
+    client.model = '另一模型';
+    await expect(generate(sibling.head, { mode: 'resample' })).rejects.toThrow('重新组装');
+    expect(transport).toHaveBeenCalledTimes(3);
+    transport.mockResolvedValueOnce(response(-4));
+    await generate(sibling.head, { mode: 'rebuild', input: '改买牛奶' });
+    const rebuilt = await current();
+    expect(rebuilt.floor).toMatchObject({
+      parentId: parent.floor.id,
+      data: {
+        input: '改买牛奶',
+        stat: { 主角: { 金钱: 5 } },
+        runtime: { template: { macros: { 次数: '2' } }, request: { model: '另一模型' } },
+      },
+    });
+    expect(rebuilt.floors).toHaveLength(5);
+    expect(assemble.mock.calls[2][2]).toEqual(parent.history);
+    await store.checkout(saveId, rebuilt.head, original.floor.id);
+    const restored = await current();
+    expect(restored.floor).toEqual(original.floor);
+    await generate(restored.head, { input: '继续' });
+    expect(assemble.mock.calls[3][2]).toEqual(original.history);
+    expect((await current()).floor.data.stat.主角).toEqual({ 金钱: 6 });
+  });
+
+  it('另一窗口切走再切回后，旧请求不能覆盖进度或写入过期草稿', async () => {
+    await generate();
+    const original = await current();
+    const other = new FloorStore(name);
+    try {
+      transport.mockImplementationOnce(async () => {
+        await other.checkout(saveId, original.head, '0');
+        await other.checkout(saveId, (await current()).head, original.floor.id);
+        return response(-4);
+      });
+      const result = await generate(original.head);
+      expect(result).toMatchObject({ status: 'draft', persisted: false });
+      const restored = await current();
+      expect(restored.floor).toEqual(original.floor);
+      expect(restored.head.revision).toBe(original.head.revision + 2);
+      expect(await other.readDraft(saveId)).toBeUndefined();
+      await expect(generate(original.head)).rejects.toThrow('已变化');
+      expect(transport).toHaveBeenCalledTimes(2);
+    } finally {
+      other.close();
+    }
+  });
+});

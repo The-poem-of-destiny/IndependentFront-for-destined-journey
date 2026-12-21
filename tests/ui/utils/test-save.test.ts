@@ -50,6 +50,18 @@ beforeEach(() => {
 });
 
 describe('ensureDb — 点击矩阵', () => {
+  it('快速建档显式使用直出，避免触发旧档的默认模式', async () => {
+    const m = await freshPageLoad();
+    const { saveSaveSlot } = await import('@engine/persistence/database');
+    const id = await m.createTestSavePreservingData();
+    expect(saveSaveSlot).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id,
+        metadata: expect.objectContaining({ generationMode: 'direct' }),
+      }),
+    );
+  });
+
   it('① 只点「清空重建」: 先清库，再补种', async () => {
     const m = await freshPageLoad();
     await m.createTestSave();

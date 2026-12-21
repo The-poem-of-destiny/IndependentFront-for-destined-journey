@@ -221,7 +221,8 @@ async function onClearEngineLogs() {
   <section class="section centered">
     <h3>开发者模式</h3>
     <p class="section-desc">
-      解锁 Agent 诊断与原始运行数据。普通游玩中的回合进程仍使用游戏语言，不会变成技术控制台。
+      查看诊断信息和原始运行数据。下方的 Story
+      上下文与实验性变量协议只用于旧版存档，原卡存档始终沿用卡内变量规则。
     </p>
 
     <AppCard padding="md" class="developer-mode-card" :class="{ 'is-enabled': s.developerMode }">
@@ -274,7 +275,7 @@ async function onClearEngineLogs() {
             </span>
           </div>
           <p id="story-context-v2-help" class="card-desc">
-            独立实验功能。开启后，新建存档会永久标记为「测试方案」，使用新的上下文与记忆流程。
+            仅用于旧版入口。开启后，在旧版入口新建的存档会永久标记为「测试方案」，使用新的上下文与记忆流程。
           </p>
         </div>
 
@@ -393,7 +394,7 @@ async function onClearEngineLogs() {
             </span>
           </div>
           <p id="state-protocol-help" class="card-desc">
-            只对直出存档生效：模型读写一棵中文状态树，每楼正文下记录本楼的状态更新。下一回合起生效；切换后缓存直出会冷建一次。
+            只对旧版直出存档生效。模型读写一棵中文状态树，每楼正文下记录本楼的状态更新。下一回合起生效，切换后缓存直出会冷建一次。
           </p>
         </div>
 

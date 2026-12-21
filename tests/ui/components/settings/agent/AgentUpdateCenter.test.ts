@@ -37,6 +37,7 @@ vi.mock('../../../../../src/ui/stores/ui-store', () => ({
 import AgentUpdateCenter from '../../../../../src/ui/components/settings/agent/AgentUpdateCenter.vue';
 import AppButton from '../../../../../src/ui/components/shared/AppButton.vue';
 import { getAgentSettings } from '../../../../../src/ui/stores/agent-settings';
+import { generationSettingsGroups } from '@ui/components/settings/agent/agent-list';
 
 function resetSettings() {
   for (const k of Object.keys(mockSettings)) delete mockSettings[k];
@@ -93,6 +94,19 @@ describe('AgentUpdateCenter —— 渲染门控（覆写差异）', () => {
 });
 
 describe('AgentUpdateCenter —— 清除覆写动作', () => {
+  it('直出页面的全部清除只影响可见配置，旧档覆写保持原值', async () => {
+    mockSettings.agents.story = { temperature: 0.3 };
+    mockSettings.agents.direct_main = { temperature: 0.6 };
+    mockSettings.agents.direct_cached = { temperature: 0.7 };
+    const entries = generationSettingsGroups(false).flatMap((group) => group.items);
+    const w = mount(AgentUpdateCenter, { props: { entries }, shallow: true });
+    expect(w.findAll('.update-row')).toHaveLength(2);
+    const buttons = w.findAllComponents(AppButton);
+    await buttons[buttons.length - 1].vm.$emit('click');
+    expect(mockSettings.agents.story).toEqual({ temperature: 0.3 });
+    expect(w.findAll('.update-row')).toHaveLength(0);
+  });
+
   it('per-agent「清除覆写」→ 清掉该 agent 除 model 外的覆写 + toast', async () => {
     mockSettings.agents.entity_gen = {
       systemPrompt: '用户改的',

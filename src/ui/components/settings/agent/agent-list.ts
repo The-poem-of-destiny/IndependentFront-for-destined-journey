@@ -127,6 +127,42 @@ export const AGENT_GROUPS: readonly AgentGroup[] = GROUP_META.map((meta) => {
 export const AGENT_LIST: readonly AgentListEntry[] = AGENT_GROUPS.flatMap((g) => g.items);
 
 /**
+ * 设置只展示两种直出配置及其共用能力。保留完整名册供旧档、世界书权限和诊断使用。
+ * 已载入旧 Agent 档时额外允许维护绑定，不能从这里切换存档的生成方式。
+ */
+export function generationSettingsGroups(legacySave: boolean): AgentGroup[] {
+  const groups: AgentGroup[] = [
+    {
+      key: 'direct',
+      label: '直出模式',
+      caption: '两种直出分别设置模型、参数和预设。',
+      items: AGENT_LIST.filter((entry) => entry.group === 'direct'),
+    },
+    {
+      key: 'auxiliary',
+      label: '记忆与辅助',
+      caption: '两种直出共用，按需调用。',
+      items: AGENT_LIST.filter(
+        ({ id, group }) =>
+          (group === 'agent' && DIRECT_MODE_AGENT_IDS.includes(id)) ||
+          id === 'plot_outline' ||
+          id === 'prose_rewrite',
+      ).map((entry) => ({ ...entry, group: 'auxiliary', tags: [] })),
+    },
+  ];
+  if (legacySave) {
+    const shared = new Set(groups.flatMap((group) => group.items.map((item) => item.id)));
+    groups.push({
+      key: 'agent',
+      label: '旧档兼容',
+      caption: '维护旧存档的生成配置，新存档只提供直出。',
+      items: AGENT_LIST.filter(({ id }) => !shared.has(id)),
+    });
+  }
+  return groups;
+}
+
+/**
  * 把**持久化的** Agent 选择解析成一个当前仍然有效的 id（查不到 → null）。
  *
  * `settings.activeAgent` 存在 localStorage 里，而本清单是会改的（新增 / 改名 /
@@ -139,9 +175,12 @@ export const AGENT_LIST: readonly AgentListEntry[] = AGENT_GROUPS.flatMap((g) =>
  *    一个不在清单里的 id 没有子导航项可高亮，让它进去只会得到半个界面。
  *    顺带接住 `image_prompt` —— 它按 D53 刻意不在 AGENT_LIST 里。
  */
-export function resolveAgentSelection(persisted: string | null | undefined): string | null {
+export function resolveAgentSelection(
+  persisted: string | null | undefined,
+  entries: readonly AgentListEntry[] = AGENT_LIST,
+): string | null {
   if (!persisted) return null;
-  return AGENT_LIST.some((a) => a.id === persisted) ? persisted : null;
+  return entries.some((a) => a.id === persisted) ? persisted : null;
 }
 
 /**

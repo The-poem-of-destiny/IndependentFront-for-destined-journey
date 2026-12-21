@@ -25,6 +25,7 @@
  */
 
 import { lintNsfwMarkup } from './nsfw-filter';
+import { isBodyPool } from '../turn/body-pool';
 import { validateLoreProtocol } from './lore-protocol';
 import { isWorldBookUid, uidPartition } from './worldbook-uid';
 import { isMediaHashAvailable, hashMediaBytes } from '../assets/media-hash';
@@ -35,6 +36,7 @@ import type {
   PackFormatVersion,
   PackInstallPlan,
   PackValidationNote,
+  TurnPresetCatalog,
 } from '../types/types-content';
 import { planPackInstall as planPackInstallImpl } from './content-pack-plan';
 import type { CurrentLibrary } from './content-pack-plan';
@@ -297,6 +299,10 @@ export function validatePackOrThrow(pack: unknown): PackValidationNote[] {
     if (!Array.isArray(pack.presets)) {
       notes.push(makeError('bad-presets-section', 'presets 分节必须是数组'));
     }
+  }
+
+  if (pack.turnPresets !== undefined && !isTurnPresetCatalog(pack.turnPresets)) {
+    notes.push(makeError('bad-turn-presets-section', '原卡预设目录、默认项或 ST 条目顺序无效'));
   }
 
   // beautifierRules 分节形状
@@ -701,6 +707,65 @@ export function planPackInstall(
 // ═══════════════════════════════════════════════════════════
 // 小工具
 // ═══════════════════════════════════════════════════════════
+
+/** ST 原始扩展保留未知字段。只校验选取和排序所依赖的结构，禁止缺失或歧义引用。 */
+export function isTurnPresetCatalog(value: unknown): value is TurnPresetCatalog {
+  if (!isPlainObject(value) || !Array.isArray(value.items) || !value.items.length) return false;
+  const ids = new Set<string>();
+  for (const item of value.items) {
+    if (
+      !isPlainObject(item) ||
+      typeof item.id !== 'string' ||
+      !/^[a-z0-9][a-z0-9_.-]*$/.test(item.id) ||
+      ids.has(item.id) ||
+      typeof item.name !== 'string' ||
+      !item.name.trim() ||
+      (item.adapter !== 'prime' && item.adapter !== 'st')
+    )
+      return false;
+    if (item.bodyPool !== undefined && (item.adapter !== 'prime' || !isBodyPool(item.bodyPool)))
+      return false;
+    ids.add(item.id);
+    const p = item.preset;
+    if (
+      !isPlainObject(p) ||
+      !Array.isArray(p.prompts) ||
+      !p.prompts.length ||
+      !Array.isArray(p.prompt_order) ||
+      !p.prompt_order.length
+    )
+      return false;
+    const prompts = new Set<string>();
+    for (const row of p.prompts) {
+      if (
+        !isPlainObject(row) ||
+        typeof row.identifier !== 'string' ||
+        !row.identifier.trim() ||
+        prompts.has(row.identifier) ||
+        (row.role !== 'system' && row.role !== 'user' && row.role !== 'assistant') ||
+        (row.marker !== true && typeof row.content !== 'string')
+      )
+        return false;
+      prompts.add(row.identifier);
+    }
+    for (const group of p.prompt_order) {
+      if (!isPlainObject(group) || !Array.isArray(group.order)) return false;
+      const seen = new Set<string>();
+      for (const row of group.order) {
+        if (
+          !isPlainObject(row) ||
+          typeof row.identifier !== 'string' ||
+          !prompts.has(row.identifier) ||
+          seen.has(row.identifier) ||
+          typeof row.enabled !== 'boolean'
+        )
+          return false;
+        seen.add(row.identifier);
+      }
+    }
+  }
+  return typeof value.defaultId === 'string' && ids.has(value.defaultId);
+}
 
 /** 造一条 error 级校验 note */
 function makeError(code: string, text: string): PackValidationNote {

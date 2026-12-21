@@ -218,7 +218,7 @@ function makeStore() {
   //    （常态下 boot 已灌好，这里模拟的就是那个状态）。
   seedFixtureRegistry();
   const store = useCreateStore();
-  store.generationMode = 'agent';
+  store.generationMode = 'direct';
   store.systemCoreEntries = [FIXTURE_CORE_ENTRY];
   return store;
 }
@@ -1253,13 +1253,14 @@ describe('buildOpeningPrompt', () => {
     expect(prompt).not.toContain(FIXTURE_EQUIPMENT_POOL[0].name);
   });
 
-  it('状态区块名按生成模式切换（未选模式时按 agent 预览）', () => {
+  it('开场按两种直出选择状态区块，未选模式时按普通直出预览', () => {
     store.generationMode = 'direct';
     expect(store.buildOpeningPrompt()).toContain('<direct_state>');
     store.generationMode = 'direct_cached';
     expect(store.buildOpeningPrompt()).toContain('<direct_context>');
     store.generationMode = '';
-    expect(store.buildOpeningPrompt()).toContain('<角色状态>');
+    expect(store.buildOpeningPrompt()).toContain('<direct_state>');
+    expect(store.generationMode).toBe('');
   });
 
   it('自定义身份 / 性别与 buildCharacterState 同口径解析', () => {
@@ -1956,7 +1957,7 @@ function setupPlotStore() {
   // 等待期间把别的角色（如 5 级）写进草稿位；构造前同步清空，避免恢复出串档草稿
   store_.clear();
   const store = useCreateStore();
-  store.generationMode = 'agent';
+  store.generationMode = 'direct';
   store.systemCoreEntries = [FIXTURE_CORE_ENTRY];
   store.plotMode = 'main';
   store.name = '艾琳';
@@ -2372,7 +2373,7 @@ describe('startJourney 剧情落库', () => {
   it('off 模式无大纲: 不落库大纲与事件', async () => {
     setActivePinia(createPinia());
     const store = useCreateStore();
-    store.generationMode = 'agent';
+    store.generationMode = 'direct';
     store.name = '测试';
     allocateBasePoints(store);
     fillRequiredChoices(store);
@@ -2385,7 +2386,7 @@ describe('startJourney 剧情落库', () => {
   it('开局兑换的命运点应写入存档级 SaveProfile.fp（修 FP 丢失 bug）', async () => {
     setActivePinia(createPinia());
     const store = useCreateStore();
-    store.generationMode = 'agent';
+    store.generationMode = 'direct';
     store.name = '测试';
     store.experienceMode = 'easy';
     store.destinyPoints = 100;
@@ -2427,7 +2428,7 @@ describe('startJourney 剧情落库', () => {
   it('未改写开场提示词时落库默认精简提示词', async () => {
     setActivePinia(createPinia());
     const store = useCreateStore();
-    store.generationMode = 'agent';
+    store.generationMode = 'direct_cached';
     store.name = '测试';
     allocateBasePoints(store);
     fillRequiredChoices(store);
@@ -2440,7 +2441,7 @@ describe('startJourney 剧情落库', () => {
   it('未兑换命运点时仍应创建 SaveProfile 并保存所选经验档位', async () => {
     setActivePinia(createPinia());
     const store = useCreateStore();
-    store.generationMode = 'agent';
+    store.generationMode = 'direct';
     store.name = '测试';
     store.experienceMode = 'easy';
     // destinyPoints 默认 0
@@ -2529,6 +2530,32 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     expect(store2.plotMode).toBe('main');
     expect(store2.currentStep).toBe(4);
     expect(store2.draftId).toBe(draft.draftId);
+  });
+
+  it.each([
+    ['agent', ''],
+    ['direct', 'direct'],
+    ['direct_cached', 'direct_cached'],
+  ])('恢复 %s 向导只校验模式，保留角色、开场、大纲和步骤', (mode, expected) => {
+    const { draft } = seedFilledDraft();
+    draft.generationMode = mode;
+    draft.openingPromptDraft = '保留开场';
+    draft.outline = {
+      draftId: draft.draftId,
+      outline: OUTLINE,
+      chapters: CHAPTERS,
+      outlineHistory: [],
+      chaptersHistory: [],
+    };
+    localStorage.setItem(WIZARD_DRAFT_KEY, JSON.stringify(draft));
+    setActivePinia(createPinia());
+    const restored = useCreateStore();
+    expect(restored.generationMode).toBe(expected);
+    expect(restored.name).toBe('艾琳');
+    expect(restored.draftId).toBe(draft.draftId);
+    expect(restored.openingPromptText).toBe('保留开场');
+    expect(restored.plotOutline?.title).toBe(OUTLINE.title);
+    expect(restored.currentStep).toBe(4);
   });
 
   it('改动经去抖后才落盘，连续输入只写最后一次', async () => {
@@ -2898,6 +2925,14 @@ describe('startJourney 必填项聚合校验（UIL-11）', () => {
     expect(await getSaves()).toHaveLength(0);
   }
 
+  it('即使绕过准入页直接给 store 赋值也不能新建 Agent 档', async () => {
+    const store = setupPlotStore();
+    store.generationMode = 'agent';
+    expect(store.stepValid[1]).toBe(false);
+    await expectRejected(store, '生成模式', 1);
+    expect(store.name).toBe('艾琳');
+  });
+
   it('空姓名（仅空白）被拒绝并跳回基础信息', async () => {
     const store = setupPlotStore();
     store.name = '   ';
@@ -2951,12 +2986,12 @@ describe('预设与命定核心来源（UIL-12）', () => {
     expect('generationMode' in data).toBe(false);
 
     const store2 = makeStore();
-    store2.generationMode = 'agent';
+    store2.generationMode = 'direct_cached';
     store2.applyPresetData({ id: 'p', name: 'p', createdAt: 1, updatedAt: 1, ...data });
     expect(store2.selectedWorkshopCoreProjectId).toBe('sys1');
     expect(store2.selectedSystemCoreEntryUid).toBeNull();
     expect([...store2.enabledWorkshopProjectIds]).toEqual(['p1']);
-    expect(store2.generationMode).toBe('agent');
+    expect(store2.generationMode).toBe('direct_cached');
   });
 
   it('加载核心为空的预设会清掉加载前的核心与工坊勾选', () => {

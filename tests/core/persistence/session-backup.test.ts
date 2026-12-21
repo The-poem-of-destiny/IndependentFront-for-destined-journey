@@ -16,6 +16,7 @@ import {
   DB_VERSION,
 } from '../../../src/core/persistence/database';
 import type { ContentPackRecord } from '../../../src/core/persistence/database';
+import { DIRECT_PRESET_ID, DIRECT_CACHED_PRESET_ID } from '../../../src/core/prompts/direct-prompt';
 import { createDefaultCharacterState } from '../../../src/core/types/types';
 import type {
   SaveSlot,
@@ -1492,6 +1493,19 @@ describe('checkSessionSaveDependencies', () => {
       },
     ]);
   });
+
+  it.each([DIRECT_PRESET_ID, DIRECT_CACHED_PRESET_ID])(
+    '内置预设 %s 未落库也能通过导入检查',
+    async (id) => {
+      await seedSave();
+      await seedContent();
+      const backup = await exportSessionSave(SAVE_ID, { storyPreset: { id, name: '内置直出' } });
+      await getDatabase().presets.delete(id);
+      const check = await checkSessionSaveDependencies(backup);
+      expect(check.missingStoryPreset).toBeUndefined();
+      expect(check.ok).toBe(true);
+    },
+  );
 
   it('story 预设缺失 → missingStoryPreset', async () => {
     await seedSave();

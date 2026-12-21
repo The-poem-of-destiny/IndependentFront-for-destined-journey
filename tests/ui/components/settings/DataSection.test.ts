@@ -94,6 +94,18 @@ beforeEach(() => {
 });
 
 describe('DataSection —— 内容包搬走后的指路与危险区（S-01）', () => {
+  it('未加载原卡时仍可从数据与备份查阅及恢复，旧档操作单独列出', async () => {
+    const w = await mountWithSave(null);
+    const archive = w.get('details.archive-access');
+    expect(archive.get('summary').text()).toContain('原卡存档');
+    expect(archive.text()).toContain('查阅原卡存档');
+    expect(archive.text()).toContain('预检单档或批量备份');
+    expect(w.text()).toContain('以下导入、导出及清除操作均不包含原卡存档和预设助手偏好');
+    expect(archive.text()).not.toContain('清除所有数据');
+    expect(importAllData).not.toHaveBeenCalled();
+    expect(clearAllData).not.toHaveBeenCalled();
+  });
+
   it('不再渲染内容包卡，只留一行指路，点按钮去「内容包」分区', async () => {
     const w = await mountWithSave(null);
     expect(w.find('[data-settings-anchor="content-pack"]').exists()).toBe(false);

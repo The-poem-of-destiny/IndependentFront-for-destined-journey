@@ -25,8 +25,28 @@ function stub(name: string, anchor?: string) {
   return { default: defineComponent({ name, render }) };
 }
 
+const context = vi.hoisted(() => ({
+  card: false,
+  pack: false,
+  legacy: false,
+}));
+vi.mock('@ui/lib/turn-route', () => ({
+  get turnCardEnabled() {
+    return context.card;
+  },
+  TURN_LIST: '@list',
+}));
+vi.mock('@engine/content/pack-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@engine/content/pack-runtime')>()),
+  getActivePackPayload: () => (context.pack ? { turnPresets: {} } : undefined),
+}));
 vi.mock('@ui/stores/game-store', () => ({
-  useGameStore: () => ({ clearActive: vi.fn(), saves: [] }),
+  useGameStore: () => ({
+    clearActive: vi.fn(),
+    saves: [],
+    activeSave: context.legacy ? { metadata: { generationMode: 'agent' } } : undefined,
+    generationMode: 'agent',
+  }),
 }));
 vi.mock('@ui/stores/settings-store', () => ({
   useSettingsStore: () => ({
@@ -52,6 +72,7 @@ vi.mock('@ui/components/settings/AudioSection.vue', () => stub('AudioSection'));
 vi.mock('@ui/components/settings/AssetSection.vue', () => stub('AssetSection'));
 vi.mock('@ui/components/settings/image/ImageSection.vue', () => stub('ImageSection'));
 vi.mock('@ui/components/settings/DataSection.vue', () => stub('DataSection'));
+vi.mock('@ui/components/settings/TurnPresetPanel.vue', () => stub('TurnPresetPanel'));
 vi.mock('@ui/components/settings/ContentPackSection.vue', () =>
   stub('ContentPackSection', 'content-pack'),
 );
@@ -68,6 +89,7 @@ const scrolled: { el: Element; opts: unknown }[] = [];
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  context.card = context.pack = context.legacy = false;
   scrolled.length = 0;
   // jsdom 没有 scrollIntoView；录下被滚到的元素与参数
   Element.prototype.scrollIntoView = function (this: Element, opts?: unknown) {
@@ -117,8 +139,62 @@ describe('SettingsPage 分区跳转请求', () => {
     ui.openSettings('agent');
     await nextTick();
 
-    expect(activeLabel(wrapper)).toBe('Agent 配置');
+    expect(activeLabel(wrapper)).toBe('生成配置');
     expect(wrapper.find('.sub-nav').exists()).toBe(true);
+  });
+
+  it('原卡设置只显示预设助手，旧版生成配置快捷入口同样转向助手', async () => {
+    context.card = true;
+    const ui = useUIStore();
+    ui.openSettings('agent');
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+    expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true);
+    expect(wrapper.find('.sub-nav').exists()).toBe(false);
+    const labels = wrapper.findAll('.main-nav .nav-label').map((el) => el.text());
+    expect(labels).toContain('内容包');
+    for (const name of ['生成配置', '世界书', '剧情系统', '记忆 & 缓存']) {
+      expect(labels).not.toContain(name);
+    }
+    ui.openSettings('worldbook');
+    await nextTick();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+  });
+
+  it('没有本机原卡时仍能在首页管理内容包提供的原卡预设', async () => {
+    context.pack = true;
+    useUIStore().openSettings('turn-preset');
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+    expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true);
+  });
+
+  it('在原卡入口载入旧存档后，生成配置允许维护旧绑定，不显示原卡预设助手', async () => {
+    context.card = context.legacy = true;
+    useUIStore().openSettings('turn-preset');
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('生成配置');
+    expect(wrapper.text()).not.toContain('预设助手');
+    expect(wrapper.get('.sub-nav').text()).toContain('旧档兼容');
+    expect(wrapper.get('.sub-nav').text()).toContain('正文生成');
+  });
+
+  it.each([false, true])('扩展管理只作为独立跳转入口出现（原卡模式 %s）', async (card) => {
+    context.card = card;
+    const ui = useUIStore();
+    ui.openSettings();
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    const entries = wrapper.findAll('.main-nav .nav-item').filter((el) => el.text() === '扩展管理');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.classes()).toContain('nav-external');
+    await entries[0]!.trigger('click');
+    await flushPromises();
+    expect(ui.currentView).toBe('extensions');
+    wrapper.unmount();
   });
 
   it('设置页左侧导航不再包含「关于」入口（UIL-01：关于已收归首页原位弹窗）', async () => {

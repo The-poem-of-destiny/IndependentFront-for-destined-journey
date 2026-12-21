@@ -20,12 +20,13 @@ const TOAST_DEFAULT_DURATION: Record<Toast['type'], number> = {
 };
 
 /** 所有页面视图 */
-export type AppView = 'home' | 'create' | 'game' | 'settings' | 'extensions' | 'workshop';
+export type AppView = 'home' | 'create' | 'game' | 'turn' | 'settings' | 'extensions' | 'workshop';
 
 /** 设置页主分区；跨页面入口通过这一类型传递目标。 */
 export type SettingsSection =
   | 'api'
   | 'content-pack'
+  | 'turn-preset'
   | 'agent'
   | 'worldbook'
   | 'plot'
@@ -49,6 +50,21 @@ export const useUIStore = defineStore('ui', () => {
   // ===== 导航 =====
   const currentView = ref<AppView>('home');
   const activeSaveId = ref<string | null>(null);
+  // 设置页通过 activeSaveId 操作旧库。原卡档独立记住返回目标，不能借用旧档上下文。
+  const turnSaveId = ref<string | null>(null);
+  const turnEndpointId = ref('');
+  // 只跨设置页临时保留。正式生成草稿由楼层库管理，未发送的文字不写入磁盘。
+  const turnComposer = ref<{
+    saveId: string;
+    headId: string;
+    revision: number;
+    input: string;
+    revise: boolean;
+    contentId: string;
+    generationMode: import('@engine/turn/presets').TurnGenerationMode;
+    pendingDraft: boolean;
+    gift?: import('@engine/turn/gift').GiftIntent;
+  }>();
   const viewHistory = ref<AppView[]>([]);
   const requestedSettingsSection = ref<SettingsSection | null>(null);
   const requestedSettingsAnchor = ref<SettingsAnchor | null>(null);
@@ -76,18 +92,35 @@ export const useUIStore = defineStore('ui', () => {
   /**
    * 回到首页即离开存档上下文：清掉 ui 与 game-store 两处的活跃存档。
    * 否则「首页 → 设置」里的单存档操作（体验模式、清理场景图、外观预设）会写到刚离开的存档。
-   * 只在抵达 home 时清；游戏页 → 设置不经过这里，档内设置仍保有存档上下文。
+   * 从旧档另开原卡档也需退出旧档。游戏页 → 设置不经过这里，返回时仍保有原上下文。
    */
   function leaveSaveContext() {
     activeSaveId.value = null;
+    turnSaveId.value = null;
+    turnEndpointId.value = '';
+    turnComposer.value = undefined;
     useGameStore().clearActive();
   }
 
   function navigate(view: AppView, saveId?: string) {
-    if (saveId !== undefined) activeSaveId.value = saveId;
+    let origin = currentView.value;
+    if (view === 'turn') {
+      if (activeSaveId.value || currentView.value === 'game') {
+        leaveSaveContext();
+        // 旧档已退出，不能再靠返回键打开没有活动指针的游戏页。
+        viewHistory.value = [];
+        origin = 'home';
+      }
+      turnSaveId.value = saveId ?? null;
+      if (turnComposer.value?.saveId !== turnSaveId.value) turnComposer.value = undefined;
+    } else if (saveId !== undefined) {
+      turnSaveId.value = null;
+      turnComposer.value = undefined;
+      activeSaveId.value = saveId;
+    }
     if (view !== currentView.value) {
-      previousView.value = currentView.value;
-      viewHistory.value.push(currentView.value);
+      previousView.value = origin;
+      viewHistory.value.push(origin);
     }
     currentView.value = view;
     if (view === 'home') leaveSaveContext();
@@ -228,6 +261,9 @@ export const useUIStore = defineStore('ui', () => {
     previousView,
     viewHistory,
     activeSaveId,
+    turnSaveId,
+    turnEndpointId,
+    turnComposer,
     activeSaveName,
     requestedSettingsSection,
     requestedSettingsAnchor,

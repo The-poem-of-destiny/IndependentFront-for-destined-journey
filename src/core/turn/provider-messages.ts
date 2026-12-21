@@ -1,0 +1,33 @@
+import type { TurnMessage } from './transport';
+import type { LlmProtocol } from '../types/types-api';
+
+// 记录索引即可从原始消息还原适配后文本，避免每楼再存一套长提示。
+export type ProviderGroup = {
+  role: TurnMessage['role'];
+  indices: number[];
+  wrapped: number[];
+};
+
+export function providerMessages(messages: TurnMessage[], protocol: LlmProtocol) {
+  const groups: ProviderGroup[] = [];
+  const adapted: TurnMessage[] = [];
+  const first = messages.findIndex((m) => m.role !== 'system');
+  // Claude / Gemini 只接收顶部系统指令。以助手开局时将最后一段前置背景作为会话起点。
+  const start = first > 0 && messages[first].role === 'assistant' ? first - 1 : first;
+  for (const [index, m] of messages.entries()) {
+    const fold = protocol !== 'openai-chat';
+    const wrapped = fold && index >= start && m.role === 'system';
+    const role = wrapped ? 'user' : m.role;
+    const content = wrapped ? '<system_context>\n' + m.content + '\n</system_context>' : m.content;
+    const previous = adapted[adapted.length - 1];
+    if (fold && previous?.role === role) {
+      previous.content += '\n\n' + content;
+      groups[groups.length - 1].indices.push(index);
+      if (wrapped) groups[groups.length - 1].wrapped.push(index);
+    } else {
+      adapted.push({ role, content });
+      groups.push({ role, indices: [index], wrapped: wrapped ? [index] : [] });
+    }
+  }
+  return { messages: adapted, groups };
+}

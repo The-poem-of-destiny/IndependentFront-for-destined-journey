@@ -15,6 +15,8 @@ import AppCard from '../shared/AppCard.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import FormSelect from '../shared/form/FormSelect.vue';
+import { turnCardEnabled } from '@ui/lib/turn-route';
+import TurnArchivePanel from './TurnArchivePanel.vue';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useGameStore } from '../../stores/game-store';
@@ -262,7 +264,13 @@ async function clearAll() {
 <template>
   <section class="section centered">
     <h3>数据与备份</h3>
-    <p class="section-desc">导出、导入或清除所有数据。建议定期导出备份。</p>
+    <p class="section-desc">原卡存档独立保存。请按存档类型分别备份。</p>
+    <details class="archive-access" :open="turnCardEnabled">
+      <summary>原卡存档 · 查阅、备份与恢复</summary>
+      <TurnArchivePanel />
+    </details>
+    <h3>旧档与应用数据</h3>
+    <p class="data-note">以下导入、导出及清除操作均不包含原卡存档和预设助手偏好。</p>
     <!--
     两处遗漏必须明说（素材设计 §4.5）: 存档导出是一份 JSON，字节类的库进不去，
     所以音频与素材都不在里面 —— 各自另有出口。写在分区正文里而不是 tooltip 里，
@@ -389,7 +397,7 @@ async function clearAll() {
       <AppCard padding="md" class="data-danger"
         ><h4>清除所有数据</h4>
         <p class="text-muted text-sm">
-          永久删除所有存档、角色、记忆、设置，以及上传的音频曲库与播放列表、素材库。不可撤销。
+          永久删除所有旧版存档、角色、记忆、设置，以及上传的音频曲库与播放列表、素材库。原卡存档和预设助手偏好会保留。不可撤销。
         </p>
         <AppButton variant="danger" size="sm" class="card-action" @click="showClearConfirm = true"
           >清除所有数据</AppButton
@@ -402,7 +410,8 @@ async function clearAll() {
       size="sm"
       @update:open="showClearConfirm = $event"
       ><p>
-        确定要删除所有数据吗？此操作<strong style="color: var(--theme-error)">不可撤销</strong>。
+        确定要删除旧档与应用数据吗？此操作<strong style="color: var(--theme-error)">不可撤销</strong
+        >。原卡存档和预设助手偏好会保留。
       </p>
       <p class="text-muted text-sm">
         包括存档、角色、记忆、剧情，以及<strong>上传的音频曲库与播放列表、素材库</strong>（音频与素材都不包含在存档导出中，删除后无法通过导入存档恢复）。
@@ -430,7 +439,7 @@ async function clearAll() {
       ><p>
         整库导入会用备份文件<strong style="color: var(--theme-error)"
           >替换备份范围内的现有数据</strong
-        >，包括所有存档、角色、记忆、剧情与世界书。
+        >，包括所有旧版存档、角色、记忆、剧情与世界书。原卡存档和预设助手偏好会保留。
       </p>
       <p class="text-muted text-sm">
         API 端点与 API 密钥不会从备份恢复，本机已保存的 API 凭据不会被覆盖；换到新设备后需要重新配置
@@ -493,6 +502,15 @@ async function clearAll() {
 <style scoped src="./settings-chrome.css"></style>
 
 <style scoped>
+.archive-access {
+  margin-bottom: var(--theme-spacing-lg);
+}
+.archive-access summary {
+  padding-block: var(--theme-spacing-md);
+  color: var(--theme-primary);
+  cursor: pointer;
+  font-weight: 600;
+}
 /* Data */
 /* 按存档生效的卡片：标题下一行标明作用于哪个存档 */
 .save-scope {
