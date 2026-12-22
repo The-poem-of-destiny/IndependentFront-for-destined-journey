@@ -111,7 +111,7 @@ describe('从原创建向导交接楼层存档', () => {
     if (month === 2 && day === 30) expect(role).not.toHaveProperty('生日');
     else expect(role.生日).toEqual({ month, day });
   });
-  it('只结算一次创建初值，保留独立角色、剩余转生点和大纲，不把目录正文或大纲专用输入留在存档', () => {
+  it('只结算一次创建初值，保留角色和剩余点数，旧预设中的剧情和战斗经验偏好不进新档', () => {
     const rules = fixture();
     const apply = vi.spyOn(rules, 'apply');
     const data = input();
@@ -145,8 +145,9 @@ describe('从原创建向导交接楼层存档', () => {
         背景: '出生于山村',
       },
     });
-    expect(floor.creation?.plot).toContain('此时船还未开');
-    expect(floor.creation?.plot).toContain('归还信件');
+    expect(floor.creation?.plot).toBeUndefined();
+    expect(floor.creation?.persona).not.toContain('经验档位');
+    expect(data.outline?.content).toBe('归还信件');
     expect(JSON.stringify(floor)).not.toMatch(
       /固定开局|旧人物|目录内部正文|内部评语|只用于生成大纲/,
     );

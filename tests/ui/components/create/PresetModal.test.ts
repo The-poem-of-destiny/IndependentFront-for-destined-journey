@@ -2,7 +2,7 @@
  * PresetModal — 「加载」预设前的覆盖确认（C-13）
  *
  * 加载会整份替换当前草稿：草稿非空时必须先确认并列出替换内容；
- * 预设带大纲且当前已有大纲时，确认里要点明大纲也会被替换（被替换的大纲进历史，可回退）。
+ * 预设带大纲且当前已有大纲时，确认里要点明大纲也会被替换。
  *
  * @vitest-environment jsdom
  */
@@ -125,12 +125,13 @@ describe('PresetModal — 加载前确认（C-13）', () => {
     expect(wrapper.emitted('close')).toBeUndefined();
   });
 
-  it('★ 预设带大纲且当前已有大纲时，确认里点明大纲会被替换且可回退', async () => {
+  it('预设带大纲时提示替换，不再指向暂停的剧情规划', async () => {
     mockCreate.plotOutline = { title: '当前大纲' };
     presetRows = [makeRow({ plotOutline: { title: '预设大纲' }, plotOutlineChapters: [] })];
     await mountAndLoad();
     const details: string[] = confirmDialog.mock.calls[0][0].details;
-    expect(details.some((d) => d.includes('剧情大纲') && d.includes('回退上一版'))).toBe(true);
+    expect(details).toContain('当前剧情大纲');
+    expect(details.join('')).not.toContain('回退上一版');
   });
 });
 

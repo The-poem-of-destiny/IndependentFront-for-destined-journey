@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { turnCardEnabled } from '../../lib/turn-route';
+import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import { cardMonthLength } from '@engine/time/card-date';
 import { computed } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
@@ -131,6 +132,7 @@ const birthdayDay = computed<number>({
         />
         <!-- 🆕 经验档位（简单/普通模式，2026-08-24）：游戏内可随时切换，捏人时先选一份默认 -->
         <FormSelect
+          v-if="!turnCardEnabled || LOCAL_COMBAT_ENABLED"
           v-model="store.experienceMode"
           label="经验档位"
           :options="[
@@ -138,10 +140,10 @@ const birthdayDay = computed<number>({
             { label: '简单', value: 'easy' },
           ]"
         />
-        <p v-if="turnCardEnabled" class="form-hint">
+        <p v-if="turnCardEnabled && LOCAL_COMBAT_ENABLED" class="form-hint">
           简单模式会提示模型提高战斗经验，具体数值由模型和原卡规则决定。
         </p>
-        <p v-else class="form-hint">
+        <p v-else-if="!turnCardEnabled" class="form-hint">
           简单模式升级更快：一层约2倍、二层约1.8倍、三层约1.5倍战斗经验，层级越高差距越小，六层起与普通持平。可随时切换。
         </p>
         <FormInput

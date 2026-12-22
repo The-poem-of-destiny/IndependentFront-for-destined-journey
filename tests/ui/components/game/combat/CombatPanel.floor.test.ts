@@ -10,6 +10,12 @@ import type { LocalAction } from '@engine/turn/actions';
 import { provideFloorUI, type FloorUI } from '@ui/lib/floor-ui';
 import CombatPanel from '@ui/components/game/combat/CombatPanel.vue';
 
+// 面板暂时不挂载，单独验证恢复开关后原有的交互。
+vi.mock('@engine/turn/actions/combat', async (load) => ({
+  ...(await load<typeof import('@engine/turn/actions/combat')>()),
+  LOCAL_COMBAT_ENABLED: true,
+}));
+
 enableAutoUnmount(afterEach);
 
 function fixture(): FloorData {

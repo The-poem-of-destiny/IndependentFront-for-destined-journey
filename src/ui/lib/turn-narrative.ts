@@ -1,4 +1,3 @@
-import { scanSceneImages } from '@engine/story/marker-protocol';
 import { splitActionInfo } from './action-panel';
 
 const labels = new Map([
@@ -84,14 +83,8 @@ export function splitTurnNarrative(source: string, streaming = false): TurnSegme
   return project(source, streaming, false);
 }
 
-function project(
-  source: string,
-  streaming: boolean,
-  markup: boolean,
-  fixed?: [number, number][],
-): TurnSegment[] {
+function project(source: string, streaming: boolean, markup: boolean): TurnSegment[] {
   const result: TurnSegment[] = [];
-  let open: { name: string; start: number } | undefined;
   let card = '';
   let buffer = '';
   const flush = () => {
@@ -129,7 +122,6 @@ function project(
       break;
     }
     cursor = tags.lastIndex = end + 1;
-    const start = buffer.length;
     if (hiddenTag(name)) {
       if (!close && source[end - 1] !== '/') {
         // 名称只可能来自上面的固定白名单。未闭合时不展示内部内容。
@@ -154,20 +146,8 @@ function project(
     } else if (close && (name === 'th' || name === 'td' || name === 'span')) {
       buffer += ' ';
     }
-    // 润色在投影后的字符串中定位。保留原面板和分节，不把它们当作故事正文改写。
-    if (fixed && buffer.length > start) {
-      if (name === 'beat') fixed.push([start, buffer.length]);
-      else if (labels.has(name) || name === 'action_info') {
-        if (!close && !open) open = { name, start };
-        else if (close && open?.name === name) {
-          fixed.push([open.start, buffer.length]);
-          open = undefined;
-        }
-      }
-    }
   }
   buffer += source.slice(cursor);
-  if (open) fixed?.push([open.start, buffer.length]);
   if (streaming) buffer = buffer.replace(/<(?:!-{0,2}|\/?)$/, '');
   if (markup) return [{ kind: 'story', text: buffer }];
   flush();
@@ -178,27 +158,4 @@ export function turnNarrativeText(text: string): string {
   return splitTurnNarrative(text)
     .map((part) => part.text)
     .join('\n');
-}
-
-/** 与正文显示共用隐藏块、插画及卡片解析规则。重组只替换文字，原来的换行和锚点留在原位。 */
-export function rewriteParts(source: string) {
-  const fixed: [number, number][] = [];
-  const markup = project(source, false, true, fixed)[0]?.text ?? '';
-  for (const marker of scanSceneImages(markup))
-    fixed.push([marker.position, marker.position + marker.rawContent.length]);
-  fixed.sort(([a], [b]) => a - b);
-  const slots: { start: number; end: number; text: string }[] = [];
-  let cursor = 0;
-  for (const [start, end] of [...fixed, [markup.length, markup.length]]) {
-    const prose = markup.slice(cursor, start);
-    const text = readable(prose);
-    if (text)
-      slots.push({
-        start: start - prose.trimStart().length,
-        end: cursor + prose.trimEnd().length,
-        text,
-      });
-    cursor = Math.max(cursor, end);
-  }
-  return { markup, slots };
 }

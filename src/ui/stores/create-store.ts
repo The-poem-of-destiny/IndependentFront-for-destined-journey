@@ -98,7 +98,7 @@ import {
   buildWorkshopEnableOptions,
   type WorkshopEnableOption,
 } from '../lib/workshop-enable';
-import { MISSING_FIELDS_PREFIX } from '../lib/create-options';
+import { creationStepDisabled, MISSING_FIELDS_PREFIX } from '../lib/create-options';
 
 // ===== 类型 =====
 
@@ -376,10 +376,12 @@ export const useCreateStore = defineStore('create', () => {
   }));
 
   function nextStep() {
-    if (currentStep.value < 7 && stepValid.value[currentStep.value]) currentStep.value++;
+    if (currentStep.value < 7 && stepValid.value[currentStep.value])
+      currentStep.value += creationStepDisabled(currentStep.value + 1) ? 2 : 1;
   }
   function prevStep() {
-    if (currentStep.value > 0) currentStep.value--;
+    if (currentStep.value > 0)
+      currentStep.value -= creationStepDisabled(currentStep.value - 1) ? 2 : 1;
   }
 
   // ═══════════════════════════════════════════════════════
@@ -2908,7 +2910,8 @@ export const useCreateStore = defineStore('create', () => {
       openingPromptDraftBase.value = null;
     }
 
-    currentStep.value = int(d.currentStep, 0, 0, 7);
+    const step = int(d.currentStep, 0, 0, 7);
+    currentStep.value = creationStepDisabled(step) ? step - 1 : step;
   }
 
   /**

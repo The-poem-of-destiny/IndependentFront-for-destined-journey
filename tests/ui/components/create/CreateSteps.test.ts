@@ -48,7 +48,17 @@ describe('CreateSteps', () => {
     expect(labels[7].text()).toBe('确认提交');
   });
 
-  it('点击任意步骤都会发出对应的切换事件', async () => {
+  it('剧情规划灰显，直接进入确认步骤后也不打勾', async () => {
+    const wrapper = mount(CreateSteps, { props: { current: 7 } });
+    const plot = wrapper.findAll('.step-dot')[6];
+    expect(plot.attributes('disabled')).toBeDefined();
+    expect(plot.classes()).not.toContain('done');
+    expect(plot.find('.step-check').exists()).toBe(false);
+    await plot.trigger('click');
+    expect(wrapper.emitted('select')).toBeUndefined();
+  });
+
+  it('点击可用步骤会发出对应的切换事件', async () => {
     const wrapper = mount(CreateSteps, {
       props: { current: 0 },
     });

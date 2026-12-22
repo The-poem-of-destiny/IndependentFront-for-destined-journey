@@ -50,6 +50,7 @@ it('行动面板保留资产与角色管理，只发送可见对象的意图并�
   expect(wrapper.text()).not.toContain('不可见');
   expect(wrapper.text()).not.toContain('行装');
   expect(wrapper.text()).not.toContain('地图');
+  expect(wrapper.text()).not.toContain('战斗');
   await click('收取一期租金');
   await click('设置上级');
   await click('确认归属');

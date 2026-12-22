@@ -237,6 +237,13 @@ export function discussionText(raw: string): string {
   return parse(raw, 'discussion').text;
 }
 
+/** 编辑只读取展示字段和校验协议边界，不应用指令或触发原卡自动化。 */
+export function editedReply(raw: string) {
+  const { text, choices } = parse(raw);
+  if (!text) throw new Error('缺少正文');
+  return { text, choices };
+}
+
 export function historyText(raw: string): string {
   return parse(raw).history;
 }

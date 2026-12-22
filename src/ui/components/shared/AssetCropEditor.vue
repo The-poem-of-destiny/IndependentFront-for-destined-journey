@@ -205,6 +205,7 @@ function modeOf(which: Which): Mode {
 function setMode(which: Which, mode: Mode): void {
   if (which === 'portrait') portraitMode.value = mode;
   else avatarMode.value = mode;
+  if (mode === 'crop') select(which);
   problem.value = '';
 }
 
@@ -338,10 +339,12 @@ function previewStyle(which: Which): Record<string, string> {
   if (!ready.value || !srcUrl.value) return {};
   const r = modeOf(which) === 'whole' ? wholeImageRect(imgW.value, imgH.value) : rectOf(which);
   const bg = previewBackground(r, imgW.value, imgH.value);
+  // 圆形头像位用 object-fit: cover，整图模式下预览也必须居中截取。
+  const cover = which === 'avatar' && modeOf(which) === 'whole';
   return {
     backgroundImage: `url("${srcUrl.value}")`,
-    backgroundSize: bg.size,
-    backgroundPosition: bg.position,
+    backgroundSize: cover ? 'cover' : bg.size,
+    backgroundPosition: cover ? 'center' : bg.position,
     backgroundRepeat: 'no-repeat',
     aspectRatio: `${r.w} / ${r.h}`,
   };
@@ -443,11 +446,6 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
 
 <template>
   <AppModal :open="open" :title="`裁剪 · ${name}`" size="lg" :closable="!busy" @update:open="close">
-    <p class="editor-note">
-      从这一张源图切出<b>立绘</b>与<b>头像</b>两份素材，都记在名称「{{ name }}」下。
-      名称由打开这个窗口的地方决定，这里只决定画面 —— 要改名请回素材库。
-    </p>
-
     <div class="editor-grid">
       <!-- ═══ 取景台 ═══ -->
       <div class="stage-col">
@@ -464,6 +462,7 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
             :src="srcUrl"
             :alt="`「${name}」的源图`"
             @load="onImgLoad"
+            @error="problem = '无法读取图片，请重新选择。'"
           />
           <div v-else class="stage-blank" role="img" aria-label="源图预览不可用">—</div>
 
@@ -544,34 +543,16 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
             :aria-label="`${TYPE_LABEL[which]}效果预览`"
           />
 
-          <p class="type-meta">
-            <template v-if="modeOf(which) === 'skip'">
-              不生成这个类型；库里已有的{{ TYPE_LABEL[which] }}原样不动。
-            </template>
-            <template v-else-if="modeOf(which) === 'whole'">
-              用整张源图，原始字节原样存（不重新编码）。
-            </template>
-            <template v-else-if="ready">
-              {{ rectOf(which).w }} × {{ rectOf(which).h }} px （自 {{ rectOf(which).x }},
-              {{ rectOf(which).y }}）
-            </template>
-            <template v-else>尚未读到源图尺寸。</template>
+          <p v-if="ready && modeOf(which) !== 'skip'" class="type-meta">
+            <template v-if="modeOf(which) === 'whole'">{{ imgW }} × {{ imgH }}</template>
+            <template v-else>{{ rectOf(which).w }} × {{ rectOf(which).h }}</template>
           </p>
         </section>
       </div>
     </div>
 
-    <!--
-      提示与报错刻意住在两栏**外面**: 它们是整句整段的中文，塞进 14rem 宽的预览栏会被
-      挤成一条细长的字带；而两栏本身要贴在一起比对，宽度已经吃紧。
-    -->
-    <p class="hint">
-      拖动框可移动，拖四角改大小；键盘操作时先 Tab 到框上，方向键移动、Shift+方向键快移， Tab
-      到角把手上则用方向键改大小。头像框恒定 1:1。
-    </p>
-    <p v-if="bothSkip" class="field-warn">
-      两个都选「不生成」等于这次点击什么也不做 —— 至少让其中一个生成。
-    </p>
+    <p v-if="bothSkip" class="field-warn">请至少选择一张素材。</p>
+    <p v-else class="hint">拖动裁剪框移动，拖动四角缩放。</p>
     <p v-if="problem" class="field-error">{{ problem }}</p>
 
     <template #footer>
@@ -584,13 +565,6 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
 </template>
 
 <style scoped>
-.editor-note {
-  margin: 0 0 var(--theme-spacing-lg);
-  font-size: 0.75rem;
-  line-height: 1.55;
-  color: var(--theme-text-muted);
-}
-
 /*
  * 取景台与预览栏必须**挨着**: 用户拉一下框、扫一眼旁边那张预览，视线不该横穿一段空白。
  * 之前是 `flex: 1 1 22rem` 的取景栏 + 右侧预览栏，在 modal-xl（1080px）里被拉满整行 ——
@@ -605,17 +579,18 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
   align-items: flex-start;
   justify-content: center;
   gap: var(--theme-spacing-md);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 /* 按内容定宽（basis:auto）而不是抢剩余空间；宽图时照常被压回栏内 */
 .stage-col {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
+  max-width: calc(100% - 14rem - var(--theme-spacing-md));
 }
 /* 次要角色: 恒定 14rem，绝不跟着取景台一起长 */
 .side-col {
   flex: 0 0 14rem;
+  min-width: 0;
   max-width: 100%;
   display: flex;
   flex-direction: column;
@@ -814,7 +789,7 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
 }
 /* 头像**就是**按圆形显示的，预览必须照实圆着看 */
 .preview-round {
-  width: 5.5rem;
+  width: min(5.5rem, 11vh);
   aspect-ratio: 1 / 1 !important;
   border-radius: var(--theme-radius-full);
 }
@@ -822,7 +797,7 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
   max-width: 100%;
   max-height: 9rem;
   width: auto;
-  height: 9rem;
+  height: min(9rem, 15vh);
   border-radius: var(--theme-radius-sm);
 }
 /* 「不生成」保留同样的占位尺寸（版面不跳），但明确画成一个空位而不是一张图 */
@@ -869,9 +844,38 @@ defineExpose({ portraitRect, avatarRect, portraitMode, avatarMode, problem, canC
     flex-direction: column;
     align-items: center;
   }
+  .stage-col {
+    max-width: 100%;
+  }
+  .stage-img {
+    max-height: 36vh;
+  }
   .side-col {
     flex: 0 0 auto;
-    width: min(100%, 18rem);
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--theme-spacing-sm);
+  }
+  .type-card {
+    min-width: 0;
+    padding: var(--theme-spacing-sm);
+  }
+  .mode-switch {
+    gap: 0;
+    padding: 0;
+  }
+  .mode-btn {
+    flex: 1 0 auto;
+    padding: 0;
+    font-size: 0.75rem;
+  }
+  .preview-box {
+    height: 5.5rem;
+  }
+  .handle {
+    width: 1.5rem;
+    height: 1.5rem;
   }
 }
 

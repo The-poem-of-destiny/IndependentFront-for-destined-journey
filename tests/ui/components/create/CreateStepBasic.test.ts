@@ -72,6 +72,17 @@ beforeEach(() => {
   });
 });
 
+it('原卡不再提供额外的战斗经验倍率', ({ onTestFinished }) => {
+  const route = vi.spyOn(turnRoute, 'turnCardEnabled', 'get').mockReturnValue(true);
+  onTestFinished(() => route.mockRestore());
+  const wrapper = shallowMount(CreateStepBasic);
+  expect(
+    wrapper.findAllComponents({ name: 'FormSelect' }).map((field) => field.props('label')),
+  ).not.toContain('经验档位');
+  expect(wrapper.text()).not.toContain('战斗经验');
+  wrapper.unmount();
+});
+
 it('选择自定义性别后可以填写建档资料', () => {
   mockCreate.gender = '自定义';
   const wrapper = shallowMount(CreateStepBasic);

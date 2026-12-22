@@ -7,6 +7,9 @@ import AppModal from '../shared/AppModal.vue';
 const props = withDefaults(
   defineProps<{
     open: boolean;
+    name: string;
+    identity: string;
+    hasPortrait: boolean;
     persona: PlayerPersonaDraft;
     saving?: boolean;
     error?: string;
@@ -19,8 +22,16 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: [];
+  upload: [];
+  frame: [];
   save: [draft: PlayerPersonaDraft];
 }>();
+
+const fields = [
+  { key: 'personality', label: '性格', rows: 3 },
+  { key: 'appearance', label: '外貌与体态', rows: 4 },
+  { key: 'background', label: '背景经历', rows: 6 },
+] as const;
 
 const draft = reactive<PlayerPersonaDraft>({
   personality: '',
@@ -84,65 +95,54 @@ function submit() {
 </script>
 
 <template>
-  <AppModal
-    :open="open"
-    title="编辑玩家人设"
-    size="lg"
-    :closable="!saving"
-    @update:open="onOpenChange"
-  >
+  <AppModal :open="open" title="编辑人设" size="xl" :closable="!saving" @update:open="onOpenChange">
     <div class="persona-editor">
-      <div class="persona-notice">修改会从下一次行动起影响叙事，不会改写已经发生的剧情。</div>
-      <div class="persona-warning" role="note">
-        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true" />
-        <span>修改会改变后续提示词，可能降低提示词缓存命中，并产生额外模型费用。</span>
+      <div class="persona-portrait">
+        <div class="portrait-preview"><slot name="portrait" /></div>
+        <div v-if="name" class="portrait-actions">
+          <AppButton class="portrait-upload" :disabled="saving" @click="emit('upload')">
+            <i class="fa-solid fa-camera" aria-hidden="true" />上传肖像
+          </AppButton>
+          <AppButton
+            v-if="hasPortrait"
+            class="portrait-frame-button"
+            variant="ghost"
+            :disabled="saving"
+            @click="emit('frame')"
+          >
+            <i class="fa-solid fa-crop-simple" aria-hidden="true" />取景
+          </AppButton>
+        </div>
       </div>
-
-      <div class="persona-field">
-        <label for="persona-personality">性格</label>
-        <textarea
-          id="persona-personality"
-          v-model="draft.personality"
-          rows="3"
-          :disabled="saving"
-          placeholder="描述主角稳定的性格特点与待人方式"
-        />
+      <div class="persona-profile">
+        <header class="persona-heading">
+          <slot name="avatar" />
+          <div>
+            <h2>{{ name || '主角' }}</h2>
+            <p v-if="identity">{{ identity }}</p>
+          </div>
+        </header>
+        <div v-for="field in fields" :key="field.key" class="persona-field">
+          <label :for="`persona-${field.key}`">{{ field.label }}</label>
+          <textarea
+            :id="`persona-${field.key}`"
+            v-model="draft[field.key]"
+            :rows="field.rows"
+            :disabled="saving"
+          />
+        </div>
       </div>
-
-      <div class="persona-field">
-        <label for="persona-appearance">外貌与体态</label>
-        <textarea
-          id="persona-appearance"
-          v-model="draft.appearance"
-          rows="4"
-          :disabled="saving"
-          placeholder="描述主角的身形、五官与外在特征"
-        />
-        <p class="field-hint">此处只修改正文中的人物设定，不会修改画像生成使用的外貌预设。</p>
-      </div>
-
-      <div class="persona-field">
-        <label for="persona-background">背景经历</label>
-        <textarea
-          id="persona-background"
-          v-model="draft.background"
-          rows="6"
-          :disabled="saving"
-          placeholder="描述主角在故事开始前的重要经历与来历"
-        />
-      </div>
-
-      <p v-if="error" class="persona-error" role="alert">{{ error }}</p>
     </div>
 
     <template #footer>
+      <p v-if="error" class="persona-error" role="alert">{{ error }}</p>
       <AppButton
         class="persona-footer-button"
         variant="ghost"
         :disabled="saving"
         @click="requestClose"
       >
-        取消
+        {{ dirty ? '取消' : '关闭' }}
       </AppButton>
       <AppButton
         class="persona-footer-button"
@@ -159,39 +159,57 @@ function submit() {
 
 <style scoped>
 .persona-editor {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 34%) minmax(0, 1fr);
+  gap: var(--theme-spacing-xl);
+  align-items: start;
+}
+
+.persona-portrait {
+  position: sticky;
+  top: 0;
+  display: grid;
   gap: var(--theme-spacing-lg);
 }
 
-.persona-notice,
-.persona-warning,
-.persona-error {
-  padding: var(--theme-spacing-md);
-  border: 1px solid var(--theme-card-border);
-  border-radius: var(--theme-radius-md);
-  font-size: 0.8125rem;
-  line-height: 1.6;
-}
-
-.persona-notice {
-  color: var(--theme-text-secondary);
-  background: var(--theme-surface-muted);
-  box-shadow: var(--paper-stack);
-}
-
-.persona-warning {
+.portrait-preview,
+.portrait-actions,
+.persona-heading {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: center;
   gap: var(--theme-spacing-sm);
-  color: var(--theme-warning);
-  background: color-mix(in srgb, var(--theme-warning) 10%, var(--theme-card-bg));
-  border-color: color-mix(in srgb, var(--theme-warning) 32%, var(--theme-card-border));
 }
 
-.persona-warning i {
-  margin-top: 0.25em;
-  flex-shrink: 0;
+.portrait-actions {
+  flex-wrap: wrap;
+}
+
+.persona-profile {
+  display: grid;
+  gap: var(--theme-spacing-lg);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.persona-heading {
+  justify-content: flex-start;
+  gap: var(--theme-spacing-md);
+  overflow-wrap: anywhere;
+}
+
+.persona-heading h2 {
+  margin: 0;
+  color: var(--theme-text-primary);
+  font-family: var(--theme-font-title);
+  font-size: 1.4rem;
+  line-height: 1.4;
+}
+
+.persona-heading p {
+  margin: var(--theme-spacing-xs) 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--theme-text-secondary);
 }
 
 .persona-field {
@@ -201,9 +219,20 @@ function submit() {
 }
 
 .persona-field label {
-  color: var(--theme-text-secondary);
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-sm);
+  color: var(--theme-primary);
+  font-family: var(--theme-font-title);
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+.persona-field label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, var(--theme-card-border), transparent);
 }
 
 .persona-field textarea {
@@ -234,27 +263,43 @@ function submit() {
   cursor: wait;
 }
 
-.field-hint {
-  margin: 0;
-  color: var(--theme-text-muted);
-  font-size: 0.75rem;
-  line-height: 1.55;
-}
-
 .persona-error {
-  margin: 0;
+  margin: auto auto auto 0;
   color: var(--theme-error);
-  background: color-mix(in srgb, var(--theme-error) 8%, var(--theme-card-bg));
-  border-color: color-mix(in srgb, var(--theme-error) 30%, var(--theme-card-border));
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
 }
 
-.persona-footer-button {
+.persona-footer-button,
+.portrait-actions button {
   min-height: 36px;
 }
 
-@media (max-width: 36rem) {
+@media (max-width: 42rem) {
   .persona-editor {
-    gap: var(--theme-spacing-md);
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--theme-spacing-lg);
+  }
+
+  .persona-portrait {
+    position: static;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .portrait-preview {
+    width: min(40%, 9rem);
+  }
+
+  .portrait-actions {
+    flex-direction: column;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .persona-field textarea {
+    transition: none;
   }
 }
 </style>

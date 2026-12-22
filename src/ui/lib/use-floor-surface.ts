@@ -89,12 +89,13 @@ export function useFloorSurface(session: TurnControls) {
     },
     open(tool, focus = '') {
       if (!turn.ready || (tool === 'debug' && !settings.developerMode)) return;
+      if (tool === 'actions' || tool === 'combat') return;
       if (tool === 'audio') {
         music.value = !music.value;
         return;
       }
       target.value = focus;
-      if (['journal', 'branches', 'actions', 'records', 'preset'].includes(tool)) {
+      if (['journal', 'branches', 'records', 'preset'].includes(tool)) {
         turn.openTool(tool);
         if (turn.panel === tool) game.closeModal();
       } else {

@@ -7,6 +7,12 @@
  * 所以只在这里定义一份，两边都从这里读。
  */
 
+/** 保留原来的步骤编号和草稿，暂停向导中的剧情规划。 */
+export const CREATION_PLOT_ENABLED = false;
+export function creationStepDisabled(step: number) {
+  return step === 6 && !CREATION_PLOT_ENABLED;
+}
+
 /** 剧情难度层级选项：`'adaptive'` = 按玩家层级自适应，数字 = 固定层级上限 */
 export const PLOT_DIFFICULTY_OPTIONS: ReadonlyArray<{
   value: 'adaptive' | number;

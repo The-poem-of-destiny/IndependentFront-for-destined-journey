@@ -6,6 +6,7 @@ import { defineComponent, h, ref } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { FloorStore, type FloorData } from '@engine/turn/floor-store';
 import { exportFloorBackup } from '@engine/turn/floor-backup';
+import * as combat from '@engine/turn/actions/combat';
 import { useUIStore } from '@ui/stores/ui-store';
 import { useTurnControls, type TurnControls } from '@ui/lib/use-turn-controls';
 import SaveManager from '@ui/components/shared/SaveManager.vue';
@@ -159,7 +160,20 @@ it('原目录从楼层读资源、五维并重命名，切档与重新导入保�
   expect(turn.view.value?.notes?.name).toBe('东门纪行新编');
 });
 
-it('设置更新本分支的经验档位，保留创建资料和未发行动，插画统计读取同一档', async () => {
+it('暂停独立战斗后旧档经验档位不显示，插画统计和存档原值不变', async () => {
+  useUIStore().navigate('turn', '甲');
+  wrapper = mount(DataSection);
+  await vi.waitFor(() => expect(wrapper.text()).toContain('2 张 / 128 B'));
+  expect(wrapper.find('.mode-card').exists()).toBe(false);
+  expect((await db.creation('甲'))?.persona).toContain('普通');
+  expect((await db.branch('甲'))?.head.revision).toBe(0);
+});
+
+it('设置更新本分支的经验档位，保留创建资料和未发行动，插画统计读取同一档', async ({
+  onTestFinished,
+}) => {
+  const enabled = vi.spyOn(combat, 'LOCAL_COMBAT_ENABLED', 'get').mockReturnValue(true);
+  onTestFinished(() => enabled.mockRestore());
   const ui = useUIStore();
   ui.navigate('turn', '甲');
   ui.turnComposer = {
@@ -189,7 +203,9 @@ it('设置更新本分支的经验档位，保留创建资料和未发行动，�
   expect((await db.branch('乙'))?.head.revision).toBe(0);
 });
 
-it('未处理草稿的存档不能在设置里生成新的经验楼层', async () => {
+it('未处理草稿的存档不能在设置里生成新的经验楼层', async ({ onTestFinished }) => {
+  const enabled = vi.spyOn(combat, 'LOCAL_COMBAT_ENABLED', 'get').mockReturnValue(true);
+  onTestFinished(() => enabled.mockRestore());
   await db.saveDraft('甲', {
     id: '草稿',
     parent: '0',
@@ -205,7 +221,9 @@ it('未处理草稿的存档不能在设置里生成新的经验楼层', async (
   expect((await db.readDraft('甲'))?.raw).toBe('回复');
 });
 
-it('内容包已锁定时设置不能在后台生成经验楼层', async () => {
+it('内容包已锁定时设置不能在后台生成经验楼层', async ({ onTestFinished }) => {
+  const enabled = vi.spyOn(combat, 'LOCAL_COMBAT_ENABLED', 'get').mockReturnValue(true);
+  onTestFinished(() => enabled.mockRestore());
   fixtures.protected = true;
   useUIStore().navigate('turn', '甲');
   wrapper = mount(DataSection);

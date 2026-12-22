@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { creationStepDisabled } from '../../lib/create-options';
+
 defineProps<{
   current: number;
   total?: number;
@@ -39,15 +41,15 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八'];
         class="step-dot"
         :class="{
           active: i === current,
-          done: i < current,
+          done: i < current && !creationStepDisabled(i),
         }"
         :aria-current="i === current ? 'step' : undefined"
         :aria-label="`第 ${i + 1} 步：${label}`"
-        :disabled="disabled"
+        :disabled="disabled || creationStepDisabled(i)"
         @click="emit('select', i)"
       >
         <span class="step-num">
-          <span v-if="i < current" class="step-check">✓</span>
+          <span v-if="i < current && !creationStepDisabled(i)" class="step-check">✓</span>
           <span v-else class="step-cn">{{ CN_NUM[i] }}</span>
         </span>
         <span class="step-label">{{ label }}</span>

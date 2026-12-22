@@ -18,7 +18,7 @@ afterEach(async () => {
   await clearAllData();
 });
 
-it('新楼自动配图和手动追加走同一保存队列，读档与打开图鉴不会重复生成', async () => {
+it('手动配图按钮禁用，保留自动配图和图鉴，读档不重复生成', async () => {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settings = useSettingsStore().settings;
@@ -107,24 +107,25 @@ it('新楼自动配图和手动追加走同一保存队列，读档与打开图�
   expect(ask.mock.calls[0][1]).not.toMatch(/私有|内部|历史场景/);
   const row = wrapper.get('[data-floor="1"]');
   expect(row.find('.si-figure').exists()).toBe(true);
+  const action = row.get('.turn-actions .fa-image').element.closest('button')!;
+  expect(action.disabled).toBe(true);
+  action.click();
   await row.trigger('contextmenu');
-  await wrapper.get('.ctx-menu .fa-image').trigger('click');
-  await vi.waitFor(() =>
-    expect(scene.records.filter((record) => record.status === 'done')).toHaveLength(2),
-  );
+  const menu = wrapper.get('.ctx-menu .fa-image').element.closest('button')!;
+  expect(menu.disabled).toBe(true);
+  menu.click();
   await scene.whenIdle();
-  expect(
-    scene.records.some((item) => item.messageId === '1' && item.anchorKind === 'message-end'),
-  ).toBe(true);
-  expect(wrapper.findAll('.cg-cell')).toHaveLength(2);
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(scene.records).toHaveLength(1);
+  expect(wrapper.findAll('.cg-cell')).toHaveLength(1);
   await wrapper.get('.cg-cell').trigger('click');
   expect(wrapper.text()).toContain('跳回那条消息');
   turn.generatedFloorId = undefined;
   await scene.load(saveId);
   turn.history = [...turn.history];
   await flushPromises();
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(row.findAll('.si-figure')).toHaveLength(2);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(row.findAll('.si-figure')).toHaveLength(1);
   settings.imageGenMode = 'off';
   await flushPromises();
   expect(row.find('.fa-image').exists()).toBe(false);

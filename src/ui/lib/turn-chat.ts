@@ -2,14 +2,14 @@ import type { TurnView } from '@engine/turn/session';
 import type { FloorNotice } from '@engine/turn/floor-notices';
 import { row } from '@engine/turn/actions/shared';
 import type { ChatMessage } from '@engine/types/types';
-import { escapeHtmlBasic } from '@engine/story/beautifier';
 import { extractStoryBeats } from '@engine/story/story-beats';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
-import { rewriteParts, turnNarrativeMarkup, turnNarrativeText } from './turn-narrative';
+import { turnNarrativeMarkup, turnNarrativeText } from './turn-narrative';
 
 /** 原卡输入由会话持有，赠礼、重编、失败草稿等场景都不能由输入栏自行清空。 */
 export interface TurnChatBinding {
   history: TurnView['history'];
+  hasChildren?: boolean;
   input: string;
   blocked: boolean;
   canSend: boolean;
@@ -91,41 +91,6 @@ export function floorProse(content: string): string {
   );
 }
 
-/** 一次请求处理整楼。只替换原来的可见叙述，模型返回的卡片、插画和分节一律不接纳。 */
-export function floorRewritePlan(source: string) {
-  const { markup, slots } = rewriteParts(source);
-  if (!slots.length) throw new Error('这条消息没有可润色的正文');
-  const numbered = slots.length > 1;
-  const heading = (index: number) => '【第' + (index + 1) + '段】';
-  const system =
-    '请润色以下故事正文，保留人物、视角、事实和事件顺序。不要续写或输出解释、思考、变量操作及代码。仅返回润色后的中文正文。' +
-    (numbered
-      ? '每段开头的【第几段】编号必须原样保留，按顺序逐段返回，不要漏段、合并或拆段。'
-      : '');
-  const input = slots.map(({ text }, i) => (numbered ? heading(i) + '\n' : '') + text).join('\n\n');
-  function restore(response: string) {
-    const body = rewriteParts(response)
-      .slots.map((slot) => slot.text)
-      .join('\n');
-    if (!body) throw new Error('没有收到可展示的正文');
-    const parts = numbered ? body.split(/(【第\d+段】)/) : ['', '', body];
-    if (parts[0].trim() || parts.length !== 1 + slots.length * 2)
-      throw new Error('润色结果的分段不完整，已保留原文');
-    let result = '';
-    let cursor = 0;
-    for (const [i, slot] of slots.entries()) {
-      const text = parts[i * 2 + 2].trim();
-      if (!text || (numbered && parts[i * 2 + 1] !== heading(i)))
-        throw new Error('润色结果的分段不完整，已保留原文');
-      // 可见实体已解码，不能让模型写进下一次显示时会生效的新标记。
-      result += markup.slice(cursor, slot.start) + escapeHtmlBasic(text);
-      cursor = slot.end;
-    }
-    return result + markup.slice(cursor);
-  }
-  return { system, input, restore };
-}
-
 /** 仅提取显示字段。楼层原文、请求和操作明细都不交给旧档的消息工具。 */
 export function turnChatMessages(
   history: TurnChatBinding['history'],
@@ -150,7 +115,6 @@ export function turnChatMessages(
       content,
       timestamp,
       ...(kind === 'story' ? { storyTurnStatus: 'accepted', stage: { breaks, enters } } : {}),
-      ...(hasRewrite ? { preRewriteContent: floorStory(filter(data.text)).content } : {}),
       turn,
       floor: {
         label: data.creation

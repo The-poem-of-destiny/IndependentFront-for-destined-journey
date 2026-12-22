@@ -61,7 +61,11 @@ function handleClick(id: string) {
       :key="tool.id"
       class="tool-btn"
       :data-tool="tool.id"
-      :disabled="(tool.id === 'journal' && blocked) || (tool.id === 'preset' && busy)"
+      :disabled="
+        tool.id === 'actions' ||
+        (tool.id === 'journal' && blocked) ||
+        (tool.id === 'preset' && busy)
+      "
       :title="tool.label"
       :aria-label="tool.label"
       @click="handleClick(tool.id)"

@@ -203,31 +203,117 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect((await current()).notes).toMatchObject({ name: '北行' });
   });
 
-  it('已保存回复的本地修正从原父楼开始，不重跑提示、不调用模型、不覆盖原分支', async () => {
+  it('编辑回复原位保存，手动重算始终从父楼余额开始，保留原请求和时间', async () => {
     await generate();
     const original = await current();
-    await expect(session.correct(saveId, original.head, '缺少变量')).rejects.toThrow('缺少');
+    const id = original.floor.id;
+    await store.annotate(saveId, original.head, (notes) => {
+      notes.rewrites = { [id]: '旧润色', other: '其他楼' };
+    });
+    await expect(session.editReply(saveId, original.head, '缺少变量')).rejects.toThrow('缺少');
     expect((await current()).head).toEqual(original.head);
+    const raw = reply(delta(-3)).replace('正文', '买了三个面包');
+    await session.editReply(saveId, original.head, raw);
+    const edited = await current();
+    expect(edited.head).toEqual({ headId: id, revision: original.head.revision + 1 });
+    expect(edited.notes?.rewrites).toEqual({ other: '其他楼' });
+    expect(edited.floor.data).toMatchObject({
+      text: '买了三个面包',
+      raw,
+      stat: { 主角: { 金钱: 9 } },
+      operations: [delta(-1)],
+      runtime: { originalRaw: original.floor.data.raw, correction: true },
+    });
+    expect(edited.history[edited.history.length - 1].data.raw).toBe(raw);
+    await expect(session.recalculate(saveId, original.head)).rejects.toThrow('变化');
+    for (let i = 0; i < 2; i++) {
+      await session.recalculate(saveId, (await current()).head);
+      const next = await current();
+      expect(next.floor.id).toBe(id);
+      expect(next.floor.data.stat.主角).toEqual({ 金钱: 7 });
+      expect(next.floor.data.operations).toEqual([delta(-3)]);
+      expect(next.floor.data.runtime).toMatchObject({
+        originalRaw: original.floor.data.raw,
+        correction: true,
+        metrics,
+        request: original.floor.data.runtime.request,
+        seed: original.floor.data.runtime.seed,
+        createdAt: original.floor.data.runtime.createdAt,
+      });
+      expect(next.floors).toHaveLength(2);
+    }
     expect(await store.readDraft(saveId)).toBeUndefined();
-    expect(await session.correct(saveId, original.head, reply(delta(-3)))).toMatchObject({
-      status: 'saved',
-    });
-    const next = await current();
-    expect(next.floor.parentId).toBe(original.floor.parentId);
-    expect(next.floor.data.stat.主角).toEqual({ 金钱: 7 });
-    expect(next.floor.data.runtime).toMatchObject({
-      originalRaw: original.floor.data.raw,
-      correction: true,
-      metrics: { mainRequests: 0, backgroundRequests: 0 },
-      request: original.floor.data.runtime.request,
-      seed: original.floor.data.runtime.seed,
-    });
-    expect(next.floors).toHaveLength(3);
-    await expect(session.correct(saveId, original.head, reply(delta(-5)))).rejects.toThrow('变化');
-    await store.checkout(saveId, next.head, original.floor.id);
-    expect((await current()).floor).toEqual(original.floor);
     expect(transport).toHaveBeenCalledOnce();
     expect(assemble).toHaveBeenCalledOnce();
+  });
+
+  it('编辑正文后旧总结不再覆盖原楼，讨论保留，在途的旧总结不能写回', async () => {
+    await generate();
+    const { floor, head } = await current();
+    const record = {
+      id: crypto.randomUUID(),
+      saveId,
+      floorId: floor.id,
+      kind: 'normal' as const,
+      createdAt: 1,
+      text: '旧总结',
+      covers: [floor.id],
+      pluginId: 'test',
+    };
+    await store.putJournal(record, head);
+    await store.putJournal(
+      { ...record, id: crypto.randomUUID(), kind: 'discussion', text: '提问' },
+      head,
+    );
+    const log = await store.journal(saveId, [floor.id]);
+    const pending = await store.claimSummary(
+      { ...record, id: crypto.randomUUID(), kind: 'large', status: 'pending', text: '' },
+      head,
+      log,
+    );
+    expect(pending?.claim).toBeDefined();
+    await session.editReply(saveId, head, reply().replace('正文', '改写'));
+    const entries = await store.journal(saveId, [floor.id]);
+    expect(entries.find((e) => e.kind === 'normal')).toMatchObject({
+      hidden: true,
+      text: '旧总结',
+    });
+    expect(entries.find((e) => e.kind === 'discussion')?.hidden).toBeUndefined();
+    expect(entries.find((e) => e.kind === 'large')).toMatchObject({ status: 'failed' });
+    await expect(store.renewSummary(pending!)).rejects.toThrow('过期');
+  });
+
+  it('回退不会使已有子楼的共同历史变为可改写的末楼', async () => {
+    await generate();
+    const first = await current();
+    await generate(first.head);
+    await store.checkout(saveId, (await current()).head, first.floor.id);
+    const historical = await current();
+    await expect(session.editReply(saveId, historical.head, reply(delta(-5)))).rejects.toThrow(
+      '后续',
+    );
+    await expect(session.recalculate(saveId, historical.head)).rejects.toThrow('后续');
+    expect((await current()).floor).toEqual(first.floor);
+  });
+
+  it('未编辑的回复可以重算，已有草稿和过期编辑均不能覆盖当前楼', async () => {
+    await generate();
+    const before = await current();
+    await session.recalculate(saveId, before.head);
+    const now = await current();
+    expect(now.floor).toEqual(before.floor);
+    await expect(session.editReply(saveId, before.head, reply())).rejects.toThrow('变化');
+    await store.saveDraft(saveId, {
+      id: 'pending',
+      expected: now.head,
+      parent: now.floor.id,
+      stage: 'generate',
+      input: '继续',
+      raw: '',
+    });
+    await expect(session.editReply(saveId, now.head, reply())).rejects.toThrow('草稿');
+    await expect(session.recalculate(saveId, now.head)).rejects.toThrow('草稿');
+    expect((await current()).floor).toEqual(before.floor);
   });
 
   it('缓存直出从开场继承，原消息和重抽保持一致，策略不影响普通直出', async () => {
@@ -273,7 +359,8 @@ describe('原卡回合的请求、草稿与分支', () => {
     const first = (await store.branch('赠礼档'))!;
     expect(first.floor.data.stat.主角).toEqual({ 背包: {} });
     expect(first.floor.data.runtime.gift).toEqual(gift);
-    expect(await session.correct('赠礼档', first.head, other)).toMatchObject({ status: 'saved' });
+    await session.editReply('赠礼档', first.head, other);
+    await session.recalculate('赠礼档', (await store.branch('赠礼档'))!.head);
     const corrected = (await store.branch('赠礼档'))!;
     expect(corrected.floor.data.stat).toMatchObject({
       主角: { 背包: { 指环: { 数量: 1 } } },
@@ -668,7 +755,7 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect((await current()).history).toHaveLength(2);
   });
 
-  it('断流保留部分原文和请求，重新生成换尝试标识，不重新组装或追加模板写入', async () => {
+  it('断流保留部分原文和请求，重新生成按当前参数重新组装，不重复提交模板写入', async () => {
     transport.mockImplementationOnce(async (_request, _signal, emit) => {
       emit('片段');
       throw new Error('断流');
@@ -680,10 +767,11 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(retry.data).toBeUndefined();
     expect((await current()).floor.data.runtime.template).toBeUndefined();
     await expect(session.repair(saveId, retry, reply())).rejects.toThrow('完整回复');
+    rules.prompt!.sampling.temperature = 0.3;
     const result = await generate(initial, { retry, input: '不得替换原输入' });
     expect(result.status).toBe('saved');
-    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
-    expect(assemble).toHaveBeenCalledOnce();
+    expect(transport.mock.calls[1][0].sampling.temperature).toBe(0.3);
+    expect(assemble).toHaveBeenCalledTimes(2);
     const { floor } = await current();
     expect(floor.id).not.toBe(retry.id);
     expect(floor.data.input).toBe('买面包');

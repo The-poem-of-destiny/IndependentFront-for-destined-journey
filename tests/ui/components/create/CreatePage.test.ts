@@ -252,7 +252,7 @@ describe('first journey readiness', () => {
     wrapper.unmount();
   });
 
-  it('clicking a step indicator jumps directly to that step', async () => {
+  it('允许按步骤跳转，禁用的剧情规划不能通过步骤事件进入', async () => {
     settings.settings.apiPool = [
       { id: 'chat', baseUrl: 'http://localhost:1234/v1', model: 'local', apiType: 'chat' },
     ];
@@ -264,9 +264,10 @@ describe('first journey readiness', () => {
       .vm.$emit('click');
     await flushPromises();
 
+    wrapper.findComponent({ name: 'CreateSteps' }).vm.$emit('select', 5);
+    expect(create.currentStep).toBe(5);
     wrapper.findComponent({ name: 'CreateSteps' }).vm.$emit('select', 6);
-
-    expect(create.currentStep).toBe(6);
+    expect(create.currentStep).toBe(5);
     wrapper.unmount();
   });
 

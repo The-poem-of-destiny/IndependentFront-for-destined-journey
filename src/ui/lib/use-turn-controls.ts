@@ -78,6 +78,9 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       ? runtime.choices.filter((c) => typeof c === 'string')
       : [];
   });
+  const hasChildren = computed(
+    () => view.value?.floors.some((f) => f.parentId === active.value?.id) ?? false,
+  );
   const canLeave = computed(() => !busy.value && !unsaved.value);
   const endpointMissing = computed(
     () => !!selection.value && !endpoints.value.some((e) => e.id === selection.value),
@@ -86,9 +89,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     () =>
       !blocked.value && !!input.value.trim() && !endpointMissing.value && !!endpoints.value.length,
   );
-  const hint = computed(() =>
-    revise.value ? '编辑上轮行动，按新条件生成兄弟分支' : '接下来，你想做什么？',
-  );
+  const hint = computed(() => (revise.value ? '编辑上轮行动' : '接下来，你想做什么？'));
   const inputKey = computed(
     () => active.value?.saveId + '/' + active.value?.id + '/' + view.value?.head.revision,
   );
@@ -96,6 +97,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (!ready.value || !view.value) return;
     return {
       history: view.value.history,
+      hasChildren: hasChildren.value,
       generatedFloorId:
         game.mediaSaveId.value === active.value?.saveId &&
         active.value?.id === game.generatedFloorId.value
@@ -117,16 +119,16 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (view.value && saved) {
       const { floor, head } = view.value;
       if (
-        (!draft.value || stale.value) &&
-        !saved.pendingDraft &&
         saved.saveId === floor.saveId &&
         saved.headId === head.headId &&
         saved.revision === head.revision
       ) {
         selection.value = returnEndpoint;
-        input.value = saved.input;
-        gift.value = saved.gift ? { ...saved.gift } : undefined;
-        revise.value = saved.revise;
+        if ((!draft.value || stale.value) && !saved.pendingDraft) {
+          input.value = saved.input;
+          gift.value = saved.gift ? { ...saved.gift } : undefined;
+          revise.value = saved.revise;
+        }
       }
       ui.turnComposer = undefined;
     }
@@ -238,15 +240,14 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       !blocked.value
     );
   }
-  async function resample() {
-    if (await confirmReplace('重抽成功后会切换到新分支。')) await generate('resample');
-  }
-  async function beginRebuild() {
-    if (!(await confirmReplace('重新组装会载入上轮行动。')) || !active.value) return;
-    revise.value = true;
-    choose(active.value.data.input);
-    const previous = active.value.data.runtime.gift as GiftIntent | undefined;
-    if (previous) gift.value = { ...previous };
+  async function regenerate() {
+    const previous = active.value;
+    if (!previous?.parentId || previous.data.runtime.kind !== 'story' || blocked.value) return;
+    const endpoint = selection.value;
+    if (!(await restoreAction())) return;
+    // 回退会加载父楼绑定，重新生成仍使用本轮选中的连接和最新预设。
+    selection.value = endpoint;
+    await generate('next');
   }
   async function switchFloor(id: string) {
     if (blocked.value || !ready.value || !(await confirmReplace('切换楼层会恢复当时的状态。')))
@@ -255,7 +256,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (active.value?.id === id) panel.value = undefined;
   }
   /** 回退恢复这一轮实际提交的行动，分支和快照切换则保留目标楼自己的输入。 */
-  async function rollback() {
+  async function restoreAction() {
     const previous = active.value;
     if (!previous?.parentId) return;
     await switchFloor(previous.parentId);
@@ -263,12 +264,17 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       active.value?.saveId !== previous.saveId ||
       active.value.id !== previous.parentId ||
       previous.data.runtime.kind !== 'story' ||
-      draft.value
+      blocked.value ||
+      game.error.value
     )
       return;
     choose(filter(previous.data.input));
     const originalGift = previous.data.runtime.gift as GiftIntent | undefined;
     if (originalGift && input.value === previous.data.input) gift.value = { ...originalGift };
+    return !!input.value.trim();
+  }
+  async function rollback() {
+    await restoreAction();
   }
   function keepComposer() {
     if (view.value) {
@@ -317,6 +323,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     ready,
     panel,
     canLeave,
+    hasChildren,
     chat,
     options,
     revise,
@@ -333,8 +340,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     pickChoice,
     offer,
     send,
-    resample,
-    beginRebuild,
+    regenerate,
     switchFloor,
     rollback,
     settings,

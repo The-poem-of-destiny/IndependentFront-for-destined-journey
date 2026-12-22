@@ -37,10 +37,6 @@ const game = vi.hoisted(() => ({
   agentActivityRuns: [] as AgentActivityRun[],
   currentAgentActivityRun: null as AgentActivityRun | null,
   clearPendingInput: vi.fn(),
-  rewriteProse: vi.fn<
-    (messageId: string) => Promise<{ ok: boolean; reason?: string; warning?: string }>
-  >(async () => ({ ok: true })),
-  restorePreRewrite: vi.fn(async (_messageId: string) => true),
   rollbackOneTurn: vi.fn<(options?: { refillInput?: boolean }) => Promise<TimelineRestoreResult>>(
     async () => ({
       status: 'restored',
@@ -337,12 +333,12 @@ describe('ChatFlow 最新一回合的可见操作条（GAME-04）', () => {
   const actionLabels = (wrapper: ReturnType<typeof mountFlow>) =>
     wrapper.findAll('.turn-actions button').map((b) => b.text());
 
-  it('只挂在最新一条正文下面：重新生成 / 回退 / 润色 / 配图 / 复制，都是真按钮', () => {
+  it('只挂在最新一条正文下面：重新生成 / 回退 / 配图 / 复制', () => {
     const wrapper = mountFlow(twoTurns());
     const rows = wrapper.findAll('.turn-actions');
     expect(rows).toHaveLength(1);
     expect(wrapper.findAll('.bubble-row-narrative')[1].find('.turn-actions').exists()).toBe(true);
-    expect(actionLabels(wrapper)).toEqual(['重新生成', '回退', '润色', '配图', '复制']);
+    expect(actionLabels(wrapper)).toEqual(['重新生成', '回退', '配图', '复制']);
     expect(rows[0].findAll('button').every((b) => b.attributes('type') === 'button')).toBe(true);
   });
 
@@ -359,7 +355,7 @@ describe('ChatFlow 最新一回合的可见操作条（GAME-04）', () => {
 
   it('开场回合：不给回退 / 重新生成，写明原因', () => {
     const wrapper = mountFlow([userMsg('u1', '开场'), assistantMsg('a1', '故事开始了。')]);
-    expect(actionLabels(wrapper)).toEqual(['润色', '配图', '复制']);
+    expect(actionLabels(wrapper)).toEqual(['配图', '复制']);
     expect(wrapper.get('.turn-actions').text()).toContain('开场回合不能回退或重新生成');
   });
 
@@ -448,37 +444,13 @@ describe('ChatFlow 最新一回合的可见操作条（GAME-04）', () => {
     expect(writeText).toHaveBeenCalledWith('门后是一条长廊。');
   });
 
-  it('润色进行中（GAME-07）：润色键变「润色中…」并禁用，有进度提示，发送被锁', () => {
-    game.isRewriting = true;
-    const wrapper = mountFlow(twoTurns());
-    const rewrite = wrapper.findAll('.turn-actions button').find((b) => b.text() === '润色中…')!;
-    expect(rewrite.attributes('disabled')).toBeDefined();
-    expect(
-      wrapper
-        .findAll('.turn-actions button')
-        .find((b) => b.text() === '重新生成')!
-        .attributes('disabled'),
-    ).toBeDefined();
-    expect(wrapper.get('.turn-actions [role="status"]').text()).toContain('正在润色正文');
-    const textarea = wrapper.get('textarea');
-    expect(textarea.attributes('disabled')).toBeDefined();
-    expect(textarea.attributes('placeholder')).toContain('正在润色正文');
-  });
-
-  it('润色过的正文出现「还原润色前」，点了调 store.restorePreRewrite', async () => {
+  it('已有旧版改写记录的正文也不显示润色和还原入口', async () => {
     const messages = twoTurns();
     messages[3] = { ...messages[3], preRewriteContent: '原来的长廊。' };
     const wrapper = mountFlow(messages);
-    const restore = wrapper.findAll('.turn-actions button').find((b) => b.text() === '还原润色前');
-    expect(restore).toBeTruthy();
-    await restore!.trigger('click');
-    await flushPromises();
-    expect(game.restorePreRewrite).toHaveBeenCalledWith('a2');
-    expect(ui.toast).toHaveBeenCalledWith('已还原润色前的正文', 'success');
-
-    // 右键菜单里同样有这一项
     await wrapper.findAll('.bubble-row-narrative')[1].trigger('contextmenu');
-    expect(wrapper.findAll('.ctx-menu .ctx-item').map((b) => b.text())).toContain('还原润色前');
+    expect(wrapper.get('.turn-actions').text()).not.toMatch(/润色|还原/);
+    expect(wrapper.get('.ctx-menu').text()).not.toMatch(/润色|还原/);
   });
 });
 
@@ -763,63 +735,6 @@ describe('ChatFlow 思考中指示', () => {
       props: { messages: [userMsg('u1', '继续')], isGenerating: false },
     });
     expect(wrapper.find('.thinking-indicator').exists()).toBe(false);
-  });
-});
-
-describe('ChatFlow 右键「润色正文」', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia());
-    vi.clearAllMocks();
-    game.agentActivityRuns = [];
-    game.rewriteProse.mockResolvedValue({ ok: true });
-    useSettingsStore().settings.imageGenMode = 'off';
-  });
-
-  /** 最新一条正文右键 → 点「润色正文」（走完整 UI 路径，不直接调 store） */
-  async function rewriteFromLatestNarrative(): Promise<void> {
-    const wrapper = mount(ChatFlow, {
-      global: { stubs: { teleport: true, BeautifiedNarrative: true } },
-      props: { messages: [assistantMsg('a1', '原始正文。')] },
-    });
-    await wrapper.get('.bubble-row-narrative').trigger('contextmenu');
-    const button = wrapper
-      .findAll('.ctx-menu .ctx-item')
-      .find((b) => b.text().includes('润色正文'));
-    expect(button).toBeTruthy();
-    await button!.trigger('click');
-    await flushPromises();
-  }
-
-  it('成功但端点只回了 warning（base_url 不含 /beta）→ 成功提示之外再补一条警告', async () => {
-    game.rewriteProse.mockResolvedValueOnce({
-      ok: true,
-      warning:
-        '当前 API 源的 base_url 不含 /beta：DeepSeek 可能不接受前缀续写，本次仍按常规请求发送。',
-    });
-
-    await rewriteFromLatestNarrative();
-
-    expect(game.rewriteProse).toHaveBeenCalledWith('a1');
-    expect(ui.toast).toHaveBeenCalledWith('正文已润色', 'success');
-    expect(ui.toast).toHaveBeenCalledWith(
-      '当前 API 源的 base_url 不含 /beta：DeepSeek 可能不接受前缀续写，本次仍按常规请求发送。',
-      'warning',
-    );
-  });
-
-  it('协议不是 openai-chat 被硬拦 → 只显示原因，不提示成功', async () => {
-    game.rewriteProse.mockResolvedValueOnce({
-      ok: false,
-      reason: '「正文润色」需要 openai-chat 协议的 DeepSeek /beta 端点（当前 API 源协议为 gemini）',
-    });
-
-    await rewriteFromLatestNarrative();
-
-    expect(ui.toast).toHaveBeenCalledWith(
-      '「正文润色」需要 openai-chat 协议的 DeepSeek /beta 端点（当前 API 源协议为 gemini）',
-      'warning',
-    );
-    expect(ui.toast).not.toHaveBeenCalledWith('正文已润色', 'success');
   });
 });
 
@@ -1200,7 +1115,7 @@ describe('ChatFlow 原卡会话', () => {
       slots: {
         'after-messages': '<button>原卡选项</button>',
         'before-input': '<span>场外讨论</span>',
-        'turn-actions': '<button class="turn-action">同条件重抽</button>',
+        'turn-actions': '<button class="turn-action">重新生成</button>',
       },
     });
     expect(wrapper.get('[data-floor="0"]').text()).toContain('序章');
@@ -1215,12 +1130,12 @@ describe('ChatFlow 原卡会话', () => {
     expect(wrapper.text()).not.toMatch(/私有|旧档|隐藏|变量原文|不要展示|润色/);
     expect(wrapper.get('.chat-flow').text()).toContain('场外讨论');
     expect(wrapper.findAll('.turn-actions')).toHaveLength(1);
-    expect(row.get('.turn-actions').text()).toContain('同条件重抽');
+    expect(row.get('.turn-actions').text()).toContain('重新生成');
     expect(row.get('.turn-actions').text()).toContain('复制');
     await flushPromises();
     await row.trigger('contextmenu');
     expect(wrapper.get('.ctx-menu').text()).toContain('复制');
-    expect(wrapper.get('.ctx-menu').text()).not.toMatch(/配图|润色/);
+    expect(wrapper.get('.ctx-menu').text()).not.toMatch(/配图|润色|编辑回复/);
     await wrapper.get('[title="可选行动"]').trigger('click');
     expect(wrapper.get('.options-popup').text()).toContain('原卡选项');
     expect(game.clearPendingInput).not.toHaveBeenCalled();
@@ -1355,26 +1270,20 @@ describe('ChatFlow 原卡会话', () => {
     expect(wrapper.text()).toContain('有人来访。');
   });
 
-  it('右键复制、润色、还原、查看更新和回退使用当前分支，行动点选沿用原卡设置', async () => {
+  it('右键复制、编辑回复、查看更新和回退使用当前分支，行动点选沿用原卡设置', async () => {
     const turn = reactive(session());
     const head = turn.history[1];
     head.kind = 'story';
     head.presentation = { changeCount: 2 };
-    const ask = vi.fn().mockResolvedValue('润色后。<think>内部思考</think>');
+    const edit = vi.fn();
     const open = vi.fn();
     const fill = vi.fn();
-    const notes: Record<string, unknown> = {};
     const floor = {
       saveId: 'card-test',
       floorId: 'next',
-      ask,
       open,
       fill,
       rollback: vi.fn(),
-      annotate: async (change: (notes: Record<string, unknown>) => void) => {
-        change(notes);
-        turn.rewrites = notes.rewrites as Record<string, string>;
-      },
     };
     const pick = vi.fn();
     const copy = vi.fn();
@@ -1386,7 +1295,7 @@ describe('ChatFlow 原卡会话', () => {
           return () =>
             h(
               ChatFlow,
-              { turn, systemEventsVisible: true },
+              { turn, systemEventsVisible: true, onEditReply: edit },
               {
                 'after-messages': () =>
                   h(TurnChoices, {
@@ -1413,35 +1322,26 @@ describe('ChatFlow 原卡会话', () => {
     await wrapper.get('.ctx-menu .fa-copy').trigger('click');
     expect(copy).toHaveBeenCalledWith('看见一本书。\n姓名：来客');
     await row.trigger('contextmenu');
-    await wrapper.get('.ctx-menu .fa-wand-magic-sparkles').trigger('click');
-    await flushPromises();
-    expect(ask.mock.calls[0][1]).not.toMatch(/隐藏|私有|不要展示/);
-    expect(ask).toHaveBeenCalledOnce();
-    expect(ask.mock.calls[0][1]).toBe('看见一本书。');
-    expect(turn.rewrites?.next).toBe('润色后。<char_info>姓名：来客</char_info>');
-    expect(row.text()).toContain('润色后。');
-    expect(row.get('.sheet summary').text()).toContain('来客');
-    expect(row.text()).not.toMatch(/内部思考|不要展示/);
-    await row.get('.fa-clock-rotate-left').trigger('click');
-    await flushPromises();
-    expect(turn.rewrites?.next).toBeUndefined();
-    expect(row.get('.sheet summary').text()).toContain('来客');
+    expect(wrapper.get('.ctx-menu').text()).toContain('编辑回复');
+    expect(wrapper.get('.ctx-menu').text()).not.toMatch(/润色|还原/);
+    expect(row.text()).not.toContain('编辑回复');
+    await wrapper.get('.ctx-menu .fa-pen').trigger('click');
+    expect(edit).toHaveBeenCalledOnce();
+    expect(wrapper.find('.ctx-menu').exists()).toBe(false);
+    await wrapper.get('[data-floor="0"]').trigger('contextmenu');
+    expect(wrapper.get('.ctx-menu').text()).not.toContain('编辑回复');
     await wrapper.get('.bubble-row-player').trigger('contextmenu');
+    expect(wrapper.get('.ctx-menu').text()).not.toContain('编辑回复');
     await wrapper.get('.ctx-menu .fa-rotate-left').trigger('click');
     await flushPromises();
     expect(floor.rollback).toHaveBeenCalledOnce();
     expect(fill).not.toHaveBeenCalled();
     expect(game.rollbackOneTurn).not.toHaveBeenCalled();
-    expect(game.rewriteProse).not.toHaveBeenCalled();
   });
 
-  it('一次润色只改叙述，重载与还原都保留原图、行动卡、角色和分节，不触发收费操作', async () => {
+  it('读取旧版润色时保留原图、行动卡、角色和分节，不触发收费操作', () => {
     useSettingsStore().settings.imageGenMode = 'auto';
-    const ask = vi
-      .fn()
-      .mockResolvedValue('【第1段】清早出发。\n【第2段】驻足。\n【第3段】暮色中归来。');
-    let saved = '{}';
-    const show = () => {
+    const show = (rewritten: boolean) => {
       const turn = reactive(session());
       const head = turn.history[1];
       head.id = 'illustrated';
@@ -1457,20 +1357,16 @@ describe('ChatFlow 原卡会话', () => {
         '<scene_image title="小村">图意乙</scene_image>',
         '回家。',
       ].join('');
-      turn.rewrites = JSON.parse(saved).rewrites;
+      if (rewritten)
+        turn.rewrites = {
+          illustrated: head.data.text.replace('停步。', '驻足。').replace('回家。', '暮色中归来。'),
+        };
       const wrapper = mount(
         {
           setup() {
             provideFloorUI({
               saveId: head.saveId,
               floorId: head.id,
-              ask,
-              annotate: async (change: (notes: Record<string, unknown>) => void) => {
-                const notes = JSON.parse(saved);
-                change(notes);
-                saved = JSON.stringify(notes);
-                turn.rewrites = notes.rewrites;
-              },
             } as unknown as FloorUI);
             return () => h(ChatFlow, { turn });
           },
@@ -1478,42 +1374,28 @@ describe('ChatFlow 原卡会话', () => {
         { global: { plugins: [getActivePinia()!] } },
       );
       const row = wrapper.get('[data-floor="1"]');
-      const check = (rewritten: boolean) => {
-        const body = row.get('.narrative-body');
-        expect(body.findAll('img.si-img').map((img) => img.attributes('src'))).toEqual([
-          'blob:图0',
-          'blob:图1',
-          'blob:图2',
-        ]);
-        expect(body.get('.action-panel-card').text()).toContain('查看路标');
-        expect(body.get('.sheet summary').text()).toContain('小陆');
-        expect(body.text()).not.toMatch(/图意|【第|scene_image/);
-        expect(body.text()).toContain(rewritten ? '暮色中归来。' : '回家。');
-        expect(body.html()).toMatch(
-          /出发。[^]*blob:图0[^]*(驻足|停步)。[^]*查看路标[^]*人物 · 小陆[^]*blob:图1[^]*(归来|回家)。[^]*blob:图2/,
-        );
-        const line = turnChatMessages(turn.history, (s) => s ?? '', turn.rewrites).pop()!;
-        expect(line.stage?.enters).toEqual([
-          { name: '小陆', at: line.content.indexOf(rewritten ? '驻足' : '停步') },
-        ]);
-      };
-      return { row, wrapper, check };
+      const body = row.get('.narrative-body');
+      expect(body.findAll('img.si-img').map((img) => img.attributes('src'))).toEqual([
+        'blob:图0',
+        'blob:图1',
+        'blob:图2',
+      ]);
+      expect(body.get('.action-panel-card').text()).toContain('查看路标');
+      expect(body.get('.sheet summary').text()).toContain('小陆');
+      expect(body.text()).not.toMatch(/图意|【第|scene_image/);
+      expect(body.text()).toContain(rewritten ? '暮色中归来。' : '回家。');
+      expect(body.html()).toMatch(
+        /出发。[^]*blob:图0[^]*(驻足|停步)。[^]*查看路标[^]*人物 · 小陆[^]*blob:图1[^]*(归来|回家)。[^]*blob:图2/,
+      );
+      const line = turnChatMessages(turn.history, (s) => s ?? '', turn.rewrites).pop()!;
+      expect(line.stage?.enters).toEqual([
+        { name: '小陆', at: line.content.indexOf(rewritten ? '驻足' : '停步') },
+      ]);
+      expect(row.text()).not.toMatch(/润色|还原/);
+      wrapper.unmount();
     };
-    const first = show();
-    first.check(false);
-    await first.row.get('.fa-wand-magic-sparkles').trigger('click');
-    await flushPromises();
-    expect(ask.mock.calls[0][1]).toBe(
-      '【第1段】\n出发。\n\n【第2段】\n停步。\n\n【第3段】\n回家。',
-    );
-    first.check(true);
-    first.wrapper.unmount();
-    const second = show();
-    second.check(true);
-    await second.row.get('.fa-clock-rotate-left').trigger('click');
-    await flushPromises();
-    second.check(false);
-    expect(ask).toHaveBeenCalledOnce();
+    show(false);
+    show(true);
     expect(images.generate).not.toHaveBeenCalled();
   });
 

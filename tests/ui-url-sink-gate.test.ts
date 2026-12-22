@@ -158,13 +158,19 @@ const ALLOWLIST: readonly SinkEntry[] = [
   {
     file: 'src/ui/components/game/StatusOverview.vue',
     snippet: ':src="portraitUrl"',
-    count: 2,
-    note: '本地 blob URL，useAssetImage 按玩家名从素材库解析（立绘与设置对话框各一处）',
+    count: 3,
+    note: '本地 blob URL，usePlayerPortrait 按玩家名解析，状态栏、人设档案与取景各一处',
   },
   {
     file: 'src/ui/components/game/StatusOverview.vue',
     snippet: ':src="portraitUrl ?? undefined"',
-    note: '本地 blob URL，useAssetImage 按玩家名从素材库解析（头像兜底）',
+    count: 2,
+    note: '本地 blob URL，usePlayerPortrait 从素材库解析，状态栏和人设档案的头像兜底',
+  },
+  {
+    file: 'src/ui/components/game/StatusOverview.vue',
+    snippet: ':src="avatarUrl"',
+    note: '本地 blob URL，useAssetImage 按玩家名从素材库读取人设档案的头像',
   },
   {
     file: 'src/ui/components/game/MapPoliticalTab.vue',
