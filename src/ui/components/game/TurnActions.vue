@@ -3,10 +3,10 @@ import { computed, ref, watch } from 'vue';
 import { EQUIP_SLOTS, type EquipSlot } from '@engine/content/field-enums';
 import { applyNsfwMode, nsfwEnabled } from '@engine/content/nsfw-filter';
 import type { FloorData } from '@engine/turn/floor-store';
-import { assertNoDoubleSettlement, blockedReason, type LocalAction } from '@engine/turn/actions';
+import { blockedReason, type LocalAction } from '@engine/turn/actions';
 import { giftInput, type GiftIntent } from '@engine/turn/gift';
 import { itemSlot } from '@engine/turn/actions/inventory';
-import { key, row, visible } from '@engine/turn/actions/shared';
+import { row, visible } from '@engine/turn/actions/shared';
 import { atlas } from '@engine/turn/actions/world';
 import { qualityVar } from '@ui/lib/quality-colors';
 import AppButton from '../shared/AppButton.vue';
@@ -62,31 +62,14 @@ function confirmDiscard() {
 watch([tab, () => props.busy], () => {
   discard.value = undefined;
 });
-const giftIssue = computed(() => {
-  const next = gift.value;
-  if (!next || !next.recipient) return '';
-  try {
-    giftInput(props.floor.stat, next);
-  } catch (error) {
-    return error instanceof Error ? error.message : '无法核对赠礼，请检查物品和接收人';
-  }
-  try {
-    assertNoDoubleSettlement(props.floor, [
-      { path: '/主角/背包/' + key(next.item) },
-      { path: '/关系列表/' + key(next.recipient) + '/背包/' + key(next.item) },
-    ]);
-    return '';
-  } catch {
-    return '本地操作已结算，请先推进叙事，再赠送这件物品。';
-  }
-});
+const canOffer = computed(() => !!gift.value && !!giftInput(gift.value));
 function toggleGift(item: string) {
-  if (props.busy || restriction.value) return;
+  if (props.busy) return;
   discard.value = undefined;
   gift.value = gift.value?.item === item ? undefined : { item, recipient: '', quantity: 1 };
 }
 function stageGift() {
-  if (props.busy || restriction.value || !gift.value?.recipient || giftIssue.value) return;
+  if (props.busy || !gift.value || !canOffer.value) return;
   emit('gift', { ...gift.value });
   gift.value = undefined;
 }
@@ -133,7 +116,7 @@ watch(
       </button>
     </div>
     <p v-if="restriction" role="status">{{ restriction }}</p>
-    <fieldset :disabled="busy || !!restriction">
+    <fieldset :disabled="busy || (tab !== '行装' && !!restriction)">
       <legend>{{ tab }}</legend>
       <template v-if="tab === '行装'">
         <div v-for="{ name, item } in equipped" :key="'wear' + name" class="line">
@@ -143,12 +126,14 @@ watch(
               text(name)
             }}</span>
           </div>
-          <button type="button" @click="send({ kind: 'unequip', name })">卸下</button>
+          <button type="button" :disabled="!!restriction" @click="send({ kind: 'unequip', name })">
+            卸下
+          </button>
         </div>
         <p v-if="!bag.length && !equipped.length">暂无随身物品。取得装备或消耗品后可在这里操作。</p>
         <label v-if="bag.some(({ item }) => item.类型 === '装备')"
           >通用装备位置
-          <select v-model="slot">
+          <select v-model="slot" :disabled="!!restriction">
             <option v-for="s in EQUIP_SLOTS" :key="s">{{ s }}</option>
           </select>
         </label>
@@ -157,11 +142,12 @@ watch(
             <span class="item-name" :style="{ color: qualityVar(String(item.品质)) }">{{
               text(name)
             }}</span>
-            × {{ validStock(item.数量) ? item.数量 : '未知' }}
+            × {{ typeof item.数量 === 'number' && Number.isFinite(item.数量) ? item.数量 : '未知' }}
           </div>
           <button
             v-if="itemSlot(item) || item.类型 === '装备'"
             type="button"
+            :disabled="!!restriction"
             @click="send({ kind: 'equip', name, slot: itemSlot(item) ?? slot })"
           >
             穿戴 · {{ itemSlot(item) ?? slot }}
@@ -169,13 +155,14 @@ watch(
           <button
             v-else-if="item.类型 === '消耗品'"
             type="button"
+            :disabled="!!restriction"
             @click="send({ kind: 'use', name })"
           >
             使用一件
           </button>
           <small v-else>通过叙事使用</small>
           <button
-            v-if="nearby.length"
+            v-if="people.length"
             type="button"
             :aria-expanded="gift?.item === name"
             :aria-label="(gift?.item === name ? '取消赠礼 · ' : '赠礼 · ') + text(name)"
@@ -186,6 +173,7 @@ watch(
           <button
             v-if="validStock(item.数量) && item.位置 === undefined"
             type="button"
+            :disabled="!!restriction"
             :aria-expanded="discard?.name === name"
             :aria-label="(discard?.name === name ? '取消丢弃 · ' : '丢弃 · ') + text(name)"
             @click="toggleDiscard(name, item.数量)"
@@ -225,32 +213,24 @@ watch(
                 <label>
                   接收人
                   <select v-model="gift.recipient">
-                    <option value="">选择在场人物</option>
-                    <option v-for="person in nearby" :key="person.name" :value="person.name">
+                    <option value="">选择人物</option>
+                    <option v-for="person in people" :key="person.name" :value="person.name">
                       {{ text(person.name) }}
                     </option>
                   </select>
                 </label>
                 <label>
                   赠礼数量
-                  <input
-                    v-model.number="gift.quantity"
-                    type="number"
-                    min="1"
-                    :max="typeof item.数量 === 'number' ? item.数量 : undefined"
-                    step="1"
-                  />
+                  <input v-model.number="gift.quantity" type="number" min="0" step="any" />
                 </label>
               </div>
-              <small v-if="giftIssue" role="alert">{{ text(giftIssue) }}</small>
-              <small v-else>写入行动后可继续编辑。发送后，对方收下才会扣除物品。</small>
-              <button type="button" :disabled="!gift.recipient || !!giftIssue" @click="stageGift">
-                写入行动
-              </button>
+              <small v-if="gift.recipient && !canOffer" role="alert">请输入大于 0 的数量。</small>
+              <small v-else>写入行动后可继续编辑，发送后由剧情决定赠礼结果。</small>
+              <button type="button" :disabled="!canOffer" @click="stageGift">写入行动</button>
             </div>
           </Transition>
         </div>
-        <small v-if="bag.length && !nearby.length">有在场人物时，可在此选择物品赠礼。</small>
+        <small v-if="bag.length && !people.length">暂无可选人物，也可以直接输入赠礼行动。</small>
         <small v-if="bag.length || equipped.length"
           >固定上限和单项定量恢复可直接结算。其他效果由叙事处理。</small
         >

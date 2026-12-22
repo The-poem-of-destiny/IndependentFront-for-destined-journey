@@ -30,7 +30,6 @@ export function discardPlan(hero: Row, name: string, quantity: number): Plan {
   return {
     text: `丢弃「${name}」× ${quantity}`,
     operations: [debit(item, name, quantity)],
-    protectedPaths: ['/主角/背包/' + key(name)],
   };
 }
 
@@ -89,7 +88,6 @@ export function equipPlan(hero: Row, name: string, slot: EquipSlot): Plan {
       { op: 'insert', path: '/主角/装备/' + key(name), value },
       ...bonuses(hero, item, 1),
     ],
-    protectedPaths: ['/主角/背包/' + key(name)],
   };
 }
 
@@ -115,7 +113,6 @@ export function unequipPlan(hero: Row, name: string): Plan {
       credit,
       ...bonuses(hero, item, -1),
     ],
-    protectedPaths: [path],
   };
 }
 
@@ -143,7 +140,6 @@ export function usePlan(hero: Row, name: string): Plan {
       debit(item, name),
       { op: 'replace', path: '/主角/' + resource + '/当前', value: next },
     ],
-    protectedPaths: ['/主角/背包/' + key(name)],
   };
 }
 

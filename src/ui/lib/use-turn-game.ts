@@ -161,8 +161,10 @@ export function useTurnGame() {
       old.head.headId !== next.head.headId ||
       old.head.revision !== next.head.revision
     ) {
-      if (!preserveInput || gift.value) input.value = '';
-      gift.value = undefined;
+      if (!preserveInput) {
+        input.value = '';
+        gift.value = undefined;
+      }
       question.value = '';
       answer.value = '';
       journal.value = [];
@@ -466,13 +468,14 @@ export function useTurnGame() {
 
   function stageGift(intent: GiftIntent) {
     if (!active.value || blocked.value) return;
-    try {
-      input.value = giftInput(active.value.data.stat, intent);
-      gift.value = { ...intent };
-      error.value = '';
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : '请重新选择赠礼';
+    const action = giftInput(intent);
+    if (!action) {
+      error.value = '请选择物品和接收人，赠礼数量须大于 0。';
+      return;
     }
+    input.value = action;
+    gift.value = { ...intent };
+    error.value = '';
   }
   const correct = (raw: string) =>
     guard(async () => {

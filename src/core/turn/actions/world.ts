@@ -183,7 +183,6 @@ export function travelPlan(stat: Row, geo: Row, index: number, from: string, to:
     return {
       text: '前往' + route.path + '，当日抵达',
       operations: [{ op: 'replace', path: '/世界/地点', value: route.path }],
-      protectedPaths: ['/世界/时间'],
     };
   const time = clock(row(stat.世界).时间).advance(route.days);
   return {

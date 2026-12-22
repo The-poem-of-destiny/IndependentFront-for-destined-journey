@@ -7,8 +7,6 @@ export type Edit =
 export interface Plan {
   text: string;
   operations: Edit[];
-  // 即便未命中或消耗后物品清零，也要保留下一次回复不能重算的目标。
-  protectedPaths?: string[];
 }
 
 export function row(v: unknown): Row {

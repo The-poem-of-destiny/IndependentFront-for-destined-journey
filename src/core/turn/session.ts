@@ -4,7 +4,7 @@ import type { PromptTrace, TemplateState } from './prompt/types';
 import { assemblePrompt } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
-import { assertGiftOutcome, giftInput, type GiftIntent } from './gift';
+import { giftInput, type GiftIntent } from './gift';
 import { discussionText, historyText } from './settle';
 import { TransportError } from './transport';
 import { runPresetPlugin } from './preset-plugin';
@@ -170,8 +170,6 @@ export class TurnSession {
     };
     const sampling: Record<string, unknown> = { ...card.sampling, ...connection };
     const context = Math.min(card.context, client.context ?? card.context);
-    if (!original && args.gift && giftInput(base.stat, args.gift) !== draft.input)
-      throw new Error('赠礼行动已修改，请重新选择赠礼或改为自由输入');
     let prompt: SavedPrompt;
     if (original) {
       prompt = structuredClone(savedPrompt(retry ? retry.runtime : reply.data.runtime));
@@ -293,8 +291,8 @@ export class TurnSession {
         ...(client.preset ? { presetSnapshot: { ...client.preset.snapshot, connection } } : {}),
       };
     }
-    if (original && prompt.gift && giftInput(base.stat, prompt.gift) !== draft.input)
-      throw new Error('原始赠礼行动与父楼不一致，请重新组装');
+    // 赠礼标记仅用于恢复输入栏。玩家改写行动后按实际文字处理。
+    if (prompt.gift && giftInput(prompt.gift) !== draft.input) delete prompt.gift;
     if (client.transport.plan) {
       const wire = await client.transport.plan(prompt.request);
       if (original && !deepEqualVars(wire, prompt.request.wire))
@@ -314,7 +312,6 @@ export class TurnSession {
     const { draft, base, prompt } = prepared;
     draft.stage = 'settle';
     const data = replay(this.rules, base, draft.input, draft.raw, prompt.sources.seed);
-    if (prompt.gift) assertGiftOutcome(base.stat, data.stat, prompt.gift);
     data.runtime = {
       ...data.runtime,
       ...forStorage(prompt),

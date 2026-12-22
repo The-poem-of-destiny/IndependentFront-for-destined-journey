@@ -12,6 +12,7 @@ vi.mock('../../../src/core/turn/prompt', () => ({ assemblePrompt: vi.fn() }));
 const assemble = vi.mocked(assemblePrompt);
 const saveId = '测试档';
 const initial = { headId: '0', revision: 0 };
+const malformedBlock = '<UpdateVariable><JSONPatch>[</JSONPatch></UpdateVariable>';
 const delta = (value: number) => ({ op: 'delta', path: '/主角/金钱', value });
 function reply(...operations: unknown[]) {
   return (
@@ -171,40 +172,53 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(assemble.mock.calls[1][4].cache).toBeUndefined();
   });
 
-  it('指定赠礼拒绝单边扣除，修正、重抽和再次编辑都沿用赠礼意图', async () => {
-    const gift = { item: '指环', recipient: '同伴', quantity: 1 };
+  it('赠礼不约束剧情结果，修正、重抽和草稿保留原行动', async () => {
+    const gift = { item: '指环', recipient: '同伴', quantity: 2.5 };
     const opening = openReference(rules).data;
     opening.stat = {
       主角: { 背包: { 指环: { 数量: 1 } } },
-      关系列表: { 同伴: { 在场: true, 背包: {} } },
+      关系列表: {
+        同伴: { 在场: false, 背包: { 指环: { 数量: 1, 品质: '旧' } }, 装备: { 指环: {} } },
+        旅人: { 背包: {} },
+      },
     };
     await store.start('赠礼档', opening);
-    const input = giftInput(opening.stat, gift);
+    const input = giftInput(gift)!;
     const unilateral = reply({ op: 'remove', path: '/主角/背包/指环' });
-    const accept = reply({ op: 'move', from: '/主角/背包/指环', to: '/关系列表/同伴/背包/指环' });
-    const start = { saveId: '赠礼档', input, gift };
-    await expect(generate(initial, { ...start, input: '修改过的行动' })).rejects.toThrow(
-      '赠礼行动已修改',
-    );
-    expect(transport).not.toHaveBeenCalled();
+    const other = reply({ op: 'insert', path: '/关系列表/旅人/背包/指环', value: { 数量: 1 } });
     transport.mockResolvedValueOnce({ raw: unilateral, metrics });
-    const rejected = await generate(initial, start);
-    if (rejected.status !== 'draft') throw new Error('未拦截单边扣除');
-    expect(rejected.draft.runtime?.gift).toEqual(gift);
-    expect((await store.branch('赠礼档'))!.head).toEqual(initial);
-    await session.repair('赠礼档', rejected.draft, accept);
-    const accepted = (await store.branch('赠礼档'))!;
-    expect(accepted.floor.data.stat.主角).toEqual({ 背包: {} });
-    await expect(session.correct('赠礼档', accepted.head, unilateral)).rejects.toThrow(
-      '赠礼未结清',
-    );
-    transport.mockResolvedValueOnce({ raw: reply(), metrics });
-    await generate(accepted.head, { saveId: '赠礼档', mode: 'resample' });
+    expect(await generate(initial, { saveId: '赠礼档', input, gift })).toMatchObject({
+      status: 'saved',
+    });
+    const first = (await store.branch('赠礼档'))!;
+    expect(first.floor.data.stat.主角).toEqual({ 背包: {} });
+    expect(first.floor.data.runtime.gift).toEqual(gift);
+    expect(await session.correct('赠礼档', first.head, other)).toMatchObject({ status: 'saved' });
+    const corrected = (await store.branch('赠礼档'))!;
+    expect(corrected.floor.data.stat).toMatchObject({
+      主角: { 背包: { 指环: { 数量: 1 } } },
+      关系列表: { 旅人: { 背包: { 指环: { 数量: 1 } } } },
+    });
+    expect(corrected.floor.data.runtime.gift).toEqual(gift);
+    transport.mockResolvedValueOnce({ raw: '正文' + malformedBlock, metrics });
+    const next = await generate(corrected.head, { saveId: '赠礼档', mode: 'resample' });
+    if (next.status !== 'draft') throw new Error('格式错误未保留草稿');
+    expect(next.draft.runtime?.gift).toEqual(gift);
+    expect(await session.repair('赠礼档', next.draft, reply())).toMatchObject({ status: 'saved' });
     const declined = (await store.branch('赠礼档'))!;
     expect(declined.floor.data.stat).toEqual(opening.stat);
     expect(declined.floor.data.runtime.gift).toEqual(gift);
+    expect(declined.floor.data.input).toBe(input);
     expect(declined.floor.parentId).toBe('0');
     expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('玩家改写赠礼行动后照常发送，不再附带原选择', async () => {
+    const gift = { item: '药', recipient: '旅人', quantity: 1 };
+    expect(await generate(initial, { input: '改为问好', gift })).toMatchObject({ status: 'saved' });
+    const { floor } = await current();
+    expect(floor.data.input).toBe('改为问好');
+    expect(floor.data.runtime.gift).toBeUndefined();
   });
 
   it('只请求一次，流式预览期间仍读取父楼，提交后一次发布模板与实际变化', async () => {
@@ -500,13 +514,28 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
-  it('修正先成功后失败的操作时始终从原父楼结算，并保留首次原文', async () => {
-    const original = reply(delta(-4), { op: 'delta', path: '/主角/不存在', value: 1 });
+  it('无效增量和未知操作只记录告警，同一楼的有效更新仍会保存', async () => {
+    const raw = reply(
+      delta(-4),
+      { op: 'delta', path: '/主角/金钱', value: '无效增量' },
+      { op: '未知', path: '/主角/金钱', value: 99 },
+      delta(1),
+    );
+    transport.mockResolvedValueOnce({ raw, metrics });
+    expect(await generate()).toMatchObject({ status: 'saved' });
+    const { floor } = await current();
+    expect(floor.data.stat.主角).toEqual({ 金钱: 7 });
+    expect(floor.data.runtime.warnings).toHaveLength(2);
+    expect(await store.readDraft(saveId)).toBeUndefined();
+  });
+
+  it('修正包含格式错误的回复时始终从原父楼结算，并保留首次原文', async () => {
+    const original = reply(delta(-4)) + malformedBlock;
     transport.mockResolvedValueOnce({ raw: original, metrics });
     const first = await generate();
-    if (first.status !== 'draft') throw new Error('无效操作未被拦截');
+    if (first.status !== 'draft') throw new Error('格式错误未保留草稿');
     expect(first.draft.stage).toBe('settle');
-    const again = await session.repair(saveId, first.draft, reply(delta(-2), { op: '未知' }));
+    const again = await session.repair(saveId, first.draft, reply(delta(-2)) + malformedBlock);
     if (again.status !== 'draft') throw new Error('修正失败时未保留草稿');
     expect(again.draft.id).not.toBe(first.draft.id);
     expect((await current()).floor.data.stat.主角).toEqual({ 金钱: 10 });
@@ -528,13 +557,13 @@ describe('原卡回合的请求、草稿与分支', () => {
   });
 
   it('两页修正同一草稿时旧页不能提交、重新生成或丢弃另一页的修正', async () => {
-    transport.mockResolvedValueOnce({ raw: reply({ op: '未知' }), metrics });
+    transport.mockResolvedValueOnce({ raw: '正文' + malformedBlock, metrics });
     const first = await generate();
     if (first.status !== 'draft' || !first.persisted) throw new Error('未保留待修正草稿');
     const other = new FloorStore(name);
     try {
       const old = (await other.readDraft(saveId))!;
-      const newer = await session.repair(saveId, first.draft, reply({ op: '另一个未知操作' }));
+      const newer = await session.repair(saveId, first.draft, '修正正文' + malformedBlock);
       if (newer.status !== 'draft' || !newer.persisted) throw new Error('未保存修正');
       const stale = await new TurnSession(other, rules).repair(saveId, old, reply(delta(-2)));
       if (stale.status !== 'draft') throw new Error('过期修正不应提交');
@@ -572,7 +601,7 @@ describe('原卡回合的请求、草稿与分支', () => {
   });
 
   it('首次写草稿时容量不足，内存中的修正仍可提交，无需先在库中创建草稿', async () => {
-    transport.mockResolvedValueOnce({ raw: reply({ op: '未知' }), metrics });
+    transport.mockResolvedValueOnce({ raw: '正文' + malformedBlock, metrics });
     vi.spyOn(store, 'saveDraft').mockRejectedValueOnce(new Error('容量不足'));
     const first = await generate();
     if (first.status !== 'draft' || first.persisted) throw new Error('需要保留内存草稿');

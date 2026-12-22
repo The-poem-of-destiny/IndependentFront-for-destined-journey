@@ -21,8 +21,10 @@ const credentialKey =
 const credentialValue =
   /\b(?:sk|rk|pk)-[a-z0-9_-]{8,}|\bbearer\s+[a-z0-9._~+/=-]+|(?:authorization|x-api-key|cookie)\s*:\s*\S|[?&](?:api[_-]?key|key|token|access_token|signature)=\S|https?:\/\/[^\s/?#@]+@/i;
 
+export const MAX_FLOOR_DEPTH = 128;
+
 export function checkFloorValues(value: unknown, depth = 0): void {
-  if (depth > 128) throw new Error('楼层数据嵌套过深');
+  if (depth > MAX_FLOOR_DEPTH) throw new Error('楼层数据嵌套过深');
   if (typeof value === 'string' && credentialValue.test(value)) throw new Error('楼层中含有凭据');
   if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('楼层含非有限数值');
   if (!value || typeof value !== 'object') return;

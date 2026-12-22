@@ -41,8 +41,24 @@ function isolate(quickJS: QuickJSWASMModule, source: string, pack: Pack) {
     try {
       const result = vm.callFunction(fn, vm.undefined, op, arg);
       if (result.error) {
-        result.error.dispose();
-        throw new Error(operation === 'normalize' ? '原卡字段校验未通过' : '原卡自动化未完成');
+        // 只传递原卡校验错误的类别，不泄漏输入。超时、内存和脚本错误仍须停止回合。
+        const error = new Error(
+          operation === 'normalize' ? '原卡字段校验未通过' : '原卡自动化未完成',
+        );
+        try {
+          if (operation === 'normalize') {
+            const kind = vm.getProp(result.error, 'name');
+            try {
+              if (vm.typeof(kind) === 'string' && vm.getString(kind) === 'ZodError')
+                error.name = 'ZodError';
+            } finally {
+              kind.dispose();
+            }
+          }
+        } finally {
+          result.error.dispose();
+        }
+        throw error;
       }
       try {
         const json = vm.getString(result.value);
