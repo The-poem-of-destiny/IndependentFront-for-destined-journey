@@ -552,6 +552,77 @@ it.each([false, true])(
   },
 );
 
+it.each(['首笔少扣', '次笔少扣', '正常'])(
+  'round5-反序补丁下两笔结算独立且保留额外收入 %s',
+  async (variant) => {
+    await seedTurnState(20, 100);
+    const a = 'order-a',
+      b = 'order-b';
+    const changes = {
+      characters: {
+        delta: [
+          { name: '林远', path: 'money', amount: 350, deliveryId: a, order: 3 },
+          { name: '林远', path: 'money', amount: 50, deliveryId: b, order: 3 },
+          { name: '林远', path: 'money', amount: 25 },
+        ].reverse(),
+      },
+      items: {
+        consume: [b, a].map((deliveryId) => ({
+          owner: '林远',
+          target: '银叶草',
+          quantity: (deliveryId === a ? variant === '首笔少扣' : variant === '次笔少扣') ? 1 : 10,
+          deliveryId,
+          order: 2,
+        })),
+      },
+    };
+    globalThis.fetch = mockSequentialResponses([
+      '林远分两笔各交付10株银叶草，分别收到350和50金币，另售废铜收入25金币。',
+      [
+        '<json>{"delta_time":30}</json>',
+        '<item_update_request target="银叶草" operation="consume" quantity="10" owner="林远" deliveryId="order-a">交付 10 株</item_update_request>',
+        '<char_update_request target="林远" deliveryId="order-a">收到报酬 350 金币</char_update_request>',
+        '<item_update_request target="银叶草" operation="consume" quantity="10" owner="林远" deliveryId="order-b">交付 10 株</item_update_request>',
+        '<char_update_request target="林远" deliveryId="order-b">收到报酬 50 金币</char_update_request>',
+      ].join('\n'),
+      '<json>' + JSON.stringify(changes) + '</json>',
+    ]);
+    const orch = new AgentOrchestrator({
+      pipeline: THREE_STAGE_PIPELINE,
+      context: {
+        userInput: '分两笔各交付10株银叶草',
+        history: [],
+        worldBooks: [],
+        characters: await getCharacters(SAVE_ID),
+        variables: {},
+        plotEvents: [],
+        memories: [],
+        agentOutputs: new Map(),
+      },
+      agentConfigs: ['story', 'request_dispatcher', 'vars_update'].map(makeConfig),
+      endpoints: [makeEndpoint()],
+      saveId: SAVE_ID,
+      sourceTurnKey: 'two-orders',
+    });
+    const run = await orch.run();
+    const hero = (await getCharacters(SAVE_ID))[0];
+    const actual = {
+      money: hero.money,
+      herbs: hero.inventory.find((i) => i.name === '银叶草')?.quantity ?? 0,
+      orders: run.deliverySettlement?.outcomes.map((x) => [x.deliveryId, x.status]),
+    };
+    const expected = {
+      money: 125 + (variant === '首笔少扣' ? 0 : 350) + (variant === '次笔少扣' ? 0 : 50),
+      herbs: variant === '正常' ? 0 : 10,
+      orders: [
+        [a, variant === '首笔少扣' ? 'failed' : 'committed'],
+        [b, variant === '次笔少扣' ? 'failed' : 'committed'],
+      ],
+    };
+    expect(actual, JSON.stringify(actual)).toEqual(expected);
+  },
+);
+
 describe('CTX-01: 第 12 → 14 → 15 回合完整路径与防双入库', () => {
   it('第 12 回合首建 8 株 → 第 14 回合 add 4（modify 不改数）= 12 株 → 第 15 回合先 +8 后 -20 = 0 株 + 350 金币 + 回执 + 任务完成', async () => {
     // 1. 第 12 回合：从空背包经 entity_gen 首次入库 8 株

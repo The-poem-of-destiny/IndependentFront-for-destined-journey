@@ -980,6 +980,37 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
     ).toThrow('损坏');
   });
 
+  it.each([
+    ['已交付10株草药，已交付1个药瓶', { 草药: 10, 药瓶: 0 }, 0],
+    ['已交付10株草药并自用1个药瓶', undefined, 0],
+    ['已交付1个药瓶和10株草药', undefined, 1],
+    ['已交付10株草药、另用掉1个药瓶', undefined, 0],
+    ['已交付「药瓶」×1、「草药」×10', undefined, 1],
+  ] as const)('复合委托逐项核对分批数量 %s', (progress, counts, bottles) => {
+    const before = state({
+      questObjective: '交付「草药」×20 和「药瓶」×1',
+      extraHeroBag: { 药瓶: herb(1) },
+    });
+    const result = applyPatches(
+      before,
+      [
+        { op: 'delta', path: '/主角/背包/草药/数量', value: -10 },
+        { op: 'delta', path: '/主角/背包/药瓶/数量', value: -1 },
+        { op: 'insert', path: '/任务列表/采药委托/进展', value: progress },
+        ...(counts
+          ? [{ op: 'insert' as const, path: '/任务列表/采药委托/交付进度', value: counts }]
+          : []),
+      ],
+      normalize,
+      false,
+    );
+    const ledger = assertQuestDeliveries(before, result.stat, result.inventory);
+    expect(ledger?.采药委托.delivered).toEqual([
+      { item: '草药', delivered: 10 },
+      ...(bottles ? [{ item: '药瓶', delivered: bottles }] : []),
+    ]);
+  });
+
   it('分批入账与赠礼隔离：非交货备注、夸大进展、同轮自用混扣、显式赠礼及明确排除输入均按物理供应与正向关联严格核定', () => {
     // 1. 进展改写为非交货备注（含「尚未交货」）即使扣 10 株也不入账
     const shopBefore = state({ held: 20, questObjective: '将20株草药交至药铺' });

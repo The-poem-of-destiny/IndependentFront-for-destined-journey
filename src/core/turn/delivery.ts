@@ -1227,22 +1227,43 @@ function nonNegativeInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+// 同一句的并列物品可以共用「已交付」等前缀，但不能共用数量或跨动作借用前缀。
+function progressByItem(text: string, requirements: DeliveryRequirement[]): Map<string, string> {
+  if (!text) return new Map();
+  if (requirements.length === 1) return new Map([[requirements[0].item, text]]);
+  const names = requirements
+    .map((r) => r.item)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join('|');
+  const itemRe = new RegExp(
+    `(?:${NUMERAL_TOKEN}\\s*(?:${MEASURE_WORDS})?\\s*)?「?(${names})」?(?:\\s*[×xX*]\\s*${NUMERAL_TOKEN})?`,
+    'gu',
+  );
+  const result = new Map<string, string>();
+  for (const clause of text.split(/[，,。；;！!？?\n]+/)) {
+    const matches = [...clause.matchAll(itemRe)];
+    let cursor = 0;
+    let prefix = '';
+    for (const m of matches) {
+      const between = clause.slice(cursor, m.index).trim();
+      if (!cursor || !/^(?:和|与|及|以及|、|\+|＆|&)$/u.test(between)) prefix = between;
+      const fragment = matches.length === 1 ? clause : prefix + m[0];
+      const item = m[1];
+      const previous = result.get(item);
+      result.set(item, previous ? previous + '，' + fragment : fragment);
+      cursor = m.index + m[0].length;
+    }
+  }
+  return result;
+}
+
 function extractStatedBatchCap(
-  deltaText: string,
+  scope: string,
   req: DeliveryRequirement,
   priorForSlot: number,
-  isSingleReq: boolean,
 ): number | undefined {
-  if (!deltaText) return undefined;
-  let scope = deltaText;
-  if (!isSingleReq) {
-    const clauses = deltaText
-      .split(/[，,。；;！!？?\n]+/)
-      .map((c) => c.trim())
-      .filter((c) => c.includes(req.item));
-    if (clauses.length === 0) return undefined;
-    scope = clauses.join('，');
-  }
+  if (!scope) return undefined;
 
   let cap: number | undefined;
   const tighten = (candidate: number) => {
@@ -1315,7 +1336,7 @@ function extractStatedBatchCap(
 
 type PartialAssociation = {
   associated: boolean;
-  deltaText: string;
+  textByItem: Map<string, string>;
   structuredCapByItem: Map<string, number>;
   structuredCapAll?: number;
 };
@@ -1323,7 +1344,7 @@ type PartialAssociation = {
 function assessQuestPartialAssociation(aq: ActiveQuestCandidate): PartialAssociation {
   const empty: PartialAssociation = {
     associated: false,
-    deltaText: '',
+    textByItem: new Map(),
     structuredCapByItem: new Map(),
   };
   if (!aq.changedThisTurn) return empty;
@@ -1352,15 +1373,10 @@ function assessQuestPartialAssociation(aq: ActiveQuestCandidate): PartialAssocia
         const afterItemNum = nonNegativeInt(rawCount);
         if (afterItemNum === undefined) continue;
         const beforeItemNum = nonNegativeInt(beforeObj[itemName]) ?? 0;
-        if (afterItemNum > beforeItemNum) {
-          associated = true;
-          const delta = afterItemNum - beforeItemNum;
-          const prevCap = structuredCapByItem.get(itemName);
-          structuredCapByItem.set(
-            itemName,
-            prevCap === undefined ? delta : Math.min(prevCap, delta),
-          );
-        }
+        // 保留零增量，避免其他物品的进展把本项的自用扣减计成交货。
+        const delta = Math.max(0, afterItemNum - beforeItemNum);
+        if (delta > 0 || aq.requirements.length > 1) structuredCapByItem.set(itemName, delta);
+        if (delta > 0) associated = true;
       }
     }
   }
@@ -1401,7 +1417,7 @@ function assessQuestPartialAssociation(aq: ActiveQuestCandidate): PartialAssocia
   if (!associated) return empty;
   return {
     associated: true,
-    deltaText: deltaParts.join('，'),
+    textByItem: progressByItem(deltaParts.join('，'), aq.requirements),
     structuredCapByItem,
     ...(structuredCapAll !== undefined ? { structuredCapAll } : {}),
   };
@@ -2605,8 +2621,10 @@ export function assertQuestDeliveries(
           };
           tighten(assoc.structuredCapByItem.get(req.item));
           if (isSingleReq) tighten(assoc.structuredCapAll);
-          tighten(extractStatedBatchCap(assoc.deltaText, req, priorForSlot, isSingleReq));
-          return cap;
+          const scope = assoc.textByItem.get(req.item) ?? '';
+          tighten(extractStatedBatchCap(scope, req, priorForSlot));
+          // 复合委托须逐项确认交付数量，只有单项委托可以用实际扣减推断数量。
+          return cap ?? (isSingleReq ? undefined : 0);
         };
 
         // 第一轮：先分配有明确接收方的双边转交，避免单边任务吞掉指定接收方的实物。

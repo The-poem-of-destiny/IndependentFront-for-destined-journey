@@ -979,6 +979,106 @@ describe('原卡回合的请求、草稿与分支', () => {
       });
     });
 
+    it.each([
+      ['纯文本只交草药，药瓶自用', '文本', false],
+      ['纯文本两项均已交付', '文本', true],
+      ['结构化目标搭配文本进展，只交草药', '混合', false],
+      ['结构化进度只交草药，药瓶自用', '结构化', false],
+      ['结构化目标搭配文本进展，两项均已交付', '混合', true],
+      ['结构化两项均已交付', '结构化', true],
+    ] as const)('round5-分批进展按物品归属 %s', async (id, mode, both) => {
+      const rules = deliveryRules();
+      const opening = openReference(rules).data;
+      opening.stat = {
+        主角: { 金钱: 0, 背包: { 草药: herb(20), 药瓶: herb(1) }, 装备: {} },
+        关系列表: {},
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            目标: '交付「草药」×20 和「药瓶」×1',
+            进展: '待交货',
+            ...(mode === '文本'
+              ? {}
+              : {
+                  交付目标: [
+                    { 物品: '草药', 数量: 20 },
+                    { 物品: '药瓶', 数量: 1 },
+                  ],
+                }),
+            ...(mode === '结构化' ? { 交付进度: { 草药: 0, 药瓶: 0 } } : {}),
+            奖励: '350Z',
+          },
+        },
+      };
+      await store.start(id, opening);
+      const local = new TurnSession(store, rules);
+      const input = both
+        ? '委托首批交付10株草药和1个药瓶'
+        : '委托首批只交付10株草药，另用掉自己的1个药瓶熬药';
+      const update =
+        mode === '结构化'
+          ? {
+              op: 'replace',
+              path: '/任务列表/采药委托/交付进度',
+              value: { 草药: 10, 药瓶: both ? 1 : 0 },
+            }
+          : {
+              op: 'replace',
+              path: '/任务列表/采药委托/进展',
+              value: both ? '已交付10株草药，已交付1个药瓶' : '已交付10株草药',
+            };
+      const debit = { op: 'delta', path: heroHerb + '/数量', value: -10 };
+      transport.mockResolvedValueOnce({
+        raw: reply(debit, { op: 'delta', path: '/主角/背包/药瓶/数量', value: -1 }, update).replace(
+          '正文',
+          input,
+        ),
+        metrics,
+      });
+      const first = await local.generate({
+        saveId: id,
+        expected: initial,
+        client,
+        input,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(first.status, first.status === 'draft' ? first.draft.error : undefined).toBe('saved');
+      const branch = (await store.branch(id))!;
+      transport.mockResolvedValueOnce({ raw: reply(debit, ...rewardOps), metrics });
+      const second = await local.generate({
+        saveId: id,
+        expected: branch.head,
+        client,
+        input: '只交剩余10株草药并领款',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      const final = (await store.branch(id))!.floor.data.stat;
+      const evidence = JSON.stringify({
+        id,
+        ledger: branch.floor.data.runtime.questDeliveries,
+        hero: final.主角,
+        quest: final.任务列表,
+      });
+      expect(second.status, evidence).toBe(both ? 'saved' : 'draft');
+      expect(branch.floor.data.runtime.questDeliveries).toMatchObject({
+        采药委托: { delivered: expect.arrayContaining([{ item: '草药', delivered: 10 }]) },
+      });
+      if (!both)
+        expect(branch.floor.data.runtime.questDeliveries).toMatchObject({
+          采药委托: { delivered: [{ item: '草药', delivered: 10 }] },
+        });
+      expect(final).toMatchObject(
+        both
+          ? { 主角: { 金钱: 350 }, 任务列表: { 采药委托: { 状态: '已完成' } } }
+          : {
+              主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+              任务列表: { 采药委托: { 状态: '进行中' } },
+            },
+      );
+    });
+
     it.each([true, false])(
       'recheck-分批交货 10+10 应能一次结单，第二轮显式行动 %s',
       async (explicit) => {
