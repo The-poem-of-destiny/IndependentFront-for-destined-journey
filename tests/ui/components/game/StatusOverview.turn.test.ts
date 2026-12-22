@@ -174,7 +174,7 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(hud.get('.kv-value').text()).toBe('9');
     expect(hud.findAll('.buff-row')).toHaveLength(1);
     expect(hud.get('.buff-row').text()).toContain('下一场雨');
-    await hud.get('.persona-edit-button').trigger('click');
+    await hud.get('.portrait-slot').trigger('click');
     const modal = hud.getComponent(PlayerPersonaEditorModal);
     expect(modal.props('persona')).toMatchObject({ personality: '果断' });
     modal.vm.$emit('save', { personality: '冷静', appearance: '银发', background: '水手' });

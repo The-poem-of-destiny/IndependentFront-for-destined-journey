@@ -6,7 +6,7 @@ import type { ReplayRules } from '../replay';
 import { applyPatches, normalizeVariables } from '../patch';
 import { checkFloorValues } from '../floor-backup';
 import { changesBetween } from '../changes';
-import { attackPlan } from './combat';
+import { attackPlan, LOCAL_COMBAT_ENABLED } from './combat';
 import { discardPlan, equipPlan, linkPlan, unequipPlan, usePlan } from './inventory';
 import { integer, key, lookup, row, safeKey, type Plan, type Row } from './shared';
 import { rentPlan, travelPlan } from './world';
@@ -91,6 +91,7 @@ export function blockedReason(parent: FloorData, kind: LocalAction['kind']): str
     ),
   );
   if (disabled) return '当前状态限制行动，请先通过叙事处理。';
+  if (!LOCAL_COMBAT_ENABLED) return kind === 'attack' ? '战斗由原卡处理' : '';
   const actions = pending(parent);
   if (actions.some((receipt) => receipt.attack)) return '本轮已攻击，请先推进叙事。';
   if (

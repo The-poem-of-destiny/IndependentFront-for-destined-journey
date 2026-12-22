@@ -5,7 +5,7 @@ import { assemblePrompt } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
 import { giftInput, type GiftIntent } from './gift';
-import { discussionText, historyText } from './settle';
+import { discussionText, editedReply, historyText } from './settle';
 import { TransportError } from './transport';
 import { runPresetPlugin } from './preset-plugin';
 import { projectJournal, readingHistory } from './preset-journal';
@@ -177,7 +177,7 @@ export class TurnSession {
       parent = await this.read(saveId, expected, reply.parentId);
     }
     const base = parent.floor.data;
-    const original = retry || mode === 'resample';
+    const original = mode === 'resample';
     const journal =
       card.plugin && (card.plugin.background || card.discussion)
         ? await projectJournal(this.store, parent, card.plugin, !!card.discussion)
@@ -511,24 +511,37 @@ export class TurnSession {
     return answer;
   }
 
-  /** 手动修正已接纳的回复只增加兄弟楼。校验失败留在编辑器，旧楼和其它草稿不动。 */
-  async correct(saveId: string, expected: Head, raw: string): Promise<TurnOutcome> {
+  /** 保存编辑只改原文和展示，沿用上一次实际结算的快照与操作记录。 */
+  async editReply(saveId: string, expected: Head, raw: string) {
+    const { floor } = await this.read(saveId, expected);
+    const { data } = floor;
+    if (!floor.parentId || data.runtime.kind !== 'story') throw new Error('只能编辑当前叙事回复');
+    if (!raw.trim() || raw === data.raw) throw new Error('请先修改回复内容');
+    const { text, choices } = editedReply(raw);
+    data.runtime.originalRaw ??= data.raw;
+    data.runtime.correction = true;
+    data.runtime.choices = choices;
+    delete data.runtime.report;
+    data.raw = raw;
+    data.text = text;
+    await this.store.replaceReply(expected, floor);
+  }
+
+  /** 每次都从父快照重新应用本楼指令，不能在本楼余额上重复扣费。 */
+  async recalculate(saveId: string, expected: Head) {
     const { floor } = await this.read(saveId, expected);
     if (!floor.parentId || floor.data.runtime.kind !== 'story')
-      throw new Error('只有已保存的叙事回复可以修正');
-    if (!raw.trim() || raw === floor.data.raw) throw new Error('请先修改回复内容');
-    const prompt = structuredClone(savedPrompt(floor.data.runtime));
+      throw new Error('只能重算当前叙事回复');
     const parent = await this.read(saveId, expected, floor.parentId);
-    const draft = attempt(expected, floor.parentId, floor.data.input);
+    const { runtime, input, raw } = floor.data;
+    const prompt = savedPrompt(runtime);
+    const draft = attempt(expected, floor.parentId, input);
     draft.raw = raw;
-    draft.runtime = {
-      ...forStorage(prompt),
-      originalRaw: floor.data.raw,
-      correction: true,
-      metrics: { mainRequests: 0, backgroundRequests: 0 },
-    };
+    draft.runtime = runtime;
     this.settle({ draft, base: parent.floor.data, prompt, parent });
-    return this.commit(saveId, draft);
+    const data = draft.data!;
+    if (runtime.createdAt !== undefined) data.runtime.createdAt = runtime.createdAt;
+    await this.store.replaceReply(expected, { ...floor, data });
   }
 
   async repair(

@@ -20,6 +20,7 @@ import { turnSettingsScope } from './turn-settings-scope';
 import { getPersona } from '@ui/lib/floor-characters';
 import { FloorStore, type Head } from '@engine/turn/floor-store';
 import { activeRole } from '@engine/turn/creation';
+import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 import TurnArchivePanel from './TurnArchivePanel.vue';
 import FloorImageExport from '../shared/FloorImageExport.vue';
@@ -93,6 +94,7 @@ async function loadFloorExperience(saveId: string) {
     if (!branch) throw new Error('存档不存在，请重新打开');
     const role = activeRole(branch.history[0]?.data.creation, branch.floor.data.runtime.meta);
     floorName.value = typeof branch.notes?.name === 'string' ? branch.notes.name : role?.name || '';
+    if (!LOCAL_COMBAT_ENABLED) return;
     const persona = getPersona(role?.persona);
     if (!role || !Object.keys(persona).length) throw new Error('当前存档没有结构化创建资料。');
     experienceMode.value = String(persona.经验档位).startsWith('简单') ? 'easy' : 'normal';
@@ -458,7 +460,10 @@ async function clearAll() {
         <p v-else class="text-muted text-sm">
           {{ storageInfo === undefined ? '获取中…' : '浏览器无法提供存储用量' }}
         </p></AppCard
-      ><AppCard v-if="!turnCardEnabled || saveContext" padding="md" class="mode-card"
+      ><AppCard
+        v-if="!turnCardEnabled || (LOCAL_COMBAT_ENABLED && saveContext)"
+        padding="md"
+        class="mode-card"
         ><h4>经验档位</h4>
         <p v-if="saveContext" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
         <p v-if="turnCardEnabled" class="text-muted text-sm">

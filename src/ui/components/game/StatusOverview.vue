@@ -9,6 +9,7 @@ import { useNsfwText } from '../../composables/useNsfwText';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useHoverPopup } from '../../composables/useHoverPopup';
+import { useAssetImage } from '../../composables/useAssetImage';
 import { usePlayerPortrait } from '../../composables/usePlayerPortrait';
 import { useTweenedNumber } from '../../composables/useTweenedNumber';
 import { normalizeItemType } from '@engine/content/field-enums';
@@ -23,7 +24,6 @@ import AvatarPanel from '../shared/AvatarPanel.vue';
 import CharacterPortrait from '../shared/CharacterPortrait.vue';
 import PortraitSettingsDialog from '../shared/PortraitSettingsDialog.vue';
 import AppTabs from '../shared/AppTabs.vue';
-import AppButton from '../shared/AppButton.vue';
 import BuffChip from '../shared/BuffChip.vue';
 import PlayerPersonaEditorModal from './PlayerPersonaEditorModal.vue';
 // 裁剪台是 shared/ 的东西（它只认「一份源字节 + 一个名字」，跟设置页零耦合；
@@ -119,7 +119,7 @@ async function savePersona(draft: PlayerPersonaDraft) {
       if (!result.ok) throw new Error(result.error);
     }
     personaOpen.value = false;
-    ui.toast('人设已更新，将从下一次行动起生效', 'success');
+    ui.toast('人设已更新', 'success');
   } catch (error) {
     personaError.value = error instanceof Error ? error.message : '人设保存失败，请重试';
     ui.toast(personaError.value, 'error');
@@ -130,23 +130,14 @@ async function savePersona(draft: PlayerPersonaDraft) {
 
 // ═══ 玩家画像 ═══════════════════════════════════════════════
 //
-// 整段（读哪条链 / 点了去哪 / mp4 落哪一格 / 裁剪台开关 / 每种结局说什么）已经
-// 搬进 `composables/usePlayerPortrait.ts` 与 `game/portrait-messages.ts`（Q-25）。
-// 那 260 行是与「状态总览显示什么」不相干的第二个变更理由: 改一个受理 MIME 与
-// 改一行属性布局本不该动同一个文件，而同级那份 897 行测试全部只服务于它。
-//
-// 🔴 **按模板现有的名字解构** —— 模板一个字都没改，于是那 897 行挂载测试原样
-//    成为这次搬迁"行为等价"的证据。等真机走查过了再谈把它们瘦成纯函数测试；
-//    在证明搬对了之前就删回归网，等于把唯一的证据先烧掉。
 const {
   url: portraitUrl,
   isVideo: portraitIsVideo,
   row: portraitRow,
   hasLargePortrait,
-  actionLabel: portraitActionLabel,
   accept: PORTRAIT_ACCEPT,
   inputRef: portraitInput,
-  activate: onPortraitActivate,
+  openDialog: openPortraitDialog,
   pick: pickPortrait,
   onFile: onPortraitFile,
   dialogOpen: portraitDialogOpen,
@@ -157,6 +148,12 @@ const {
   closeCrop,
   onCropSaved,
 } = usePlayerPortrait(() => player.value?.name);
+
+// 同时有立绘和头像时，档案分别展示两张素材。关窗后释放头像引用。
+const { url: avatarUrl, isVideo: avatarIsVideo } = useAssetImage(
+  () => (personaOpen.value && hasLargePortrait.value ? player.value?.name : undefined),
+  '头像',
+);
 
 // ═══ 折叠状态 ═══
 const daoOpen = ref(true);
@@ -444,13 +441,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   <div v-if="player" class="status-overview">
     <!-- ═══════ 玩家概要 —— 身份一行 + 方形画像 ═══════ -->
     <div class="section">
-      <!-- 身份一行的**两种落位**（同一份数据，两处 DOM）:
-           · 有大画像 → 盖在画框顶端（见 .player-summary 里那一份）；
-           · 只有头像 / 没有素材 → 留在这里自己一行。11.25rem 的小方框上盖一条
-             通栏的字会把画像整个吞掉，所以小框形态**不**overlay。
-           不合并成一份的原因是**放哪里决定了点击能不能生效**: 盖在画上的那份必须
-           是画像槽的后代，冒泡到槽才有"点哪都开设置窗"；而这一份必须在槽外面，
-           否则一行身份文字会变成"点了会弹文件框"的按钮内容。 -->
+      <!-- 大图时身份条置于画像上方，小图时单独占一行。 -->
       <div v-if="!hasLargePortrait" class="section-header">
         <div class="identity-line" :title="identityTitle">
           <template v-for="(f, i) in identityFields" :key="f.label"
@@ -460,18 +451,15 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
         </div>
       </div>
       <div class="player-summary">
-        <!-- 画像上不画任何东西: 整块可点，去处由 `onPortraitActivate` 按"有没有
-             东西可调"决定（有大画像 → 设置弹窗；否则直接开文件框）。 -->
-        <div
+        <button
+          type="button"
           class="portrait-slot"
           :class="{ large: hasLargePortrait }"
-          :role="player.name ? 'button' : undefined"
-          :tabindex="player.name ? 0 : undefined"
-          :title="player.name ? portraitActionLabel : undefined"
-          :aria-label="player.name ? portraitActionLabel : undefined"
-          @click="player.name && onPortraitActivate()"
-          @keydown.enter.prevent="player.name && onPortraitActivate()"
-          @keydown.space.prevent="player.name && onPortraitActivate()"
+          :disabled="Boolean(personaBlockedReason)"
+          :title="personaBlockedReason || '编辑人设'"
+          :aria-label="`编辑人设 · ${player.name || '主角'}`"
+          aria-haspopup="dialog"
+          @click="openPersonaEditor"
         >
           <!-- 立绘 / 立绘bg → 顶对齐的大画像；只有头像 → 保持 1:1 小方框。
                两种形态都被同一个可点的槽包着，入口对两者一视同仁。 -->
@@ -500,7 +488,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               >
             </div>
           </div>
-        </div>
+        </button>
         <input
           ref="portraitInput"
           class="portrait-file"
@@ -509,16 +497,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
           @change="onPortraitFile"
         />
         <div class="summary-name">{{ player.name || '主角' }}</div>
-        <AppButton
-          class="persona-edit-button"
-          variant="ghost"
-          size="sm"
-          :disabled="Boolean(personaBlockedReason)"
-          :title="personaBlockedReason || '编辑影响后续叙事的玩家人设'"
-          @click="openPersonaEditor"
-        >
-          编辑人设
-        </AppButton>
       </div>
     </div>
 
@@ -806,13 +784,53 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
     </Transition>
   </Teleport>
 
-  <!-- ═══ 画像设置 —— 取景滑块 + 更换图片 ═══
-       `&& !cropOpen`: 裁剪台开着时本窗先收起来（而不是叠成两层弹窗）。两个
-       AppModal 各自在 document 上听 Escape，同时开着按一下 Esc 会把两层一起关掉
-       —— 与 AssetCharacterDrawer 同一个解法，不另发明第二套。收起来不丢状态:
-       `portraitDialogOpen` 还是 true，裁剪台一关本窗原样回来，用户接着调新图的取景。
-       「更换图片」不在弹窗里自己实现，只把意图发回来走**同一条** `pickPortrait`
-       → `onPortraitFile` 路径（图片进裁剪台 / mp4 直通头像），两处各写一遍必漂。 -->
+  <!-- 人设草稿在取景、裁剪期间保留，子窗由 AppModal 管理焦点与关闭顺序。 -->
+  <PlayerPersonaEditorModal
+    :open="personaOpen"
+    :name="player?.name ?? ''"
+    :identity="
+      identityFields
+        .filter((f) => f.value !== '—')
+        .map((f) => f.value)
+        .join(' · ')
+    "
+    :persona="playerPersona"
+    :saving="personaSaving"
+    :error="personaError"
+    :has-portrait="hasLargePortrait"
+    @close="closePersonaEditor"
+    @save="savePersona"
+    @upload="pickPortrait"
+    @frame="openPortraitDialog"
+  >
+    <template #portrait>
+      <CharacterPortrait
+        v-if="hasLargePortrait"
+        :name="player?.name || '主角'"
+        :src="portraitUrl"
+        :video="portraitIsVideo"
+        :framing="portraitRow?.framing ?? null"
+      />
+      <AvatarPanel
+        v-else
+        :name="player?.name || '主角'"
+        size="xl"
+        shape="square"
+        :src="portraitUrl ?? undefined"
+        :video="portraitIsVideo"
+      />
+    </template>
+    <template #avatar>
+      <AvatarPanel
+        v-if="avatarUrl"
+        :name="player?.name || '主角'"
+        size="sm"
+        :src="avatarUrl"
+        :video="avatarIsVideo"
+      />
+    </template>
+  </PlayerPersonaEditorModal>
+
   <PortraitSettingsDialog
     v-if="player"
     :open="portraitDialogOpen && !cropOpen"
@@ -835,15 +853,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
     :name="cropName"
     @close="closeCrop"
     @saved="onCropSaved"
-  />
-
-  <PlayerPersonaEditorModal
-    :open="personaOpen"
-    :persona="playerPersona"
-    :saving="personaSaving"
-    :error="personaError"
-    @close="closePersonaEditor"
-    @save="savePersona"
   />
 </template>
 
@@ -981,6 +990,12 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
 /* 画像槽 —— 与原 AvatarPanel 同一个盒子（width:100% + max-width 11.25rem），
    只是多了个定位上下文与可点击的观感，尺寸/形状/间距一律不动 */
 .portrait-slot {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
   position: relative;
   width: 100%;
   max-width: 11.25rem;
@@ -997,7 +1012,10 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   outline-offset: 2px;
 }
 /* 画像上不放任何家具，"可点"只由指针形状与一圈极淡的染边表达 */
-.portrait-slot:hover {
+.portrait-slot:disabled {
+  cursor: not-allowed;
+}
+.portrait-slot:hover:not(:disabled) {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-primary) 35%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1005,7 +1023,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
     transition: none;
   }
 }
-/* 真正的文件选择框藏起来，点击由画像槽转发 */
+/* 人设页和取景窗共用文件选择框。 */
 .portrait-file {
   display: none;
 }
@@ -1015,10 +1033,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   font-size: 1.0625rem;
   font-weight: 700;
   color: var(--theme-text-primary);
-}
-
-.persona-edit-button {
-  min-height: 36px;
 }
 
 /* ═══ KV 行 ═══ */

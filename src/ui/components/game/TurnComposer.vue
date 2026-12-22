@@ -14,7 +14,6 @@ const {
   error,
   notice,
   refresh,
-  selection,
   endpoints,
   endpointMissing,
   blocked,
@@ -50,14 +49,7 @@ const qualityNote = computed(() => {
       : q.level === 'short'
         ? '回复明显偏短'
         : '回复略短';
-  return (
-    label +
-    ' · 有效正文 ' +
-    q.visible +
-    ' 字，要求至少 ' +
-    q.minimum +
-    ' 字。字数仅作提示，未自动重试。'
-  );
+  return label + ' · 有效正文 ' + q.visible + ' 字，要求至少 ' + q.minimum + ' 字';
 });
 </script>
 
@@ -111,16 +103,9 @@ const qualityNote = computed(() => {
       </div>
       <p v-if="gift && !draft" role="status">
         赠礼 · {{ filter(gift.item) }} × {{ gift.quantity }} →
-        {{ filter(gift.recipient) }}。赠礼结果由剧情决定，行动可继续编辑。
+        {{ filter(gift.recipient) }}
       </p>
       <div class="tools connection">
-        <select v-model="selection" aria-label="对话连接" :disabled="busy">
-          <option value="">{{ endpoints[0]?.defaultModel || '尚未设置对话 API' }}</option>
-          <option v-if="endpointMissing" :value="selection" disabled>原连接已失效</option>
-          <option v-for="ep in endpoints" :key="ep.id" :value="ep.id">
-            {{ ep.name }} · {{ ep.defaultModel }}
-          </option>
-        </select>
         <AppButton
           v-if="!endpoints.length || endpointMissing"
           size="sm"
@@ -206,26 +191,11 @@ const qualityNote = computed(() => {
 .connection {
   flex-wrap: nowrap;
 }
-.connection select {
-  flex: 1;
-  min-width: 0;
-  margin-right: auto;
-  max-width: 17rem;
-  padding: var(--theme-spacing-xs) var(--theme-spacing-sm);
-  text-overflow: ellipsis;
-  color: var(--theme-text-secondary);
-  font: inherit;
-  background: var(--theme-card-bg);
-  border: 1px solid var(--theme-card-border);
-  border-radius: var(--theme-radius-sm);
-}
-.connection :deep(button),
-.connection select {
+.connection :deep(button) {
   min-height: 2.25rem;
 }
 @media (max-width: 899px) {
-  .connection :deep(button),
-  .connection select {
+  .connection :deep(button) {
     min-height: 2.75rem;
   }
 }

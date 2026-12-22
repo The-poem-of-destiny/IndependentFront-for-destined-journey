@@ -1,10 +1,12 @@
 import { changesBetween } from '@engine/turn/changes';
+import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import { parseAgeHint } from '@engine/character/character-age';
 import { createdRole, type CreationEntry } from '@engine/turn/creation';
 import type { FloorData } from '@engine/turn/floor-store';
 import type { ReplayRules } from '@engine/turn/replay';
 import { buildStartingStat } from '@engine/turn/starting-stat';
 import type { TurnCreationData } from '../stores/create-store';
+import { CREATION_PLOT_ENABLED } from './create-options';
 
 /** 把目录选择、玩家资料和已确认的大纲固定在起始楼层。包内模板始终从当前内容源读取。 */
 function creationProfile(rules: ReplayRules, data: TurnCreationData) {
@@ -26,12 +28,15 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
       背景: character.background || undefined,
     },
     开局难度: difficulty.label,
-    经验档位:
-      data.experienceMode === 'easy' ? '简单（战斗经验提升，随层级提高逐渐回归普通）' : '普通',
+    经验档位: LOCAL_COMBAT_ENABLED
+      ? data.experienceMode === 'easy'
+        ? '简单（战斗经验提升，随层级提高逐渐回归普通）'
+        : '普通'
+      : undefined,
     命定核心: data.core?.name,
   });
   const plot =
-    data.plotSettings.mode !== 'off'
+    CREATION_PLOT_ENABLED && data.plotSettings.mode !== 'off'
       ? JSON.stringify({
           剧情设置: {
             mode: data.plotSettings.mode,

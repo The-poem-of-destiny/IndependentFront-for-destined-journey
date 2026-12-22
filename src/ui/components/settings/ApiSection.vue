@@ -23,6 +23,7 @@ import { useUIStore } from '../../stores/ui-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { isLlmPoolEntry } from '../../lib/endpoint-resolver';
 import { createTurnClient } from '../../lib/turn-client';
+import { turnSettingsScope } from './turn-settings-scope';
 import { useCardSettings } from './card-settings';
 import { agentDisplayName } from './agent/agent-list';
 import { fetchModels } from '@engine/api/api-tools';
@@ -451,22 +452,6 @@ async function fetchModelList() {
   }
   apiFormFetchingModels.value = false;
 }
-/**
- * 一键预填「DeepSeek beta 前缀续写」源 —— 「正文润色」agent 专用。
- *
- * 🔴 只填 baseUrl / 模型 / 名称三样（都是非密钥），**API Key 仍由用户填写**：
- *    `https://api.deepseek.com/beta` 是前缀续写的必要端点。
- * 🔴 思考模式与推理强度**不在这里配**（那会把 DeepSeek 专属旋钮塞回通用 API 表单）——
- *    「正文润色」侧链在调用时自行附加 thinking 与推理强度（见 prose-rewrite-agent）。
- */
-function applyDeepSeekPrefixPreset() {
-  apiForm.kind = 'llm';
-  apiForm.protocol = 'openai-chat';
-  if (!apiForm.name.trim()) apiForm.name = 'DeepSeek 前缀续写 (beta)';
-  apiForm.baseUrl = 'https://api.deepseek.com/beta';
-  if (!apiForm.model.trim()) apiForm.model = 'deepseek-flash';
-  ui.toast('已填入 DeepSeek beta 模板，请填写 API Key', 'success');
-}
 function openAddApi() {
   showAdvancedApi.value = false;
   editingApiId.value = null;
@@ -649,6 +634,24 @@ async function deleteApi(ep: ApiEntry) {
       </div>
       <AppButton variant="primary" size="sm" @click="openAddApi">+ 添加 API</AppButton>
     </div>
+    <label
+      v-if="
+        cardSettings &&
+        !retrieval &&
+        ui.turnComposer &&
+        turnSettingsScope(ui).saveId &&
+        visibleApis.length
+      "
+      class="form-label"
+    >
+      本档对话连接
+      <select v-model="ui.turnEndpointId" class="form-input">
+        <option value="">跟随默认</option>
+        <option v-for="ep in visibleApis" :key="ep.id" :value="ep.id">
+          {{ ep.name }} · {{ ep.model }}
+        </option>
+      </select>
+    </label>
     <AppCard v-if="cfg.apiSecretsError" padding="md" class="api-storage-error">
       <p class="api-warn" style="margin: 0">
         API 密钥安全存储不可用。旧密钥仍保留且本次会话不会覆盖原设置；请检查浏览器存储后重新加载。
@@ -805,15 +808,6 @@ async function deleteApi(ep: ApiEntry) {
           </select>
           <p class="form-hint">协议必须与上游真实接口一致，不会按模型名或域名自动猜测。</p></label
         >
-        <div v-if="!cardSettings" class="form-label">
-          <AppButton variant="secondary" size="sm" @click="applyDeepSeekPrefixPreset"
-            >填入 DeepSeek 前缀续写模板</AppButton
-          >
-          <p class="form-hint">
-            用于旧版「正文润色」。填入 DeepSeek 的 /beta 端点后请自行填写 API
-            Key，润色时自动开启思考模式。
-          </p>
-        </div>
         <label class="form-label"
           >接口地址<input
             v-model="apiForm.baseUrl"

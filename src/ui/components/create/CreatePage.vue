@@ -19,7 +19,11 @@ import { useContentStore } from '../../stores/content-store';
 import { checkJourneyReadiness } from '../../lib/journey-readiness';
 import PresetModal from './PresetModal.vue';
 import { initializeCachedDirectSettings } from '../../lib/direct-settings';
-import { MISSING_FIELDS_PREFIX, type BlockedHint } from '../../lib/create-options';
+import {
+  creationStepDisabled,
+  MISSING_FIELDS_PREFIX,
+  type BlockedHint,
+} from '../../lib/create-options';
 import { isDirectMode } from '@engine/story/generation-mode';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
@@ -231,7 +235,8 @@ async function handleRestart() {
 }
 
 function handleStepSelect(step: number) {
-  if (stepBusy.value || step < 0 || step >= stepComponents.length) return;
+  if (stepBusy.value || step < 0 || step >= stepComponents.length || creationStepDisabled(step))
+    return;
   store.currentStep = step;
 }
 

@@ -42,7 +42,7 @@ const {
   error,
   notice,
   input,
-  correct,
+  editReply,
   generationMode,
   selection,
   endpoints,
@@ -63,7 +63,6 @@ const {
   currentModel,
   locateJournal,
   switchFloor,
-  confirmReplace,
 } = props.session;
 const assistant = ref<InstanceType<typeof TurnPresetPanel>>();
 async function closeAssistant() {
@@ -102,9 +101,9 @@ async function closeCorrection() {
   if (
     savedEditDirty.value &&
     !(await confirmDialog({
-      title: '放弃这次修正？',
-      message: '尚未保存的修正会丢失，原楼层不变。',
-      confirmLabel: '放弃修正',
+      title: '放弃这次编辑？',
+      message: '修改尚未保存。',
+      confirmLabel: '放弃修改',
       cancelLabel: '继续编辑',
     }))
   )
@@ -113,8 +112,7 @@ async function closeCorrection() {
 }
 async function submitCorrection() {
   if (!ready.value || busy.value || !savedEdit.value?.trim() || !savedEditDirty.value) return;
-  if (!(await confirmReplace('保存修正后会切换到新分支。')) || !savedEdit.value) return;
-  await correct(savedEdit.value);
+  await editReply(savedEdit.value);
   if (!error.value) savedEdit.value = undefined;
 }
 async function discardReply() {
@@ -134,7 +132,7 @@ const { record, failed: recordFailed } = useFloorRecord(floor, target);
 const historical = computed(() => !!record.value && record.value.id !== active.value?.id);
 const tools = {
   records: '回合记录',
-  actions: '战斗与行动',
+  actions: '行动',
   branches: '存档分支',
 };
 const tool = computed(() => {
@@ -174,7 +172,6 @@ const tool = computed(() => {
       @checkout="switchFloor"
     />
     <template v-else>
-      <p v-if="revise" class="subtle">重新组装结束后可以执行本地行动。</p>
       <TurnActions :floor="active.data" :busy="blocked || revise" @action="act" />
     </template>
     <p v-if="error" role="alert">{{ filter(error) }}</p>
@@ -238,22 +235,13 @@ const tool = computed(() => {
   <SaveManager v-if="library" :turn="session" @close-turn="closeLibrary" />
   <AppModal
     :open="savedEdit !== undefined"
-    title="修正已保存的回复"
+    title="编辑回复"
     size="lg"
     :closable="!busy"
     @update:open="!$event && closeCorrection()"
   >
     <div v-if="active && savedEdit !== undefined" class="library">
-      <p>{{ filter(active.data.input) }}</p>
-      <p class="subtle">
-        从原父楼按原随机记录重新结算。保存后切到新分支，原回复仍可切回，不会请求模型。
-      </p>
-      <textarea
-        v-model="savedEdit"
-        class="raw"
-        aria-label="修正已保存的完整回复"
-        :disabled="busy"
-      />
+      <textarea v-model="savedEdit" class="raw" aria-label="完整回复" :disabled="busy" />
       <p v-if="error" role="alert">{{ filter(error) }}</p>
       <div class="tools">
         <AppButton :disabled="busy" @click="closeCorrection">取消</AppButton>
@@ -261,14 +249,14 @@ const tool = computed(() => {
           variant="primary"
           :disabled="busy || !ready || !savedEditDirty || !savedEdit.trim()"
           @click="submitCorrection"
-          >校验并另存分支</AppButton
+          >保存回复</AppButton
         >
       </div>
     </div>
   </AppModal>
   <AppModal
     :open="editor"
-    :title="!editableDraft ? '查看草稿' : partialDraft ? '手动补全回复' : '修正回复'"
+    :title="!editableDraft ? '查看草稿' : partialDraft ? '手动补全回复' : '编辑草稿'"
     size="lg"
     :closable="!busy"
     @update:open="!$event && closeDraftEditor()"

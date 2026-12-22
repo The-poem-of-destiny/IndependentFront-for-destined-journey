@@ -9,6 +9,7 @@ import {
 } from '../plot/plot-threads';
 import { toEpochMinutes } from '../time/time-system';
 import { row, safeKey, type Row } from './actions/shared';
+import { LOCAL_COMBAT_ENABLED } from './actions/combat';
 import { floorPlot, floorTime } from './floor-context';
 import type { FloorData } from './floor-store';
 import type { TurnView } from './session';
@@ -89,7 +90,8 @@ export function advanceFloorThreads(
     turnNo,
     currentTime,
     flags,
-    combatActive: Array.isArray(actions) && actions.some((a) => row(a).attack === true),
+    combatActive:
+      LOCAL_COMBAT_ENABLED && Array.isArray(actions) && actions.some((a) => row(a).attack === true),
     mode: 'main',
     outlineTitle: plot.outline?.title,
     chapterTitles: plot.outline?.chapters.map((c) => c.title),

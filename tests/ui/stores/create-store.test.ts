@@ -1859,6 +1859,14 @@ describe('步骤导航', () => {
     expect(store.currentStep).toBe(2);
   });
 
+  it('前进和返回都跳过剧情规划', () => {
+    store.currentStep = 5;
+    store.nextStep();
+    expect(store.currentStep).toBe(7);
+    store.prevStep();
+    expect(store.currentStep).toBe(5);
+  });
+
   it('currentStep=0 时 prevStep 不应后退', () => {
     store.prevStep();
     expect(store.currentStep).toBe(0);
@@ -2962,6 +2970,16 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('停在剧情规划的旧草稿回到背景步骤，保留已填资料', () => {
+    const { store } = seedFilledDraft();
+    store.currentStep = 6;
+    store.autoSaveDraft();
+    const restored = makeStore();
+    expect(restored.currentStep).toBe(5);
+    expect(restored.name).toBe('艾琳');
+    expect(restored.plotMode).toBe('main');
   });
 
   it('★ 全部填写项与当前步骤落盘，刷新（新 store）后原样恢复', () => {

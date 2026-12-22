@@ -235,6 +235,20 @@ describe('AssetCropEditor', () => {
     expect(vm.avatarRect).toEqual({ x: 50, y: 0, w: 300, h: 300 });
   });
 
+  it('移动头像框实时刷新圆形预览，切为整图后居中填充', async () => {
+    await withObjectUrl(async () => {
+      const { wrapper } = await mountEditor();
+      const preview = wrapper.get<HTMLElement>('[aria-label="头像效果预览"]').element;
+      expect(preview.style.backgroundImage).toContain('blob:crop-src');
+      const start = preview.style.backgroundPosition;
+      await wrapper.get('[data-rect="avatar"]').trigger('keydown', { key: 'ArrowDown' });
+      expect(preview.style.backgroundPosition).not.toBe(start);
+      await wrapper.get('[data-mode="avatar-whole"]').trigger('click');
+      expect(preview.style.backgroundSize).toBe('cover');
+      wrapper.unmount();
+    });
+  });
+
   it('刻意没有名称输入框 —— 名字只能由 prop 给（§7.3）', async () => {
     const { wrapper } = await mountEditor();
     expect(wrapper.findAll('input').length).toBe(0);

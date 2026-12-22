@@ -121,7 +121,7 @@ function display(realModals = false) {
 }
 
 const input = () => page.get<HTMLTextAreaElement>('textarea[aria-label="玩家行动"]');
-const endpoint = () => page.get<HTMLSelectElement>('select[aria-label="对话连接"]').element.value;
+const endpoint = () => (page.find('.chat-flow').exists() ? useUIStore().turnEndpointId : undefined);
 function button(label: string) {
   const target = page
     .findAll('button')
@@ -196,14 +196,14 @@ it('缓存直出档沿用游戏页，进入设置仍保留模式', async () => {
 });
 
 it.each(['', 'second'])(
-  '进入设置再返回时保留行动框选中的连接「%s」，包括跟随默认',
+  '进入设置再返回时保留设置中选中的连接「%s」，包括跟随默认',
   async (selected) => {
     await start();
     const ui = useUIStore();
-    await page.get('select[aria-label="对话连接"]').setValue(selected);
+    expect(page.find('select[aria-label="对话连接"]').exists()).toBe(false);
     await input().setValue('检查选择的模型');
     await menu('settings');
-    expect(ui.turnEndpointId).toBe(selected);
+    ui.turnEndpointId = selected;
     page.unmount();
     ui.back();
     display();
@@ -383,6 +383,26 @@ it('断流时必须补全才能手动校验，原片段不能直接提交', asyn
   expect(mocks.generate).not.toHaveBeenCalled();
 });
 
+it('草稿期间从设置切换连接，重新生成保留原行动并使用新连接', async () => {
+  const { draft } = await leaveDraft();
+  display();
+  await vi.waitFor(() => expect(endpoint()).toBe('second'));
+  await menu('settings');
+  const ui = useUIStore();
+  ui.turnEndpointId = 'first';
+  page.unmount();
+  ui.back();
+  display();
+  await vi.waitFor(() => expect(endpoint()).toBe('first'));
+  await button('重新生成').trigger('click');
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  expect(mocks.generate.mock.calls[0][0]).toMatchObject({
+    client: { endpointId: 'first' },
+    input: draft.input,
+    retry: draft,
+  });
+});
+
 it('恢复草稿时优先回填原行动和原连接，重新生成携带该草稿', async () => {
   const { id, draft } = await leaveDraft();
   display();
@@ -392,7 +412,7 @@ it('恢复草稿时优先回填原行动和原连接，重新生成携带该草�
   expect(button('发送').element.disabled).toBe(true);
   await button('重新生成').trigger('click');
   await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1));
-  expect(mocks.client).toHaveBeenCalledWith(expect.any(Array), 'second', true);
+  expect(mocks.client).toHaveBeenCalledWith(expect.any(Array), 'second', false);
   expect(mocks.generate.mock.calls[0][0]).toMatchObject({
     saveId: id,
     input: draft.input,
@@ -540,30 +560,64 @@ async function startStory() {
 
 it('内容包重新解锁时，原地读取同一楼保留未发行动和选择的连接', async () => {
   const id = await start();
-  await page.get('select[aria-label="对话连接"]').setValue('second');
   await input().setValue('等到雨停再出门');
   installRuntimePack(undefined, true);
   await vi.waitFor(() => expect(page.find('.chat-flow').exists()).toBe(false));
   installRuntimePack(undefined, false);
   await button('重新读取').trigger('click');
   await vi.waitFor(() => expect(input().element.value).toBe('等到雨停再出门'));
-  expect(endpoint()).toBe('second');
+  expect(endpoint()).toBe('first');
   expect((await store.branch(id))?.head.revision).toBe(0);
   expect(mocks.generate).not.toHaveBeenCalled();
 });
 
 it('修正中内容包锁定，保留手写修改供复制，锁定期间不能提交', async () => {
   const id = await startStory();
-  await button('修正回复').trigger('click');
-  const field = () => page.get<HTMLTextAreaElement>('textarea[aria-label="修正已保存的完整回复"]');
+  expect(page.get('.current-actions').text()).not.toMatch(
+    /同条件重抽|重新组装|修正回复|润色|编辑回复/,
+  );
+  await page.get('[data-floor="1"]').trigger('contextmenu');
+  document.querySelector<HTMLElement>('.ctx-menu .fa-pen')!.click();
+  await vi.waitFor(() => expect(page.find('textarea[aria-label="完整回复"]').exists()).toBe(true));
+  const field = () => page.get<HTMLTextAreaElement>('textarea[aria-label="完整回复"]');
   await field().setValue('尚未保存的手写修改');
-  expect(button('校验并另存分支').element.disabled).toBe(false);
+  expect(button('保存回复').element.disabled).toBe(false);
   installRuntimePack(undefined, true);
-  await vi.waitFor(() => expect(button('校验并另存分支').element.disabled).toBe(true));
+  await vi.waitFor(() => expect(button('保存回复').element.disabled).toBe(true));
   expect(field().element.value).toBe('尚未保存的手写修改');
   expect(page.find('.chat-flow').exists()).toBe(false);
   expect((await store.branch(id))?.floor.data.raw).toBe('原始回复');
   expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('重新生成先切回父楼，再以原行动发出新请求，取消后仍可恢复旧回复', async () => {
+  const id = await startStory();
+  page.unmount();
+  const viewBefore = (await store.branch(id))!;
+  await store.saveDraft(id, {
+    id: 'stale',
+    expected: viewBefore.head,
+    parent: viewBefore.floor.id,
+    input: '过期行动',
+    raw: '',
+    stage: 'generate',
+  });
+  await store.checkout(id, viewBefore.head, viewBefore.floor.id);
+  display();
+  await vi.waitFor(() => expect(page.text()).toContain('其他版本的草稿'));
+  expect(button('重新更新变量').element.disabled).toBe(false);
+  await button('重新生成').trigger('click');
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  expect(mocks.generate.mock.calls[0][0]).toMatchObject({
+    saveId: id,
+    expected: { headId: '0', revision: 3 },
+    input: '推门',
+    mode: 'next',
+  });
+  const view = (await store.branch(id))!;
+  expect(view.head.headId).toBe('0');
+  expect(view.floors.some((f) => f.id === 'story-1')).toBe(true);
+  expect(input().element.value).toBe('推门');
 });
 
 it('回退和分支切换更新同一聊天区，保留兄弟楼层，不调用生成', async () => {

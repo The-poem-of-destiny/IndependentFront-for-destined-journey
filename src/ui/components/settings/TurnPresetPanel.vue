@@ -237,7 +237,7 @@ function apply() {
       if (catalog.value) catalog.value = { ...catalog.value, independent: true, configured: true };
       current.warnings = [];
       baseline.value = JSON.stringify(current);
-      status.value = '已应用。下一次生成将使用新设置，同条件重抽仍沿用原请求。';
+      status.value = '已应用。';
       emit('saved');
     },
   );

@@ -197,18 +197,15 @@ describe('游戏菜单只处理尚未被其他界面接管的 Esc', () => {
     expect(menu()).toBeTruthy();
   });
 
-  it.each(['items', 'preset', 'audio', 'actions'])(
-    '打开 %s 时，Esc 不会再弹出游戏菜单',
-    async (id) => {
-      const { open } = await floorPage();
-      const page = await open();
-      await page.get('[data-tool="' + id + '"]').trigger('click');
-      await flushPromises();
-      expect(document.querySelector('[role="dialog"]')).toBeTruthy();
-      await pressEsc();
-      expect(menu()).toBeNull();
-    },
-  );
+  it.each(['items', 'preset', 'audio'])('打开 %s 时，Esc 不会再弹出游戏菜单', async (id) => {
+    const { open } = await floorPage();
+    const page = await open();
+    await page.get('[data-tool="' + id + '"]').trigger('click');
+    await flushPromises();
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    await pressEsc();
+    expect(menu()).toBeNull();
+  });
 
   it('右键菜单已显示时，Esc 先关闭消息菜单', async () => {
     const page = await (await floorPage()).open();
@@ -219,13 +216,21 @@ describe('游戏菜单只处理尚未被其他界面接管的 Esc', () => {
     expect(document.querySelector('.ctx-menu')).toBeNull();
   });
 
-  it('战斗覆盖层的 Esc 不会打开菜单', async () => {
+  it('行动按钮灰显，工具事件不能绕过禁用状态打开行动或战斗', async () => {
     const { open, game } = await floorPage();
-    await open();
+    const page = await open();
+    const button = page.get<HTMLButtonElement>('[data-tool="actions"]');
+    expect(button.element.disabled).toBe(true);
+    await button.trigger('click');
+    for (const id of ['actions', 'combat']) {
+      page.getComponent({ name: 'SideToolbar' }).vm.$emit('toolClick', id);
+      await nextTick();
+      expect(game.activeModal).toBeFalsy();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    }
     game.showModal('combat');
     await nextTick();
-    await pressEsc();
-    expect(menu()).toBeNull();
+    expect(page.findComponent({ name: 'CombatPanel' }).exists()).toBe(false);
   });
 
   it('弹窗先于插件处理 Esc，插件先于游戏菜单处理', async () => {

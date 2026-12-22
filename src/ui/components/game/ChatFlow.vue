@@ -5,7 +5,6 @@ import InputBar from './InputBar.vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import {
   floorProse,
-  floorRewritePlan,
   floorStory,
   turnChatMessages,
   noticeLabel,
@@ -31,7 +30,6 @@ import {
 import TurnRecoveryPanel from './TurnRecoveryPanel.vue';
 import { useUIStore } from '../../stores/ui-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
-import { useManualSceneImage } from '../../composables/useManualSceneImage';
 import { computeConversationalDepths } from '../../lib/chat-depth';
 import { useFxEnabled } from '../../lib/fx-gate';
 import {
@@ -56,7 +54,6 @@ import StateUpdateBlock from './StateUpdateBlock.vue';
 import { shouldShowUpdateBlock } from './state-update-view';
 import StageControls from './StageControls.vue';
 import AppButton from '../shared/AppButton.vue';
-import AppModal from '../shared/AppModal.vue';
 import BeautifiedNarrative from './BeautifiedNarrative.vue';
 import TurnActivityLedger from './TurnActivityLedger.vue';
 import CraftSystemCard from './cards/CraftSystemCard.vue';
@@ -90,6 +87,7 @@ const emit = defineEmits<{
   'select-option': [text: string];
   stop: [];
   'retry-turn': [messageId: string];
+  'edit-reply': [];
 }>();
 
 const settings = useSettingsStore();
@@ -765,21 +763,7 @@ watch(
   },
 );
 
-// ===== 右键菜单（回退 / 复制 / 为这一段配图）=====
-/**
- * 🔴 菜单项**按消息过滤**（D33）：
- *
- * - 回退 —— 只在**最新一条**消息上出现：assistant 消息「回退本轮」（撤回该轮、
- *   恢复上一轮快照、把输入回填输入框）；user 消息「回退到这条输入」（正文没生成
- *   或报错时，正文都点不到，正好右键自己的输入撤回重发）。对着三屏之前的消息给
- *   它，语义是空的。
- * - 为这一段配图 —— **哪条都行**。story 被教了「克制使用」，所以"AI 没配图但我想要
- *   这一刻"必然存在，而付钱的是玩家。
- * - 🔴 `off` 档下配图项**不出现**。整个功能关掉时右键里还留着一个能开始花钱的入口，
- *   是「关掉了但没完全关掉」那类最招人烦的 bug。
- *
- * 一项能做的都没有时**不拦浏览器默认右键** —— 选中文字复制仍然是这里最常用的操作。
- */
+// 回退只给最新输入和回复，编辑只给当前叙事楼。切换楼层立即关闭旧菜单。
 const ctxMenu = ref<{
   x: number;
   y: number;
@@ -787,22 +771,10 @@ const ctxMenu = ref<{
   role: ChatMessage['role'];
   canRollback: boolean;
   canImage: boolean;
-  canRewrite: boolean;
-  canRestore: boolean;
+  canEdit: boolean;
 } | null>(null);
-const floorRewrite = ref<AbortController>();
-const rewriting = computed(() => (props.turn ? !!floorRewrite.value : game.isRewriting));
-const toolsLocked = computed(() => rewriting.value || !!props.turn?.blocked);
-
-function cancelRewrite() {
-  floorRewrite.value?.abort();
-  floorRewrite.value = undefined;
-}
-watch([() => head.value?.saveId, () => head.value?.id], () => {
-  closeCtxMenu();
-  dismissQuota();
-  cancelRewrite();
-});
+const toolsLocked = computed(() => !!props.turn?.blocked || !!props.isGenerating);
+watch([() => head.value?.saveId, () => head.value?.id], closeCtxMenu);
 
 /** 最新一条 assistant 消息（「回退本轮」仅对它生效）；已废弃的尝试不算（GAME-10） */
 const latestAssistantMsg = computed<ChatMessage | undefined>(() => {
@@ -887,7 +859,7 @@ const OPENING_TURN_NOTE = '开场回合不能回退或重新生成';
 
 /**
  * 最新一回合的最后一条消息（跳过系统卡片）—— 可见操作条只挂在它下面（GAME-04）。
- * 是正文 → 重新生成 / 回退 / 润色 / 配图 / 复制；是玩家输入（回合失败或被中止，
+ * 是正文 → 重新生成 / 回退 / 配图 / 复制；是玩家输入（回合失败或被中止，
  * 没有正文）→ 「回退到这条输入」。
  */
 const latestTurnMsg = computed<ChatMessage | undefined>(() => {
@@ -927,12 +899,7 @@ function showTurnActions(msg: ChatMessage): boolean {
   );
 }
 
-function menuFor(msg: ChatMessage): {
-  canRollback: boolean;
-  canImage: boolean;
-  canRewrite: boolean;
-  canRestore: boolean;
-} {
+function menuFor(msg: ChatMessage) {
   // user 消息：只有最新一条能回退；「为这一段配图」是给正文的，user 上不出现
   if (msg.role === 'user') {
     return {
@@ -941,31 +908,24 @@ function menuFor(msg: ChatMessage): {
         latestTurnRollbackable.value &&
         (!props.turn || msg.id === 'input:' + head.value?.id),
       canImage: false,
-      canRewrite: false,
-      canRestore: false,
+      canEdit: false,
     };
   }
-  // 已废弃的尝试：什么都不给（不回退、不润色、不配图 —— 它已经不是故事的一部分）
-  if (isDiscardedAttempt(msg)) {
-    return { canRollback: false, canImage: false, canRewrite: false, canRestore: false };
-  }
+  if (isDiscardedAttempt(msg)) return { canRollback: false, canImage: false, canEdit: false };
   const isLatest = latestAssistantMsg.value?.id === msg.id;
   return {
     canRollback: isLatest && latestTurnRollbackable.value,
     canImage: s.imageGenMode !== 'off',
-    // 正文润色只对**最新一条**正文开放（改写的是「当前这一幕」，不是历史消息）
-    canRewrite:
-      isLatest && msg.content.trim().length > 0 && (!props.turn || head.value?.kind === 'story'),
-    canRestore: msg.preRewriteContent !== undefined,
+    canEdit: !props.turn?.hasChildren && head.value?.kind === 'story' && head.value.id === msg.id,
   };
 }
 
 /** 这条消息上右键有没有事可做（也决定要不要把美化框里的右键转发上来） */
 function canOpenMenu(msg: ChatMessage): boolean {
-  if (props.turn) return !toolsLocked.value && !props.isGenerating && !holdStageOptions.value;
+  if (props.turn) return !toolsLocked.value && !holdStageOptions.value;
   if (game.isAgentCombat || props.isGenerating) return false;
   const can = menuFor(msg);
-  return can.canRollback || can.canImage || can.canRewrite || can.canRestore;
+  return can.canRollback || can.canImage;
 }
 
 const ctxMenuEl = ref<HTMLElement | null>(null);
@@ -1117,109 +1077,11 @@ async function ctxCopy() {
   await copyMessage(msg);
 }
 
-// ===== 「润色正文」（DeepSeek beta 前缀续写侧链，手动触发）=====
-/**
- * 把最新一条正文交给「正文润色」侧链改写，成功后就地覆盖。
- *
- * 🔴 依赖玩家在设置里给 `prose_rewrite` 绑定一个 **baseUrl 带 `/beta` 的 DeepSeek 源**；
- *    没绑定 / 绑定失效 / 协议不是 openai-chat 时侧链直接返回失败（端点识别在侧链里做），
- *    这里只负责把原因显示出来；`/beta` 缺失只回 warning，成功后再补一条提示。
- * 🔴 活动账本由 GamePipeline 维护（agent-activity 里有「润色这一段正文」文案），
- *    生成期间 ChatFlow 的思考指示会自动显示出来。
- */
-async function ctxRewriteProse() {
-  const msgId = ctxMenu.value?.msgId;
+function ctxEditReply() {
+  const msg = findMessage(ctxMenu.value?.msgId);
   closeCtxMenu();
-  if (msgId) await rewriteProse(msgId);
+  if (msg && canOpenMenu(msg) && menuFor(msg).canEdit) emit('edit-reply');
 }
-
-/**
- * 🔴 GAME-07：润色进行中（`game.isRewriting`）不能再点第二次、不能发送新回合；
- *    原文由 store 留在消息上，「还原润色前」随时可换回去。
- */
-async function rewriteProse(msgId: string) {
-  if (toolsLocked.value) return;
-  if (props.turn) {
-    const msg = findMessage(msgId);
-    if (!floor || !msg || !menuFor(msg).canRewrite) return;
-    const controller = new AbortController();
-    floorRewrite.value = controller;
-    try {
-      // 消息投影已经移除演出断点，从当前可见的楼层文本读取原有锚点。
-      const plan = floorRewritePlan(filter(rewrites.value?.[msgId] || head.value?.data.text));
-      const text = await floor.ask(plan.system, plan.input, controller.signal);
-      if (controller.signal.aborted || floor.floorId !== msgId) return;
-      const prose = plan.restore(filter(text));
-      await floor.annotate((notes) => {
-        notes.rewrites = {
-          ...(notes.rewrites as Record<string, string> | undefined),
-          [msgId]: prose,
-        };
-      });
-      ui.toast('正文已润色', 'success');
-    } catch (error) {
-      if (!controller.signal.aborted)
-        ui.toast(error instanceof Error ? error.message : '正文润色失败', 'error');
-    } finally {
-      if (floorRewrite.value === controller) floorRewrite.value = undefined;
-    }
-    return;
-  }
-  // 🔴 立刻给一次反馈：侧链要等 API 回来才有结果，中途毫无提示会让玩家以为功能坏了。
-  ui.toast('正在润色正文…', 'info');
-  try {
-    const result = await game.rewriteProse(msgId);
-    if (result.ok) {
-      ui.toast('正文已润色', 'success');
-      // 端点识别只回了 warning（如 base_url 不含 /beta）→ 照常提示，但让玩家知道可能被上游拒
-      if (result.warning) ui.toast(result.warning, 'warning');
-    } else ui.toast(result.reason ?? '润色失败', 'warning');
-  } catch (e) {
-    ui.toast(`润色失败：${e instanceof Error ? e.message : String(e)}`, 'error');
-  }
-}
-
-/** 「还原润色前」：换回润色前的原文（只在消息上留着备份时出现） */
-async function restorePreRewrite(msgId: string) {
-  if (props.turn) {
-    if (!floor || toolsLocked.value || findMessage(msgId)?.preRewriteContent === undefined) return;
-    try {
-      await floor.annotate((notes) => {
-        const rewrites = { ...(notes.rewrites as Record<string, string> | undefined) };
-        delete rewrites[msgId];
-        notes.rewrites = rewrites;
-      });
-      ui.toast('已还原润色前的正文', 'success');
-    } catch (error) {
-      ui.toast(error instanceof Error ? error.message : '还原失败', 'error');
-    }
-    return;
-  }
-  if (await game.restorePreRewrite(msgId)) ui.toast('已还原润色前的正文', 'success');
-}
-
-async function ctxRestorePreRewrite() {
-  const msgId = ctxMenu.value?.msgId;
-  closeCtxMenu();
-  if (msgId) await restorePreRewrite(msgId);
-}
-
-// ===== 「为这一段配图」（D33 / D34 / D24）=====
-
-/**
- * 手动开火那一条路。被限额拦下时**立起确认框而不是弹个 toast 就结束**（D24）——
- * 判定与正文按钮共用同一个 `checkQuota`（§5.3 不变式），出路也共用同一个 composable。
- */
-const {
-  busy: imageBusy,
-  pending: quotaPending,
-  request: requestImage,
-  confirm: confirmQuota,
-  dismiss: dismissQuota,
-} = useManualSceneImage({
-  generate: (input) => sceneImages.generate(input),
-  notify: (message) => ui.toast(message, 'warning'),
-});
 
 // 只消费新引擎报告的成功生成。载入旧楼、检出分支、浏览图鉴和切换设置都不能触发收费。
 watch(
@@ -1267,56 +1129,11 @@ watch(
           location: msg.floor?.location || undefined,
         });
       } catch {
-        ui.toast('自动配图未能加入队列，可在正文中手动重试', 'warning');
+        ui.toast('自动配图未能加入队列', 'warning');
       }
     }
   },
 );
-
-/** 整条消息正文，已剥掉全部插画标记 —— `message-end` 的 `intent` 就是它（§10.2b） */
-function strippedNarrativeOf(content: string): string {
-  return splitSceneImageSegments(content)
-    .filter(
-      (segment): segment is Extract<typeof segment, { kind: 'text' }> => segment.kind === 'text',
-    )
-    .map((segment) => segment.text)
-    .join('')
-    .trim();
-}
-
-async function ctxSceneImage() {
-  const msg = findMessage(ctxMenu.value?.msgId);
-  closeCtxMenu();
-  await illustrate(msg);
-}
-
-async function illustrate(msg: ChatMessage | undefined) {
-  if (!msg || s.imageGenMode === 'off' || (props.turn && toolsLocked.value)) return;
-  const saveId = sceneImages.activeSaveId;
-  if (saveId === null || (props.turn && saveId !== head.value?.saveId)) {
-    ui.toast('还没有载入存档，暂时画不了', 'warning');
-    return;
-  }
-  const turn = msg.turn ?? 0;
-  const narrative = props.turn ? floorProse(msg.content) : strippedNarrativeOf(msg.content);
-  await requestImage({
-    saveId,
-    messageId: msg.id,
-    turn,
-    // 🔴 message-end（D34）：渲染在该消息正文之后，occurrence 由 store 在同 anchorKind
-    //    内顺延 —— 与标记那一路各自独立计数，互不干扰
-    anchorKind: 'message-end',
-    // 不做选中文本锚定：那是这套东西里最脆弱的一半（原文一改锚点就丢）
-    intent: narrative,
-    // 这里没有 story 写的标题，侧链跑完之前先用回合号占位（desc 之后会兼任说明）
-    title: `第 ${turn} 回合的插画`,
-    // 没有标记就没有出场角色名单 —— 侧链自己从正文里看
-    characters: [],
-    // 没有标记可钳，rating 上限就是这一张的 rating（D38）
-    rating: effectiveMaxRating(s.imageMaxRating, s.nsfwContent),
-    narrative,
-  });
-}
 
 function handleGlobalClick() {
   closeCtxMenu();
@@ -1351,7 +1168,6 @@ onMounted(() => {
   locateLastFloor();
 });
 onUnmounted(() => {
-  cancelRewrite();
   chatSize?.disconnect();
   window.removeEventListener('click', handleGlobalClick);
   window.removeEventListener('keydown', handleEsc);
@@ -1604,7 +1420,7 @@ defineExpose({
               role="group"
               aria-label="这一回合的操作"
             >
-              <slot v-if="turn && !rewriting" name="turn-actions" />
+              <slot v-if="turn" name="turn-actions" />
               <template v-else-if="!turn && latestTurnRollbackable">
                 <button
                   type="button"
@@ -1623,41 +1439,13 @@ defineExpose({
                   <i class="fa-solid fa-rotate-left" aria-hidden="true" /> 回退
                 </button>
               </template>
-              <button
-                v-if="menuFor(msg).canRewrite"
-                type="button"
-                class="turn-action"
-                :disabled="toolsLocked"
-                @click="rewriteProse(msg.id)"
-              >
-                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
-                {{ rewriting ? '润色中…' : '润色' }}
-              </button>
-              <button
-                v-if="msg.preRewriteContent !== undefined"
-                type="button"
-                class="turn-action"
-                :disabled="toolsLocked"
-                @click="restorePreRewrite(msg.id)"
-              >
-                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true" /> 还原润色前
-              </button>
-              <button
-                v-if="s.imageGenMode !== 'off'"
-                type="button"
-                class="turn-action"
-                :disabled="imageBusy || toolsLocked"
-                @click="illustrate(msg)"
-              >
+              <button v-if="s.imageGenMode !== 'off'" type="button" class="turn-action" disabled>
                 <i class="fa-solid fa-image" aria-hidden="true" /> 配图
               </button>
               <button type="button" class="turn-action" @click="copyMessage(msg)">
                 <i class="fa-solid fa-copy" aria-hidden="true" /> 复制
               </button>
-              <span v-if="rewriting" class="turn-actions-note" role="status">
-                <span class="turn-actions-spinner" aria-hidden="true" />正在润色正文…
-              </span>
-              <span v-else-if="!turn && !latestTurnRollbackable" class="turn-actions-note">
+              <span v-if="!turn && !latestTurnRollbackable" class="turn-actions-note">
                 {{ OPENING_TURN_NOTE }}
               </span>
             </div>
@@ -1765,7 +1553,6 @@ defineExpose({
         <i class="fa-solid fa-arrow-down" aria-hidden="true" /> 到最新
       </AppButton>
     </div>
-    <!-- 润色进行中锁住发送（GAME-07）：润色结果会写回最新正文，期间开新回合会两头打架 -->
     <!-- 演出控制条：浮在输入框上沿，只给正在演的那一条；可收起（设置 stagedControlsCollapsed） -->
     <Transition name="stage-dock-fade">
       <StageControls
@@ -1791,7 +1578,6 @@ defineExpose({
       :send-label="turn?.revising ? '生成新分支' : '发送'"
       :stop-label="turn ? '取消生成' : undefined"
       :stopping="!turn && game.currentAgentActivityRun?.status === 'stopping'"
-      :locked-reason="rewriting ? '正在润色正文，完成后再继续…' : undefined"
       :hold-options="holdStageOptions"
       @update:model-value="emit('update:input', $event)"
       @send="sendInput"
@@ -1800,7 +1586,7 @@ defineExpose({
       <template v-if="$slots['after-messages']" #options><slot name="after-messages" /></template>
     </InputBar>
 
-    <!-- 右键菜单（回退只在最新一条；配图哪条都行，off 档下整项不出现） -->
+    <!-- 消息右键菜单 -->
     <Teleport to="body">
       <div
         v-if="ctxMenu"
@@ -1823,57 +1609,23 @@ defineExpose({
           {{ ctxMenu.role === 'user' ? '回退到这条输入' : '回退本轮' }}
         </button>
         <button
-          v-if="ctxMenu.canImage"
+          v-if="ctxMenu.canEdit"
           type="button"
           role="menuitem"
           class="ctx-item"
-          @click.stop="ctxSceneImage"
+          :disabled="toolsLocked"
+          @click.stop="ctxEditReply"
         >
+          <i class="fa-solid fa-pen" aria-hidden="true" /> 编辑回复
+        </button>
+        <button v-if="ctxMenu.canImage" type="button" role="menuitem" class="ctx-item" disabled>
           <i class="fa-solid fa-image" aria-hidden="true" /> 为这一段配图
-        </button>
-        <button
-          v-if="ctxMenu.canRewrite"
-          type="button"
-          role="menuitem"
-          class="ctx-item"
-          :disabled="toolsLocked"
-          @click.stop="ctxRewriteProse"
-        >
-          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" /> 润色正文
-        </button>
-        <button
-          v-if="ctxMenu.canRestore"
-          type="button"
-          role="menuitem"
-          class="ctx-item"
-          :disabled="toolsLocked"
-          @click.stop="ctxRestorePreRewrite"
-        >
-          <i class="fa-solid fa-clock-rotate-left" aria-hidden="true" /> 还原润色前
         </button>
         <button type="button" role="menuitem" class="ctx-item" @click.stop="ctxCopy">
           <i class="fa-solid fa-copy" aria-hidden="true" /> 复制
         </button>
       </div>
     </Teleport>
-
-    <!--
-      限额确认（D24）—— 手动**永不被拦死**，最多是要确认一下。
-      🔴 显示的是 checkQuota 原样给的那句中文：它已经按「还能继续、只是要确认」的
-         口吻写好了，在这里改写会让人以为功能坏了。
-    -->
-    <AppModal
-      :open="quotaPending !== null"
-      title="继续生成这张插画？"
-      size="sm"
-      @update:open="dismissQuota"
-    >
-      <p class="quota-msg">{{ quotaPending?.message }}</p>
-      <template #footer>
-        <AppButton variant="ghost" @click="dismissQuota">算了</AppButton>
-        <AppButton variant="primary" :loading="imageBusy" @click="confirmQuota">仍然生成</AppButton>
-      </template>
-    </AppModal>
   </div>
 </template>
 
@@ -2343,14 +2095,6 @@ defineExpose({
   padding: 3px 4px;
   color: var(--theme-text-muted);
 }
-.turn-actions-spinner {
-  width: 0.75rem;
-  height: 0.75rem;
-  border: 2px solid color-mix(in srgb, var(--theme-primary) 25%, transparent);
-  border-top-color: var(--theme-primary);
-  border-radius: 50%;
-  animation: thinking-spin 0.8s linear infinite;
-}
 @media (prefers-reduced-motion: reduce) {
   .turn-actions,
   .turn-actions :deep(.turn-action) {
@@ -2403,14 +2147,5 @@ defineExpose({
   width: 1rem;
   text-align: center;
   opacity: 0.8;
-}
-
-/* 限额确认弹窗正文 —— 一句话，不缩进（它不是叙事） */
-.quota-msg {
-  margin: 0;
-  color: var(--theme-text-secondary);
-  font-size: 0.875rem;
-  line-height: 1.7;
-  text-indent: 0;
 }
 </style>

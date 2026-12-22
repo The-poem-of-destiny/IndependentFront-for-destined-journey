@@ -244,7 +244,7 @@ async function split(rows: Floor[]) {
   return { snapshots, requests };
 }
 
-/** 仅用于新档。楼层以档内 turnId 为主键，只有活动指针允许改写。 */
+/** 楼层以档内 turnId 为主键。只有当前叙事楼可原位编辑或重算。 */
 export class FloorStore {
   private readonly db: Dexie;
   private readonly heads: Table<StoredHead, string>;
@@ -276,17 +276,21 @@ export class FloorStore {
 
   private write(
     saveId: string,
-    action: (insert: (firstSequence?: number) => Promise<void>) => Promise<void>,
+    action: (insert: (firstSequence?: number, replace?: boolean) => Promise<void>) => Promise<void>,
     rows: Floor[] = [],
   ): Promise<void> {
     return withSaveWriteLock(saveId, async () => {
       // 摘要计算不占用 IndexedDB 事务，仍遵循同档写入顺序。
       const { snapshots, requests } = await split(rows);
-      const insert = async (firstSequence = 0) => {
-        await this.floors.bulkAdd(
-          rows.map((row, i) => ({ ...message(row), sequence: firstSequence + i })),
-        );
-        await this.snapshots.bulkAdd(snapshots);
+      const insert = async (firstSequence = 0, replace = false) => {
+        const messages = rows.map((row, i) => ({ ...message(row), sequence: firstSequence + i }));
+        if (replace) {
+          await this.floors.bulkPut(messages);
+          await this.snapshots.bulkPut(snapshots);
+        } else {
+          await this.floors.bulkAdd(messages);
+          await this.snapshots.bulkAdd(snapshots);
+        }
         for (const request of requests.values()) {
           if (!(await this.requests.where(':id').equals([saveId, request.id]).count())) {
             await this.requests.add(request);
@@ -950,6 +954,64 @@ export class FloorStore {
         });
       },
       [{ id: turnId, parentId, saveId, data: snapshot }],
+    );
+  }
+
+  /** 消息、快照和版本一起更新，原楼号、顺序、标记与分支指针不变。 */
+  async replaceReply(expected: Head, floor: Floor) {
+    const base = pointer(expected);
+    const candidate = structuredClone(floor);
+    const { saveId, id, parentId, data } = candidate;
+    checkFloorValues(data);
+    await this.write(
+      saveId,
+      async (insert) => {
+        const head = await this.checkHead(saveId, base);
+        await this.checkedDraft(saveId, base, null);
+        const current = await this.floors.get([saveId, id]);
+        if (
+          !current ||
+          id !== head.headId ||
+          !parentId ||
+          parentId !== current.parentId ||
+          message(current).kind !== 'story' ||
+          data.runtime.kind !== 'story' ||
+          current.data.contentId !== data.contentId ||
+          current.data.input !== data.input
+        )
+          throw new Error('只能修改当前叙事回复');
+        // 回退到旧楼时它可能是多个分支的共同历史，改写后子楼快照将失去对应的父状态。
+        if (
+          await this.floors
+            .where('saveId')
+            .equals(saveId)
+            .filter((entry) => entry.parentId === id)
+            .first()
+        )
+          throw new Error('此楼已有后续回复或操作，无法原位修改');
+        await insert('sequence' in current ? current.sequence : 0, true);
+        // 旧档可能保存过仅供阅读的润色文本，不能让它继续遮住编辑后的原文。
+        if (current.data.raw !== data.raw) {
+          const rewrites = fields(head.notes?.rewrites);
+          if (current.data.text !== data.text || rewrites[id]) {
+            // 旧总结不再替代用户改过的正文。保留记录供查看，撤销仍在读取旧文的任务。
+            await this.journals
+              .where('saveId')
+              .equals(saveId)
+              .filter((entry) => entry.kind !== 'discussion' && !!entry.covers?.includes(id))
+              .modify((entry) => {
+                if (entry.status === 'pending') {
+                  delete entry.claim;
+                  entry.status = 'failed';
+                  entry.error = '正文已修改，请重新总结';
+                } else if (entry.status !== 'failed') entry.hidden = true;
+              });
+          }
+          delete rewrites[id];
+        }
+        await this.heads.put({ ...head, revision: head.revision + 1, updatedAt: Date.now() });
+      },
+      [candidate],
     );
   }
 

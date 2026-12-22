@@ -1,5 +1,5 @@
 import Dexie from 'dexie';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyLocalAction,
   localActionSummary,
@@ -8,6 +8,12 @@ import {
 import { atlas } from '../../../../src/core/turn/actions/world';
 import { FloorStore, type FloorData } from '../../../../src/core/turn/floor-store';
 import { replay, type ReplayRules } from '../../../../src/core/turn/replay';
+
+// 单独保留旧战斗结算器的回归覆盖，正式入口的禁用行为见 combat-disabled.test.ts。
+vi.mock('@engine/turn/actions/combat', async (load) => ({
+  ...(await load<typeof import('@engine/turn/actions/combat')>()),
+  LOCAL_COMBAT_ENABLED: true,
+}));
 
 const geo = {
   places: [

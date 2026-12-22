@@ -27,6 +27,7 @@ import CalendarPanel from './CalendarPanel.vue';
 import StateEditorPanel from './StateEditorPanel.vue';
 import DebugPanel from './DebugPanel.vue';
 import MiniPlayer from './MiniPlayer.vue';
+import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import CombatPanel from './combat/CombatPanel.vue';
 import GameMenu from './GameMenu.vue';
 import FxGameLayer from '../fx/FxGameLayer.vue';
@@ -67,7 +68,7 @@ const turnTitle = computed(() => {
 });
 
 function editReply() {
-  if (!turn.active || turn.blocked) return;
+  if (!turn.active || turn.blocked || turn.hasChildren) return;
   turn.clearError();
   turn.savedEdit = turn.active.data.raw;
 }
@@ -157,6 +158,7 @@ function onModalOpenChange(open: boolean) {
           @send="turn.send"
           @select-option="turn.pickChoice($event, false)"
           @stop="turn.cancel"
+          @edit-reply="editReply"
         >
           <template v-if="turn.active" #turn-actions>
             <button
@@ -172,21 +174,19 @@ function onModalOpenChange(open: boolean) {
               <button
                 type="button"
                 class="turn-action"
-                :disabled="turn.blocked"
-                @click="turn.resample"
+                :disabled="turn.blocked || turn.endpointMissing || !turn.endpoints.length"
+                @click="turn.regenerate"
               >
-                <i class="fa-solid fa-rotate" aria-hidden="true"></i>同条件重抽
+                <i class="fa-solid fa-rotate" aria-hidden="true"></i>重新生成
               </button>
               <button
                 type="button"
                 class="turn-action"
-                :disabled="turn.blocked"
-                @click="turn.beginRebuild"
+                :disabled="turn.blocked || turn.hasChildren"
+                :title="turn.hasChildren ? '此楼已有后续回复或操作' : undefined"
+                @click="turn.recalculate"
               >
-                <i class="fa-solid fa-code-branch" aria-hidden="true"></i>重新组装
-              </button>
-              <button type="button" class="turn-action" :disabled="turn.blocked" @click="editReply">
-                <i class="fa-solid fa-pen" aria-hidden="true"></i>修正回复
+                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>重新更新变量
               </button>
             </template>
             <button type="button" class="turn-action" @click="floor.open('records')">
@@ -224,7 +224,7 @@ function onModalOpenChange(open: boolean) {
     />
     <TurnDialogs :session="session" />
     <template v-if="turn.ready">
-      <CombatPanel v-if="game.activeModal === 'combat'" />
+      <CombatPanel v-if="LOCAL_COMBAT_ENABLED && game.activeModal === 'combat'" />
 
       <AppModal
         title="背包 / 装备 / 技能"

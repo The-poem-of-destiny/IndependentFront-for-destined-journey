@@ -4,9 +4,7 @@ import { applyNsfwMode, nsfwEnabled } from '@engine/content/nsfw-filter';
 import type { FloorData } from '@engine/turn/floor-store';
 import { blockedReason, type LocalAction } from '@engine/turn/actions';
 import { row, visible } from '@engine/turn/actions/shared';
-import { useFloorUI } from '@ui/lib/floor-ui';
 
-const surface = useFloorUI();
 const props = defineProps<{
   floor: FloorData;
   busy: boolean;
@@ -46,7 +44,6 @@ watch(
       >
         {{ name }}
       </button>
-      <button type="button" :disabled="busy" @click="surface?.open('combat')">战斗</button>
     </div>
     <p v-if="restriction" role="status">{{ restriction }}</p>
     <fieldset :disabled="busy || !!restriction">

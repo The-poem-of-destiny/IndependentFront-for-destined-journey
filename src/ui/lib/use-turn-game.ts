@@ -219,7 +219,9 @@ export function useTurnGame() {
       engine = new TurnSession(store, { ...rules.value, contentId: next.floor.data.contentId });
     showBranch(
       next,
-      !choose && active.value?.saveId === saveId && next.floor.parentId === active.value.id,
+      !choose &&
+        active.value?.saveId === saveId &&
+        (next.floor.parentId === active.value.id || next.floor.id === active.value.id),
     );
     ui.turnSaveId = saveId;
     showDraft(pending);
@@ -447,14 +449,14 @@ export function useTurnGame() {
       const { floor, head } = view.value;
       const previous = retry ? draft.value : undefined;
       const action = input.value;
-      const offer = gift.value;
+      const offer = previous ? (previous.runtime?.gift as GiftIntent | undefined) : gift.value;
       if (retry && !previous) return;
       if (unsaved.value && !retry) return;
       if (draft.value && !stale.value && !retry) return;
       controller = new AbortController();
       const signal = controller.signal;
       stage.value = 'prepare';
-      const resuming = !!previous || mode === 'resample';
+      const resuming = mode === 'resample';
       const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
       const needsPreset = snapshot.protected === true || typeof snapshot.pluginId === 'string';
       const saved =
@@ -531,17 +533,20 @@ export function useTurnGame() {
     gift.value = { ...intent };
     error.value = '';
   }
-  const correct = (raw: string) =>
-    guard(async () => {
-      if (!view.value || !engine || unsaved.value || (draft.value && !stale.value)) return;
-      await requireRules();
-      if (!engine) return;
-      const { head, floor } = view.value;
+  const editReply = (raw: string) =>
+    writeFloor(async ({ floor, head }, session) => {
+      await session.editReply(floor.saveId, head, raw);
+      await read(floor.saveId);
+    }, false);
+
+  const recalculate = () =>
+    writeFloor(async ({ floor, head }, session) => {
       stage.value = 'settle';
-      const outcome = await engine.correct(floor.saveId, head, raw);
-      await finish(floor.saveId, outcome);
-      if (outcome.status === 'saved') notice.value = '修正已另存为新分支，原回复仍可切回。';
-    });
+      await session.recalculate(floor.saveId, head);
+      await read(floor.saveId);
+      notice.value = '变量已更新';
+    }, false);
+
   function writeFloor(
     task: (current: TurnView, session: TurnSession) => Promise<void>,
     strict: boolean,
@@ -589,7 +594,7 @@ export function useTurnGame() {
     return !disposed && saveId === active.value?.saveId ? result : undefined;
   };
 
-  // 润色、插画提示等单次请求复用对话连接与预设的后台参数，不触发剧情结算。
+  // 插画提示等单次请求复用对话连接与预设的后台参数，不触发剧情结算。
   async function ask(system: string, text: string, signal?: AbortSignal) {
     const floor = active.value;
     if (!floor) throw new Error('当前没有存档');
@@ -826,7 +831,8 @@ export function useTurnGame() {
     input,
     gift,
     stageGift,
-    correct,
+    editReply,
+    recalculate,
     generationMode,
     preview,
     selection,

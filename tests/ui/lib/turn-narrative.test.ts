@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { splitTurnNarrative, turnNarrativeText } from '@ui/lib/turn-narrative';
-import { floorProse, floorRewritePlan, floorStory } from '@ui/lib/turn-chat';
+import { floorProse, floorStory } from '@ui/lib/turn-chat';
 
 describe('原卡正文只读展示', () => {
   it('保留图文顺序、语义卡片和行动表，将注释和外部样式排除在检索之外', () => {
@@ -40,8 +40,8 @@ describe('原卡正文只读展示', () => {
   });
 });
 
-describe('楼层润色分段', () => {
-  it('多段保留图意、卡片、分节与空白，只改写叙述，第二次润色沿用新正文', () => {
+describe('楼层可见文字', () => {
+  it('复制时保留卡片文字，排除图意、思考与分节标记', () => {
     const anchors = [
       '<item_info>剑</item_info>',
       '<scene_info>城门</scene_info>',
@@ -50,33 +50,15 @@ describe('楼层润色分段', () => {
       '<beat enter="甲"/>',
       '<scene_image>图意</scene_image>',
     ].join('\n');
-    const plan = floorRewritePlan('早晨  \n' + anchors + '\n  入城<think>测试</think>');
-    expect(plan.input).toBe('【第1段】\n早晨\n\n【第2段】\n入城');
-    const polished = plan.restore(
-      '【第1段】拂晓<scene_image>新图</scene_image>\n【第2段】进门<char_info>新卡</char_info>',
+    const text = floorProse(
+      floorStory('早晨  \n' + anchors + '\n  入城<think>测试</think>').content,
     );
-    expect(polished).toBe('拂晓  \n' + anchors + '\n  进门');
-    expect(floorRewritePlan(polished).input).toBe('【第1段】\n拂晓\n\n【第2段】\n进门');
-    expect(floorProse(floorStory(polished).content)).not.toMatch(/新卡|图意|新图|测试|【第/);
+    expect(text).toContain('剑');
+    expect(text).toContain('入城');
+    expect(text).not.toMatch(/图意|测试|beat|scene_image/);
   });
-  it.each([
-    '少段',
-    '【第1段】甲',
-    '【第1段】甲【第2段】',
-    '【第2段】甲【第1段】乙',
-    '【第1段】甲【第1段】乙',
-  ])('多段回复格式不完整时不替换原楼层（%s）', (reply) => {
-    expect(() => floorRewritePlan('甲<beat/>乙').restore(reply)).toThrow(/分段不完整/);
-  });
-  it('没有正文时不发请求，不接纳隐藏或仅卡片的回复，转义标签保持字面量', () => {
-    expect(() =>
-      floorRewritePlan('<char_info>来客</char_info><scene_image>图意</scene_image>'),
-    ).toThrow(/没有可润色/);
-    const plan = floorRewritePlan('正文');
-    expect(() => plan.restore('<char_info>来客</char_info><think>推理</think>')).toThrow(
-      /没有收到/,
-    );
-    const text = plan.restore('&lt;beat/&gt; A &amp; B');
+  it('转义标签保持字面量', () => {
+    const text = '&lt;beat/&gt; A &amp; B';
     expect(floorStory(text).breaks).toEqual([]);
     expect(floorProse(floorStory(text).content)).toBe('<beat/> A & B');
   });
