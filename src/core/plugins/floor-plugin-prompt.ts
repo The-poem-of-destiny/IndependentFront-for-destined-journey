@@ -1,25 +1,5 @@
 import type { PluginPromptInputs } from '../types/types-plugin';
 import { PLUGIN_LIMITS } from './plugin-surface';
-import { createdRole, type CreatedRole } from '../turn/creation';
-import { uidPartition } from '../content/worldbook-uid';
-import { WORKSHOP_PARTITION } from '../workshop/workshop-types';
-
-/** 已安装社区扩展只替换额外资料，不改命定核心、预设或可执行目录。 */
-export function withWorkshopEntries(
-  creation: CreatedRole | undefined,
-  entries: unknown,
-): CreatedRole | undefined {
-  if (!creation || !Array.isArray(entries)) return creation;
-  const checked = createdRole.shape.extraEntries.safeParse(entries);
-  if (!checked.success) return creation;
-  return {
-    ...creation,
-    extraEntries: [
-      ...creation.extraEntries.filter((entry) => uidPartition(entry.uid) !== WORKSHOP_PARTITION),
-      ...checked.data.filter((entry) => uidPartition(entry.uid) === WORKSHOP_PARTITION),
-    ],
-  };
-}
 
 /** 普通插件只能提供带归属的参考文本。调用处在模板求值之后注入，不能由此写宏或工具尾部。 */
 export function renderFloorPluginPrompt(inputs: PluginPromptInputs): string {

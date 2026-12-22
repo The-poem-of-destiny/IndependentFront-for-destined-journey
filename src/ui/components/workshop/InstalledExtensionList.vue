@@ -2,19 +2,13 @@
 /**
  * 已安装的社区扩展列表（W-01，2026-11-14）—— 扩展管理页上的**纯本地**维护面。
  *
- * 创意工坊入口锁定期间（见 `workshop-lock.ts`），更新/卸载只存在于进不去的工坊页，
- * 锁定前装过的项目因此删不掉。这里补一个不走网络的「卸载」，并把已装版本与
- * 条目/规则数量摆出来；查更新、更新这类要连上游的动作**刻意不放**。
- *
- * 卸载前用 `confirmDialog` 点名项目，并列出当前勾选启用了它的存档（W-08）——
- * 启用数据与 `CommunityExtensionSettings` 同源（`lib/workshop-enable.ts` 回读
- * 存档 `metadata.enabledWorldBookEntries`）。真正的删除走 `workshop-store.uninstall`
- * （执行器，不在这里加任何转换逻辑）。
+ * 不联网查更新。卸载前重新读取楼层存档，按启用面板的同一口径列出受影响的存档。
+ * 读取失败时仍可确认卸载，但明确说明影响范围未知。
  *
  * 文案口径复用 `format.ts`（版本 / 日期 / 处置记录摘要），与工坊页已装列表一致。
  */
 import { computed, ref } from 'vue';
-import type { SaveSlot, WorkshopProject, WorldBook } from '@engine/types/types';
+import type { WorkshopProject } from '@engine/types/types';
 import {
   groupWorkshopNotes,
   workshopBookId,
@@ -22,19 +16,17 @@ import {
 } from '@engine/workshop/workshop-types';
 import AppButton from '../shared/AppButton.vue';
 import { confirmDialog } from '../../lib/confirm-dialog';
-import { buildWorkshopEnableOptions, selectedWorkshopProjectIds } from '../../lib/workshop-enable';
+import { listPluginSaves } from '../../lib/floor-plugin-saves';
+import { buildWorkshopEnableOptions, floorWorkshopProjectIds } from '../../lib/workshop-enable';
 import { useBeautifierStore } from '../../stores/beautifier-store';
-import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useWorkshopStore } from '../../stores/workshop-store';
 import { useWorldBookStore } from '../../stores/worldbook-store';
 import { formatDate, formatVersion, summarizeNoteGroups } from './format';
-import { WORKSHOP_LOCKED } from './workshop-lock';
 
 const workshop = useWorkshopStore();
 const worldbooks = useWorldBookStore();
 const beautifier = useBeautifierStore();
-const game = useGameStore();
 const ui = useUIStore();
 
 /** 正在卸载的项目 id —— 同一时间只处理一个，避免两次确认交错 */
@@ -64,43 +56,32 @@ const rows = computed<InstalledRow[]>(() =>
   }),
 );
 
-function saveLabel(save: SaveSlot): string {
-  return save.name || save.metadata?.characterName || `存档 ${save.slot + 1}`;
-}
-
-/** 当前勾选启用了该项目的存档名（与启用面板同一套回读口径） */
-function savesEnabling(projectId: string): string[] {
+async function savesEnabling(projectId: string): Promise<string[]> {
+  const saves = await listPluginSaves();
   const options = buildWorkshopEnableOptions(
     workshop.projects,
-    worldbooks.books as unknown as WorldBook[],
+    worldbooks.books,
+    beautifier.userRules,
   );
-  return game.saves
-    .filter((save) =>
-      selectedWorkshopProjectIds(options, save.metadata?.enabledWorldBookEntries ?? []).includes(
-        projectId,
-      ),
-    )
-    .map(saveLabel);
+  return saves
+    .filter((save) => floorWorkshopProjectIds(options, save).includes(projectId))
+    .map((save) => save.name || `存档 ${save.saveId}`);
 }
 
 async function onUninstall(project: WorkshopProject) {
   if (busyId.value) return;
   busyId.value = project.id;
   try {
-    // 存档列表可能还没读（或已过时）；读不到时按「没有存档启用」继续，不拦卸载
-    try {
-      await game.loadSaves();
-    } catch {
-      /* IndexedDB 不可用时没有存档可列 */
-    }
-    const enabledIn = savesEnabling(project.id);
+    const enabledIn = await savesEnabling(project.id).catch(() => undefined);
+    const impact = !enabledIn
+      ? '无法读取存档，可能有存档正在使用此扩展。'
+      : enabledIn.length
+        ? `以下 ${enabledIn.length} 个存档启用了此扩展，卸载后将不再生效。`
+        : '目前没有存档勾选启用它。';
     const confirmed = await confirmDialog({
       title: `卸载「${project.name}」？`,
-      message:
-        enabledIn.length > 0
-          ? `将删除它带来的世界书条目和美化规则，无法撤销。以下 ${enabledIn.length} 个存档勾选启用了它，卸载后这些存档里不再有它的内容：`
-          : '将删除它带来的世界书条目和美化规则，无法撤销。目前没有存档勾选启用它。',
-      details: enabledIn.length > 0 ? enabledIn : undefined,
+      message: `将删除它带来的世界书条目和美化规则，无法撤销。${impact}`,
+      details: enabledIn?.length ? enabledIn : undefined,
       confirmLabel: '卸载',
       danger: true,
     });
@@ -124,10 +105,7 @@ async function onUninstall(project: WorkshopProject) {
   <div class="installed-list" data-testid="installed-extensions">
     <div class="installed-head">
       <h4>已安装的社区扩展</h4>
-      <p>
-        <template v-if="WORKSHOP_LOCKED">创意工坊暂未开放，</template
-        >这里可以查看已装版本并在本地卸载。卸载会影响所有存档。
-      </p>
+      <p>这里可以查看已装版本并在本地卸载。卸载会影响所有存档。</p>
     </div>
 
     <ul class="installed-rows">

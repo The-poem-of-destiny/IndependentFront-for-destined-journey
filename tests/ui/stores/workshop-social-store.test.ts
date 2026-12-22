@@ -21,6 +21,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 import type { WorkshopSocialMeta } from '@engine/workshop/workshop-types';
 import {
+  listProjects,
   resetWorkshopClient,
   setWorkshopClock,
   setWorkshopConfig,
@@ -89,6 +90,11 @@ const LIVE_TOKEN = makeJwt({
 });
 /** 2001 年过期 —— 启动时必须被静默清掉 */
 const DEAD_TOKEN = makeJwt({ userId: 'u-777', username: 'saki', exp: 1_000_000_000 });
+const MIRROR = 'https://mirror.example';
+
+function storeToken(token = LIVE_TOKEN, apiBase = WORKSHOP_API_BASE) {
+  lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ apiBase, token }));
+}
 
 // ── 网络：按 URL 前缀路由，未登记一律 404 ──
 let routes: Array<
@@ -201,6 +207,43 @@ async function flush(times = 4): Promise<void> {
 // ═══════════════════════════════════════════════════════════
 
 describe('init 与本地 token', () => {
+  it('无来源的旧登录态和不同社区的登录态都不用于当前请求', async () => {
+    const auth: (string | undefined)[] = [];
+    setWorkshopFetch(async (_url, init) => {
+      auth.push(init?.headers?.Authorization);
+      return json({ projects: [] });
+    });
+    for (const apiBase of [undefined, MIRROR, WORKSHOP_API_BASE + '/other']) {
+      lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ apiBase, token: LIVE_TOKEN }));
+      setActivePinia(createPinia());
+      const store = useWorkshopSocialStore();
+      store.init();
+      expect(store.isLoggedIn).toBe(false);
+      await listProjects({}, { force: true });
+    }
+    expect(auth).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('切换社区源后即使工坊尚未重新挂载，客户端也不会转发上个社区的凭据', async () => {
+    storeToken();
+    const auth: (string | undefined)[] = [];
+    setWorkshopFetch(async (_url, init) => {
+      auth.push(init?.headers?.Authorization);
+      return json({ projects: [] });
+    });
+    const store = useWorkshopSocialStore();
+    store.init();
+    setWorkshopConfig({ apiBase: MIRROR });
+    await listProjects();
+    store.init();
+    expect(store.user).toBeNull();
+    expect(await store.toggleLike(PROJECT_ID)).toEqual({ status: 'unauthorized' });
+    setWorkshopConfig({ apiBase: WORKSHOP_API_BASE + '/' });
+    store.init();
+    await listProjects();
+    expect(auth).toEqual([undefined, `Bearer ${LIVE_TOKEN}`]);
+  });
+
   it('没有存过 token → 未登录，且不发任何请求', () => {
     const store = useWorkshopSocialStore();
     store.init();
@@ -210,7 +253,7 @@ describe('init 与本地 token', () => {
   });
 
   it('存了有效 token → 恢复登录态，用户信息本地解码（O1：不调 /api/auth/me）', () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     const store = useWorkshopSocialStore();
     store.init();
 
@@ -222,7 +265,7 @@ describe('init 与本地 token', () => {
   });
 
   it('★ 过期 token → 启动即静默登出，并把 localStorage 里那条清掉（D20）', () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: DEAD_TOKEN }));
+    storeToken(DEAD_TOKEN);
     const store = useWorkshopSocialStore();
     store.init();
 
@@ -234,7 +277,12 @@ describe('init 与本地 token', () => {
   });
 
   it('手改坏的 localStorage（非 JSON / 缺 token / 不是 JWT）一律当未登录，绝不抛', () => {
-    for (const bad of ['{{{', '{}', '{"token":123}', '{"token":"not-a-jwt"}']) {
+    for (const bad of [
+      '{{{',
+      '{}',
+      JSON.stringify({ apiBase: WORKSHOP_API_BASE, token: 123 }),
+      JSON.stringify({ apiBase: WORKSHOP_API_BASE, token: 'not-a-jwt' }),
+    ]) {
       lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, bad);
       setActivePinia(createPinia());
       const store = useWorkshopSocialStore();
@@ -244,7 +292,7 @@ describe('init 与本地 token', () => {
   });
 
   it('★ init 之后 client 才带得上身份 —— provider 注册的是取值方式，不是当时的值', async () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     const inits: Array<Record<string, string> | undefined> = [];
     setWorkshopFetch(async (_url, init) => {
       inits.push(init?.headers);
@@ -258,7 +306,7 @@ describe('init 与本地 token', () => {
   });
 
   it('init 幂等（重复调用不重复恢复、不重复注册）', () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     const store = useWorkshopSocialStore();
     store.init();
     store.init();
@@ -275,6 +323,64 @@ describe('init 与本地 token', () => {
 // ═══════════════════════════════════════════════════════════
 
 describe('login', () => {
+  it('登录请求在切换社区后才返回时，不打开旧社区的授权弹窗', async () => {
+    const store = useWorkshopSocialStore();
+    store.init();
+    const task = store.login();
+    setWorkshopConfig({ apiBase: MIRROR });
+    expect((await task).status).toBe('failed');
+    expect(popups).toHaveLength(0);
+    expect(store.isLoggedIn).toBe(false);
+  });
+
+  it('变更社区后不将原登录状态码用于新社区轮询，也不接受旧弹窗回调', async () => {
+    vi.useFakeTimers();
+    const store = useWorkshopSocialStore();
+    for (const callback of [true, false]) {
+      setWorkshopConfig({ apiBase: WORKSHOP_API_BASE });
+      store.init();
+      const task = store.login();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(listeners).toHaveLength(1);
+      setWorkshopConfig({ apiBase: MIRROR });
+      if (callback) emitMessage(callbackMessage());
+      await vi.advanceTimersByTimeAsync(WORKSHOP_LOGIN_POLL_INTERVAL_MS);
+      expect((await task).status).toBe('failed');
+      expect(listeners).toHaveLength(0);
+      expect(store.isLoggedIn).toBe(false);
+      expect(lsBacking.has(WORKSHOP_AUTH_STORAGE_KEY)).toBe(false);
+      expect(countOf(MIRROR)).toBe(0);
+      expect(countOf(POLL_PREFIX)).toBe(0);
+    }
+  });
+
+  it('新社区重新挂载立即结束旧登录，旧轮询结果不能覆盖新登录态', async () => {
+    vi.useFakeTimers();
+    let reply!: (value: WorkshopResponseLike) => void;
+    routes.unshift([
+      POLL_PREFIX,
+      () =>
+        new Promise<WorkshopResponseLike>((resolve) => {
+          reply = resolve;
+        }),
+    ]);
+    const store = useWorkshopSocialStore();
+    store.init();
+    const first = store.login();
+    await vi.advanceTimersByTimeAsync(WORKSHOP_LOGIN_POLL_INTERVAL_MS + 1);
+    expect(countOf(POLL_PREFIX)).toBe(1);
+    setWorkshopConfig({ apiBase: MIRROR });
+    const token = makeJwt({ userId: 'u-other' });
+    storeToken(token, MIRROR);
+    store.init();
+    expect((await first).status).toBe('failed');
+    expect(listeners).toHaveLength(0);
+    reply(json({ ready: true, success: true, token: LIVE_TOKEN }));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.token).toBe(token);
+    expect(store.loginPhase).toBe('idle');
+  });
+
   it('弹窗被拦（window.open 返 null）→ 立刻失败并说清怎么办，不进轮询', async () => {
     popupResult = null;
     const store = useWorkshopSocialStore();
@@ -313,8 +419,9 @@ describe('login', () => {
     expect(store.isLoggedIn).toBe(true);
     expect(store.user?.globalName).toBe('夜见哉川');
     expect(store.loginPhase).toBe('success');
-    // token 落盘（只存 token，不存用户快照）
+    // 只存凭据及所属社区，不存用户快照。
     expect(JSON.parse(lsBacking.get(WORKSHOP_AUTH_STORAGE_KEY) ?? '{}')).toEqual({
+      apiBase: WORKSHOP_API_BASE,
       token: LIVE_TOKEN,
     });
 
@@ -498,7 +605,7 @@ describe('login', () => {
 
   it('登录成功会清掉上一身份的覆盖层（旗标不跨身份，§3.3）', async () => {
     vi.useFakeTimers();
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     routes.push([LIKE_URL, () => json({ liked: true, count: 1 })]);
 
     const store = useWorkshopSocialStore();
@@ -577,7 +684,7 @@ describe('登录地址白名单（开弹窗前的那一刀）', () => {
 
 describe('logout', () => {
   it('★ 一发请求都不出去（上游 logout 是纯 no-op），本地清干净', async () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     routes.push([LIKE_URL, () => json({ liked: true, count: 3 })]);
 
     const store = useWorkshopSocialStore();
@@ -596,7 +703,7 @@ describe('logout', () => {
   });
 
   it('登出后 client 不再带身份', async () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     const inits: Array<Record<string, string> | undefined> = [];
     setWorkshopFetch(async (_url, init) => {
       inits.push(init?.headers);
@@ -619,8 +726,24 @@ describe('logout', () => {
 // ═══════════════════════════════════════════════════════════
 
 describe('toggleLike / toggleSubscribe', () => {
+  it('上个社区的 401 不会清掉新社区的凭据和登录态', async () => {
+    storeToken();
+    const store = useWorkshopSocialStore();
+    store.init();
+    routes.push([LIKE_URL, () => ({ ok: false, status: 401, text: async () => '' })]);
+    const pending = store.toggleLike(PROJECT_ID);
+    setWorkshopConfig({ apiBase: MIRROR });
+    const token = makeJwt({ userId: 'other' });
+    storeToken(token, MIRROR);
+    store.init();
+    expect((await pending).status).toBe('unauthorized');
+    expect(store.token).toBe(token);
+    expect(store.socialOf(PROJECT_ID)).toBeUndefined();
+    expect(lsBacking.has(WORKSHOP_AUTH_STORAGE_KEY)).toBe(true);
+  });
+
   function loggedIn() {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     const store = useWorkshopSocialStore();
     store.init();
     return store;
@@ -912,7 +1035,7 @@ describe('socialOf 的读取规则', () => {
   });
 
   it('★ 覆盖层优先于响应 —— 120 秒的列表缓存不许把刚点完的赞盖回去', async () => {
-    lsBacking.set(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: LIVE_TOKEN }));
+    storeToken();
     routes.push([LIKE_URL, () => json({ liked: true, count: 12 })]);
     const store = useWorkshopSocialStore();
     store.init();

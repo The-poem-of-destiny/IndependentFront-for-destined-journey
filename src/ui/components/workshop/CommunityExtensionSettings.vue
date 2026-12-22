@@ -2,22 +2,24 @@
 /**
  * 已安装社区扩展的启用设置 —— 扩展管理页独占的控制面。
  *
- * 按存档保存选中的工坊资料，和角色创建时的额外资料使用同一条文本通道。
+ * 按楼层存档保存项目引用，生成时从已安装的书读取正文。
  */
 import { computed, onMounted, ref } from 'vue';
-import type { WorldBook } from '@engine/types/types';
-import { WORKSHOP_PARTITION } from '@engine/workshop/workshop-types';
+import { useUIStore } from '../../stores/ui-store';
+import { useBeautifierStore } from '../../stores/beautifier-store';
 import { usePluginStore } from '../../stores/plugin-store';
 import { useWorkshopStore } from '../../stores/workshop-store';
 import { useWorldBookStore } from '../../stores/worldbook-store';
 import {
-  applyWorkshopSelection,
   buildWorkshopEnableOptions,
-  selectedWorkshopProjectIds,
+  floorWorkshopProjectIds,
+  workshopReference,
 } from '../../lib/workshop-enable';
+import AppButton from '../shared/AppButton.vue';
 import WorkshopEnableList from '../shared/WorkshopEnableList.vue';
-import { WORKSHOP_LOCKED } from './workshop-lock';
 
+const ui = useUIStore();
+const beautifier = useBeautifierStore();
 const plugins = usePluginStore();
 const workshop = useWorkshopStore();
 const worldbooks = useWorldBookStore();
@@ -26,43 +28,38 @@ const selectedSaveId = ref('');
 const loading = ref(true);
 const saving = ref(false);
 const errorMsg = ref('');
+const readFailed = ref(false);
 
-const savesByRecent = computed(() => plugins.floorSaves);
+const savesByRecent = computed(() => [...plugins.floorSaves].reverse());
 const selectedSave = computed(
   () => savesByRecent.value.find((save) => save.saveId === selectedSaveId.value) ?? null,
 );
 const options = computed(() =>
-  buildWorkshopEnableOptions(workshop.projects, worldbooks.books as unknown as WorldBook[]),
+  buildWorkshopEnableOptions(workshop.projects, worldbooks.books, beautifier.userRules),
 );
-const tokens = computed<string[]>(
-  () => selectedSave.value?.workshopEntries.map((entry) => entry.uid) ?? [],
+const selectedIds = computed(() =>
+  selectedSave.value ? floorWorkshopProjectIds(options.value, selectedSave.value) : [],
 );
-const selectedIds = computed(() => selectedWorkshopProjectIds(options.value, tokens.value));
-/** 空态（W-02）：工坊锁定时不把人引向那张进不去的卡片 */
-const emptyText = WORKSHOP_LOCKED
-  ? '尚未安装社区扩展。创意工坊暂未开放，目前无法安装新的社区扩展。'
-  : '尚未安装社区扩展 —— 可进入创意工坊浏览并安装';
 
 function chooseDefaultSave() {
   if (selectedSave.value) return;
+  const current = ui.turnSaveId || plugins.activeFloorId;
   selectedSaveId.value =
-    plugins.activeFloorId &&
-    savesByRecent.value.some((save) => save.saveId === plugins.activeFloorId)
-      ? plugins.activeFloorId
+    current && savesByRecent.value.some((save) => save.saveId === current)
+      ? current
       : (savesByRecent.value[0]?.saveId ?? '');
 }
 
 async function load() {
   loading.value = true;
   errorMsg.value = '';
-  const outcomes = await Promise.allSettled([
-    plugins.loadFloorSaves(),
-    workshop.init(),
-    worldbooks.init(),
-  ]);
-  chooseDefaultSave();
-  if (outcomes.some((outcome) => outcome.status === 'rejected')) {
-    errorMsg.value = '部分扩展状态读取失败，请稍后重试';
+  readFailed.value = false;
+  try {
+    await plugins.loadFloorSaves();
+    chooseDefaultSave();
+  } catch {
+    readFailed.value = true;
+    errorMsg.value = '读取存档失败，请重试。';
   }
   loading.value = false;
 }
@@ -77,23 +74,13 @@ async function onToggle(projectId: string) {
   saving.value = true;
   errorMsg.value = '';
   try {
-    const enabled = new Set(applyWorkshopSelection(tokens.value, options.value, next));
-    const entries = worldbooks.books
-      .filter((book) => book.partition === WORKSHOP_PARTITION)
-      .flatMap((book) =>
-        book.entries
-          .filter((entry) => enabled.has(entry.uid))
-          .map((entry) => ({
-            uid: entry.uid,
-            name: entry.name ?? '',
-            keys: [...(entry.key ?? [])],
-            order: entry.order ?? 0,
-            content: entry.content ?? '',
-          })),
-      );
+    const entries = options.value
+      .filter((option) => next.has(option.projectId))
+      .map(workshopReference);
     await plugins.setWorkshopEntries(saveId, entries);
   } catch {
-    errorMsg.value = '保存失败，改动未写入存档';
+    errorMsg.value = '无法确认保存结果，请重新读取存档。';
+    readFailed.value = true;
   } finally {
     saving.value = false;
   }
@@ -110,7 +97,7 @@ onMounted(load);
         <p>启用状态按存档分别保存，不影响其他存档。</p>
       </div>
 
-      <label v-if="savesByRecent.length > 0" class="save-picker">
+      <label v-if="!loading && !readFailed && savesByRecent.length > 0" class="save-picker">
         <span>配置存档</span>
         <select v-model="selectedSaveId" :disabled="saving" aria-label="配置存档">
           <option v-for="save in savesByRecent" :key="save.saveId" :value="save.saveId">
@@ -122,6 +109,7 @@ onMounted(load);
 
     <p v-if="errorMsg" class="settings-error" role="alert">{{ errorMsg }}</p>
     <div v-if="loading" class="settings-empty">正在读取扩展设置…</div>
+    <div v-else-if="readFailed"><AppButton size="sm" @click="load">重试</AppButton></div>
     <div v-else-if="savesByRecent.length === 0" class="settings-empty">
       尚无可配置的存档，创建存档后即可设置社区扩展的启用状态。
     </div>
@@ -130,7 +118,7 @@ onMounted(load);
       :options="options"
       :selected="selectedIds"
       :disabled="saving || !selectedSave"
-      :empty-text="emptyText"
+      empty-text="尚未安装社区扩展，可进入创意工坊浏览并安装。"
       @toggle="onToggle"
     />
   </div>

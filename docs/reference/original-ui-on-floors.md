@@ -33,8 +33,16 @@
 | 消息配图、图鉴 | 手动配图按钮灰显。仍可收藏、重画、导出或定位已有图片。窄屏从工具页跳回故事。旧图随楼层定位，回看不会重复生图 | ChatFlow.floor-images、CgGalleryPanel、GamePage.turn、scene-image-seams |
 | 存档 | 预览名称、种族、等级、资源与五维。改名、导出、恢复和重复导入，核对分支和原档。删除前校验备份和最新进度 | FloorLibrary、TurnSaveRemoval、floor-backup、floor-media |
 | 开发者工具 | 打开调试和逐楼记录，核对提示来源、结算、主线及随机事件。统计导出不含正文、密钥或私有预设 | DebugPanel.history、DebugPanel.random-events、TurnInspector、floor-store |
+| 创意工坊 | 首页、设置或游戏菜单打开扩展管理，进入工坊翻页、搜索与安装。返回后按档勾选，或在创角「命定核心」选择。停用、更新、卸载均影响后续请求，不改历史楼层 | WorkshopPage、WorkshopBrowseModal、CommunityExtensionSettings、workshop-store、floor-plugin-prompt |
 | 本地插件 | 从当前档授权，检查工具、菜单、覆盖层、回填、分支读写和单次告知。撤销权限后，受保护预设重组消息时不再注入该插件的告知 | plugin-runtime-store、plugin-floor-commands、floor-plugin-prompt、floor-supplements |
 | 预设和设置 | 首页、创角和游戏中均可进入预设助手。对话 API 只配置连接。采样、流式和工具输出归预设，世界书独立管理，剧情和记忆各有设置页 | SettingsPage.section-request、ApiSection.card、TurnPresetPanel、WorldBookEditor.permissions、DataSection |
+
+## 创意工坊
+
+- 社区源由内容包或本机资料配置。未配置时只管理已安装的内容。工坊登录凭据只对相应的社区源有效，旧版未标明来源的登录需要重新授权。
+- 安装后回到「扩展管理」选择存档并勾选项目。楼层存档保存项目引用，不复制世界书正文。早期楼层档按完整条目 UID 集合或原工坊核心项目 ID 识别，条目不全时需重新勾选。
+- 每轮只读取已安装且本档启用的项目。启用的常驻条目直接加入，关键词条目按当前输入和最近两轮剧情匹配。楼层使用文本资料和静态美化，不执行工坊 EJS 模板与美化脚本。无单独下载地址时会注明使用详情预览，内容可能不完整。
+- 复验时使用两个隔离存档，将一项带常驻条目的扩展仅在甲档启用。刷新后检查两档的请求，确认仅甲档包含该条目。切回甲档停用、重新启用、卸载后各发送一轮，依次应为无、有、无。检查卸载后原楼层仍可查看。
 
 ## 复验方法
 

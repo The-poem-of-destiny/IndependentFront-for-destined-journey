@@ -31,7 +31,7 @@ import { loadBuiltInWorldBooks } from '@engine/content/builtin-worldbooks';
 import type { WorldBook, WorldBookEntry } from '@engine/types/types';
 import { migrateWorldBooksToDexie, type WorldBookMigrationOutcome } from './worldbook-migration';
 import { useSettingsStore } from './settings-store';
-import { detach, stamped } from './db-write';
+import { afterCommit, detach, stamped } from './db-write';
 import { legacyStashBookAudiences, type LegacyAgentWorldBookStash } from './agent-settings';
 
 /** 落库前统一盖 updatedAt 戳 + 深拷贝（切断 Vue Proxy —— 理由见 db-write，Q-16） */
@@ -125,9 +125,11 @@ export const useWorldBookStore = defineStore('worldbook', () => {
       return;
     }
     await getDatabase().worldBooks.put(row);
-    const idx = diskBooks.value.findIndex((b) => b.id === row.id);
-    if (idx >= 0) diskBooks.value[idx] = row;
-    else diskBooks.value.push(row);
+    afterCommit(() => {
+      const idx = diskBooks.value.findIndex((b) => b.id === row.id);
+      if (idx >= 0) diskBooks.value[idx] = row;
+      else diskBooks.value.push(row);
+    });
   }
 
   /** 批量新增或覆盖（导入 / 工坊安装用） */
@@ -145,7 +147,9 @@ export const useWorldBookStore = defineStore('worldbook', () => {
       return;
     }
     await getDatabase().worldBooks.delete(id);
-    diskBooks.value = diskBooks.value.filter((b) => b.id !== id);
+    afterCommit(() => {
+      diskBooks.value = diskBooks.value.filter((b) => b.id !== id);
+    });
   }
 
   /** 新增或覆盖条目（按 uid 匹配）。书不存在 → 抛，调用方自己决定怎么报 */

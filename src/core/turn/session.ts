@@ -245,7 +245,6 @@ export class TurnSession {
               selection: prompt.selection,
               eventState: prompt.eventState,
             })),
-            workshopEntries: parent.notes?.workshopEntries,
             journal,
             context: legacy ? client.context : context,
             reserve: request.wire.sampling.maxTokens,
@@ -289,7 +288,6 @@ export class TurnSession {
         {
           seed: seed(),
           ...extra,
-          workshopEntries: parent.notes?.workshopEntries,
           journal,
           reserve,
           context,

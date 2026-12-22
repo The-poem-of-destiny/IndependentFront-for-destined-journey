@@ -15,10 +15,14 @@ import { useGameStore } from '../stores/game-store';
 import { useBeautifierStore } from '../stores/beautifier-store';
 import { useWorkshopStore } from '../stores/workshop-store';
 import { useWorldBookStore } from '../stores/worldbook-store';
-import { buildWorkshopEnableOptions, selectedWorkshopProjectIds } from '../lib/workshop-enable';
+import {
+  buildWorkshopEnableOptions,
+  floorWorkshopProjectIds,
+  selectedWorkshopProjectIds,
+} from '../lib/workshop-enable';
 import { workshopBookId } from '@engine/workshop/workshop-types';
 import type { FloorUI } from '../lib/floor-ui';
-import { withWorkshopEntries } from '@engine/plugins/floor-plugin-prompt';
+import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
 
 export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
   const settings = useSettingsStore();
@@ -41,7 +45,7 @@ export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
     const preset = beautifier.presetRules;
     const user = beautifier.userRules;
 
-    const role = withWorkshopEntries(floor?.creation, floor?.notes?.workshopEntries);
+    const role = withoutWorkshopSnapshots(floor?.creation);
     const enabledEntries: string[] = floor
       ? [
           ...(role?.core ? [role.core] : []),
@@ -51,14 +55,21 @@ export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
       : ((game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? []);
     const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(enabledEntries);
 
-    // Workshop rule bindings use `workshop:<projectId>`, while the save stores
-    // namespaced entry UIDs. Resolve that project-level seam here so an
-    // installed rule only runs in saves where its whole project is enabled.
+    // 楼层档与扩展管理、生成共用同一份项目选择。旧版存档仍按完整条目集合匹配。
     const workshopOptions = buildWorkshopEnableOptions(workshop.projects, worldbooks.books);
-    const activeWorkshopProjectIds = selectedWorkshopProjectIds(workshopOptions, enabledEntries);
+    const activeWorkshopProjectIds = floor
+      ? floorWorkshopProjectIds(workshopOptions, {
+          workshopEntries: floorWorkshopSelection(floor.creation, floor.notes),
+        })
+      : selectedWorkshopProjectIds(workshopOptions, enabledEntries);
     for (const projectId of activeWorkshopProjectIds) {
       activeWorldBookIds.add(workshopBookId(projectId));
     }
+    if (floor)
+      for (const option of workshopOptions) {
+        if (activeWorkshopProjectIds.includes(option.projectId))
+          for (const uid of option.entryUids) activeEntryUids.add(uid);
+      }
 
     // 美化绑定启用的世界书（worldBookIds / worldBookEntryUids 二维），
     // 不按角色名 —— 角色是否在场不影响规则激活。

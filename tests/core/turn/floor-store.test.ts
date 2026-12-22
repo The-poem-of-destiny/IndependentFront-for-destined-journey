@@ -195,6 +195,19 @@ describe('新档楼层存储', () => {
     expect((await other.read('档'))?.head).toEqual({ headId: '甲', revision: 1 });
   });
 
+  it('没有创角资料的旧档区分未设置和明确清空的工坊选择', async () => {
+    expect((await store.list())[0].workshopEntries).toBeUndefined();
+    const entry = { uid: 'workshop:p1', name: '测试项目', keys: [], order: 0 };
+    await store.annotate('档', initial, (notes) => {
+      notes.workshopEntries = [entry];
+    });
+    expect((await store.list())[0].workshopEntries).toEqual([entry]);
+    await store.annotate('档', initial, (notes) => {
+      notes.workshopEntries = [];
+    });
+    expect((await store.list())[0].workshopEntries).toEqual([]);
+  });
+
   it('目录和指定父楼预览不改活动指针，当前对话只含本分支的原始消息', async () => {
     expect(await store.branch('空')).toBeUndefined();
     const local = { ...accepted, runtime: { kind: 'local' } };

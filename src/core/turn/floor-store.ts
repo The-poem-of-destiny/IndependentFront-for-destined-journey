@@ -12,6 +12,7 @@ import { withFloorMedia, type FloorMedia } from './floor-media';
 import { floorDiagnostics, journalDiagnostics } from './diagnostics';
 import { row as fields } from './actions/shared';
 import { floorNotices, type FloorNotice } from './floor-notices';
+import { floorWorkshopSelection } from './creation';
 
 /** 已结算的完整快照。运行状态与正文一起恢复，切换分支时不重放操作。 */
 export type FloorData = {
@@ -438,11 +439,15 @@ export class FloorStore {
       const roots = await this.floors.bulkGet(heads.map((h) => [h.saveId, ROOT_ID]));
       return heads.map((h, i) => {
         const row = rows[i];
+        const creation = roots[i]?.data.creation;
         return {
           saveId: h.saveId,
           updatedAt: h.updatedAt,
-          characterName: roots[i]?.data.creation?.name,
-          workshopEntries: h.notes?.workshopEntries ?? roots[i]?.data.creation?.extraEntries,
+          characterName: creation?.name,
+          workshopEntries:
+            creation || h.notes?.workshopEntries !== undefined
+              ? floorWorkshopSelection(creation, h.notes)
+              : undefined,
           ...(Array.isArray(h.notes?.enabledPluginIds)
             ? {
                 enabledPluginIds: h.notes.enabledPluginIds.filter(
@@ -454,7 +459,7 @@ export class FloorStore {
           name:
             typeof h.notes?.name === 'string' && h.notes.name.trim()
               ? h.notes.name
-              : roots[i]?.data.creation?.name,
+              : creation?.name,
           head: pointer(h),
           contentId: row?.data.contentId ?? '',
           text: row?.data.text ?? '存档缺少活动楼层，请从备份恢复',

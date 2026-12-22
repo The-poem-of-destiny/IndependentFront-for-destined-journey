@@ -2,8 +2,7 @@
 /**
  * 创意工坊页（Phase 1 / P1-4）
  *
- * 编排壳: 已装列表 + 四个模态（浏览 / 详情 / 覆盖警告 / 卸载确认）。子组件都是纯呈现或
- * 只读网络，**所有落库动作都收在本文件里**，因为这里有一条不能被绕开的时序。
+ * 页面负责本地安装和卸载，浏览、详情、投稿与管理由各自的弹窗处理。
  *
  * ★ **本页的核心纪律：安装只有一条路，且冲突先于落库（D15）**
  *
@@ -16,8 +15,6 @@
  *
  * 页面不碰 Dexie、不碰 `fetch`: 落库经 `workshop-store`，网络经 `workshop-client`。
  *
- * 社交侧只在本页占**一格**（P3c）: 顶栏的登录位（未登录一个按钮，已登录头像 + 名字 +
- * 登出）。点赞/订阅长在卡片与详情上，不经过本页；投稿/管理面仍不做。
  * 「哪些工坊项目在这个存档里启用」是另一条轴（P1-5，捏人页 + 每存档面板），不在这里。
  */
 import { computed, onMounted, ref, watch } from 'vue';
@@ -63,17 +60,16 @@ const social = useWorkshopSocialStore();
  */
 const workshopConfigured = ref(isWorkshopConfigured());
 
+function loadInstalled() {
+  workshop.init().catch(() => {
+    // 错误由下方列表显示，不能把读库失败当作未安装。
+  });
+}
+
 onMounted(() => {
   workshopConfigured.value = isWorkshopConfigured();
-  if (!workshopConfigured.value) {
-    // 未配置社区源 → 只水合本地已装列表，社交侧一个字节都不碰
-    void workshop.init();
-    return;
-  }
-  // 幂等：init 内部共用同一个 Promise，App.vue 已经踢过的 store 在这里空转
-  void workshop.init();
-  // 同样幂等。做两件事：给 client 注册 token provider、从 localStorage 恢复登录态
-  social.init();
+  loadInstalled();
+  if (workshopConfigured.value) social.init();
 });
 
 const projects = computed<WorkshopProject[]>(() => workshop.projects);
@@ -207,6 +203,9 @@ async function installFromNetwork(projectId: string): Promise<void> {
       return;
     }
     prepared = prep.prepared;
+  } catch (err) {
+    announce(`准备安装失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+    return;
   } finally {
     endBusy();
   }
@@ -232,7 +231,7 @@ async function checkUpdate(projectId: string): Promise<void> {
   try {
     const res = await workshop.checkUpdate(projectId, { force: true });
     if (!res.ok) {
-      announce(describeFailure(res.error), 'error');
+      if (res.error.kind !== 'cancelled') announce(describeFailure(res.error), 'error');
       return;
     }
     announce(
@@ -241,6 +240,8 @@ async function checkUpdate(projectId: string): Promise<void> {
         : `「${res.project.name}」已是最新版本。`,
       res.hasUpdate ? 'info' : 'success',
     );
+  } catch (err) {
+    announce(`检查更新失败：${err instanceof Error ? err.message : String(err)}`, 'error');
   } finally {
     endBusy();
   }
@@ -277,12 +278,13 @@ async function confirmUninstall(): Promise<void> {
 
 /** 头像 URL 拉不动时的兜底标志。换了用户就重置，否则新头像会被上一个人的失败判死 */
 const avatarFailed = ref(false);
-watch(
-  () => social.user?.userId,
-  () => {
-    avatarFailed.value = false;
-  },
-);
+const accountKey = computed(() => social.user?.userId ?? String(social.isLoggedIn));
+watch([() => social.user?.userId, () => social.isLoggedIn], () => {
+  avatarFailed.value = false;
+  // 登录切换时清除上一个账号的草稿、订阅与详情。
+  browseOpen.value = detailOpen.value = submitOpen.value = adminOpen.value = false;
+  submitEditing.value = null;
+});
 
 const accountName = computed(() => discordDisplayName(social.user));
 const avatarUrl = computed(() =>
@@ -392,13 +394,13 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
       -->
       <p v-if="!workshopConfigured" class="wk-unconfigured">
         当前没有配置社区源，无法浏览或安装工坊项目。<br />
-        社区源地址随内容包提供 —— 导入内容包后这一页会自动接上。
+        社区源由内容包提供。导入已配置社区源的内容包后即可浏览。
       </p>
 
       <p v-else class="wk-intro">
         创意工坊的项目由社区投稿，未经本引擎审核。装上之后，它的世界书条目会进入
         <strong>创意工坊</strong> 分区（与内置内容彼此隔离），正则会进入「输出美化」规则库。
-        项目的启用状态与相关设置统一在「扩展管理」页按存档配置。
+        返回「扩展管理」可按存档启用项目。世界书作为文本资料使用，不执行其中的模板脚本。
       </p>
 
       <!--
@@ -441,7 +443,13 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
             投稿
           </AppButton>
 
-          <AppButton variant="primary" size="sm" @click="browseOpen = true">浏览工坊</AppButton>
+          <AppButton
+            variant="primary"
+            size="sm"
+            :disabled="!workshop.ready"
+            @click="browseOpen = true"
+            >浏览工坊</AppButton
+          >
         </div>
       </section>
 
@@ -450,7 +458,13 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
         <h3 class="wk-section-title">
           已安装社区项目<template v-if="workshop.ready">（{{ projects.length }}）</template>
         </h3>
+        <div v-if="workshop.initError && !workshop.ready" class="wk-unconfigured" role="alert">
+          读取已安装项目失败：{{ workshop.initError }}
+          <AppButton variant="secondary" size="sm" @click="loadInstalled">重试</AppButton>
+        </div>
         <WorkshopInstalledList
+          v-else
+          :offline="!workshopConfigured"
           :projects="projects"
           :busy-id="busyId"
           :busy-action="busyAction"
@@ -467,6 +481,7 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
 
     <!-- ═══ 浏览 ═══ -->
     <WorkshopBrowseModal
+      :key="`browse:${accountKey}`"
       v-model:open="browseOpen"
       :installed="projects"
       @open="openDetail"
@@ -475,10 +490,11 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
     />
 
     <!-- ═══ 审核面板（B5） ═══ -->
-    <WorkshopAdminModal v-model:open="adminOpen" @notify="announce" />
+    <WorkshopAdminModal :key="`admin:${accountKey}`" v-model:open="adminOpen" @notify="announce" />
 
     <!-- ═══ 投稿 / 编辑（B4） ═══ -->
     <WorkshopSubmitModal
+      :key="`submit:${accountKey}`"
       v-model:open="submitOpen"
       :editing="submitEditing ?? undefined"
       @submitted="onSubmitted"
@@ -486,6 +502,7 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
 
     <!-- ═══ 详情 ═══ -->
     <WorkshopDetailModal
+      :key="`detail:${accountKey}`"
       v-model:open="detailOpen"
       :project-id="detailId"
       :installed="detailInstalled"
@@ -544,7 +561,8 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
 .workshop-page {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
   background: var(--theme-window-bg);
 }
 
@@ -621,6 +639,8 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
 /* ── 主体 ── */
 .wk-main {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   width: min(100%, 900px);
   margin: 0 auto;
   padding: var(--theme-spacing-xl);

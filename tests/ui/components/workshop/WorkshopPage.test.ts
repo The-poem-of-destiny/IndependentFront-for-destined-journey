@@ -22,6 +22,7 @@ import type { WorkshopUpdateDiff } from '@engine/workshop/workshop-diff';
 import WorkshopPage from '../../../../src/ui/components/workshop/WorkshopPage.vue';
 import {
   fetchProject,
+  listMyProjects,
   listProjects,
   setWorkshopConfig,
 } from '../../../../src/ui/lib/workshop-client';
@@ -33,6 +34,7 @@ vi.mock('../../../../src/ui/lib/workshop-client', async () => {
   );
   return {
     ...actual,
+    listMyProjects: vi.fn(),
     listProjects: vi.fn(async () => ({
       ok: true,
       fromCache: false,
@@ -76,7 +78,7 @@ const h = vi.hoisted(() => {
 
 // ready 默认 true：绝大多数用例关心的是水合**之后**的样子。
 // 水合中（ready:false）另有专门用例——那时列表渲染骨架而**不是**空态。
-const state = reactive<{ projects: WorkshopProject[]; ready: boolean }>({
+const state = reactive<{ projects: WorkshopProject[]; ready: boolean; initError?: string }>({
   projects: [],
   ready: true,
 });
@@ -86,6 +88,9 @@ vi.mock('../../../../src/ui/stores/workshop-store', () => ({
     ...h.fns,
     get projects() {
       return state.projects;
+    },
+    get initError() {
+      return state.initError;
     },
     get ready() {
       return state.ready;
@@ -208,6 +213,7 @@ beforeEach(() => {
     loginHint: '登录需要你已加入某个 Discord 服务器',
   });
   state.projects = [];
+  state.initError = '';
   state.ready = true;
   h.fns.init.mockResolvedValue(undefined);
   h.fns.uninstall.mockResolvedValue(true);
@@ -256,11 +262,27 @@ describe('WorkshopPage — 未配置社区源（D41）', () => {
     await flushPromises();
     expect(h.fns.init).toHaveBeenCalled();
     expect(wrapper.text()).toContain('已安装');
+    expect(wrapper.find('button.wk-row-name').exists()).toBe(false);
+    expect(findButton(wrapper, '查更新')).toBeUndefined();
+    expect(findButton(wrapper, '卸载')).toBeTruthy();
     wrapper.unmount();
   });
 });
 
 describe('WorkshopPage', () => {
+  it('本地读取失败可重试，成功前不允许安装覆盖', async () => {
+    state.ready = false;
+    state.initError = '测试读库失败';
+    h.fns.init.mockRejectedValueOnce(new Error(state.initError));
+    const wrapper = mount(WorkshopPage);
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain('测试读库失败');
+    expect(findButton(wrapper, '浏览工坊')!.attributes('disabled')).toBeDefined();
+    await findButton(wrapper, '重试')!.trigger('click');
+    expect(h.fns.init).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
   it('挂载时踢一脚 store.init，并渲染「浏览工坊」入口', async () => {
     const wrapper = mount(WorkshopPage);
     await flushPromises();
@@ -462,6 +484,46 @@ describe('WorkshopPage', () => {
     await findButton(wrapper, '登出')!.trigger('click');
     expect(socialFns.logout).toHaveBeenCalledTimes(1);
     expect(wrapper.find('[aria-live="polite"]').text()).toContain('已登出');
+    wrapper.unmount();
+  });
+
+  it('登出后重开浏览不保留上一账号的个人项目视图', async () => {
+    socialState.loggedIn = true;
+    socialState.user = { userId: 'u1', username: 'vera', globalName: '维拉', avatar: '' };
+    const wrapper = mount(WorkshopPage, { attachTo: document.body });
+    await flushPromises();
+    await findButton(wrapper, '浏览工坊')!.trigger('click');
+    await flushPromises();
+    vi.mocked(listMyProjects).mockResolvedValueOnce({
+      ok: true,
+      fromCache: false,
+      data: {
+        total: 1,
+        page: 0,
+        pageSize: 1,
+        projects: [makeProject({ name: '账号专属草稿' })],
+        socials: {},
+        listings: {},
+        droppedCount: 0,
+      },
+    });
+    const mine = [...document.body.querySelectorAll<HTMLButtonElement>('.wk-scopechip')].find(
+      (el) => el.textContent?.trim() === '我的项目',
+    );
+    mine!.click();
+    await flushPromises();
+    expect(listMyProjects).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('账号专属草稿');
+    socialState.loggedIn = false;
+    socialState.user = null;
+    await flushPromises();
+    await findButton(wrapper, '浏览工坊')!.trigger('click');
+    await flushPromises();
+    expect(document.body.querySelector('.wk-scopechip.chip-active')?.textContent?.trim()).toBe(
+      '全部',
+    );
+    expect(document.body.textContent).not.toContain('账号专属草稿');
+    expect(listMyProjects).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 

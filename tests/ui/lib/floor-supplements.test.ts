@@ -11,6 +11,7 @@ import {
   resetPluginRunSignalsForTest,
   setPluginPromptInputProvider,
 } from '@ui/lib/plugin-run-signals';
+import { useWorkshopStore } from '@ui/stores/workshop-store';
 import { useSettingsStore } from '@ui/stores/settings-store';
 import { useApiSourceStore } from '@ui/stores/api-source-store';
 
@@ -101,6 +102,33 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   store.close();
   await Dexie.delete(name);
+});
+
+it('主请求和预览均按当前档的工坊核心投影名称，停用或卸载后不再提供', async () => {
+  const parent = (await store.branch(id))!;
+  const core = { uid: 'workshop:p1', name: '旧核心', order: 0, keys: [] };
+  parent.history[0].data.creation = {
+    name: '旅人',
+    persona: JSON.stringify({ 玩家角色: { 姓名: '旅人' }, 命定核心: core.name }),
+    characters: [],
+    disabledCharacters: [],
+    extraEntries: [],
+    openingPrompt: '出发',
+    core,
+  };
+  const workshop = useWorkshopStore();
+  vi.spyOn(workshop, 'init').mockResolvedValue(undefined);
+  workshop.projects = [{ id: 'p1', name: '新版核心' } as (typeof workshop.projects)[number]];
+  for (const preview of [false, true]) {
+    const build = floorSupplements(card, preview);
+    expect((await build(parent, '出发', signal, false)).workshopCoreName).toBe('新版核心');
+    const disabled = { ...parent, notes: { ...parent.notes, workshopEntries: [] } };
+    expect((await build(disabled, '出发', signal, false)).workshopCoreName).toBeUndefined();
+  }
+  workshop.projects = [];
+  expect(
+    (await floorSupplements(card)(parent, '出发', signal, false)).workshopCoreName,
+  ).toBeUndefined();
 });
 
 it('关键词排序和插件权限使用当前父楼，预览不消耗告知，重抽不抢用新告知或重新请求向量', async () => {

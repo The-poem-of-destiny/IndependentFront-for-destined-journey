@@ -585,6 +585,7 @@ export const usePluginStore = defineStore('plugin', () => {
   async function setWorkshopEntries(saveId: string, entries: CreationEntry[]) {
     await editNotes(saveId, (notes) => {
       notes.workshopEntries = entries;
+      notes.workshopEntriesVersion = 2;
     });
   }
   async function toggleFloorPlugin(saveId: string, id: string, enabled: boolean) {

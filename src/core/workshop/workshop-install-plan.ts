@@ -109,7 +109,7 @@ export function planInstall(payload: WorkshopInstallInput, registry: InstallRegi
   const droppedNotes: WorkshopNote[] = [];
 
   const existingEntries = registry.existingEntries ?? [];
-  const isUpdate = existingEntries.length > 0;
+  const isUpdate = registry.installed === true || existingEntries.length > 0;
 
   // 已装条目按名索引；上游重名已在 uniquifyNames 处理，本地重名（用户手改过名）
   // 取先到的那条，后到的等同「上游已移除」进 retired。
@@ -158,6 +158,7 @@ export function planInstall(payload: WorkshopInstallInput, registry: InstallRegi
           projectName: project.name,
           sourceUid: source.sourceUid,
           sourceComment: source.name,
+          ...(source.constant !== undefined ? { constant: source.constant } : {}),
           // 装进去的正文的哈希 —— 下次更新拿它判断用户改没改过
           sourceHash: hashWorkshopContent(source.content),
         },

@@ -18,10 +18,7 @@ const h = vi.hoisted(() => ({
     },
   },
   beautifier: { userRules: [] as any[] },
-  game: {
-    saves: [] as any[],
-    loadSaves: vi.fn(async () => {}),
-  },
+  listPluginSaves: vi.fn<() => Promise<ReturnType<typeof save>[]>>(),
   ui: { toast: vi.fn() },
   confirmDialog: vi.fn(async (_opts: unknown) => true),
 }));
@@ -37,20 +34,20 @@ vi.mock('../../../../src/ui/stores/worldbook-store', () => ({
 vi.mock('../../../../src/ui/stores/beautifier-store', () => ({
   useBeautifierStore: () => h.beautifier,
 }));
-vi.mock('../../../../src/ui/stores/game-store', () => ({ useGameStore: () => h.game }));
+vi.mock('../../../../src/ui/lib/floor-plugin-saves', () => ({
+  listPluginSaves: h.listPluginSaves,
+}));
 vi.mock('../../../../src/ui/stores/ui-store', () => ({ useUIStore: () => h.ui }));
 vi.mock('../../../../src/ui/lib/confirm-dialog', () => ({ confirmDialog: h.confirmDialog }));
 
 const ENTRY_A = 'workshop.p1:creative_workshop/first';
 const ENTRY_B = 'workshop.p1:creative_workshop/second';
 
-function save(id: string, name: string, tokens: string[]) {
+function save(saveId: string, name: string, tokens: string[]) {
   return {
-    id,
+    saveId,
     name,
-    slot: 0,
-    updatedAt: 1,
-    metadata: { characterName: '主角', enabledWorldBookEntries: tokens },
+    workshopEntries: tokens.map((uid) => ({ uid, name: '', keys: [], order: 0, content: '' })),
   };
 }
 
@@ -83,11 +80,11 @@ beforeEach(() => {
     { id: 'workshop-rule:p1:r3' },
     { id: 'workshop-rule:other:r1' },
   ];
-  h.game.saves = [
-    save('s1', '旅途一', [ENTRY_A, ENTRY_B]),
+  h.listPluginSaves.mockResolvedValue([
+    save('s1', '旅途一', ['workshop:p1']),
     save('s2', '旅途二', ['fated:system_core/core']),
     save('s3', '', [ENTRY_A, ENTRY_B]),
-  ];
+  ]);
 });
 
 describe('InstalledExtensionList', () => {
@@ -96,6 +93,7 @@ describe('InstalledExtensionList', () => {
     const text = wrapper.text();
 
     expect(text).toContain('已安装的社区扩展');
+    expect(text).not.toContain('暂未开放');
     expect(text).toContain('社区扩展一');
     expect(text).toContain('已装 v1.2.0');
     expect(text).toContain('2 条世界书条目');
@@ -104,12 +102,12 @@ describe('InstalledExtensionList', () => {
     expect(text).not.toMatch(/(^|[^卸])更新/);
   });
 
-  it('卸载前以危险确认点名项目，并列出勾选启用了它的存档', async () => {
+  it('卸载前同时列出按项目引用和按旧条目启用的楼层存档', async () => {
     const wrapper = mount(InstalledExtensionList);
     await wrapper.get('button').trigger('click');
     await flushPromises();
 
-    expect(h.game.loadSaves).toHaveBeenCalled();
+    expect(h.listPluginSaves).toHaveBeenCalledOnce();
     expect(h.confirmDialog).toHaveBeenCalledOnce();
     const opts = h.confirmDialog.mock.calls[0][0] as {
       title: string;
@@ -120,8 +118,15 @@ describe('InstalledExtensionList', () => {
     expect(opts.title).toContain('社区扩展一');
     expect(opts.danger).toBe(true);
     expect(opts.message).toContain('2 个存档');
-    // 无存档名时退回角色名
-    expect(opts.details).toEqual(['旅途一', '主角']);
+    expect(opts.details).toEqual(['旅途一', '存档 s3']);
+  });
+
+  it('仅含美化规则的项目也提示受影响的存档', async () => {
+    h.worldbooks.books = [];
+    const wrapper = mount(InstalledExtensionList);
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+    expect(h.confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ details: ['旅途一'] }));
   });
 
   it('确认后调用 store 卸载并提示成功', async () => {
@@ -134,7 +139,7 @@ describe('InstalledExtensionList', () => {
   });
 
   it('没有存档启用时也说明清楚，不带空清单', async () => {
-    h.game.saves = [save('s2', '旅途二', [])];
+    h.listPluginSaves.mockResolvedValue([save('s2', '旅途二', [])]);
     const wrapper = mount(InstalledExtensionList);
     await wrapper.get('button').trigger('click');
     await flushPromises();
@@ -142,6 +147,20 @@ describe('InstalledExtensionList', () => {
     const opts = h.confirmDialog.mock.calls[0][0] as { message: string; details?: string[] };
     expect(opts.message).toContain('目前没有存档勾选启用它');
     expect(opts.details).toBeUndefined();
+  });
+
+  it('读取楼层存档失败时提示影响范围未知，仍需确认', async () => {
+    h.listPluginSaves.mockRejectedValueOnce(new Error('读取失败'));
+    h.confirmDialog.mockResolvedValueOnce(false);
+    const wrapper = mount(InstalledExtensionList);
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+
+    const opts = h.confirmDialog.mock.calls[0][0] as { message: string; details?: string[] };
+    expect(opts.message).toContain('无法读取存档');
+    expect(opts.message).not.toContain('目前没有存档');
+    expect(opts.details).toBeUndefined();
+    expect(h.workshop.uninstall).not.toHaveBeenCalled();
   });
 
   it('取消确认时不卸载', async () => {

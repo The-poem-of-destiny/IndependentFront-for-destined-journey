@@ -75,6 +75,7 @@ export interface WorldBookEntry {
       projectName: string;
       sourceUid: string | number; // 上游原始 uid，仅溯源
       sourceComment: string; // 上游 comment（= 本引擎的 name）
+      constant?: boolean; // 常驻条目不要求关键词命中
       sourceHash: string; // 安装时正文哈希 —— 供 D15 精确判定是否被改过
     };
     /** 条目路由元数据（内容计划 §3.1）：读取范围、Story 放置、激活规则与稳定身份 */

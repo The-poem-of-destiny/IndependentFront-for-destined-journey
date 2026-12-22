@@ -16,10 +16,15 @@ import { createMacros } from './macros';
 import { renderTemplates } from './templates';
 import { selectLore } from './world';
 import { creationLore } from './creation-lore';
-import { activeRole, creationContext, scopedCardPrompt } from '../creation';
+import {
+  activeRole,
+  creationContext,
+  scopedCardPrompt,
+  withoutWorkshopSnapshots,
+} from '../creation';
 import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
-import { renderFloorPluginPrompt, withWorkshopEntries } from '../../plugins/floor-plugin-prompt';
+import { renderFloorPluginPrompt } from '../../plugins/floor-plugin-prompt';
 
 type Injection = TurnMessage & {
   should_scan: boolean;
@@ -28,9 +33,10 @@ type Injection = TurnMessage & {
   position: string;
 };
 export type TurnSupplements = {
+  /** 建档时选作核心的工坊项目仍在本档启用时，使用已装版本的名称。 */
+  workshopCoreName?: string;
   creationOverrides?: import('./creation-lore').CreationOverrides;
   plugins?: import('../../types/types-plugin').PluginPromptInputs;
-  workshopEntries?: unknown;
   memories?: string[];
   lore?: string[];
   excludedLore?: number[];
@@ -121,9 +127,9 @@ export async function assemblePrompt(
 ) {
   if (!rules.prompt || !rules.geo || parent.contentId !== rules.contentId)
     throw new Error('缺少匹配的卡片、地理或预设');
-  const creation = withWorkshopEntries(
+  const creation = withoutWorkshopSnapshots(
     activeRole(history[0]?.data.creation, parent.runtime.meta),
-    options.workshopEntries,
+    options.workshopCoreName,
   );
   const card = scopedCardPrompt(rules.prompt, creation);
   if (!input.trim()) throw new Error('缺少本轮玩家输入');

@@ -1,5 +1,7 @@
 # 创意工坊兼容层设计 v2
 
+> **2026-12-22 楼层存档适配**。本页的 D10、D12 和执行环境描述记录原版实现。楼层存档按项目引用启用，兼容早期楼层档的完整条目 UID 集合。每次生成读取当前安装的世界书，按条目开关、常驻标记和关键词筛选。楼层不执行投稿里的 EJS 和美化脚本。操作与复验见[原界面逐项验收](../reference/original-ui-on-floors.md)。
+
 > **创作者入口**：[世界书 EJS 与输出美化正则创作指南](../reference/worldbook-ejs-regex-authoring-guide.md)。本文记录工坊架构决策；D16 的早期 `v-html` 结论已由“D16 二次修订”取代。
 >
 > 状态：**已实施（Phase 0 / 0b / 1 全部落地，2026-07-31）** · 分支 `creative-workshop-integration-v1`

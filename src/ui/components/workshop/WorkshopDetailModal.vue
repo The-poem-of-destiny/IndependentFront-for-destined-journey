@@ -11,10 +11,8 @@
  * `social`（零额外请求）。动作与状态封在 `WorkshopSocialActions` 里，与卡片同源。
  * 投稿/管理面仍不做。
  *
- * 数据来源分工（P1-2 实测，最容易搞错的一处）:
- * - **正则条目** ← 详情响应的 `regexEntriesPreview`（名字里写着 Preview，实测是完整的）
- * - **世界书条目** ← 安装时才下载的载荷；详情里的 `worldbookEntriesPreview` 只够拿来
- *   **估个数**。所以这里的条目数标着「预览」二字 —— 不许说成确数去骗用户。
+ * 装前展示详情返回的世界书与正则预览。没有单独下载地址的项目使用预览安装，
+ * 需提示用户预览可能不完整。
  *
  * 安装动作不在本组件里执行: 只 emit，由 WorkshopPage 统一走 store 的两段式提交
  * （冲突要先弹警告，D15）。组件里各写一条安装路径 = 各写一条绕过警告的路径。
@@ -345,8 +343,14 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
             </div>
           </div>
           <p class="wk-muted wk-note">
-            条目数取自详情预览，安装时以实际下载的载荷为准，可能更多。正则会装进「输出美化」
-            规则库，默认启用，只在这本世界书装着时生效。
+            <template v-if="meta.downloadUrl">安装时以实际下载的世界书为准。</template>
+            <template v-else-if="previewEntryCount"
+              >上游没有提供下载地址，将使用详情中的世界书预览，内容可能不完整。</template
+            >
+            世界书仅按文本资料读取，不执行其中的 EJS 模板。
+            <template v-if="regexCount"
+              >美化规则会装入「输出美化」，按存档启用。楼层正文仅支持静态美化，依赖脚本的交互不会运行。</template
+            >
           </p>
         </section>
 
@@ -380,12 +384,16 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
                 <div class="wk-row-inner">
                   <div class="wk-chip-block">
                     <span class="wk-chip-k">主要关键词</span>
-                    <span v-if="e.key.length === 0" class="wk-muted">无（常驻注入）</span>
+                    <span v-if="e.constant ?? !e.key.length" class="wk-muted">启用时常驻</span>
+                    <span v-else-if="!e.key.length" class="wk-muted">无，无法触发</span>
                     <ul v-else class="wk-chips">
                       <li v-for="(k, ki) in e.key" :key="ki" class="wk-chip">{{ k }}</li>
                     </ul>
                   </div>
-                  <div v-if="e.keysecondary.length > 0" class="wk-chip-block">
+                  <div
+                    v-if="!e.constant && e.key.length && e.keysecondary.length > 0"
+                    class="wk-chip-block"
+                  >
                     <span class="wk-chip-k">
                       次要关键词 · {{ describeSelectiveLogic(e.selectiveLogic) }}
                     </span>
@@ -489,50 +497,53 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
     </div>
 
     <template #footer>
-      <!--
+      <div class="wk-footer">
+        <!--
         社交动作放在底栏最左，与右侧的安装/卸载隔开一整段 auto 间距: 它们是**两类
         不同后果**的动作（一个改上游计数、一个往本地写世界书），挨在一起排会让人
         点错。计数在按钮上，下载数跟在后面（仅展示，§1.3 不做逻辑依赖）。
       -->
-      <div v-if="meta" class="wk-footer-social">
-        <WorkshopSocialActions
-          :project-id="projectId"
-          :social="detail?.social"
-          variant="full"
-          show-downloads
-        />
-      </div>
+        <div v-if="meta" class="wk-footer-social">
+          <WorkshopSocialActions
+            :project-id="projectId"
+            :social="detail?.social"
+            variant="full"
+            show-downloads
+          />
+        </div>
 
-      <AppButton
-        v-if="installed"
-        variant="danger"
-        size="sm"
-        :disabled="busy"
-        @click="emit('uninstall', projectId)"
-      >
-        卸载
-      </AppButton>
-      <!--
+        <AppButton
+          v-if="installed"
+          variant="danger"
+          size="sm"
+          :disabled="busy"
+          @click="emit('uninstall', projectId)"
+        >
+          卸载
+        </AppButton>
+        <!--
         卸载**不给** loading: 它只是打开确认弹窗（askUninstall），本身是瞬时的。
         给它转圈会暗示"正在卸载"，而这时一行都还没删。
       -->
 
-      <AppButton variant="ghost" size="sm" @click="emit('update:open', false)">关闭</AppButton>
-      <AppButton
-        variant="primary"
-        size="sm"
-        :disabled="busy || (!detail && !installed)"
-        :loading="busy && busyAction !== 'uninstall' && busyAction !== 'check'"
-        @click="emit('install', projectId)"
-      >
-        {{ busy ? '处理中…' : primaryLabel }}
-      </AppButton>
+        <AppButton variant="ghost" size="sm" @click="emit('update:open', false)">关闭</AppButton>
+        <AppButton
+          variant="primary"
+          size="sm"
+          :disabled="busy || (!detail && !installed)"
+          :loading="busy && busyAction !== 'uninstall' && busyAction !== 'check'"
+          @click="emit('install', projectId)"
+        >
+          {{ busy ? '处理中…' : primaryLabel }}
+        </AppButton>
+      </div>
     </template>
   </AppModal>
 </template>
 
 <style scoped>
 .wk-detail {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: var(--theme-spacing-lg);
@@ -884,9 +895,32 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
   color: var(--theme-error);
 }
 
-/* 底栏是 justify-end 的一排；auto 把社交那一组顶到最左 */
+.wk-footer {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--theme-spacing-sm);
+}
 .wk-footer-social {
   margin-right: auto;
+}
+
+@media (max-width: 600px) {
+  .wk-head {
+    flex-direction: column;
+  }
+  .wk-head-meta,
+  .wk-footer-social {
+    width: 100%;
+  }
+  .wk-kv-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wk-footer-social :deep(.wk-social) {
+    flex-wrap: wrap;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

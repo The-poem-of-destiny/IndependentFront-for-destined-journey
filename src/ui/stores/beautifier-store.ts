@@ -33,7 +33,7 @@ import {
 } from './beautifier-migration';
 import { useContentStore } from './content-store';
 import { useSettingsStore } from './settings-store';
-import { detach, omit } from './db-write';
+import { afterCommit, detach, omit } from './db-write';
 
 /**
  * 落库前深拷贝（切断 Vue Proxy —— 理由见 db-write，Q-16）+ 丢掉 locked
@@ -226,16 +226,20 @@ export const useBeautifierStore = defineStore('beautifier', () => {
     if (list.length === 0) return;
     const rows = list.map(toRow);
     await getDatabase().beautifierRules.bulkPut(rows);
-    for (const row of rows) {
-      const idx = userRules.value.findIndex((r) => r.id === row.id);
-      if (idx >= 0) userRules.value[idx] = row;
-      else userRules.value.push(row);
-    }
+    afterCommit(() => {
+      for (const row of rows) {
+        const idx = userRules.value.findIndex((r) => r.id === row.id);
+        if (idx >= 0) userRules.value[idx] = row;
+        else userRules.value.push(row);
+      }
+    });
   }
 
   async function deleteRule(id: string): Promise<void> {
     await getDatabase().beautifierRules.delete(id);
-    userRules.value = userRules.value.filter((r) => r.id !== id);
+    afterCommit(() => {
+      userRules.value = userRules.value.filter((r) => r.id !== id);
+    });
   }
 
   /** 整表替换（设置页导入一个「裸数组」格式的规则文件时用） */

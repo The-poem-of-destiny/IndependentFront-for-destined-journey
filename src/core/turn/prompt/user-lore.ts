@@ -28,10 +28,12 @@ export function userLore(
   card: CardPrompt,
   ctx: LoreReadContext,
   selected: ReadonlySet<string>,
+  workshopBooks: ReadonlySet<string> = new Set(),
 ) {
   const excluded = new Set<number>();
   const creationOverrides: CreationOverrides = {};
   const local: WorldBook[] = [];
+  const chosen = new Map<string, WorldBookEntry>();
   const removeOriginal = (entry: WorldBookEntry) => {
     const matching = card.lore.filter(
       (e) => e.order === entry.order && deepEqualVars(e.keys, entry.key),
@@ -46,7 +48,16 @@ export function userLore(
     if (target && target.id !== card.projection) excluded.add(target.id);
   };
   for (const book of books) {
-    if (book.partition === 'creative_workshop') continue;
+    if (book.partition === 'creative_workshop') {
+      if (!workshopBooks.has(book.id)) continue;
+      for (const entry of book.entries) {
+        if (!entry.enabled || (!nsfwEnabled() && isNsfwEntry(entry))) continue;
+        // 旧版安装未保存常驻标记，沿用无关键词时常驻的兼容口径。
+        const constant = entry.extra?.workshop?.constant ?? !entry.key.length;
+        if (constant || matchKeyword(entry, ctx.recentText)) chosen.set(entry.uid, entry);
+      }
+      continue;
+    }
     const base = original.find((b) => b.id === book.id);
     if (base === book || (book.builtIn && !base)) continue;
     const entries = new Map(book.entries.map((e) => [e.uid, e]));
@@ -90,7 +101,6 @@ export function userLore(
   }
 
   const allowed = filterNsfwBooks(local, nsfwEnabled());
-  const chosen = new Map<string, WorldBookEntry>();
   for (const route of ['story', 'direct_main']) {
     const { entries, closures } = resolveLoreDependenciesForAgent(
       route,
