@@ -174,6 +174,8 @@ const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
 }
 .hero-info {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: 3px;
 }

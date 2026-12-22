@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, onScopeDispose } from 'vue';
+import { isProtectedContentInstalled, subscribePackRuntime } from '@engine/content/pack-runtime';
 import { useCreateStore } from '../../stores/create-store';
 import FormSelect from '../shared/form/FormSelect.vue';
 import FormStepper from '../shared/form/FormStepper.vue';
@@ -14,6 +15,12 @@ import {
 } from '../../lib/create-options';
 
 const store = useCreateStore();
+const protectedPack = ref(isProtectedContentInstalled());
+onScopeDispose(
+  subscribePackRuntime(() => {
+    protectedPack.value = isProtectedContentInstalled();
+  }),
+);
 
 const showReviseBox = ref(false);
 const reviseText = ref('');
@@ -136,6 +143,7 @@ const DIFFICULTY_OPTIONS = PLOT_DIFFICULTY_OPTIONS;
       <FormSelect
         v-model="store.plotMode"
         label="模式"
+        :disabled="store.isPlotGenerating"
         :options="[
           { label: '关闭', value: 'off' },
           { label: '主线模式', value: 'main' },
@@ -374,6 +382,7 @@ const DIFFICULTY_OPTIONS = PLOT_DIFFICULTY_OPTIONS;
             清除大纲
           </button>
           <button
+            v-if="!protectedPack"
             class="io-btn"
             :disabled="store.isPlotGenerating"
             title="导出本次生成的 AI 调试数据（提示词/思维链/正文/参数）为 JSON"

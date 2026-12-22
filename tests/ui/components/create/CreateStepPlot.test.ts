@@ -5,7 +5,8 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { shallowMount } from '@vue/test-utils';
-import { reactive } from 'vue';
+import { reactive, nextTick } from 'vue';
+import { installRuntimePack } from '@engine/content/pack-runtime';
 import CreateStepPlot from '../../../../src/ui/components/create/CreateStepPlot.vue';
 import {
   PLOT_COUNT_MIN,
@@ -43,6 +44,21 @@ beforeEach(() => {
 });
 
 describe('CreateStepPlot', () => {
+  it('切换至受保护包后只允许导出大纲，不显示调试导出', async () => {
+    mockCreate.plotMode = 'main';
+    mockCreate.plotOutline = { title: '测试大纲' };
+    const wrapper = shallowMount(CreateStepPlot);
+    try {
+      expect(wrapper.text()).toContain('导出AI调试');
+      installRuntimePack(undefined, true);
+      await nextTick();
+      expect(wrapper.text()).toContain('导出大纲');
+      expect(wrapper.text()).not.toContain('导出AI调试');
+    } finally {
+      wrapper.unmount();
+      installRuntimePack(undefined, false);
+    }
+  });
   it('剧情关闭时不渲染大纲预览与生成/导入入口', () => {
     const wrapper = shallowMount(CreateStepPlot);
     expect(wrapper.find('.outline-section').exists()).toBe(false);

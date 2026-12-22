@@ -178,6 +178,53 @@ describe('独立总结任务', () => {
     expect(JSON.stringify(await entries())).not.toContain('出发地');
   });
 
+  it('角色创建楼不占总结批次，背景资料遵循本档的人物选择', async () => {
+    const { client, plugin, transport } = fixture();
+    plugin.options = { query: true };
+    const actor = { uid: 'test:character/guide', name: '向导', keys: ['第一天'], order: 5 };
+    view.history[0].data.creation = {
+      name: '来客',
+      persona: '旅行者',
+      openingPrompt: '启程',
+      characters: [],
+      disabledCharacters: [actor],
+      extraEntries: [],
+    };
+    client.preset!.prompt.lore = [
+      {
+        keys: actor.keys,
+        order: actor.order,
+        secondary: [],
+        all: false,
+        depth: 1,
+        sticky: 0,
+        constant: false,
+        exclude: false,
+        prevent: true,
+        id: 1,
+        position: 1,
+        content: '向导资料',
+      },
+    ];
+    const summary = await summarizeBranch(store, view, client, abort(), 'normal', undefined, [
+      {
+        ...actor,
+        key: actor.keys,
+        keysecondary: [],
+        selectiveLogic: 0,
+        position: 1,
+        enabled: false,
+        content: '目录资料',
+      },
+    ]);
+    expect(summary?.covers).toEqual(['甲']);
+    expect(JSON.parse(transport.mock.calls[0][0].messages[0].content)).toEqual({
+      worldBefore: '',
+      worldAfter: '',
+      persona: '旅行者',
+    });
+  });
+
   it('关闭总结、没有计划、已取消或出现越界覆盖时均不发送', async () => {
     const { client, plugin, transport } = fixture();
     plugin.background = false;

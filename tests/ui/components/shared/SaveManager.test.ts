@@ -162,13 +162,13 @@ afterEach(() => {
 });
 
 describe('SaveManager 应用级窗口', () => {
-  it('原卡配置从旧档窗口新建也跳过旧创角入口', async () => {
+  it('原卡配置从旧档窗口新建也进入原创建向导', async () => {
     mocks.turnCardEnabled = true;
     await mountManager();
     expect(document.querySelector('.save-panel-title')?.textContent).toBe('旧档管理');
     findButton('新建原卡存档')!.click();
     expect(mocks.ui.closeSaveManager).toHaveBeenCalledOnce();
-    expect(mocks.ui.navigate).toHaveBeenCalledWith('turn');
+    expect(mocks.ui.navigate).toHaveBeenCalledWith('create');
   });
 
   it('原卡配置仍能手动进入旧游戏', async () => {

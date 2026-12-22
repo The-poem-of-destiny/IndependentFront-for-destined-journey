@@ -261,6 +261,13 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     keepComposer();
     ui.openSettings(section);
   }
+  async function newGame() {
+    if (!canLeave.value) return;
+    if ((!draft.value || stale.value) && !(await confirmReplace('开始新旅程后将切换存档。')))
+      return;
+    keepComposer();
+    ui.navigate('create');
+  }
   async function navigate(destination: 'saves' | 'settings' | 'extensions' | 'home') {
     if (!canLeave.value) return;
     if (destination === 'saves') return void openLibrary();
@@ -276,6 +283,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   }
   return {
     ...game,
+    newGame,
     ready,
     panel,
     canLeave,

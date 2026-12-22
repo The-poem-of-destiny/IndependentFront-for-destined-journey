@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { confirmDialog } from '@ui/lib/confirm-dialog';
 import type { TurnControls } from '@ui/lib/use-turn-controls';
 import { useUIStore } from '@ui/stores/ui-store';
@@ -42,9 +42,6 @@ const {
   notice,
   input,
   correct,
-  creating,
-  newMode,
-  newPreset,
   generationMode,
   selection,
   endpoints,
@@ -54,11 +51,8 @@ const {
   discard,
   exportDiagnostics,
   cancel,
-  newGame,
-  confirmNew,
   ready,
   panel,
-  canLeave,
   revise,
   editor,
   confirming,
@@ -69,12 +63,9 @@ const {
   locateJournal,
   offer,
   switchFloor,
-  settings,
   confirmReplace,
 } = props.session;
 const assistant = ref<InstanceType<typeof TurnPresetPanel>>();
-const editingDefaults = ref(false);
-const defaultAssistant = ref<InstanceType<typeof TurnPresetPanel>>();
 async function closeAssistant() {
   if (!assistant.value || (await assistant.value.canClose())) panel.value = undefined;
 }
@@ -137,25 +128,6 @@ function closeLibrary() {
   if (!view.value) ui.navigate('home');
   else library.value = false;
 }
-async function closeNew() {
-  if (busy.value) return;
-  if (editingDefaults.value) {
-    if (!defaultAssistant.value || (await defaultAssistant.value.canClose()))
-      editingDefaults.value = false;
-    return;
-  }
-  creating.value = false;
-  if (!view.value && !library.value) ui.navigate('home');
-}
-async function startGame() {
-  if (!canLeave.value) return;
-  if ((!draft.value || stale.value) && !(await confirmReplace('开始新旅程后将切换存档。'))) return;
-  await confirmNew();
-}
-function defaultsApplied() {
-  editingDefaults.value = false;
-  void newGame();
-}
 const tools = {
   characters: '角色详情',
   records: '回合记录',
@@ -167,12 +139,6 @@ const tools = {
 const tool = computed(() => {
   const id = panel.value;
   return id && id !== 'preset' && id !== 'journal' ? id : undefined;
-});
-watch(rules, (value) => {
-  if (!value) {
-    editingDefaults.value = false;
-    creating.value = false;
-  }
 });
 </script>
 
@@ -267,54 +233,6 @@ watch(rules, (value) => {
     <p v-if="error" role="alert">{{ filter(error) }}</p>
   </AppModal>
   <SaveManager v-if="library" :turn="session" @close-turn="closeLibrary" />
-  <!-- 可能叠在存档管理上方。打开时挂载，让传送到 body 的窗口顺序与焦点顺序一致。 -->
-  <AppModal
-    v-if="creating"
-    open
-    :title="editingDefaults ? '预设助手 · 新档默认设置' : '新建存档'"
-    :size="editingDefaults ? 'lg' : 'sm'"
-    :closable="!busy"
-    @update:open="!$event && closeNew()"
-  >
-    <div v-if="rules && editingDefaults" class="library">
-      <TurnPresetPanel ref="defaultAssistant" :disabled="busy" @saved="defaultsApplied" />
-      <div class="tools">
-        <AppButton :disabled="busy" @click="closeNew">返回建档</AppButton>
-      </div>
-    </div>
-    <div v-else class="library">
-      <p>{{ rules?.plan.version }}{{ newPreset ? ' · ' + newPreset : '' }}</p>
-      <p class="subtle">开场在本机完成，生成方式随这个存档保存。两种模式都在一次回复中更新变量。</p>
-      <fieldset class="mode-choices" :disabled="busy">
-        <legend>生成方式</legend>
-        <label
-          ><input v-model="newMode" type="radio" value="direct" />直出
-          <small>每次从当前分支完整组装。</small></label
-        >
-        <label
-          ><input v-model="newMode" type="radio" value="direct_cached" />缓存直出
-          <small>复用相同历史的处理结果，按设置使用渠道缓存。</small></label
-        >
-      </fieldset>
-      <p v-if="error" role="alert">{{ filter(error) }}</p>
-      <p v-if="notice" role="status">{{ filter(notice) }}</p>
-      <div class="tools">
-        <AppButton :disabled="busy" @click="closeNew">取消</AppButton>
-        <AppButton v-if="rules?.presetFromPack" :disabled="busy" @click="editingDefaults = true">{{
-          newPreset ? '默认预设' : '检查预设'
-        }}</AppButton>
-        <AppButton
-          v-if="rules?.presetFromPack && !newPreset"
-          :disabled="!canLeave"
-          @click="settings('content-pack')"
-          >管理内容包</AppButton
-        >
-        <AppButton v-else variant="primary" :disabled="busy || !rules" @click="startGame"
-          >开始旅程</AppButton
-        >
-      </div>
-    </div>
-  </AppModal>
   <AppModal
     :open="savedEdit !== undefined"
     title="修正已保存的回复"
@@ -426,34 +344,5 @@ small {
   border-radius: var(--theme-radius-md);
   border: 1px solid var(--theme-card-border);
   padding: var(--theme-spacing-sm);
-}
-.mode-choices {
-  display: grid;
-  gap: var(--theme-spacing-sm);
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-.mode-choices label {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--theme-spacing-xs) var(--theme-spacing-sm);
-  padding: var(--theme-spacing-md);
-  border: 1px solid var(--theme-card-border);
-  border-radius: var(--theme-radius-md);
-  cursor: pointer;
-}
-.mode-choices label:has(input:checked) {
-  border-color: var(--theme-primary);
-  background: color-mix(in srgb, var(--theme-primary) 8%, transparent);
-}
-.mode-choices input {
-  accent-color: var(--theme-primary);
-}
-.mode-choices small {
-  grid-column: 2;
-  line-height: 1.55;
 }
 </style>

@@ -3,6 +3,8 @@ import type { FloorStore, JournalEntry } from './floor-store';
 import type { TurnClient, TurnView } from './session';
 import type { CardPrompt, PromptPlugin, PromptTrace } from './prompt/types';
 import { selectLore } from './prompt/world';
+import { creationLore } from './prompt/creation-lore';
+import { scopedCardPrompt } from './creation';
 import { createMacros } from './prompt/macros';
 import { applyNsfwMode } from '../content/nsfw-filter';
 import { runPresetPlugin } from './preset-plugin';
@@ -24,7 +26,7 @@ const projection = z.object({
 
 function rowsFor(view: TurnView) {
   return view.history
-    .filter((m) => m.kind !== 'local')
+    .filter((m) => m.kind !== 'local' && !m.data.creation)
     .map(({ id, kind, data }) => ({
       id,
       kind,
@@ -179,6 +181,7 @@ export async function summarizeBranch(
   signal: AbortSignal,
   manual?: SummaryMode,
   retry?: JournalEntry,
+  entries: readonly import('../types/types').WorldBookEntry[] = [],
 ) {
   const card = client.preset?.prompt;
   const plugin = card?.plugin;
@@ -240,8 +243,16 @@ export async function summarizeBranch(
     .strict()
     .safeParse(plan);
   if (query.success) {
+    const creation = history[0]?.data.creation;
+    // 总结只检索静态资料，人物开关与主回合一致。不能按当前时间替过去的核心展开日期宏。
+    const scoped = scopedCardPrompt(card, creation);
     const background = summaryBackground(
-      card,
+      creation
+        ? {
+            ...scoped,
+            lore: creationLore(scoped.lore, { ...creation, core: undefined }, entries, {}),
+          }
+        : scoped,
       query.data.backgroundQuery,
       client.preset?.snapshot.explicit === true,
     );

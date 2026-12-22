@@ -186,6 +186,30 @@ afterEach(() => {
 const PROTOCOLS: LlmProtocol[] = ['openai-chat', 'gemini', 'anthropic-messages'];
 
 describe('llm.request / llm.response 埋点', () => {
+  it('受保护包的大纲请求出错时，常规报错不附带上游回显的原文', async () => {
+    const echo = '测试模板回显';
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        headers: new Headers(),
+        text: async () => echo,
+      }),
+    );
+    const client = new AgentClient({
+      endpoint: makeEndpoint('openai-chat'),
+      agentId: 'plot_outline',
+      saveId: 'create',
+      protectedContent: true,
+      maxRetries: 0,
+    });
+    const result = await client.chat(REQUEST);
+    expect(result.error).toContain('HTTP 400');
+    expect(result.error).not.toContain(echo);
+    expect(JSON.stringify(spy.mock.calls)).not.toContain(echo);
+  });
   for (const protocol of PROTOCOLS) {
     it(`${protocol} 非流式：记录的 body 与实际 fetch 一致，响应原文落日志，密钥不落`, async () => {
       configureEngineLogger({ enabled: true, level: 'trace' });

@@ -48,7 +48,7 @@ export function createMacros(card: CardPrompt, vars: Record<string, string>, tra
     throw new Error('不支持的宏 ' + name.slice(0, 50));
   }
   return (source: string, text: string) => {
-    text = text.replace(/<user>/gi, card.user).replace(/<char>/gi, card.character);
+    text = text.replace(/<user>/gi, () => card.user).replace(/<char>/gi, () => card.character);
     if (!text.includes('{{')) return text;
     const content = text.replace(/\n*\{\{trim\}\}\n*/g, '');
     const re = /\{\{(#?if\s+\{\{getvar::[^}]+\}\}|[\s\S]*?)\}\}/g;

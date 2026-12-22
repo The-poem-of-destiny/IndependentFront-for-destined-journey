@@ -52,7 +52,7 @@ export interface CardPrompt {
 export interface PromptHistory {
   id?: string;
   kind: 'opening' | 'story' | 'local';
-  data: { input: string; raw: string };
+  data: { input: string; raw: string; creation?: import('../creation').CreatedRole };
 }
 
 export type TemplateState = {

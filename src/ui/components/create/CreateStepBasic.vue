@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { turnCardEnabled } from '../../lib/turn-route';
 import { computed } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
 import { ATTRIBUTE_NAMES } from '@engine/content/start-catalog';
@@ -58,6 +59,13 @@ const birthdayDay = computed<number>({
           v-model="store.gender"
           label="性别"
           :options="store.GENDER_OPTIONS.map((g) => ({ label: g, value: g }))"
+        />
+        <FormInput
+          v-if="store.gender === '自定义'"
+          v-model="store.customGender"
+          label="自定义性别"
+          placeholder="输入性别"
+          class="custom-field"
         />
         <FormStepper v-model="store.age" label="年龄" :min="1" :max="999" />
         <!-- 生日（可选）：月、日两个下拉；未设月时日下拉禁用 -->
@@ -123,7 +131,10 @@ const birthdayDay = computed<number>({
             { label: '简单', value: 'easy' },
           ]"
         />
-        <p class="form-hint">
+        <p v-if="turnCardEnabled" class="form-hint">
+          简单模式会提示模型提高战斗经验，具体数值由模型和原卡规则决定。
+        </p>
+        <p v-else class="form-hint">
           简单模式升级更快：一层约2倍、二层约1.8倍、三层约1.5倍战斗经验，层级越高差距越小，六层起与普通持平。可随时切换。
         </p>
         <FormInput
@@ -396,7 +407,7 @@ const birthdayDay = computed<number>({
 }
 @media (max-width: 768px) {
   .basic-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--theme-spacing-md);
   }
 }
@@ -549,10 +560,11 @@ const birthdayDay = computed<number>({
   font-family: var(--theme-font-title, serif);
 }
 
-/* 移动端: 隐藏表头，改为标签行 */
+/* 窄屏保留列名，基础和额外属性分别编辑。 */
 @media (max-width: 480px) {
-  .attr-table thead {
-    display: none;
+  .attr-table-wrapper {
+    padding-inline: var(--theme-spacing-xs);
+    overflow-x: auto;
   }
   .attr-name {
     font-size: 0.75rem;

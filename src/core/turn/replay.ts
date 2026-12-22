@@ -10,6 +10,8 @@ export interface ReplayRules {
   initial: State;
   geo?: State;
   prompt?: CardPrompt;
+  /** 仅来自当前内容源的内置世界书，不能用存档或工坊源码替代。 */
+  creationEntries?: readonly import('../types/types').WorldBookEntry[];
   opening: string;
   contentId: string;
   compatibleIds?: string[];

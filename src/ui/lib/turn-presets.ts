@@ -12,6 +12,7 @@ import {
   type PresetPatch,
 } from '@engine/turn/preset-config';
 import { compilePreset } from '@engine/turn/preset-adapter';
+import { scopedCardPrompt } from '@engine/turn/creation';
 import type { Head } from '@engine/turn/floor-store';
 import type { TurnClient } from '@engine/turn/session';
 import { providerMessages } from '@engine/turn/provider-messages';
@@ -345,7 +346,8 @@ async function inspectPreset(
         client.transport.budget = connection.transport.budget;
         client.transport.plan = connection.transport.plan;
       }
-      client.preset = await compilePreset(rules.prompt, item, draft, patch, client.model);
+      const base = scopedCardPrompt(rules.prompt, await store.creation(saveId));
+      client.preset = await compilePreset(base, item, draft, patch, client.model);
       const action = turn.action.trim();
       const { prompt } = await session.prepare({
         saveId,
@@ -396,7 +398,7 @@ async function inspectPreset(
       if (pool?.length) client = createTurnClient(pool, turn?.endpointId);
     }
     const { prompt, snapshot } = await compilePreset(
-      rules.prompt,
+      scopedCardPrompt(rules.prompt, history[0]?.data.creation),
       item,
       draft,
       patch,

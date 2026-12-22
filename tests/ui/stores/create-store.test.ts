@@ -15,6 +15,12 @@ import {
 import { useCreateCustomLibraryStore } from '../../../src/ui/stores/create-custom-library-store';
 import { clearAllData } from '@engine/persistence/database';
 import { useSettingsStore } from '../../../src/ui/stores/settings-store';
+import { useUIStore } from '../../../src/ui/stores/ui-store';
+import * as turnRoute from '../../../src/ui/lib/turn-route';
+import { installRuntimePack } from '@engine/content/pack-runtime';
+import * as packRuntime from '@engine/content/pack-runtime';
+import type { WorldBook } from '@engine/types/types';
+import type { ContentPack } from '@engine/types/types-content';
 import { patchAgentSettings } from '../../../src/ui/stores/agent-settings';
 import {
   DIFFICULTY_PRESETS,
@@ -148,9 +154,15 @@ function seedFixtureRegistry() {
 }
 
 // AgentClient mock — 大纲生成链测试用（可控响应队列）
-const { chatMock } = vi.hoisted(() => ({ chatMock: vi.fn() }));
+const { chatMock, clientOptions } = vi.hoisted(() => ({
+  chatMock: vi.fn(),
+  clientOptions: vi.fn(),
+}));
 vi.mock('@engine/agents/agent-client', () => ({
   AgentClient: class {
+    constructor(options: unknown) {
+      clientOptions(options);
+    }
     chat(...args: any[]) {
       return chatMock(...args);
     }
@@ -1966,6 +1978,446 @@ function setupPlotStore() {
   allocateBasePoints(store);
   return store;
 }
+
+describe('原卡楼层建档', () => {
+  beforeEach(() => {
+    vi.spyOn(turnRoute, 'turnCardEnabled', 'get').mockReturnValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false })),
+    );
+    chatMock.mockReset();
+  });
+
+  afterEach(() => {
+    installRuntimePack(undefined, false);
+    vi.restoreAllMocks();
+  });
+
+  it('与旧建档共用缺项、点数和空白开场校验，并跳转到首个问题', () => {
+    const store = makeStore();
+    store.currentStep = 7;
+    expect(() => store.buildTurnCreation('new')).toThrow(/难度.*角色名.*命定核心/);
+    expect(store.currentStep).toBe(0);
+    fillRequiredChoices(store);
+    allocateBasePoints(store);
+    store.name = '旅人';
+    store.destinyPoints = 9999;
+    expect(() => store.buildTurnCreation('new')).toThrow(/超支/);
+    expect(store.currentStep).toBe(1);
+    store.destinyPoints = 1;
+    store.setOpeningPromptText('   ');
+    expect(() => store.buildTurnCreation('new')).toThrow(/开场/);
+    expect(store.currentStep).toBe(7);
+  });
+
+  it('优先采用内容包目录，同名同 id 装备可独立选择，缺少的技能才加载远程分组', async () => {
+    const { getContentRegistry, ensureContentRegistryLoaded } =
+      await import('../../../src/ui/stores/content-store');
+    await ensureContentRegistryLoaded();
+    const store = makeStore();
+    const first = { ...mkEquip('剑', '武器', 10), tag: ['长剑'] };
+    const another = { ...first, cost: 20 };
+    setContentRegistry({
+      ...getContentRegistry(),
+      catalog: {
+        ...FIXTURE_CATALOG,
+        equipmentPool: [first, another],
+      },
+    });
+    const fallback = vi.fn(async () => ({
+      text: async () => JSON.stringify({ 主动: [{ name: '占位技' }] }),
+    }));
+    vi.stubGlobal('fetch', fallback);
+    await store.initContent(true);
+    expect(store.filteredPool.map((e) => e.cost)).toEqual([10, 20]);
+    expect(new Set(store.filteredPool.map((e) => e.id)).size).toBe(2);
+    expect(store.subCategories).toEqual(['长剑']);
+    store.activeCategory = 'item';
+    expect(store.filteredPool).toEqual(FIXTURE_ITEM_POOL);
+    store.activeCategory = 'skill';
+    await vi.waitFor(() => expect(store.filteredPool[0]?.name).toBe('占位技'));
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(fallback).toHaveBeenCalledWith(expect.stringMatching(/\/skills\.json$/));
+  });
+
+  it('快速重复提交只建一个楼层档，回调成功后再清草稿', async () => {
+    const store = setupPlotStore();
+    store.autoSaveDraft();
+    const create = vi.fn(async () => {});
+    const first = store.startJourney(create);
+    const second = store.startJourney(create);
+    expect(store.isCreating).toBe(true);
+    expect(localStorage.getItem(WIZARD_DRAFT_KEY)).toBeTruthy();
+    const id = await first;
+    expect(await second).toBe(id);
+    expect(id).toMatch(/^card-\d+-[\da-f-]{36}$/);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      id,
+      expect.objectContaining({
+        character: expect.objectContaining({ saveId: id, name: store.name }),
+      }),
+    );
+    expect(store.isCreating).toBe(false);
+    expect(localStorage.getItem(WIZARD_DRAFT_KEY)).toBeNull();
+  });
+
+  it('缺少楼层入口或回调失败均保留草稿，不能回落旧库，可重新提交', async () => {
+    const { getSaves } = await import('@engine/persistence/database');
+    const saves = await getSaves();
+    const store = setupPlotStore();
+    store.setOpeningPromptText('上船');
+    store.autoSaveDraft();
+    const draft = localStorage.getItem(WIZARD_DRAFT_KEY);
+    expect(draft).toContain('上船');
+    await expect(store.startJourney()).rejects.toThrow('原卡建档入口不可用');
+    expect(localStorage.getItem(WIZARD_DRAFT_KEY)).toBe(draft);
+    const create = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('写入失败'))
+      .mockResolvedValueOnce(undefined);
+    await expect(store.startJourney(create)).rejects.toThrow('写入失败');
+    expect(store.isCreating).toBe(false);
+    expect(localStorage.getItem(WIZARD_DRAFT_KEY)).toBe(draft);
+    await expect(store.startJourney(create)).resolves.toMatch(/^card-/);
+    expect(await getSaves()).toEqual(saves);
+    expect(create.mock.calls[0][0]).not.toBe(create.mock.calls[1][0]);
+    expect(localStorage.getItem(WIZARD_DRAFT_KEY)).toBeNull();
+  });
+
+  it('导出独立的角色、同槽装备、地点和改写开场快照，建档前不写旧库', async () => {
+    const { getSaves } = await import('@engine/persistence/database');
+    const saves = await getSaves();
+    const store = makeStore();
+    fillRequiredChoices(store);
+    allocateBasePoints(store);
+    store.generationMode = 'direct_cached';
+    store.name = '  旅人  ';
+    store.birthday = { month: 4, day: 12 };
+    store.experienceMode = 'easy';
+    store.destinyPoints = 10;
+    store.startLocation = '自定义';
+    store.customStartLocation = '测试码头';
+    store.customBackgroundText = '<user>走向泊位';
+    store.selectedEquipments = FIXTURE_EQUIPMENT_POOL.slice(0, 2);
+    store.plotTabooContent = '测试禁忌';
+    const preview = store.defaultOpeningPrompt;
+    expect(preview).toContain('旅人走向泊位');
+    expect(preview).toContain('测试码头');
+    expect(preview).not.toMatch(/direct_(state|context|updates)/);
+    expect(store.buildTurnCreation('new').openingPrompt).toBe(preview);
+    store.setOpeningPromptText('  走向泊位。\n');
+    const data = store.buildTurnCreation('new');
+    expect(structuredClone(data)).toEqual(data);
+    expect(data).toMatchObject({
+      generationMode: 'direct_cached',
+      experienceMode: 'easy',
+      difficulty: { id: 'normal' },
+      destinyPoints: 10,
+      remainingPoints: store.remainingPoints,
+      era: FIXTURE_ERA,
+      openingPrompt: '  走向泊位。\n',
+      plotSettings: { tabooContent: '测试禁忌' },
+      character: {
+        saveId: 'new',
+        name: '旅人',
+        location: '测试码头',
+        customFields: { birthday: { month: 4, day: 12 } },
+      },
+    });
+    expect(data.loadout.equipments).toEqual(FIXTURE_EQUIPMENT_POOL.slice(0, 2));
+    expect(data.character.inventory).toHaveLength(2);
+    store.resetAll();
+    expect(store.experienceMode).toBe('normal');
+    expect(data.loadout.equipments).toHaveLength(2);
+    expect(await getSaves()).toEqual(saves);
+    expect(chatMock).not.toHaveBeenCalled();
+  });
+
+  it('包内角色和核心只导出引用，保留未启用映射，分区边界不混入角色', async () => {
+    const { getContentRegistry, ensureContentRegistryLoaded } =
+      await import('../../../src/ui/stores/content-store');
+    await ensureContentRegistryLoaded();
+    const native = {
+      id: 'npc',
+      name: '向导',
+      profile: {},
+      loreEntry: FIXTURE_CHARACTER_UID,
+      assets: [],
+      past: [],
+    };
+    const entry = {
+      uid: FIXTURE_CHARACTER_UID,
+      key: ['向导', '引路者'],
+      order: 12,
+      enabled: false,
+      name: '候选甲',
+      content: '包内角色正文',
+    };
+    const books = [
+      {
+        id: 'core',
+        partition: 'system_core',
+        entries: [{ ...entry, ...FIXTURE_CORE_ENTRY, content: '包内核心正文' }],
+      },
+      {
+        id: 'character',
+        partition: 'character',
+        entries: [
+          { ...entry, uid: 'start', key: [], content: '<人物>' },
+          entry,
+          { ...entry, uid: 'npc2', key: ['船长'], name: '船长', content: '未启用正文' },
+          { ...entry, uid: 'end', key: [], content: '</人物>' },
+        ],
+      },
+    ];
+    const store = makeStore();
+    const { useWorldBookStore } = await import('../../../src/ui/stores/worldbook-store');
+    const { useWorkshopStore } = await import('../../../src/ui/stores/workshop-store');
+    await useSettingsStore().loadAgentProjectDefaults();
+    await useWorkshopStore().init();
+    setContentRegistry({ ...getContentRegistry(), characters: [native] });
+    installRuntimePack({ worldBooks: books, characters: [native] } as unknown as ContentPack, true);
+    expect(useWorldBookStore().books).toHaveLength(2);
+    await store.loadWorldBookEntries();
+    expect(useWorldBookStore().books).toHaveLength(2);
+    expect(store.coreCatalogStatus).toBe('loaded');
+    expect(store.characterEntries.map((e) => e.uid)).toEqual(['npc2']);
+    fillRequiredChoices(store);
+    allocateBasePoints(store);
+    store.name = '旅人';
+    store.enabledCharacterDefinitionIds = new Set(['npc']);
+    const data = store.buildTurnCreation('new');
+    expect(data.core?.uid).toBe(FIXTURE_CORE_UID);
+    expect(data.characters).toEqual([{ uid: entry.uid, name: '向导', order: 12, keys: entry.key }]);
+    expect(data.disabledCharacters).toEqual([
+      { uid: 'npc2', name: '船长', order: 12, keys: ['船长'] },
+    ]);
+    expect(JSON.stringify(data)).not.toContain('正文');
+  });
+
+  it('固定原卡只读替换同 id 的旧占位书，建档和大纲共享本机条目并保留自建书与工坊', async () => {
+    vi.spyOn(turnRoute, 'turnSource', 'get').mockReturnValue('pinned');
+    const { useWorkshopStore } = await import('../../../src/ui/stores/workshop-store');
+    const { useWorldBookStore } = await import('../../../src/ui/stores/worldbook-store');
+    const { getContentRegistry } = await import('../../../src/ui/stores/content-store');
+    const templates = await import('@engine/prompts/agent-templates');
+    const { getDatabase } = await import('@engine/persistence/database');
+    const store = setupPlotStore();
+    await useSettingsStore().loadAgentProjectDefaults();
+    await useWorkshopStore().init();
+    function book(id: string, partition: string, uid: string, builtIn: boolean): WorldBook {
+      return {
+        id,
+        name: id,
+        partition,
+        builtIn,
+        entries: [{ uid, name: uid, content: uid, key: [uid], order: 11, enabled: true }],
+      } as WorldBook;
+    }
+    const old = [
+      book('character', 'character', 'old:character/one', true),
+      book('system_core', 'system_core', 'old:system_core/one', true),
+      book('custom', 'character', 'user:character/one', false),
+      book('workshop', 'creative_workshop', FIXTURE_WORKSHOP_UIDS[0], false),
+    ];
+    const local = [
+      book('character', 'character', 'local:character/one', true),
+      book('system_core', 'system_core', 'local:system_core/one', true),
+    ];
+    const db = getDatabase();
+    await db.worldBooks.bulkPut(old);
+    try {
+      const wb = useWorldBookStore();
+      await wb.hydrate();
+      setContentRegistry({
+        ...getContentRegistry(),
+        characters: [
+          {
+            id: 'guide',
+            name: '向导',
+            profile: {},
+            loreEntry: 'local:character/one',
+            assets: [],
+            past: [],
+          },
+        ],
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          const data = local.find((b) => url === `/data/worldbooks/${b.id}.json`);
+          return { ok: !!data, json: async () => data };
+        }),
+      );
+      await store.loadWorldBookEntries();
+      expect(store.systemCoreEntries.map((e) => e.uid)).toEqual(['local:system_core/one']);
+      expect(store.characterDefinitions.map((d) => d.id)).toEqual(['guide']);
+      expect(store.characterEntries.map((e) => e.uid)).toEqual(['user:character/one']);
+      store.selectSystemCoreEntry('local:system_core/one');
+      store.enabledCharacterDefinitionIds = new Set(['guide']);
+      const data = store.buildTurnCreation('new');
+      expect(data.characters[0].keys).toEqual(['local:character/one']);
+      expect(data.core?.content).toBe('local:system_core/one');
+      const messages = vi.spyOn(templates, 'buildAgentMessagesAsync').mockResolvedValue([]);
+      chatMock.mockResolvedValueOnce(okResult(outlineJson()));
+      expect(await store.generatePlotOutline()).toBe(true);
+      const books = messages.mock.calls[0][3]!;
+      expect(books.map((b) => b.id).sort()).toEqual([
+        'character',
+        'custom',
+        'system_core',
+        'workshop',
+      ]);
+      expect(books.flatMap((b) => b.entries).map((e) => e.uid)).toEqual(
+        expect.arrayContaining([
+          'local:character/one',
+          'local:system_core/one',
+          FIXTURE_WORKSHOP_UIDS[0],
+        ]),
+      );
+      expect(wb.getBook('character')?.entries[0].uid).toBe('old:character/one');
+      expect(await db.worldBooks.bulkGet(old.map((b) => b.id))).toEqual(old);
+    } finally {
+      await db.worldBooks.bulkDelete(old.map((b) => b.id));
+    }
+  });
+
+  it('角色名中的替换特殊字符按字面量写入开场和大纲', () => {
+    const store = setupPlotStore();
+    store.name = '旅$&$$';
+    store.customBackgroundText = '<user>遇见了<user>';
+    expect(store.substituteUser(store.customBackgroundText)).toBe('旅$&$$遇见了旅$&$$');
+    expect(store.defaultOpeningPrompt).toContain('旅$&$$遇见了旅$&$$');
+  });
+
+  it('受保护包不保留原始请求和输出，失败不回显正文，也不能导出旧缓存', async () => {
+    const store = setupPlotStore();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const download = vi.spyOn(URL, 'createObjectURL');
+    vi.spyOn(packRuntime, 'isProtectedContentInstalled').mockReturnValue(true);
+    store.lastPlotGenerationMeta = {
+      messages: [],
+      rawResponse: '之前的调试数据',
+      model: 'test',
+      timestamp: 1,
+    };
+    expect(store.exportAIDebugDump()).toBe(false);
+    expect(download).not.toHaveBeenCalled();
+    chatMock.mockResolvedValueOnce(okResult(outlineJson(), '敏感思考'));
+    expect(await store.generatePlotOutline()).toBe(true);
+    expect(clientOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        protectedContent: true,
+        maxRetries: 0,
+      }),
+    );
+    expect(store.plotOutline?.title).toBeTruthy();
+    expect(store.lastPlotGenerationMeta).toBeNull();
+    chatMock.mockResolvedValueOnce(okResult('敏感格式错误', '敏感思考'));
+    expect(await store.generatePlotOutline()).toBe(false);
+    expect(store.plotGenerationError).not.toMatch(/敏感|调试|控制台/);
+    expect(store.lastPlotGenerationMeta).toBeNull();
+    chatMock.mockResolvedValueOnce({ error: '敏感上游错误' });
+    expect(await store.generatePlotOutline()).toBe(false);
+    expect(store.plotGenerationError).not.toContain('敏感');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('敏感');
+    expect(store.exportAIDebugDump()).toBe(false);
+  });
+
+  it('授权检查期间已上锁，重复提交和取消后迟到的检查都不会发送请求', async () => {
+    const store = setupPlotStore();
+    const { useContentStore } = await import('../../../src/ui/stores/content-store');
+    let finish!: (active: boolean) => void;
+    const check = vi.spyOn(useContentStore(), 'ensurePackLeaseActive').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = store.generatePlotOutline();
+    expect(store.isPlotGenerating).toBe(true);
+    expect(await store.generatePlotOutline()).toBe(false);
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    store.abortPlotGeneration();
+    expect(store.isPlotGenerating).toBe(false);
+    finish(true);
+    expect(await pending).toBe(false);
+    expect(chatMock).not.toHaveBeenCalled();
+  });
+
+  it('重置后旧请求的回调不能写入新角色或解锁新请求', async () => {
+    const store = setupPlotStore();
+    let finish!: (result: unknown) => void;
+    chatMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const old = store.generatePlotOutline();
+    await vi.waitFor(() => expect(chatMock).toHaveBeenCalledTimes(1));
+    store.resetAll();
+    store.name = '下一位';
+    store.plotMode = 'main';
+    let next!: (result: unknown) => void;
+    chatMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          next = resolve;
+        }),
+    );
+    const pending = store.generatePlotOutline();
+    expect(await old).toBe(false);
+    await vi.waitFor(() => expect(chatMock).toHaveBeenCalledTimes(2));
+    finish(okResult(outlineJson(8, '旧角色')));
+    await nextTick();
+    expect(store.plotOutline).toBeNull();
+    expect(store.plotStreamStats?.chars).toBe(0);
+    expect(store.isPlotGenerating).toBe(true);
+    next(okResult(outlineJson(8, '新角色')));
+    expect(await pending).toBe(true);
+    expect(store.plotOutline?.title).toBe('新角色');
+  });
+
+  it('使用建档选定连接生成和修改大纲，低评分也不自动再发，关闭剧情时去除大纲', async () => {
+    const store = setupPlotStore();
+    const settings = useSettingsStore().settings;
+    settings.apiPool.push({
+      ...settings.apiPool[0],
+      id: 'chosen',
+      model: 'chosen-model',
+      defaultParameters: { frequencyPenalty: 1 },
+    });
+    patchAgentSettings(settings, 'plot_outline', { model: 'obsolete' });
+    useUIStore().creationEndpointId = 'chosen';
+    chatMock.mockResolvedValueOnce(okResult(outlineJson(3)));
+    expect(await store.generatePlotOutline()).toBe(true);
+    expect(chatMock).toHaveBeenCalledTimes(1);
+    expect(chatMock.mock.calls[0][0].model).toBe('chosen-model');
+    expect(clientOptions.mock.lastCall?.[0].endpoint.defaultParameters).toBeUndefined();
+    chatMock.mockResolvedValueOnce(okResult(outlineJson(4, '修改版')));
+    expect(await store.reviseOutline('更换场景')).toBe(true);
+    expect(chatMock).toHaveBeenCalledTimes(2);
+    expect(chatMock.mock.calls[1][0].model).toBe('chosen-model');
+    const data = store.buildTurnCreation('new');
+    expect(data.outline).toMatchObject({ saveId: 'new', confirmed: true, title: '修改版' });
+    expect(data.outlineChapters[0].keyEvents).toHaveLength(2);
+    store.plotMode = 'off';
+    const off = store.buildTurnCreation('new');
+    expect(off.outline).toBeUndefined();
+    expect(off.outlineChapters).toEqual([]);
+  });
+
+  it('建档选定连接失效时不给其他连接发送大纲', async () => {
+    const store = setupPlotStore();
+    useUIStore().creationEndpointId = 'missing';
+    expect(await store.generatePlotOutline()).toBe(false);
+    expect(store.plotGenerationError).toContain('当前连接不可用');
+    expect(chatMock).not.toHaveBeenCalled();
+  });
+});
 
 describe('generatePlotOutline 大纲生成', () => {
   beforeEach(async () => {

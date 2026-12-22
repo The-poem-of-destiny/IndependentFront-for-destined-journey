@@ -36,7 +36,6 @@ const {
   unsaved,
   openLibrary,
   library,
-  creating,
 } = props.session;
 const qualityNote = computed(() => {
   const runtime = draft.value?.runtime ?? active.value?.data.runtime;
@@ -63,11 +62,7 @@ const qualityNote = computed(() => {
 </script>
 
 <template>
-  <div
-    v-if="ready || (!library && !creating)"
-    class="turn-composer"
-    :class="{ unavailable: !ready }"
-  >
+  <div v-if="ready || !library" class="turn-composer" :class="{ unavailable: !ready }">
     <div v-if="error" class="tools warning" role="alert">
       <h2 v-if="!ready">{{ rules ? '暂时无法打开存档' : '需要原卡资料' }}</h2>
       <span>{{ filter(error) }}</span>

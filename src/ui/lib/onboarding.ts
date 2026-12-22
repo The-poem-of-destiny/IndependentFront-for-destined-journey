@@ -263,7 +263,7 @@ function saveStep(input: OnboardingInput): OnboardingStep {
     ...base,
     status: 'todo',
     hint: input.turnSource
-      ? '选择直出或缓存直出，确认默认预设后开始旅程。开场无需请求模型。'
+      ? '点「新建存档」，选择生成模式和难度，创建角色并配置开局。确认后使用当前预设生成开场。'
       : '点「新建存档」，在「启程前的准备」里选择生成模式并通过本机配置检查。模式随存档固定，创建后不可更改。',
   };
 }

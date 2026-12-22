@@ -1,5 +1,7 @@
 # AGENTS.md — `src/core/` 引擎层
 
+原卡自建角色用 `turn/starting-stat.ts` 建立可结算的初始状态，`turn/creation.ts` 描述第 0 楼专属的创建资料，`turn/prompt/creation-lore.ts` 按当档选择读取当前内置世界书。固定问候只供对照与无档预览。
+
 原卡回合走 [turn/](turn/) 的 `TurnSession`、原卡结算和独立楼层库。两种直出共用原卡变量契约，缓存直出只复用同分支已确认的历史处理结果，预算、世界书与模板仍逐次计算。旧版 Agent 和 `direct_main` 留作兼容，不能写原卡档。详见 [原卡游戏与楼层回放](../../docs/reference/turn-replay.md)。
 
 > 本文件是**根目录 `AGENTS.md` 的分册**，维护引擎层架构与路径索引。
