@@ -2,6 +2,16 @@ import { applyPatches } from './patch';
 
 type Stat = Record<string, unknown>;
 
+// MVU 先识别一整块是否是操作数组，再对已识别命令逐条应用字段规则。
+function isPatchEntry(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Stat;
+  return (
+    typeof row.op === 'string' &&
+    (typeof row.path === 'string' || (row.op === 'move' && typeof row.to === 'string'))
+  );
+}
+
 // 补丁内的闭合标签、注释和旧命令都可能只是字符串，不参与外层扫描。
 function patchBoundary(raw: string, start: number) {
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|<\/JSONPatch\s*>/gi;
@@ -17,7 +27,13 @@ function readBlock(raw: string, start: number, index: number) {
   if (!boundary) throw new Error('第 ' + index + ' 个 JSONPatch 块未闭合');
   let operations: unknown;
   try {
-    operations = JSON.parse(raw.slice(start, boundary.index));
+    // 原卡允许更新块内部再包一层 Markdown 围栏。字符串内的反引号仍是普通数据。
+    const content = raw
+      .slice(start, boundary.index)
+      .trim()
+      .replace(/^```(?:json5?|ya?ml)?\s*/i, '')
+      .replace(/```$/, '');
+    operations = JSON.parse(content);
   } catch {
     throw new Error('第 ' + index + ' 个 JSONPatch 块的 JSON 无效');
   }
@@ -63,6 +79,7 @@ function parse(
   const partial = mode !== 'story';
   const raw = stripUnopenedThinking(source);
   const operations: unknown[] = [];
+  const warnings: string[] = [];
   const tokens =
     /<!--|`+|<\/?(?:[a-z][\w-]{0,63}_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre|updatevariable|jsonpatch|direct_updates)\b[^>]*>|_\.(?:set|add|insert|delete|remove|move)\s*\(/gi;
   const ignored: string[] = [];
@@ -133,7 +150,11 @@ function parse(
     } else if (name === 'jsonpatch') {
       if (closing || updateStart < 0) throw new Error('JSONPatch 不在有效更新区域');
       const result = readBlock(raw, tokens.lastIndex, ++block);
-      operations.push(...result.operations);
+      if (result.operations.every(isPatchEntry)) {
+        for (const operation of result.operations) operations.push(operation);
+      } else {
+        warnings.push('第 ' + block + ' 个 JSONPatch 块的操作结构无效，已跳过该块');
+      }
       tokens.lastIndex = result.end;
     } else {
       throw new Error('检测到混用的更新协议');
@@ -179,14 +200,13 @@ function parse(
   if (!story && /<\/?(?:gametxt|[a-z][\w-]{0,63}_body|[a-z][\w-]{0,63}_output)\b/i.test(text))
     throw new Error('缺少完整的 gametxt 正文');
   const optionBlock = text.match(/<(options|action_options)\b[^>]*>([\s\S]*?)<\/\1\s*>/i);
-  const warnings: string[] = [];
   const choices =
     optionBlock?.[2]
       .split(/\r?\n/)
       .map((s) => s.trim().replace(/^(?:[-*]|[A-H1-9][.、)])\s*/i, ''))
       .filter(Boolean) ?? [];
   let plain = optionBlock ? text.replace(optionBlock[0], '') : text;
-  // 选项是可选展示模块。坏标签不应使有效的故事和变量交易失败，也不注入后续历史。
+  // 选项是可选展示模块。坏标签不应使有效的故事和变量更新失败，也不注入后续历史。
   if (/<\/?(?:options|action_options)\b/i.test(plain) || (optionBlock && !choices.length)) {
     warnings.push('行动选项格式不完整，已忽略该模块，可继续自由输入');
     plain = plain
@@ -221,15 +241,10 @@ export function historyText(raw: string): string {
   return parse(raw).history;
 }
 
-/** 仅在整楼解析、逐步转换和交易核对全部成功后返回候选状态。 */
-export function settle(
-  stat: Stat,
-  raw: string,
-  normalize: (v: Stat) => Stat,
-  options: { opening?: boolean } = {},
-) {
+/** 整楼格式通过后按顺序应用命令，保留原始操作和原卡的转换记录。 */
+export function settle(stat: Stat, raw: string, normalize: (v: Stat) => Stat) {
   const { operations, text, choices, warnings } = parse(raw);
-  const patched = applyPatches(stat, operations, normalize, options.opening === true);
+  const patched = applyPatches(stat, operations, normalize);
   return {
     ...patched,
     warnings: [...warnings, ...patched.warnings],

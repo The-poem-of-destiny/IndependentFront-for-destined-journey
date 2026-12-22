@@ -22,7 +22,21 @@ export async function verify({ openReference, replay, assemblePrompt }, rules, s
   assert.equal(accept.stat.主角.背包.银戒指, undefined);
   assert.equal(reject.stat.主角.背包.银戒指.数量, 1);
   assert.equal(reject.stat.关系列表.弗洛洛.背包.银戒指, undefined);
-  assert.throws(() => step(accept, transfer));
+  const again = step(
+    accept,
+    transfer,
+    { op: 'replace', path: '/主角/背包', value: '非法' },
+    { op: 'replace', path: '/主角/金钱', value: 8 },
+  );
+  assert.equal(again.stat.关系列表.弗洛洛.背包.银戒指.数量, 1);
+  assert.equal(again.stat.主角.背包.银戒指, undefined);
+  assert.equal(again.stat.主角.金钱, 8);
+  assert.ok(again.runtime.warnings.some((message) => message.includes('移动来源不存在')));
+  assert.ok(again.runtime.warnings.some((message) => message.includes('原卡字段校验')));
+  assert.equal(
+    again.runtime.warnings.some((message) => message.includes('金钱')),
+    false,
+  );
   const level = step(ready, { op: 'delta', path: '/主角/累计经验值', value: 120 });
   assert.equal(level.stat.主角.等级, 2);
   assert.ok(level.runtime.prompts.some((p) => p.id === '等级提升'));

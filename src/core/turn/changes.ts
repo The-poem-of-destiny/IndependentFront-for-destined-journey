@@ -15,7 +15,11 @@ export function changesBetween(previous: State, next: State): TurnChange[] {
       const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
       for (const key of keys) {
         const part = key.replace(/~/g, '~0').replace(/\//g, '~1');
-        visit(path + '/' + part, before[key], after[key]);
+        visit(
+          path + '/' + part,
+          Object.prototype.hasOwnProperty.call(before, key) ? before[key] : undefined,
+          Object.prototype.hasOwnProperty.call(after, key) ? after[key] : undefined,
+        );
       }
     } else if (!deepEqualVars(before, after)) {
       changes.push({

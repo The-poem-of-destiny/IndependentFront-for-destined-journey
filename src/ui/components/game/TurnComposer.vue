@@ -116,7 +116,7 @@ const qualityNote = computed(() => {
       </div>
       <p v-if="gift && !draft" role="status">
         赠礼 · {{ filter(gift.item) }} × {{ gift.quantity }} →
-        {{ filter(gift.recipient) }}。对方收下才转移，编辑后转为自由行动。
+        {{ filter(gift.recipient) }}。赠礼结果由剧情决定，行动可继续编辑。
       </p>
       <div class="tools connection">
         <select v-model="selection" aria-label="对话连接" :disabled="busy">

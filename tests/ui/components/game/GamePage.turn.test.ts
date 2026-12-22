@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   loadDefault: vi.fn(async () => ({ name: '测试预设', mode: 'direct', warnings: [] })),
   fromPack: false,
   generate: vi.fn<TurnSession['generate']>(),
+  local: vi.fn<TurnSession['local']>(),
   client: vi.fn((_pool: unknown, endpointId: string) => ({ endpointId })),
 }));
 
@@ -85,6 +86,7 @@ vi.mock('@ui/lib/turn-presets', () => ({
 vi.mock('@engine/turn/session', () => ({
   TurnSession: class {
     generate = mocks.generate;
+    local = mocks.local;
   },
 }));
 
@@ -98,6 +100,7 @@ beforeEach(() => {
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.loadDefault.mockClear();
   mocks.generate.mockReset().mockResolvedValue({ status: 'cancelled' });
+  mocks.local.mockReset();
   mocks.client.mockClear();
   store = new FloorStore();
 });
@@ -341,6 +344,39 @@ it('恢复草稿时优先回填原行动和原连接，重新生成携带该草�
     input: draft.input,
     retry: draft,
   });
+});
+
+it('填写赠礼后仍可执行本地操作，未发文字继续保留，改写后按实际输入发送', async () => {
+  const id = await start();
+  const { floor } = (await store.branch(id))!;
+  const gift = { item: '药水', recipient: '旅人', quantity: 2 };
+  const actions = () => page.getComponent({ name: 'TurnActions' });
+  await button('背包').trigger('click');
+  actions().vm.$emit('gift', gift);
+  await vi.waitFor(() => expect(input().element.value).toContain('「药水」× 2'));
+  const original = input().element.value;
+  await button('背包').trigger('click');
+  expect(actions().props('busy')).toBe(false);
+  mocks.local.mockImplementationOnce(async (saveId, head) => {
+    await store.commit(saveId, head, floor.id, 'local-1', {
+      ...floor.data,
+      runtime: { ...floor.data.runtime, kind: 'local' },
+    });
+    return { status: 'saved', id: 'local-1' };
+  });
+  actions().vm.$emit('action', { kind: 'use', name: '药水' });
+  await vi.waitFor(() => expect(actions().props('floor').runtime.kind).toBe('local'));
+  await button('关闭').trigger('click');
+  expect(input().element.value).toBe(original);
+  expect(page.text()).toContain('赠礼 · 药水');
+  expect(mocks.generate).not.toHaveBeenCalled();
+  await input().setValue('改为问好');
+  expect(page.text()).not.toContain('赠礼 · 药水');
+  await button('发送').trigger('click');
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  const [request] = mocks.generate.mock.calls[0];
+  expect(request.input).toBe('改为问好');
+  expect(request.gift).toBeUndefined();
 });
 
 it('同一时刻快捷键和发送按钮只提交一次，取消后保留行动', async () => {

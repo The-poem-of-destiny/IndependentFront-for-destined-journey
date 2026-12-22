@@ -146,6 +146,12 @@ describe('原卡更新区域', () => {
     expect(result.operations).toHaveLength(4);
   });
 
+  it('只清理 JSONPatch 内容外层的代码围栏，保留字段内的反引号', () => {
+    const payload = JSON.stringify([{ op: 'replace', path: '/主角/种族', value: '```文字```' }]);
+    const result = settle(initial, update(block('\n```json\n' + payload + '\n```\n')), normalize);
+    expect(result.stat.主角).toEqual({ 金钱: 10, 种族: '```文字```' });
+  });
+
   it('区分空更新和缺少更新，空更新不重跑转换', () => {
     const fn = vi.fn(normalize);
     const result = settle(initial, '拒绝。' + update(block('[]')), fn);
@@ -171,9 +177,23 @@ describe('原卡更新区域', () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
-  it('未知操作标出序号和路径，保留基准', () => {
-    const raw = update(gain + block('[{"op":"未知","path":"/主角/金钱"}]'));
-    expect(() => settle(initial, raw, normalize)).toThrow(/操作 2 .*金钱.*未知/);
+  it.each([null, [], { path: '/主角' }, { op: 'replace', to: '/主角', value: {} }])(
+    '结构损坏时按原卡忽略该块，前后完整块继续执行 %#',
+    (invalid) => {
+      const broken = block(JSON.stringify([invalid, { op: 'remove', path: '/主角/金钱' }]));
+      const result = settle(initial, update(gain + broken + gain), normalize);
+      expect(result.stat).toEqual({ 主角: { 金钱: 12, 种族: '' } });
+      expect(result.operations).toHaveLength(2);
+      expect(result.warnings).toEqual([expect.stringMatching(/第 2 个 JSONPatch .*跳过该块/)]);
+    },
+  );
+
+  it('未知操作标出序号和路径，不影响前后有效的更新，保留基准', () => {
+    const raw = update(gain + block('[{"op":"未知","path":"/主角/金钱"}]') + gain);
+    const result = settle(initial, raw, normalize);
+    expect(result.warnings).toEqual([expect.stringMatching(/操作 2 .*金钱.*未知.*跳过/)]);
+    expect(result.stat).toEqual({ 主角: { 金钱: 12, 种族: '' } });
+    expect(result.operations).toHaveLength(3);
     expect(initial.主角.金钱).toBe(10);
   });
 });

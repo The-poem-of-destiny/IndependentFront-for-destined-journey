@@ -86,47 +86,53 @@ it('仅发送可见对象的意图，禁用状态拒绝重入，金额和伤害�
 it('赠礼只向父组件提交显式意图，打开面板、录入与确认均不触发本地扣除', async () => {
   const { wrapper, click, button, actions } = create();
   await wrapper.get('[aria-label="赠礼 · 药水"]').trigger('click');
-  expect(wrapper.text()).not.toContain('缺席者');
+  expect(wrapper.text()).toContain('缺席者');
   expect(wrapper.text()).not.toContain('不可见');
   expect(button('写入行动').attributes('disabled')).toBeDefined();
-  await wrapper.get('select').setValue('在场者');
-  await wrapper.get('input').setValue(3);
-  expect(wrapper.get('[role="alert"]').text()).toContain('超过背包库存');
+  await wrapper.get('select').setValue('缺席者');
+  await wrapper.get('input').setValue(0);
+  expect(wrapper.get('[role="alert"]').text()).toContain('大于 0');
   expect(button('写入行动').attributes('disabled')).toBeDefined();
-  await wrapper.get('input').setValue(2);
+  await wrapper.get('input').setValue(3.5);
+  expect(wrapper.get('input').attributes('max')).toBeUndefined();
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+  expect(button('写入行动').attributes('disabled')).toBeUndefined();
   expect(wrapper.emitted('gift')).toBeUndefined();
   await wrapper.setProps({ busy: true });
   await click('写入行动');
   expect(wrapper.emitted('gift')).toBeUndefined();
   await wrapper.setProps({ busy: false });
   await click('写入行动');
-  expect(wrapper.emitted('gift')).toEqual([[{ item: '药水', recipient: '在场者', quantity: 2 }]]);
+  expect(wrapper.emitted('gift')).toEqual([[{ item: '药水', recipient: '缺席者', quantity: 3.5 }]]);
   expect(actions()).toBeUndefined();
   expect(wrapper.find('input').exists()).toBe(false);
   expect(wrapper.text()).toContain('× 2');
   wrapper.unmount();
 });
 
-it('切换楼层清空赠礼选项，已由本地行动结算的物品不能再次赠送', async () => {
-  const { wrapper, button } = create();
+it('切换楼层清空选择，本地操作受限时仍可写入赠礼行动', async () => {
+  const { wrapper, button, click } = create();
   const open = () => wrapper.get('[aria-label="赠礼 · 药水"]').trigger('click');
   await open();
   await wrapper.get('select').setValue('在场者');
   await wrapper.setProps({
     floor: {
       ...wrapper.props('floor'),
-      runtime: {
-        kind: 'local',
-        localActions: [{ text: '已使用', paths: ['/主角/背包/药水/数量'] }],
+      runtime: { kind: 'local', localActions: [{ text: '已使用' }] },
+      stat: {
+        主角: { 生命值: { 当前: 0 }, 背包: { 药水: { 数量: 0.5, 类型: '消耗品' } } },
+        关系列表: { 缺席者: { 在场: false } },
       },
     },
   });
   expect(wrapper.find('input').exists()).toBe(false);
   await open();
   expect(wrapper.get('select').element.value).toBe('');
-  await wrapper.get('select').setValue('在场者');
-  expect(wrapper.get('[role="alert"]').text()).toContain('本地操作已结算');
-  expect(button('写入行动').attributes('disabled')).toBeDefined();
+  expect(button('使用一件').attributes('disabled')).toBeDefined();
+  expect(wrapper.text()).toContain('× 0.5');
+  await wrapper.get('select').setValue('缺席者');
+  await click('写入行动');
+  expect(wrapper.emitted('gift')).toEqual([[{ item: '药水', recipient: '缺席者', quantity: 1 }]]);
   wrapper.unmount();
 });
 

@@ -1,6 +1,6 @@
 import { settle } from './settle';
 import { changesBetween } from './changes';
-import { assertNoDoubleSettlement, assertSettledChanges } from './actions';
+import { normalizeVariables } from './patch';
 import type { CardPrompt } from './prompt/types';
 import type { FloorData } from './floor-store';
 
@@ -25,7 +25,7 @@ export interface ReplayRules {
   ) => { stat: State; runtime: State; warnings: string[] };
 }
 
-// 开场与普通回合共用结算流程。调用方只能通过固定样本取得受信开场权限。
+// 开场与普通回合共用相同的变量更新规则。
 function build(
   rules: ReplayRules,
   parent: FloorData | undefined,
@@ -35,9 +35,8 @@ function build(
 ) {
   if (parent && parent.contentId !== rules.contentId)
     throw new Error('内容版本已变化，无法继续旧分支');
-  const base = parent?.stat ?? rules.normalize(structuredClone(rules.initial));
-  const result = settle(structuredClone(base), raw, rules.normalize, { opening: !parent });
-  if (parent) assertNoDoubleSettlement(parent, result.operations);
+  const base = parent?.stat ?? normalizeVariables(structuredClone(rules.initial), rules.normalize);
+  const result = settle(base, raw, rules.normalize);
   if (!result.text) throw new Error('缺少正文，未提交本楼');
   const after = rules.apply(
     structuredClone(result.stat),
@@ -45,18 +44,19 @@ function build(
     structuredClone(parent?.runtime ?? {}),
     seed,
   );
-  const changes = changesBetween(base, after.stat);
-  if (parent) assertSettledChanges(parent, changes);
+  // MVU 只在更新期间使用顶层 $internal，其他扩展字段照常保留。
+  const stat = { ...after.stat };
+  delete stat.$internal;
   const data: FloorData = {
-    stat: after.stat,
+    stat,
     runtime: {
       ...after.runtime,
       ...(parent?.runtime.generationMode ? { generationMode: parent.runtime.generationMode } : {}),
       kind: parent ? 'story' : 'opening',
       choices: result.choices ?? [],
       conversions: result.conversions ?? [],
-      automation: changesBetween(result.stat, after.stat),
-      changes,
+      automation: changesBetween(result.stat, stat),
+      changes: changesBetween(base, stat),
       warnings: [...result.warnings, ...after.warnings],
     },
     text: result.text,

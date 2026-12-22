@@ -41,7 +41,6 @@ const {
   error,
   notice,
   input,
-  gift,
   correct,
   creating,
   newMode,
@@ -200,11 +199,10 @@ watch(rules, (value) => {
     />
     <template v-else>
       <p v-if="revise" class="subtle">重新组装结束后可以执行本地行动。</p>
-      <p v-else-if="gift" class="subtle">请先发送或编辑待赠礼行动，再调整物品和角色。</p>
       <TurnActions
         :floor="active.data"
         :geo="rules.geo ?? {}"
-        :busy="blocked || revise || !!gift"
+        :busy="blocked || revise"
         :initial-tab="tool === 'map' ? '地图' : tool === 'actions' ? '战斗' : '行装'"
         @action="act"
         @gift="offer"

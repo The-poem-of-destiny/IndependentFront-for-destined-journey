@@ -4,7 +4,7 @@ import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import type { FloorData } from '../floor-store';
 import type { ReplayRules } from '../replay';
 import { applyPatches } from '../patch';
-import { changesBetween, type TurnChange } from '../changes';
+import { changesBetween } from '../changes';
 import { attackPlan } from './combat';
 import { discardPlan, equipPlan, linkPlan, unequipPlan, usePlan } from './inventory';
 import { integer, key, lookup, row, safeKey, type Plan, type Row } from './shared';
@@ -63,7 +63,6 @@ function plan(stat: Row, geo: Row, action: LocalAction, seed: number): Plan {
 const receipts = z.array(
   z.object({
     text: z.string(),
-    paths: z.array(z.string()),
     attack: z.boolean().optional(),
     action: z.boolean().optional(),
     travel: z.boolean().optional(),
@@ -103,52 +102,15 @@ export function blockedReason(parent: FloorData, kind: LocalAction['kind']): str
 
 /** 提示层仅引用当前父链上尚未叙述的结果，不追加聊天消息。 */
 export function localActionSummary(parent: FloorData): string {
-  const changes = pending(parent);
-  if (!changes.length) return '';
+  const actions = pending(parent).map(({ text }) => text);
+  if (!actions.length) return '';
   return (
-    '以下本地操作已结算，仅叙述结果，本次更新禁止重复改动所列路径或其父子路径。' +
-    JSON.stringify(changes).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')
+    '以下本地操作已计入当前状态。' +
+    JSON.stringify(actions).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')
   );
 }
 
-// 操作和最终差异都使用已转义的 JSON 指针。只按完整路径段比较，物品名里的斜杠不是分隔符。
-function overlaps(path: string, other: string) {
-  return path === other || path.startsWith(other + '/') || other.startsWith(path + '/');
-}
-
-/** 原始更新通过指针语法校验后调用。同时检查 move 两端和可能覆盖结果的祖先节点。 */
-export function assertNoDoubleSettlement(parent: FloorData, operations: unknown[]): void {
-  const locked = pending(parent).flatMap((r) => r.paths);
-  if (!locked.length) return;
-  for (const operation of operations) {
-    const op = row(operation);
-    for (const path of [op.path, op.from, op.to]) {
-      if (typeof path === 'string' && locked.some((p) => overlaps(path, p)))
-        throw new Error('本地操作已结算，不能重复写入 ' + path);
-    }
-  }
-}
-
-/** 上限钳制、重新入场补满等间接写入只在最终快照中可见。
- * 后续本地动作只放行本次已逐项核实的显式操作，例如穿戴后再卸下。 */
-export function assertSettledChanges(
-  parent: FloorData,
-  changes: TurnChange[],
-  local?: Pick<Plan, 'operations' | 'protectedPaths'>,
-): void {
-  const locked = [...pending(parent).flatMap((r) => r.paths), ...(local?.protectedPaths ?? [])];
-  if (!locked.length) return;
-  for (const { path } of changes) {
-    if (local?.operations.some((op) => path === op.path || path.startsWith(op.path + '/')))
-      continue;
-    const conflict = locked.find((p) => overlaps(path, p));
-    if (conflict) {
-      const hint = local ? '请先推进叙事。' : '请检查变量更新。';
-      throw new Error('原卡规则会间接改动已结算的字段 ' + conflict + '，' + hint);
-    }
-  }
-}
-
+// 只核实本次按钮操作的结果，后续叙事和原卡自动化仍可继续更新这些字段。
 function verify(stat: Row, operations: Plan['operations']) {
   for (const change of operations) {
     let actual: unknown = stat;
@@ -183,12 +145,8 @@ export function applyLocalAction(
   const attack = parsed.data.kind === 'attack';
   const blocked = blockedReason(parent, parsed.data.kind);
   if (blocked) throw new Error(blocked);
-  const {
-    text,
-    operations,
-    protectedPaths = [],
-  } = plan(parent.stat, rules.geo ?? {}, parsed.data, integer(seed));
-  const result = applyPatches(parent.stat, operations, rules.normalize, false);
+  const { text, operations } = plan(parent.stat, rules.geo ?? {}, parsed.data, integer(seed));
+  const result = applyPatches(parent.stat, operations, rules.normalize);
   const current = rules.apply(
     structuredClone(result.stat),
     structuredClone(parent.stat),
@@ -197,20 +155,6 @@ export function applyLocalAction(
     true,
   );
   verify(current.stat, operations);
-  const changes = changesBetween(parent.stat, current.stat);
-  // 丢弃时只允许选中物品的本次扣减。下一轮仍可正常使用其他物品和装备。
-  assertSettledChanges(parent, changes, {
-    operations,
-    protectedPaths: parsed.data.kind === 'discard' ? ['/主角/背包', '/主角/装备'] : protectedPaths,
-  });
-  // 改变上限或入场还可能自动调整当前资源。只附带本次可见对象的资源路径，
-  // 避免把其他人物的隐藏字段或内部事件写进下一轮提示。
-  const owner = parsed.data.kind === 'presence' ? '/关系列表/' + key(parsed.data.name) : '/主角';
-  const paths = new Set([...protectedPaths, ...operations.map((op) => op.path)]);
-  for (const field of ['生命值', '法力值', '体力值']) {
-    const resource = owner + '/' + field + '/当前';
-    if (changes.some(({ path }) => path === resource)) paths.add(resource);
-  }
   const runtime: Row = {
     ...structuredClone(parent.runtime),
     ...current.runtime,
@@ -218,13 +162,12 @@ export function applyLocalAction(
     kind: 'local',
     conversions: result.conversions ?? [],
     automation: changesBetween(result.stat, current.stat),
-    changes,
+    changes: changesBetween(parent.stat, current.stat),
     seed,
     localActions: [
       ...pending(parent),
       {
         text,
-        paths: [...paths],
         attack,
         action: !attack && parsed.data.kind !== 'presence',
         travel: parsed.data.kind === 'travel',

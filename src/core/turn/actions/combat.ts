@@ -261,6 +261,5 @@ function strike(stat: Row, target: string, skill: string | null, seed: number): 
       (hp - damage) +
       costText,
     operations,
-    protectedPaths: [path],
   };
 }
