@@ -5,6 +5,7 @@ import type { FloorData } from '../floor-store';
 import type { ReplayRules } from '../replay';
 import { applyPatches } from '../patch';
 import { changesBetween, type TurnChange } from '../changes';
+import { parseQuestDeliveryLedger } from '../delivery';
 import { attackPlan } from './combat';
 import { discardPlan, equipPlan, linkPlan, unequipPlan, usePlan } from './inventory';
 import { integer, key, lookup, row, safeKey, type Plan, type Row } from './shared';
@@ -211,9 +212,17 @@ export function applyLocalAction(
     const resource = owner + '/' + field + '/当前';
     if (changes.some(({ path }) => path === resource)) paths.add(resource);
   }
+  const preservedDeliveries = parseQuestDeliveryLedger(parent.runtime.questDeliveries);
+  const { questDeliveries: _ignoredParentDeliveries, ...parentRuntime } = structuredClone(
+    parent.runtime,
+  );
+  const { questDeliveries: _ignoredCurrentDeliveries, ...currentRuntime } = current.runtime;
   const runtime: Row = {
-    ...structuredClone(parent.runtime),
-    ...current.runtime,
+    ...parentRuntime,
+    ...currentRuntime,
+    ...(Object.keys(preservedDeliveries).length > 0
+      ? { questDeliveries: preservedDeliveries }
+      : {}),
     messageId: parent.runtime.messageId,
     kind: 'local',
     conversions: result.conversions ?? [],
@@ -239,6 +248,7 @@ export function applyLocalAction(
     'prepared',
     'giftExample',
     'gift',
+    'delivery',
     'correction',
     'originalRaw',
     'choices',

@@ -139,6 +139,7 @@ import {
   storyTurnSource,
   storyMemorySourceMatches,
   storyMemorySourcesMatch,
+  storyArchiveCoverageMatches,
   storyTurnGameTimeRange,
 } from '@engine/memory/story-memory-source';
 import type { StoryArchiveRetryRecord } from '@engine/types/types';
@@ -191,6 +192,7 @@ import type {
 import {
   assessStoryContextBudget,
   decideStoryContextAdmission,
+  isStoryContextV2Save,
   normalizeStoryWindowTurns,
 } from '@engine/story/story-context-mode';
 import { collectLoreRoutingIssues } from '@engine/content/lore-routing';
@@ -206,11 +208,16 @@ import {
   collectOpenStoryEvents,
   findStoryTurnsMissingSummary,
   type OpenStoryEvent,
+  type StoryTurn,
 } from '@engine/memory/memory-context';
 import {
   buildStoryArchiveRecords,
+  buildStoryArchiveRetryRecords,
+  dedupeStoryArchiveRetries,
   measureSegmentRepetition,
   renderOpenEventsForSummary,
+  type StoryArchiveRecordWithMeta,
+  type StoryArchiveRetryRecordWithMeta,
 } from '@engine/memory/story-archive';
 import {
   buildStoryArchiveDetailMessages,
@@ -227,11 +234,20 @@ import type {
   StoryContextDebugRecord,
   StoryContextV2Diagnostics,
   StoryRecallReport,
+  TurnDeliverySettlementReport,
 } from '@engine/types/types';
+import {
+  appendDeliveryPendingVerificationHint,
+  buildDeliveryBackfillConstraintPrompt,
+  constrainLegacyMemoryByDeliverySettlement,
+  constrainSummaryByDeliverySettlement,
+  getDeliveryConflictsForTurn,
+} from '@engine/state/delivery-settlement';
 import { defaultHistoryLayers } from '@engine/prompts/agent-templates';
 import {
   storyContextArchiveRejectedMessage,
   storyContextBackfillFailedMessage,
+  storyContextMemorySaveFailedMessage,
   storyContextMissingSummaryMessage,
   storyContextOverBudgetMessage,
   storyContextRecallFailedMessage,
@@ -240,6 +256,10 @@ import {
   storyContextWindowInvalidMessage,
   storyContextWindowBatchInvalidMessage,
 } from './story-context-admission';
+import {
+  createIdleArchiveRefinementState,
+  type StoryArchiveRefinementState,
+} from './story-archive-status';
 import {
   getAgentSettings,
   hasExplicitAgentModel,
@@ -532,6 +552,9 @@ const saveWork = new Map<
   { owner: GamePipeline; depth: number; idle: Promise<void>; resolve: () => void }
 >();
 
+/** 每存档至多一个活跃后台归档细化调度者，避免重挂或切档后旧实例继续写回或污染状态。 */
+const activeBackgroundRefiners = new Map<string, GamePipeline>();
+
 /** A remounted page must read its save only after the previous pipeline drains. */
 export async function waitForGameSaveIdle(saveId: string): Promise<void> {
   while (saveWork.has(saveId)) await saveWork.get(saveId)!.idle;
@@ -628,6 +651,19 @@ export class GamePipeline {
   private v2SummaryDraft: ParsedStoryTurnSummary | null = null;
   /** v2 本轮开始时的未结事件（归档判断的对照表与覆盖范围来源） */
   private v2OpenEvents: OpenStoryEvent[] = [];
+  /** CTX-01：本回合交付原子结算报告（每轮开始重置；失败时约束摘要/归档并保留正文待核提示）。 */
+  private turnDeliverySettlement: TurnDeliverySettlementReport | null = null;
+  /**
+   * Story v2 后台归档细化调度状态（CTX-03）：
+   * 独立于前台回合的 `abortController` / `runSeq`，仅在 `dispose()`、切档或回退时中止。
+   */
+  private bgArchiveAbortController: AbortController | null = null;
+  private bgArchiveWorkerPromise: Promise<void> | null = null;
+  private bgArchiveRescanRequested = false;
+  private bgArchiveBackfillPending = false;
+  private bgArchiveFailedRetryIds = new Set<string>();
+  private bgArchiveInFlightRetryIds = new Set<string>();
+  private foregroundIdleResolvers: Array<() => void> = [];
   /**
    * 工坊 P2 (D5) 体积护栏: 已经因超限被拒过的来源 Agent。
    *
@@ -696,6 +732,10 @@ export class GamePipeline {
     this.game = deps.gameStore;
     this.settings = deps.settingsStore;
     this.saveId = deps.saveId;
+    const prevRefiner = activeBackgroundRefiners.get(this.saveId);
+    if (prevRefiner && prevRefiner !== this) {
+      prevRefiner.stopBackgroundArchiveRefinement();
+    }
     let payload = getActivePackPayload();
     this.stopPackRuntime = subscribePackRuntime(() => {
       this.chainData = null;
@@ -704,6 +744,7 @@ export class GamePipeline {
       if (next !== payload) {
         payload = next;
         this.abortController?.abort();
+        this.stopBackgroundArchiveRefinement();
         this._combatSandbox = null;
         this.game.exitCombat();
       }
@@ -896,9 +937,8 @@ export class GamePipeline {
     this.currentContext = fresh;
     await auxiliary('记忆摘要', () => this.orch!.summarizeDirectTurn(fresh));
     if (this.runMode === 'v2') {
-      await auxiliary('记忆归档重试', () => this.retryStoryArchives());
       await auxiliary('摘要保存', () => this.commitStoryTurnSummary());
-      await auxiliary('历史摘要补建', () => this.backfillMissingStorySummaries());
+      await this.scheduleBackgroundMemoryFollowup();
     }
   }
 
@@ -1115,6 +1155,7 @@ export class GamePipeline {
     this.directCommitted = false;
     this.currentStoryTurnKey = undefined;
     this.currentTurnMessages = [];
+    this.turnDeliverySettlement = null;
     this.game.isGenerating = true;
     // 🧩 回合开始：isGenerating 已为真，此后插件写入一律 BUSY（设计 §6.1）。
     //    本回合必以 turn.end / turn.failed 之一收尾（见 finally 末尾）。
@@ -1177,6 +1218,7 @@ export class GamePipeline {
         : undefined;
       const boundSourceMessageId = userMessage?.id ?? existingSourceMessageId;
       this.currentStoryTurnKey = boundSourceMessageId;
+      context.sourceTurnKey = boundSourceMessageId;
       if (userMessage) this.currentTurnMessages.push({ ...userMessage });
       activityRunId = this.game.startAgentActivityRun(boundSourceMessageId);
       this.activeRunId = activityRunId;
@@ -1298,6 +1340,7 @@ export class GamePipeline {
         agentConfigs,
         endpoints,
         saveId: this.saveId,
+        ...(this.currentStoryTurnKey ? { sourceTurnKey: this.currentStoryTurnKey } : {}),
         isCurrent: () => this.isRunCurrent(controller),
         presets,
         worldBooks,
@@ -1446,11 +1489,11 @@ export class GamePipeline {
       // 🧩 回合已推进：清掉本回合消费过的插件待告知条目（锁外调用，失败不致命）
       await this.clearConsumedPluginNotes();
 
-      // 正式接纳及推进之后才保存摘要；网络仍在锁外，失败由补建/归档草稿重试承接。
+      // CTX-03：前台只等待已接纳回合的必要记忆写入（摘要 + 简要归档 + 待细化重试记录）；
+      // 原文详情细化与旧任务重试移出前台路径，写入完成后立即解锁输入。
       if (this.runMode === 'v2') {
-        await this.retryStoryArchives();
         await this.commitStoryTurnSummary();
-        await this.backfillMissingStorySummaries();
+        await this.scheduleBackgroundMemoryFollowup();
       }
 
       activityOutcome = 'completed';
@@ -1558,6 +1601,7 @@ export class GamePipeline {
           if (this.ownsActiveSave) this.game.isGenerating = false;
           this.abortController = null;
           this.finalTurnCommitStarted = false;
+          this.notifyForegroundIdle();
         }
       } finally {
         // 🧩 收尾信号放在最后：isGenerating 已复位，插件收到 turn.end 后的写入不会被判 BUSY。
@@ -1667,6 +1711,8 @@ export class GamePipeline {
     this.disposed = true;
     this.stopPackRuntime();
     this.chainData = null;
+    this.stopBackgroundArchiveRefinement();
+    this.notifyForegroundIdle();
     this.abort();
     this.invalidatePromptSessions();
   }
@@ -2836,6 +2882,30 @@ export class GamePipeline {
       // 工坊 P2 (D5): stage 跑完 → EJS 差量落库 → 才轮到本 stage 的 AI 补丁
       onEjsVarsFlush: (agentIds) => this.flushEjsVarsDiffs(agentIds),
 
+      // CTX-01：本回合交付原子结算完成后记录报告；若有冲突则提示并在已展示叙事末尾幂等挂待核提示
+      onDeliverySettlement: async (report) => {
+        this.turnDeliverySettlement = report;
+        if (!report.hasFailures) return;
+        if (report.conflictBanner) {
+          this.notify(report.conflictBanner, 'warning');
+        }
+        const storyId = this.lastStoryMessage?.id;
+        if (!storyId) return;
+        const annotated = appendDeliveryPendingVerificationHint(
+          this.lastStoryMessage!.content,
+          report,
+        );
+        if (annotated === this.lastStoryMessage!.content) return;
+        this.lastStoryMessage = { ...this.lastStoryMessage!, content: annotated };
+        const turnCopy = this.currentTurnMessages.find((m) => m.id === storyId);
+        if (turnCopy) turnCopy.content = annotated;
+        const shown = this.game.messages.find((m) => m.id === storyId);
+        if (shown) {
+          shown.content = annotated;
+          await this.game.persistMessage?.({ ...shown, saveId: shown.saveId ?? this.saveId });
+        }
+      },
+
       // === Stage 回调 ===
       onAgentStart: (agentId, config) => {
         console.log(`[GamePipeline] Agent 开始: ${agentId}`);
@@ -3490,11 +3560,21 @@ export class GamePipeline {
       t.storyMessages.some((m) => m.id === storyMessageId),
     );
     if (!turn) return;
-    const draft = this.v2SummaryDraft;
-    if (!draft) {
+    const rawDraft = this.v2SummaryDraft;
+    if (!rawDraft) {
       this.notify(storyContextSummaryFailedMessage(), 'warning');
       return;
     }
+    // CTX-01：若本回合交付结算失败，拦截对应成功归档并把涉及交付的摘要段标为待核冲突
+    const constrained = constrainSummaryByDeliverySettlement(rawDraft, this.turnDeliverySettlement);
+    if (constrained.blockedArchives.length > 0) {
+      console.warn(
+        '[GamePipeline] 交付结算失败，已拦截成功归档:',
+        constrained.blockedArchives.map((item) => item.eventName),
+      );
+      if (constrained.conflictNotice) this.notify(constrained.conflictNotice, 'warning');
+    }
+    const draft = constrained.summary;
     // 延续事件复读率只进调试面板（对比精简前后），不影响落库
     const repetition = measureSegmentRepetition(draft.segments, this.v2OpenEvents);
     if (repetition.length > 0) this.recordStoryContextDebug({ repetition });
@@ -3526,9 +3606,8 @@ export class GamePipeline {
       console.warn('[GamePipeline] Story v2 归档判断被拦下:', rejected);
       this.notify(storyContextArchiveRejectedMessage(rejected.map((r) => r.eventName)), 'warning');
     }
-    // 详细记录改用事件原文重写（D29）：LLM 调用在写锁外，失败保留简要版本并标注来源
-    if (archives.length > 0) await this.rewriteArchiveDetailsFromSource(archives, records);
-    // 召回用向量：按最终文本在落库前计算（与记录原子成对；失败 = 不带向量落库）
+    // CTX-03：前台不再等待事件原文详情重写；简要归档先落库，详情细化按归档拆条进入后台。
+    // 召回用向量：按当前摘要/简要归档计算（未配置 Embedding 源时零开销；后台细化成功后原子替换归档向量）。
     await this.embedStoryMemoryRecords(records, archives);
     // 完整来源 ID + 正文指纹复核，不把只剩 user 的回合或同 ID 修订误当作原来源。
     const isCurrent = () => {
@@ -3540,53 +3619,65 @@ export class GamePipeline {
       );
     };
     if (!isCurrent()) return;
-    const makeRetry = (pending: StoryArchiveRecord[]): StoryArchiveRetryRecord => ({
-      id: crypto.randomUUID(),
+    const rawOutput = String(this.currentContext?.agentOutputs.get('memory_summary') ?? '');
+    const pendingDetails = archives.filter((archive) => archive.detailSource !== 'source-text');
+    // 按归档拆成逐条待细化任务，避免同批一条失败导致已完成的兄弟归档重复生成详情
+    const detailRetries = buildStoryArchiveRetryRecords({
       saveId: this.saveId,
-      ...source,
-      rawOutput: String(this.currentContext?.agentOutputs.get('memory_summary') ?? ''),
-      summaries: records,
-      archives: pending,
-      coveredSegmentIds: [...new Set(pending.flatMap((archive) => archive.coveredSegmentIds))],
-      coveredSources: [
-        ...new Map(
-          pending
-            .flatMap((archive) => archive.coveredSources ?? [])
-            .map((covered) => [covered.sourceTurnKey, covered]),
-        ).values(),
-      ],
-      coveredSegmentFingerprints: Object.assign(
-        {},
-        ...pending.map((archive) => archive.coveredSegmentFingerprints),
-      ),
-      createdAt,
+      rawOutput,
+      archives: pendingDetails,
+      now: createdAt,
+      makeId: () => crypto.randomUUID(),
     });
+    const activityRunId = this.activeRunId ?? undefined;
+    if (activityRunId) this.updateAgentActivityStatus('memory_save', activityRunId);
+    let saveError: string | undefined;
     try {
       const { commitStoryTurnMemory } = await import('@engine/persistence/database');
-      const pendingDetails = archives.filter((archive) => archive.detailSource !== 'source-text');
       const committed = await commitStoryTurnMemory(this.saveId, turn.key, records, archives, {
         isCurrent,
-        retries: pendingDetails.length > 0 ? [makeRetry(pendingDetails)] : [],
+        retries: detailRetries,
       });
-      if (committed && archives.length > 0) {
+      if (!committed) {
+        if (isCurrent()) {
+          saveError = '来源状态已变化或校验未通过';
+          this.notify(storyContextMemorySaveFailedMessage(saveError), 'error');
+        }
+        return;
+      }
+      if (archives.length > 0) {
         console.info(
-          '[GamePipeline] Story v2 事件归档:',
+          '[GamePipeline] Story v2 简要归档已落库（详情转入后台完善）:',
           archives.map((a) => `${a.eventName}(${a.outcome})`).join('、'),
         );
       }
+      if (detailRetries.length > 0) {
+        this.scheduleBackgroundArchiveRefinement({ resetFailed: true });
+      }
     } catch (err) {
       console.error('[GamePipeline] Story v2 摘要 / 归档落库失败:', err);
-      // 保存原判断+原摘要草稿，不依赖下一轮正文重述结局证据。
+      saveError = sanitizeFailureDetail(err) ?? '存储写入失败';
+      // 原子提交失败时，按归档拆分并附带原摘要草稿，不依赖下一轮正文重述结局证据。
       if (archives.length > 0 && isCurrent()) {
         try {
           const { queueStoryArchiveRetries } = await import('@engine/persistence/database');
-          await queueStoryArchiveRetries(this.saveId, [makeRetry(archives)], { isCurrent });
+          const fallbackRetries = buildStoryArchiveRetryRecords({
+            saveId: this.saveId,
+            rawOutput,
+            archives,
+            summaries: records,
+            now: createdAt,
+            makeId: () => crypto.randomUUID(),
+          });
+          await queueStoryArchiveRetries(this.saveId, fallbackRetries, { isCurrent });
         } catch (retryError) {
           console.error('[GamePipeline] 原回合归档重试草稿保存失败:', retryError);
           this.notify('归档及其重试草稿未能保存，请保留本回合并检查存储后再试。', 'warning');
         }
       }
-      this.notify(storyContextSummaryFailedMessage(), 'warning');
+      this.notify(storyContextMemorySaveFailedMessage(saveError), 'error');
+    } finally {
+      if (activityRunId) this.clearAgentActivityStatus('memory_save', saveError, activityRunId);
     }
   }
 
@@ -3598,20 +3689,28 @@ export class GamePipeline {
    * 只写摘要不做归档判断（`buildStoryTurnBackfillMessages` 的说明）；旧覆盖关系由持久化层保留失效诊断。
    * 补不上 → 明确提示，那个回合继续以原文顶上，下一回合再试。只补测试档，不碰旧档历史。
    */
-  private async backfillMissingStorySummaries(): Promise<void> {
-    if (!this.isRunCurrent()) return;
+  private async backfillMissingStorySummaries(signal?: AbortSignal): Promise<void> {
+    const isAlive = () =>
+      signal ? !this.disposed && this.ownsActiveSave && !signal.aborted : this.isRunCurrent();
+    if (!isAlive()) return;
     const endpoint = this.getEndpointForAgent('memory_summary');
     if (!endpoint) return;
     let segments: StoryTurnSummaryRecord[];
     let archives: StoryArchiveRecord[];
     let retries: StoryArchiveRetryRecord[];
+    let saveProfile: Awaited<
+      ReturnType<typeof import('@engine/persistence/database').getSaveProfile>
+    >;
     try {
-      const { getStoryTurnSummaries, getStoryArchives, getStoryArchiveRetries } =
+      const { getStoryTurnSummaries, getStoryArchives, getStoryArchiveRetries, getSaveProfile } =
         await import('@engine/persistence/database');
-      [segments, archives, retries] = await Promise.all([
+      [segments, archives, retries, saveProfile] = await Promise.all([
         getStoryTurnSummaries(this.saveId),
         getStoryArchives(this.saveId),
         getStoryArchiveRetries(this.saveId),
+        typeof getSaveProfile === 'function'
+          ? getSaveProfile(this.saveId)
+          : Promise.resolve(undefined),
       ]);
     } catch (err) {
       console.warn('[GamePipeline] Story v2 补建前读取记忆失败（跳过补建）:', err);
@@ -3628,37 +3727,62 @@ export class GamePipeline {
     if (missing.length === 0) return;
 
     const cfg = this.chainData?.agentConfigs.find((c) => c.agentId === 'memory_summary');
-    const client = this.getClientFactory()('memory_summary', endpoint, this.saveId);
+    const client = this.getClientFactory(signal ? undefined : (this.activeRunId ?? undefined))(
+      'memory_summary',
+      endpoint,
+      this.saveId,
+    );
     const openEvents = renderOpenEventsForSummary(
       collectOpenStoryEvents(this.game.messages, segments, archives),
     );
     const done: string[] = [];
     const failed: string[] = [];
     for (const turn of missing) {
-      if (!this.isRunCurrent()) return;
+      if (!isAlive()) return;
+      if (signal && this.isForegroundTurnActive()) {
+        await this.waitForForegroundTurnIdle(signal);
+        if (!isAlive()) return;
+      }
       const source = storyTurnSource(turn);
       const isCurrent = () =>
-        this.isRunCurrent() &&
+        isAlive() &&
         collectCompleteStoryTurns(this.game.messages).some((current) =>
           storyMemorySourceMatches(source, current),
         );
       try {
+        const turnConflicts = getDeliveryConflictsForTurn(
+          saveProfile ?? this.game.saveProfile,
+          turn.key,
+        );
+        const backfillMessages = buildStoryTurnBackfillMessages({
+          userInput: turn.userMessage?.content ?? '',
+          storyText: turn.storyMessages.map((m) => m.content).join('\n\n'),
+          openEvents,
+        });
+        if (turnConflicts.length > 0 && backfillMessages.length > 0) {
+          const constraintPrompt = buildDeliveryBackfillConstraintPrompt(turnConflicts);
+          const lastIdx = backfillMessages.length - 1;
+          backfillMessages[lastIdx] = {
+            ...backfillMessages[lastIdx],
+            content: `${backfillMessages[lastIdx].content}\n\n${constraintPrompt}`,
+          };
+        }
         const result = await client.chat(
           {
-            messages: buildStoryTurnBackfillMessages({
-              userInput: turn.userMessage?.content ?? '',
-              storyText: turn.storyMessages.map((m) => m.content).join('\n\n'),
-              openEvents,
-            }),
+            messages: backfillMessages,
             model: cfg?.model || endpoint.defaultModel,
             temperature: cfg?.temperature,
             maxTokens: cfg?.maxTokens,
           },
-          this.abortController?.signal,
+          signal ?? this.abortController?.signal,
         );
-        const parsed = result?.error
+        const rawParsed = result?.error
           ? null
           : parseStoryTurnSummaryOutput(result?.rawResponse ?? '');
+        const parsed =
+          rawParsed && turnConflicts.length > 0
+            ? constrainSummaryByDeliverySettlement(rawParsed, turnConflicts).summary
+            : rawParsed;
         if (!parsed) {
           failed.push(turn.key);
           continue;
@@ -3691,6 +3815,7 @@ export class GamePipeline {
         );
         if (committed) done.push(turn.key);
       } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
         console.warn('[GamePipeline] Story v2 摘要补建失败:', err);
         failed.push(turn.key);
       }
@@ -3700,41 +3825,492 @@ export class GamePipeline {
     if (failed.length > 0) this.notify(storyContextBackfillFailedMessage(failed.length), 'warning');
   }
 
-  /** R01：有界自动重试原判断草稿。失败不阻断后续正文，轮换选择避免坏草稿长期饿死其他项。 */
-  private async retryStoryArchives(): Promise<void> {
-    if (this.runMode !== 'v2' || !this.isRunCurrent()) return;
+  private isStoryV2ActiveForSave(): boolean {
+    if (this.runMode === 'v2') return true;
+    return (
+      isStoryContextV2Save(this.game.activeSave) &&
+      this.settings.settings.storyContextV2Enabled === true
+    );
+  }
+
+  private isForegroundTurnActive(): boolean {
+    return this.abortController !== null || this.game.isGenerating;
+  }
+
+  private notifyForegroundIdle(): void {
+    if (this.foregroundIdleResolvers.length === 0) return;
+    const resolvers = this.foregroundIdleResolvers.splice(0);
+    for (const resolve of resolvers) resolve();
+  }
+
+  private waitForForegroundTurnIdle(signal: AbortSignal): Promise<void> {
+    if (!this.isForegroundTurnActive() || signal.aborted || this.disposed) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const onDone = () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = this.foregroundIdleResolvers.indexOf(onDone);
+        if (idx >= 0) this.foregroundIdleResolvers.splice(idx, 1);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.foregroundIdleResolvers.push(onDone);
+    });
+  }
+
+  private publishArchiveRefinementState(state: StoryArchiveRefinementState): void {
+    if (this.disposed || !this.ownsActiveSave) return;
+    if (
+      activeBackgroundRefiners.get(this.saveId) &&
+      activeBackgroundRefiners.get(this.saveId) !== this
+    ) {
+      return;
+    }
+    const cur = this.game.archiveRefinement;
+    if (
+      cur &&
+      cur.status === 'idle' &&
+      state.status === 'idle' &&
+      !cur.embeddingError &&
+      !state.embeddingError
+    ) {
+      return;
+    }
+    if (
+      cur &&
+      cur.status === state.status &&
+      cur.completed === state.completed &&
+      cur.total === state.total &&
+      cur.current === state.current &&
+      cur.failedCount === state.failedCount &&
+      cur.activeEventName === state.activeEventName &&
+      cur.lastError === state.lastError &&
+      cur.embeddingError === state.embeddingError &&
+      (cur.saveId ?? null) === (state.saveId ?? null)
+    ) {
+      return;
+    }
+    this.game.setArchiveRefinementState?.(state);
+  }
+
+  private stopBackgroundArchiveRefinement(): void {
+    this.bgArchiveRescanRequested = false;
+    this.bgArchiveBackfillPending = false;
+    this.bgArchiveAbortController?.abort();
+    this.bgArchiveAbortController = null;
+    if (activeBackgroundRefiners.get(this.saveId) === this) {
+      activeBackgroundRefiners.delete(this.saveId);
+    }
+    if (
+      this.game.archiveRefinement?.status !== 'idle' ||
+      this.game.archiveRefinement?.embeddingError
+    ) {
+      this.game.clearArchiveRefinementState?.(this.saveId);
+    }
+  }
+
+  /**
+   * 仅当持久化库里确实存在未完成归档细化任务或缺失摘要回合时才调度后台工作，
+   * 避免无待办回合在结束后空转异步任务或触发无关状态写入。
+   */
+  private async scheduleBackgroundMemoryFollowup(): Promise<void> {
+    if (this.disposed || !this.ownsActiveSave || !this.isStoryV2ActiveForSave()) return;
     try {
-      const { getStoryArchiveRetries, getStoryTurnSummaries, commitStoryArchiveRetry } =
+      const { getStoryArchiveRetries, getStoryTurnSummaries } =
         await import('@engine/persistence/database');
-      const retries = (await getStoryArchiveRetries(this.saveId)).filter(
-        (retry) => !retry.invalidatedReason,
+      const [retries, segments] = await Promise.all([
+        getStoryArchiveRetries(this.saveId),
+        getStoryTurnSummaries(this.saveId),
+      ]);
+      const hasPendingRetries = retries.some((retry) => !retry.invalidatedReason);
+      const pendingSourceKeys = new Set(
+        retries
+          .filter((retry) => !retry.invalidatedReason && retry.summaries?.length)
+          .map((retry) => retry.sourceTurnKey),
       );
-      if (retries.length === 0) return;
-      const segments = await getStoryTurnSummaries(this.saveId);
-      const offset = (this.game.activeSave?.metadata?.totalTurns ?? 0) % retries.length;
-      const batch = [...retries.slice(offset), ...retries.slice(0, offset)].slice(
-        0,
-        GamePipeline.STORY_BACKFILL_PER_TURN,
+      const hasMissingSummaries =
+        findStoryTurnsMissingSummary(this.game.messages, segments).filter(
+          (turn) => !pendingSourceKeys.has(turn.key),
+        ).length > 0;
+      if (hasPendingRetries || hasMissingSummaries) {
+        this.scheduleBackgroundArchiveRefinement({
+          resetFailed: true,
+          includeBackfill: hasMissingSummaries,
+        });
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /**
+   * 后台归档细化入口（CTX-03）：
+   * - 同一实例串行执行并去重（绝不并发发多条详情请求）；
+   * - 前台回合进行中时自动让路，待前台解锁输入后再启动下一条；
+   * - 永不阻塞调用方返回，也不依赖旧回合的临时运行令牌。
+   */
+  scheduleBackgroundArchiveRefinement(
+    options: { resetFailed?: boolean; includeBackfill?: boolean } = {},
+  ): void {
+    if (this.disposed || !this.ownsActiveSave || !this.isStoryV2ActiveForSave()) return;
+    const prevOwner = activeBackgroundRefiners.get(this.saveId);
+    if (prevOwner && prevOwner !== this) {
+      prevOwner.stopBackgroundArchiveRefinement();
+    }
+    activeBackgroundRefiners.set(this.saveId, this);
+    if (options.resetFailed) this.bgArchiveFailedRetryIds.clear();
+    if (options.includeBackfill) this.bgArchiveBackfillPending = true;
+    if (this.bgArchiveWorkerPromise) {
+      this.bgArchiveRescanRequested = true;
+      return;
+    }
+    const controller = new AbortController();
+    this.bgArchiveAbortController = controller;
+    const worker = this.runBackgroundArchiveWorker(controller.signal).finally(() => {
+      if (this.bgArchiveWorkerPromise === worker) this.bgArchiveWorkerPromise = null;
+      if (this.bgArchiveAbortController === controller) this.bgArchiveAbortController = null;
+      if (
+        this.bgArchiveRescanRequested &&
+        !this.disposed &&
+        this.ownsActiveSave &&
+        activeBackgroundRefiners.get(this.saveId) === this
+      ) {
+        this.bgArchiveRescanRequested = false;
+        this.scheduleBackgroundArchiveRefinement();
+      } else if (
+        !this.bgArchiveWorkerPromise &&
+        activeBackgroundRefiners.get(this.saveId) === this
+      ) {
+        activeBackgroundRefiners.delete(this.saveId);
+      }
+    });
+    this.bgArchiveWorkerPromise = worker;
+  }
+
+  /** 重载 / 进档 / 切回存档时恢复未完成的后台归档细化任务。 */
+  async recoverPendingArchiveRefinements(): Promise<void> {
+    if (this.disposed || !this.ownsActiveSave || !this.isStoryV2ActiveForSave()) return;
+    this.scheduleBackgroundArchiveRefinement({ resetFailed: true });
+  }
+
+  /** 玩家在 UI 点击「重试」：清空本轮失败跳过标记并重新串行处理未完成归档。 */
+  async retryBackgroundArchiveRefinements(): Promise<void> {
+    if (this.disposed || !this.ownsActiveSave || !this.isStoryV2ActiveForSave()) return;
+    this.scheduleBackgroundArchiveRefinement({ resetFailed: true });
+  }
+
+  /** 回退或快照恢复后：中止旧分支的在飞细化任务，并按当前分支重新同步剩余待细化任务。 */
+  handleTimelineRestore(): void {
+    this.stopBackgroundArchiveRefinement();
+    this.bgArchiveFailedRetryIds.clear();
+    if (!this.disposed && this.ownsActiveSave && this.isStoryV2ActiveForSave()) {
+      this.scheduleBackgroundArchiveRefinement({ resetFailed: true });
+    }
+  }
+
+  /** 等待当前已调度的后台归档细化队列排空（供测试与诊断验证）。 */
+  async waitForBackgroundArchiveRefinement(): Promise<void> {
+    while (this.bgArchiveWorkerPromise) {
+      await this.bgArchiveWorkerPromise;
+    }
+  }
+
+  private async runBackgroundArchiveWorker(signal: AbortSignal): Promise<void> {
+    const shouldRunBackfill = this.bgArchiveBackfillPending;
+    this.bgArchiveBackfillPending = false;
+    // 先让出当前同步/微任务切片，确保前台解锁输入与渲染优先。
+    await Promise.resolve();
+    if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+    if (this.isForegroundTurnActive()) {
+      await this.waitForForegroundTurnIdle(signal);
+      if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+    }
+
+    let lastEmbeddingError: string | undefined;
+    try {
+      const db = await import('@engine/persistence/database');
+      if (typeof db.splitLegacyStoryArchiveRetries === 'function') {
+        await db.splitLegacyStoryArchiveRetries(this.saveId);
+      }
+      if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+
+      const [rawRetries, dbMessages, dbSegments, dbArchives] = await Promise.all([
+        db.getStoryArchiveRetries(this.saveId),
+        typeof db.getMessages === 'function' ? db.getMessages(this.saveId) : Promise.resolve([]),
+        db.getStoryTurnSummaries(this.saveId),
+        db.getStoryArchives(this.saveId),
+      ]);
+      if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+
+      const activeRetries = dedupeStoryArchiveRetries(
+        (rawRetries as StoryArchiveRetryRecordWithMeta[]).filter(
+          (retry) => !retry.invalidatedReason,
+        ),
       );
-      for (const retry of batch) {
-        const isCurrent = () => {
-          const turns = collectCompleteStoryTurns(this.game.messages);
-          return (
-            this.isRunCurrent() && storyMemorySourcesMatch([retry, ...retry.coveredSources], turns)
+      if (activeRetries.length === 0) {
+        const preservedEmbedError =
+          this.game.archiveRefinement?.saveId === this.saveId
+            ? this.game.archiveRefinement.embeddingError
+            : undefined;
+        this.publishArchiveRefinementState({
+          ...createIdleArchiveRefinementState(this.saveId),
+          ...(preservedEmbedError ? { embeddingError: preservedEmbedError } : {}),
+        });
+        if (shouldRunBackfill) {
+          await this.backfillMissingStorySummaries(signal);
+        }
+        return;
+      }
+
+      const branchTurns = collectCompleteStoryTurns(dbMessages);
+      const dbArchiveById = new Map(dbArchives.map((archive) => [archive.id, archive]));
+      const queue: StoryArchiveRetryRecordWithMeta[] = [];
+      const failedSkipped: StoryArchiveRetryRecordWithMeta[] = [];
+      let hasStale = false;
+
+      for (const retry of activeRetries) {
+        const validOnBranch =
+          storyMemorySourcesMatch([retry, ...retry.coveredSources], branchTurns) &&
+          storyArchiveCoverageMatches(retry, [...dbSegments, ...(retry.summaries ?? [])]);
+        if (!validOnBranch) {
+          hasStale = true;
+          continue;
+        }
+        const alreadyRefined =
+          retry.archives.length > 0 &&
+          retry.archives.every((draftArchive) => {
+            const stored = dbArchiveById.get(draftArchive.id);
+            return (
+              !!stored &&
+              !stored.invalidatedReason &&
+              stored.detailSource === 'source-text' &&
+              stored.sourceFingerprint === draftArchive.sourceFingerprint
+            );
+          });
+        if (alreadyRefined) {
+          const existingArchives = retry.archives.map((a) => dbArchiveById.get(a.id)!);
+          await db
+            .commitStoryArchiveRetry(this.saveId, retry.id, existingArchives, {
+              isCurrent: () => !this.disposed && !signal.aborted && this.ownsActiveSave,
+            })
+            .catch(() => false);
+          continue;
+        }
+        if (this.bgArchiveFailedRetryIds.has(retry.id)) {
+          failedSkipped.push(retry);
+          continue;
+        }
+        queue.push(retry);
+      }
+
+      if (hasStale && typeof db.pruneStoryContextOrphans === 'function') {
+        await db.pruneStoryContextOrphans(this.saveId).catch(() => 0);
+      }
+
+      if (queue.length === 0) {
+        if (failedSkipped.length > 0) {
+          this.publishArchiveRefinementState({
+            saveId: this.saveId,
+            status: 'failed',
+            completed: 0,
+            total: failedSkipped.length,
+            current: failedSkipped.length,
+            failedCount: failedSkipped.length,
+            ...(failedSkipped[0]?.lastError ? { lastError: failedSkipped[0].lastError } : {}),
+          });
+        } else {
+          const preservedEmbedError =
+            this.game.archiveRefinement?.saveId === this.saveId
+              ? this.game.archiveRefinement.embeddingError
+              : undefined;
+          this.publishArchiveRefinementState({
+            ...createIdleArchiveRefinementState(this.saveId),
+            ...(preservedEmbedError ? { embeddingError: preservedEmbedError } : {}),
+          });
+        }
+        if (shouldRunBackfill && !signal.aborted && !this.disposed && this.ownsActiveSave) {
+          await this.backfillMissingStorySummaries(signal);
+        }
+        return;
+      }
+
+      queue.sort(
+        (a, b) =>
+          a.createdAt - b.createdAt ||
+          (a.archives[0]?.sequence ?? 0) - (b.archives[0]?.sequence ?? 0) ||
+          a.id.localeCompare(b.id),
+      );
+
+      const total = queue.length;
+      let completed = 0;
+      let lastError: string | undefined = failedSkipped[0]?.lastError;
+
+      for (const retry of queue) {
+        if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+        // 前台请求优先：新回合开始时让出调度，待其解锁输入再继续下一条归档
+        if (this.isForegroundTurnActive()) {
+          this.publishArchiveRefinementState({
+            saveId: this.saveId,
+            status: 'paused',
+            completed,
+            total,
+            current: Math.min(completed + 1, total),
+            activeEventName: retry.archives[0]?.eventName,
+            failedCount: this.bgArchiveFailedRetryIds.size,
+            ...(lastError ? { lastError } : {}),
+            ...(lastEmbeddingError ? { embeddingError: lastEmbeddingError } : {}),
+          });
+          await this.waitForForegroundTurnIdle(signal);
+          if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+        }
+        if (this.bgArchiveInFlightRetryIds.has(retry.id)) continue;
+        this.bgArchiveInFlightRetryIds.add(retry.id);
+
+        try {
+          this.publishArchiveRefinementState({
+            saveId: this.saveId,
+            status: 'running',
+            completed,
+            total,
+            current: Math.min(completed + 1, total),
+            activeEventName: retry.archives[0]?.eventName,
+            failedCount: this.bgArchiveFailedRetryIds.size,
+            ...(lastError ? { lastError } : {}),
+            ...(lastEmbeddingError ? { embeddingError: lastEmbeddingError } : {}),
+          });
+
+          const [freshMessages, freshSegments] = await Promise.all([
+            typeof db.getMessages === 'function'
+              ? db.getMessages(this.saveId)
+              : Promise.resolve([]),
+            db.getStoryTurnSummaries(this.saveId),
+          ]);
+          if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+
+          const freshTurns = collectCompleteStoryTurns(freshMessages);
+          const stillValid =
+            storyMemorySourcesMatch([retry, ...retry.coveredSources], freshTurns) &&
+            storyArchiveCoverageMatches(retry, [...freshSegments, ...(retry.summaries ?? [])]);
+          if (!stillValid) {
+            if (typeof db.pruneStoryContextOrphans === 'function') {
+              await db.pruneStoryContextOrphans(this.saveId).catch(() => 0);
+            }
+            completed++;
+            continue;
+          }
+
+          const archives: StoryArchiveRecordWithMeta[] = JSON.parse(JSON.stringify(retry.archives));
+          const detailOutcome = await this.refineArchiveDetailsFromSource(
+            archives,
+            retry.summaries ?? [],
+            freshSegments,
+            freshTurns,
+            signal,
           );
-        };
-        if (!isCurrent()) continue;
-        const archives: StoryArchiveRecord[] = JSON.parse(JSON.stringify(retry.archives));
-        await this.rewriteArchiveDetailsFromSource(archives, retry.summaries ?? [], segments);
-        if (archives.some((archive) => archive.detailSource !== 'source-text')) continue;
-        await this.embedStoryMemoryRecords([], archives);
-        if (!isCurrent()) continue;
-        if (await commitStoryArchiveRetry(this.saveId, retry.id, archives, { isCurrent })) {
-          console.info('[GamePipeline] 已补回原判断回合归档:', retry.sourceTurnKey);
+          if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+
+          if (!detailOutcome.ok) {
+            lastError = detailOutcome.error;
+            this.bgArchiveFailedRetryIds.add(retry.id);
+            if (typeof db.recordStoryArchiveRetryFailure === 'function') {
+              await db
+                .recordStoryArchiveRetryFailure(this.saveId, retry.id, detailOutcome.error)
+                .catch(() => false);
+            }
+            continue;
+          }
+
+          const embedErrors = await this.reembedRefinedArchives(archives, signal);
+          if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+          if (embedErrors.length > 0) lastEmbeddingError = embedErrors[0];
+
+          // 写回前由数据库写锁重新核验 saveId、当前分支、来源消息与覆盖摘要指纹；
+          // 不拿旧回合的临时运行令牌否决仍然有效的持久化任务。
+          const committed = await db.commitStoryArchiveRetry(this.saveId, retry.id, archives, {
+            isCurrent: () => !this.disposed && !signal.aborted && this.ownsActiveSave,
+          });
+          if (committed) {
+            completed++;
+            this.bgArchiveFailedRetryIds.delete(retry.id);
+            this.game.markArchiveRefinementCommitted?.(this.saveId);
+            console.info(
+              '[GamePipeline] 后台归档详情已完善:',
+              archives.map((a) => a.eventName).join('、'),
+            );
+          } else {
+            // 写回期间分支已回退或同回合改写：丢弃过期输出并清理孤儿记录
+            if (typeof db.pruneStoryContextOrphans === 'function') {
+              await db.pruneStoryContextOrphans(this.saveId).catch(() => 0);
+            }
+            completed++;
+          }
+        } catch (err) {
+          if (isAbortError(err) || signal.aborted || this.disposed) return;
+          const reason = sanitizeFailureDetail(err) ?? '后台归档完善失败';
+          lastError = reason;
+          this.bgArchiveFailedRetryIds.add(retry.id);
+          if (typeof db.recordStoryArchiveRetryFailure === 'function') {
+            await db
+              .recordStoryArchiveRetryFailure(this.saveId, retry.id, reason)
+              .catch(() => false);
+          }
+          console.warn('[GamePipeline] 后台归档细化单条失败，保留草稿待重试:', err);
+        } finally {
+          this.bgArchiveInFlightRetryIds.delete(retry.id);
         }
       }
+
+      if (signal.aborted || this.disposed || !this.ownsActiveSave) return;
+
+      const remaining = (
+        (await db.getStoryArchiveRetries(this.saveId)) as StoryArchiveRetryRecordWithMeta[]
+      ).filter((retry) => !retry.invalidatedReason);
+      const newlyQueued = remaining.filter((retry) => !this.bgArchiveFailedRetryIds.has(retry.id));
+      if (newlyQueued.length > 0) {
+        this.bgArchiveRescanRequested = true;
+        return;
+      }
+
+      if (remaining.length > 0) {
+        this.publishArchiveRefinementState({
+          saveId: this.saveId,
+          status: 'failed',
+          completed,
+          total,
+          current: total,
+          failedCount: remaining.length,
+          ...(lastError || remaining[0]?.lastError
+            ? { lastError: lastError ?? remaining[0]?.lastError }
+            : {}),
+          ...(lastEmbeddingError ? { embeddingError: lastEmbeddingError } : {}),
+        });
+      } else {
+        this.publishArchiveRefinementState({
+          ...createIdleArchiveRefinementState(this.saveId),
+          ...(lastEmbeddingError ? { embeddingError: lastEmbeddingError } : {}),
+        });
+      }
+      if (shouldRunBackfill && !signal.aborted && !this.disposed && this.ownsActiveSave) {
+        await this.backfillMissingStorySummaries(signal);
+      }
     } catch (err) {
-      console.warn('[GamePipeline] 原回合归档重试未完成，草稿保留待后续回合:', err);
+      if (isAbortError(err) || signal.aborted || this.disposed) return;
+      const reason = sanitizeFailureDetail(err) ?? '后台归档调度失败';
+      console.warn('[GamePipeline] 后台归档细化调度失败:', err);
+      this.publishArchiveRefinementState({
+        saveId: this.saveId,
+        status: 'failed',
+        completed: 0,
+        total: 1,
+        current: 1,
+        failedCount: 1,
+        lastError: reason,
+        ...(lastEmbeddingError ? { embeddingError: lastEmbeddingError } : {}),
+      });
     }
   }
 
@@ -3742,52 +4318,139 @@ export class GamePipeline {
   private static readonly STORY_BACKFILL_PER_TURN = 2;
 
   /**
-   * Story v2：按事件原文重写归档的详细记录（计划 D29 / §8.2 第 3 步）。
-   *
-   * 每个通过把关的归档调用一次记忆总结 Agent 的端点与模型（不新增 Agent 配置，Q04），
-   * 输入是该事件涉及的每个回合的玩家输入与正文原文。成功 → `detailSource = 'source-text'`；
-   * 端点缺失、调用失败或输出认不出 → 保留总结 Agent 的简要版本（`summary`），不阻塞归档。
-   * 就地改写传入的记录。
+   * Story v2：在后台按事件原文重写归档的详细记录（计划 D29 / §8.2 第 3 步）。
+   * 仅使用传入的后台 signal 与当前数据库分支 turns，绝不绑定旧回合的临时控制器。
    */
-  private async rewriteArchiveDetailsFromSource(
-    archives: StoryArchiveRecord[],
+  private async refineArchiveDetailsFromSource(
+    archives: StoryArchiveRecordWithMeta[],
     turnSegments: readonly StoryTurnSummaryRecord[],
-    previousSegments = this.v2OpenEvents.flatMap((event) => event.segments),
-  ): Promise<void> {
+    previousSegments: readonly StoryTurnSummaryRecord[],
+    turns: readonly StoryTurn[],
+    signal: AbortSignal,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
     const endpoint = this.getEndpointForAgent('memory_summary');
-    if (!endpoint) return;
+    if (!endpoint) {
+      return { ok: false, error: '未配置记忆摘要模型端点' };
+    }
     const cfg = this.chainData?.agentConfigs.find((c) => c.agentId === 'memory_summary');
-    const client = this.getClientFactory()('memory_summary', endpoint, this.saveId);
-    const turns = collectCompleteStoryTurns(this.game.messages);
+    const resolvedLlm = cfg
+      ? {
+          model: cfg.model || endpoint.defaultModel,
+          temperature: cfg.temperature,
+          maxTokens: cfg.maxTokens,
+        }
+      : (() => {
+          const llm = resolveAgentLlmParams(
+            this.settings.settings,
+            'memory_summary',
+            this.chainData?.agentDefaults ?? {},
+            endpoint.defaultParameters,
+          );
+          return {
+            model: endpoint.defaultModel,
+            temperature: llm.temperature,
+            maxTokens: llm.maxTokens,
+          };
+        })();
+    const client = this.getClientFactory(undefined)('memory_summary', endpoint, this.saveId);
     const segments = [...previousSegments, ...turnSegments];
     for (const archive of archives) {
+      if (signal.aborted || this.disposed) return { ok: false, error: '已中止' };
+      const sourceTurns = collectArchiveSourceTurns(turns, archive, segments);
+      if (sourceTurns.length === 0) {
+        return { ok: false, error: `归档「${archive.eventName}」缺少有效来源原文` };
+      }
       try {
         const result = await client.chat(
           {
             messages: buildStoryArchiveDetailMessages({
               archive,
-              turns: collectArchiveSourceTurns(turns, archive, segments),
+              turns: sourceTurns,
             }),
-            model: cfg?.model || endpoint.defaultModel,
-            temperature: cfg?.temperature,
-            maxTokens: cfg?.maxTokens,
+            model: resolvedLlm.model || endpoint.defaultModel,
+            temperature: resolvedLlm.temperature,
+            maxTokens: resolvedLlm.maxTokens,
           },
-          this.abortController?.signal,
+          signal,
         );
+        if (signal.aborted || this.disposed) return { ok: false, error: '已中止' };
         const detail = result?.error ? null : parseStoryArchiveDetail(result?.rawResponse ?? '');
         if (detail) {
           archive.detail = detail;
           archive.detailSource = 'source-text';
         } else {
+          const reason = sanitizeFailureDetail(result?.error) ?? '归档详情输出无法解析';
           console.warn(
             `[GamePipeline] 归档「${archive.eventName}」详细记录原文生成失败，保留简要版本:`,
             result?.error ?? '输出无法解析',
           );
+          return { ok: false, error: reason };
         }
       } catch (err) {
+        if (isAbortError(err) || signal.aborted || this.disposed) throw err;
+        const reason = sanitizeFailureDetail(err) ?? '归档详情请求失败';
         console.warn(`[GamePipeline] 归档「${archive.eventName}」详细记录原文生成失败:`, err);
+        return { ok: false, error: reason };
       }
     }
+    return { ok: true };
+  }
+
+  /**
+   * 后台细化后重新计算归档向量：
+   * - 成功：与详情原子成对写回；
+   * - 失败：显式清除旧向量（embedding / embeddingMeta）并记录失败原因（embeddingError）；
+   * - 未配置 Embedding 源：清除可能残留的陈旧向量。
+   */
+  private async reembedRefinedArchives(
+    archives: StoryArchiveRecordWithMeta[],
+    signal: AbortSignal,
+  ): Promise<string[]> {
+    const endpoint = this.buildEmbeddingEndpoint();
+    if (!endpoint) {
+      for (const archive of archives) {
+        delete archive.embedding;
+        delete archive.embeddingMeta;
+        delete archive.embeddingError;
+      }
+      return [];
+    }
+    const { computeEmbeddingWithMeta } = await import('@engine/memory/memory-store');
+    const errors: string[] = [];
+    for (const archive of archives) {
+      if (signal.aborted || this.disposed) break;
+      try {
+        const { embedding, meta } = await computeEmbeddingWithMeta(
+          storyArchiveEmbeddingText(archive),
+          endpoint,
+          undefined,
+          signal,
+          (trace: EmbeddingRequestTrace) => this.recordEmbeddingRequest(trace, endpoint),
+        );
+        archive.embedding = embedding;
+        archive.embeddingMeta = meta;
+        delete archive.embeddingError;
+      } catch (err) {
+        if (isAbortError(err) || signal.aborted || this.disposed) throw err;
+        const reason = sanitizeFailureDetail(err) ?? '归档向量生成失败';
+        delete archive.embedding;
+        delete archive.embeddingMeta;
+        archive.embeddingError = reason;
+        errors.push(reason);
+        logEngine(
+          'warn',
+          'memory.archive_embedding_failed',
+          `归档「${archive.eventName}」向量生成失败，已清除旧向量`,
+          () => ({ archiveId: archive.id, eventName: archive.eventName, reason }),
+          { agentId: 'memory_embedding' },
+        );
+        console.warn(
+          `[GamePipeline] Story v2 归档「${archive.eventName}」向量化失败，已清除旧向量:`,
+          err,
+        );
+      }
+    }
+    return errors;
   }
 
   /**
@@ -3835,8 +4498,24 @@ export class GamePipeline {
    *  本方法只负责喂入 Agent 输出与 embedding 端点。门槛统一 MEMORY_MIN_CHARS（100 字）。 */
   private async persistMemorySummary(result: AgentResult, debugTurnId?: string) {
     try {
-      const { summarizeAndSave } = await import('@engine/memory/memory-summarizer');
-      const raw = result.rawResponse || '';
+      const summarizer = await import('@engine/memory/memory-summarizer');
+      const { summarizeAndSave } = summarizer;
+      let raw = result.rawResponse || '';
+      // CTX-01：旧模式记忆摘要在交付结算失败时注入待核冲突约束，防止记成已交付事实
+      if (this.turnDeliverySettlement?.hasFailures) {
+        const parsed = summarizer.parseMemorySummaryOutput(raw);
+        if (parsed) {
+          raw = JSON.stringify({
+            ...parsed,
+            content: constrainLegacyMemoryByDeliverySettlement(
+              parsed.content,
+              this.turnDeliverySettlement,
+            ),
+          });
+        } else {
+          raw = constrainLegacyMemoryByDeliverySettlement(raw, this.turnDeliverySettlement);
+        }
+      }
 
       // 从设置构建 embedding 端点（embeddingEndpointId 指向 API 池，model 覆盖默认）
       const embeddingEndpoint = this.buildEmbeddingEndpoint();
@@ -4817,39 +5496,86 @@ export class GamePipeline {
     const stateManager = this.getStateManager();
     const storyOutput = ctx.agentOutputs?.get('story') ?? '';
 
+    const size = GamePipeline.ENTITY_GEN_BATCH_SIZE;
+    const runBatches = async (
+      list: EntityGenRequestMarker[],
+      targetStateManager: Parameters<typeof runEntityGenChain>[1]['stateManager'],
+      deliveryId?: string,
+    ) => {
+      let stagedPatches = 0;
+      let aborted = false;
+      for (let start = 0; start < list.length; start += size) {
+        const batch = list.slice(start, start + size);
+        this.updateAgentActivityStatus('entity_gen', runActivityId);
+        try {
+          const result = await runEntityGenChain(
+            {
+              saveId: this.saveId,
+              markers: batch,
+              storyOutput,
+              context: ctx,
+              endpoint,
+              // 真机修: 完整 systemPrompt/世界书注入
+              configs: this.chainData?.agentConfigs,
+              worldBooks: this.chainData?.worldBooks,
+              presets: this.chainData?.presets,
+            },
+            { clientFactory, stateManager: targetStateManager },
+          );
+          stagedPatches += result?.patches?.length ?? 0;
+          this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
+        } catch (err) {
+          if (isAbortError(err)) {
+            this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
+            console.log('[GamePipeline] entity_gen 批量链已取消（离开游戏页 / 停止生成）');
+            aborted = true;
+            break;
+          }
+          this.clearAgentActivityStatus('entity_gen', String(err), runActivityId);
+          if (deliveryId && ctx.deliverySettlementCollector) {
+            ctx.deliverySettlementCollector.recordStageFailure(
+              deliveryId,
+              'entity_gen',
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+          console.error('[GamePipeline] entity_gen 批量链失败（本批不落库，下回合重试）:', err);
+        }
+      }
+      if (!aborted && deliveryId && ctx.deliverySettlementCollector) {
+        if (stagedPatches === 0) {
+          ctx.deliverySettlementCollector.recordStageFailure(
+            deliveryId,
+            'entity_gen',
+            '交付关联实体生成结果为空',
+          );
+        } else {
+          ctx.deliverySettlementCollector.markEntityGenCompleted(deliveryId);
+        }
+      }
+    };
+
+    const collector = ctx.deliverySettlementCollector;
+    if (collector) {
+      const { independent, byDelivery } = collector.splitEntityGenMarkersForDelivery(markers);
+      if (independent.length > 0) {
+        await runBatches(independent, stateManager);
+      }
+      for (const [deliveryId, deliveryMarkers] of byDelivery) {
+        await runBatches(
+          deliveryMarkers,
+          collector.createStagingStateManager(deliveryId) as Parameters<
+            typeof runEntityGenChain
+          >[1]['stateManager'],
+          deliveryId,
+        );
+      }
+      return;
+    }
+
     // 把 markers 打包成一次调用（模板契约「N 个 <request> = N 个输出条目」），
     // 调用次数 N → ceil(N/5)。容错：每批失败不阻断主流程，失败批不落库，下回合重试。
-    const size = GamePipeline.ENTITY_GEN_BATCH_SIZE;
-    for (let start = 0; start < markers.length; start += size) {
-      const batch = markers.slice(start, start + size);
-      this.updateAgentActivityStatus('entity_gen', runActivityId);
-      try {
-        await runEntityGenChain(
-          {
-            saveId: this.saveId,
-            markers: batch,
-            storyOutput,
-            context: ctx,
-            endpoint,
-            // 真机修: 完整 systemPrompt/世界书注入
-            configs: this.chainData?.agentConfigs,
-            worldBooks: this.chainData?.worldBooks,
-            presets: this.chainData?.presets,
-          },
-          { clientFactory, stateManager },
-        );
-        this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
-        // 数据已由 stateManager 落库；run() finally 的 refreshFromDb() 会回读进 Pinia。
-      } catch (err) {
-        if (isAbortError(err)) {
-          this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
-          console.log('[GamePipeline] entity_gen 批量链已取消（离开游戏页 / 停止生成）');
-          break;
-        }
-        this.clearAgentActivityStatus('entity_gen', String(err), runActivityId);
-        console.error('[GamePipeline] entity_gen 批量链失败（本批不落库，下回合重试）:', err);
-      }
-    }
+    await runBatches(markers, stateManager);
   }
 
   /**

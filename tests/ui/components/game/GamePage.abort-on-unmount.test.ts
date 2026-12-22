@@ -48,6 +48,9 @@ vi.mock('../../../../src/ui/lib/game-pipeline', () => ({
     async resumeCombatSandbox(): Promise<boolean> {
       return false;
     }
+    async recoverPendingArchiveRefinements(): Promise<void> {}
+    async retryBackgroundArchiveRefinements(): Promise<void> {}
+    handleTimelineRestore(): void {}
     async runImagePromptAgent(): Promise<unknown> {
       return { scenePrompt: '', sceneNegative: '', desc: '' };
     }
@@ -113,6 +116,7 @@ vi.mock('../../../../src/ui/stores/game-store', () => ({
   setRewriteLoadoutImpl: vi.fn(),
   setRewriteProseImpl: vi.fn(),
   setAutosaveImpl: vi.fn(),
+  setRetryStoryArchivesImpl: vi.fn(),
 }));
 
 // 插件运行时与贡献点用替身：真运行时进档会读 game.saves，而本文件的 game-store 是精简 mock

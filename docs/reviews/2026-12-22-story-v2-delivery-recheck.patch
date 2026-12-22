@@ -1,0 +1,222 @@
+--- a/tests/core/state/delivery-settlement.test.ts
++++ b/tests/core/state/delivery-settlement.test.ts
+@@ -284,6 +284,135 @@
+   expect(turn15Run.deliverySettlement?.hasFailures).toBe(true);
+ });
+
++it.each(['正常交付', '重复写任务', '错误回执', '少扣无标记', '重复发奖', '错额'])(
++  'recheck-交付 %s',
++  async (variant) => {
++    await seedTurnState(12);
++    const receivedReports: TurnDeliverySettlementReport[] = [];
++    const responses = [
++      '林远再采 8 株银叶草，携满 20 株交予药铺，收款 350 金币并取得交收回执。',
++      `<json>{"delta_time": 40, "replace": [{"path": "天气", "value": "微雨"}]}</json>
++<item_update_request target="银叶草" operation="add" quantity="8" owner="林远" deliveryId="delivery-herb-15">补采 8 株</item_update_request>
++<item_update_request target="银叶草" operation="consume" quantity="20" owner="林远" deliveryId="delivery-herb-15">交付 20 株</item_update_request>
++<char_update_request target="林远" deliveryId="delivery-herb-15">收到报酬 350 金币</char_update_request>
++<entity_gen_request type="item" source="story" owner="林远" deliveryId="delivery-herb-15">药铺交收回执</entity_gen_request>
++<quest_update_request operation="upsert" name="采药委托" deliveryId="delivery-herb-15">已完成</quest_update_request>`,
++      `<json>{
++  "characters": {
++    "replace": [{"name": "林远", "path": "hp", "value": 92}],
++    "delta": [{"name": "林远", "path": "money", "amount": 350, "deliveryId": "delivery-herb-15", "order": 3}],
++    "add": [{"name": "林远", "path": "inventory", "value": {"name": "银叶草", "quantity": 8}, "deliveryId": "delivery-herb-15", "order": 1}]
++  },
++  "items": {
++    "consume": [{"owner": "林远", "target": "银叶草", "quantity": 20, "deliveryId": "delivery-herb-15", "order": 2}]
++  },
++  "quests": {
++    "upsert": [{"name": "采药委托", "status": "已完成", "progress": "已交清 20 株并领款 350 金币", "deliveryId": "delivery-herb-15", "order": 4}]
++  }
++}</json>`,
++    ];
++    const data = JSON.parse(responses[2].slice(6, -7));
++    if (variant === '重复写任务')
++      data.quests.upsert.push({
++        ...data.quests.upsert[0],
++        status: '进行中',
++        progress: '等待交货',
++        order: 5,
++      });
++    if (variant === '重复发奖')
++      data.characters.delta.push({ ...data.characters.delta[0], order: 5 });
++    if (variant === '错额') data.characters.delta[0].amount = 349;
++    if (variant === '少扣无标记') {
++      responses[1] = responses[1].replaceAll(' deliveryId="delivery-herb-15"', '');
++      data.items.consume[0].quantity = 1;
++      responses[2] = JSON.stringify(data).replaceAll(',"deliveryId":"delivery-herb-15"', '');
++    } else responses[2] = JSON.stringify(data);
++    responses[2] = '<json>' + responses[2] + '</json>';
++    globalThis.fetch = mockSequentialResponses(responses);
++    const turn15Orch = new AgentOrchestrator(
++      {
++        pipeline: THREE_STAGE_PIPELINE,
++        context: {
++          userInput: '补采并交付',
++          history: [],
++          worldBooks: [],
++          characters: await getCharacters(SAVE_ID),
++          variables: {},
++          plotEvents: [],
++          memories: [],
++          agentOutputs: new Map(),
++        },
++        agentConfigs: [
++          makeConfig('story'),
++          makeConfig('request_dispatcher'),
++          makeConfig('vars_update'),
++        ],
++        endpoints: [makeEndpoint()],
++        saveId: SAVE_ID,
++        sourceTurnKey: 'turn-15',
++      },
++      {
++        onEntityGenRequest: async (markers, _varsOut, ctx) => {
++          const collector = ctx.deliverySettlementCollector!;
++          const { byDelivery } = collector.splitEntityGenMarkersForDelivery(markers);
++          for (const [deliveryId] of byDelivery) {
++            const staging = collector.createStagingStateManager(deliveryId);
++            // 暂存回执补丁，验证此时尚未落库
++            await staging.commitDomainCommand(
++              buildEntityGenPatches(
++                {
++                  skills: [],
++                  equipment: [],
++                  inventory: [
++                    {
++                      name: variant === '错误回执' ? '破旧木碗' : '药铺交收回执',
++                      quantity: 1,
++                      type: '任务物品',
++                      rarity: '普通',
++                      description:
++                        variant === '错误回执' ? '普通餐具' : '载明验收 20 株银叶草并付清 350 金币',
++                    },
++                  ],
++                  statuses: [],
++                },
++                '林远',
++              ),
++            );
++            // 侧链运行结束但 Stage 3 尚未结算时，库里绝不可提前出现回执
++            const midChars = await getCharacters(SAVE_ID);
++            expect(midChars[0].inventory.some((i) => i.name === '药铺交收回执')).toBe(false);
++          }
++        },
++        onDeliverySettlement: (report) => {
++          receivedReports.push(report);
++        },
++      },
++    );
++
++    const turn15Run = await turn15Orch.run();
++
++    const hero = (await getCharacters(SAVE_ID))[0];
++
++    const state = {
++      money: hero.money,
++      inventory: hero.inventory.map((i) => [i.name, i.quantity]),
++      task: (await getProfile(SAVE_ID)).quests['采药委托'].status,
++      settlement: turn15Run.deliverySettlement?.outcomes.map((x) => x.status),
++    };
++    if (variant === '正常交付')
++      expect(state, JSON.stringify(state)).toMatchObject({
++        money: 350,
++        task: '已完成',
++        inventory: [['药铺交收回执', 1]],
++      });
++    else
++      expect(state, JSON.stringify(state)).toMatchObject({
++        money: 0,
++        task: '进行中',
++        inventory: [['银叶草', 12]],
++      });
++  },
++);
+ describe('CTX-01: 第 12 → 14 → 15 回合完整路径与防双入库', () => {
+   it('第 12 回合首建 8 株 → 第 14 回合 add 4（modify 不改数）= 12 株 → 第 15 回合先 +8 后 -20 = 0 株 + 350 金币 + 回执 + 任务完成', async () => {
+     // 1. 第 12 回合：从空背包经 entity_gen 首次入库 8 株
+--- a/tests/core/turn/session.test.ts
++++ b/tests/core/turn/session.test.ts
+@@ -763,6 +763,81 @@
+       });
+     });
+
++    const regularObjective = '向药商交付「草药」×20';
++    const twoItems = '向药商交付「草药」×20 和「药瓶」×1';
++    const sendObjective = '将二十株草药送至药铺，由药商亲手点数验收';
++    it.each([
++      ['原卡正常', regularObjective, 20, true, 'saved'],
++      ['正常送至', sendObjective, 20, false, 'saved'],
++      ['显式少交', regularObjective, 1, true, 'draft'],
++      ['显式少交有结构', regularObjective, 1, true, 'draft'],
++      ['多物品少交', twoItems, 20, true, 'draft'],
++      ['自动多物品少交', twoItems, 20, false, 'draft'],
++      ['自动少交', regularObjective, 1, false, 'draft'],
++      ['少交送至', sendObjective, 1, false, 'draft'],
++      ['少交一半', regularObjective, 10, false, 'draft'],
++      ['收款无交付', regularObjective, 0, false, 'draft'],
++      ['交到未扣货', '将20株草药交到药商手中', 0, false, 'draft'],
++      ['交至未扣货', '将20株草药交至药铺', 0, false, 'draft'],
++      ['递交未扣货', '向药商递交20株草药', 0, false, 'draft'],
++      ['上缴未扣货', '向药商上缴20株草药', 0, false, 'draft'],
++    ] as const)('recheck-原卡 %s', async (variant, objective, count, explicit, expected) => {
++      const c = await startDeliverySave(
++        '补测',
++        20,
++        objective,
++        variant === '显式少交有结构'
++          ? {
++              采药委托: {
++                状态: '进行中',
++                目标: objective,
++                交付目标: { 物品: '草药', 数量: 20, 接收方: '药商' },
++                奖励: '350Z',
++              },
++            }
++          : {},
++      );
++      const intent = { ...delivery, quantity: count };
++      transport.mockResolvedValueOnce({
++        raw:
++          count === 0
++            ? reply(...rewardOps)
++            : reply(
++                { op: 'delta', path: heroHerb + '/数量', value: -count },
++                {
++                  op: 'insert',
++                  path: merchantHerb,
++                  value: { 数量: count, 品质: '普通', 标签: ['材料'] },
++                },
++                ...rewardOps,
++              ),
++        metrics,
++      });
++      const r = await c.localSession.generate({
++        saveId: '补测',
++        expected: initial,
++        client,
++        input: explicit ? deliveryInput(c.opening.stat, intent) : '交付草药领取委托报酬',
++        ...(explicit ? { delivery: intent } : {}),
++        mode: 'next',
++        signal: controller.signal,
++      });
++      const state = (await store.branch('补测'))!.floor.data.stat;
++      expect(r.status, JSON.stringify({ variant, hero: state.主角, quests: state.任务列表 })).toBe(
++        expected,
++      );
++      if (expected === 'saved')
++        expect(state).toMatchObject({
++          主角: { 金钱: 350, 背包: {} },
++          关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
++          任务列表: { 采药委托: { 状态: '已完成' } },
++        });
++      if (expected === 'draft')
++        expect(state).toMatchObject({
++          主角: { 金钱: 0, 背包: { 草药: { 数量: 20 } } },
++          任务列表: { 采药委托: { 状态: '进行中' } },
++        });
++    });
+     it('通过完整 TurnSession 重放全部六组表格用例并核对持久化楼层、背包、金钱与任务状态', async () => {
+       // 用例 1：初始 8，发奖 → 扣 20 → 报库存不足，拒绝落盘，原始金钱仍为 0
+       const c1 = await startDeliverySave('用例1', 8);

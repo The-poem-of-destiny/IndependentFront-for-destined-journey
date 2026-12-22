@@ -15,6 +15,27 @@
  */
 import type { StatePatch, StatePatchOp } from '../types/types';
 import { normalizeSlot } from '../content/field-enums';
+import { parsePositiveIntQuantity } from '../story/marker-protocol';
+
+/** 提取可选的交付关联标识与动作序号（只保留非空字符串与有限数字） */
+function readDeliveryMeta(entry: Record<string, any> | undefined): Record<string, any> {
+  if (!entry || typeof entry !== 'object') return {};
+  const meta: Record<string, any> = {};
+  const deliveryRaw = entry.deliveryId ?? entry.delivery;
+  if (typeof deliveryRaw === 'string' && deliveryRaw.trim().length > 0) {
+    meta.deliveryId = deliveryRaw.trim();
+  }
+  if (typeof entry.order === 'number' && Number.isFinite(entry.order)) {
+    meta.order = entry.order;
+  }
+  return meta;
+}
+
+/** 校验并读取显式数量字段：缺省允许回落 defaultValue；显式给出时必须为正整数，否则返回 null */
+function readPatchQuantity(raw: unknown, defaultValue: number | null): number | null {
+  if (raw === undefined) return defaultValue;
+  return parsePositiveIntQuantity(raw);
+}
 
 /**
  * dispatcher 的 `tile_ops` 分节认得的六个 op（地图 v1.2 / ADR-33 §2）。
@@ -189,7 +210,11 @@ export function buildDispatcherPatches(parsed: Record<string, any>): {
       op: 'set_variable',
       target: `variables.${r.path}`,
       value: r.value,
-      metadata: { source: 'request_dispatcher', operation: 'replace' },
+      metadata: {
+        source: 'request_dispatcher',
+        operation: 'replace',
+        ...readDeliveryMeta(r),
+      },
     });
   }
   for (const ins of parsed.insert ?? []) {
@@ -202,7 +227,12 @@ export function buildDispatcherPatches(parsed: Record<string, any>): {
       op: 'insert_variable',
       target: `variables.${ins.path}`,
       value: ins.value,
-      metadata: { source: 'request_dispatcher', operation: 'insert', index: ins.index },
+      metadata: {
+        source: 'request_dispatcher',
+        operation: 'insert',
+        index: ins.index,
+        ...readDeliveryMeta(ins),
+      },
     });
   }
 
@@ -214,9 +244,29 @@ export function buildDispatcherPatches(parsed: Record<string, any>): {
   return { patches, deltaTime };
 }
 
-/** vars_update 的 `<json>` → 角色 / 物品 / 好感度补丁 */
-export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[] {
+/** vars_update 翻译诊断：记录被拒的非法数量/越权键（供交付结算阻断，而非静默吞掉） */
+export interface VarsUpdateTranslationIssue {
+  code: 'invalid_quantity' | 'forbidden_items_add' | 'forbidden_modify_quantity';
+  message: string;
+  deliveryId?: string;
+  owner?: string;
+  itemName?: string;
+}
+
+/**
+ * vars_update 的 `<json>` → 角色 / 物品 / 好感度补丁（附带校验问题列表）。
+ *
+ * CTX-01 规则：
+ * - 已有物品数量增量唯一映射到 `characters.add` (`path="inventory"`) → `add_item`（正整数增量，沿用同名累加）；
+ * - `items.add` 禁止使用（避免与 `characters.add.inventory` / `entity_gen` 双重入库）；
+ * - `items.modify` 严格仅改描述/耐久/属性，禁止改 `quantity` 或从描述推测数量增量。
+ */
+export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
+  patches: StatePatch[];
+  issues: VarsUpdateTranslationIssue[];
+} {
   const patches: StatePatch[] = [];
+  const issues: VarsUpdateTranslationIssue[] = [];
 
   // --- characters.replace → set_hp/set_mp/set_sp/set_location/update_character ---
   // M4: 名字寻址唯一化（铁律1）— key 只认 name，缺 name 跳过
@@ -227,13 +277,14 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       continue;
     }
     const { path, value } = r;
+    const deliveryMeta = readDeliveryMeta(r);
     switch (path) {
       case 'hp':
         patches.push({
           op: 'set_hp',
           target: `characters.${key}`,
           value,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'mp':
@@ -241,7 +292,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'set_mp',
           target: `characters.${key}`,
           value,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'sp':
@@ -249,7 +300,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'set_sp',
           target: `characters.${key}`,
           value,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'location':
@@ -257,7 +308,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'set_location',
           target: `characters.${key}`,
           value: value,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'currentAction':
@@ -266,7 +317,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'update_character',
           target: `characters.${key}`,
           value: { currentAction: value },
-          metadata: { source: 'vars_update', path },
+          metadata: { source: 'vars_update', path, ...deliveryMeta },
         });
         break;
       default:
@@ -274,7 +325,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'update_character',
           target: `characters.${key}`,
           value: { [path]: value },
-          metadata: { source: 'vars_update', path },
+          metadata: { source: 'vars_update', path, ...deliveryMeta },
         });
     }
   }
@@ -288,13 +339,14 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       continue;
     }
     const { path, amount } = d;
+    const deliveryMeta = readDeliveryMeta(d);
     switch (path) {
       case 'hp':
         patches.push({
           op: 'delta_hp',
           target: `characters.${key}`,
           amount,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'mp':
@@ -302,7 +354,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'delta_mp',
           target: `characters.${key}`,
           amount,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'sp':
@@ -310,7 +362,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'delta_sp',
           target: `characters.${key}`,
           amount,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'money':
@@ -319,7 +371,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'update_character',
           target: `characters.${key}`,
           value: { money: amount },
-          metadata: { source: 'vars_update', path, delta: true },
+          metadata: { source: 'vars_update', path, delta: true, ...deliveryMeta },
         });
         break;
       default:
@@ -327,7 +379,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'update_character',
           target: `characters.${key}`,
           value: { [path]: amount },
-          metadata: { source: 'vars_update', path, delta: true },
+          metadata: { source: 'vars_update', path, delta: true, ...deliveryMeta },
         });
     }
   }
@@ -341,13 +393,14 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       continue;
     }
     const { path, value } = a;
+    const deliveryMeta = readDeliveryMeta(a);
     switch (path) {
       case 'statusEffects':
         patches.push({
           op: 'add_status_effect',
           target: `characters.${key}`,
           value,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'skills':
@@ -355,23 +408,38 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'add_skill',
           target: `characters.${key}`,
           value,
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'inventory': {
+        // CTX-01 第 1 步：唯一映射到 characters.add.inventory → add_item；显式 quantity 必须为正整数
+        const itemName = typeof value?.name === 'string' ? value.name.trim() : '';
+        const qty = readPatchQuantity(value?.quantity, 1);
+        if (qty === null) {
+          const message = `characters.add.inventory「${itemName || '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(value?.quantity)}`;
+          console.warn('[Orchestrator]', message);
+          issues.push({
+            code: 'invalid_quantity',
+            message,
+            deliveryId: deliveryMeta.deliveryId,
+            owner: key,
+            itemName: itemName || undefined,
+          });
+          continue;
+        }
         // M3: 单 add_item，无 id 生成，equippedSlot 直传
         patches.push({
           op: 'add_item',
           target: `characters.${key}`,
           value: {
-            name: value?.name ?? '未知物品',
+            name: itemName || '未知物品',
             description: value?.description,
-            quantity: value?.quantity ?? 1,
+            quantity: qty,
             type: value?.type,
             rarity: value?.rarity,
             equippedSlot: value?.equippedSlot ?? null,
           },
-          metadata: { source: 'vars_update', path, add: true },
+          metadata: { source: 'vars_update', path, add: true, ...deliveryMeta },
         });
         break;
       }
@@ -391,7 +459,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
             rarity: value?.rarity,
             equippedSlot: eqSlot, // null = 槽位不可识别，留背包
           },
-          metadata: { source: 'vars_update', path, add: true },
+          metadata: { source: 'vars_update', path, add: true, ...deliveryMeta },
         });
         break;
       }
@@ -400,7 +468,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'update_character',
           target: `characters.${key}`,
           value: { [path]: value },
-          metadata: { source: 'vars_update', path, add: true },
+          metadata: { source: 'vars_update', path, add: true, ...deliveryMeta },
         });
     }
   }
@@ -414,13 +482,14 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       continue;
     }
     const { path, target: rmTarget } = rm;
+    const deliveryMeta = readDeliveryMeta(rm);
     switch (path) {
       case 'statusEffects':
         patches.push({
           op: 'remove_status_effect',
           target: `characters.${key}`,
           value: { name: rmTarget },
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'equipment':
@@ -428,7 +497,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'unequip_item',
           target: `characters.${key}`,
           value: { name: rmTarget },
-          metadata: { source: 'vars_update' },
+          metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
       case 'skills':
@@ -436,19 +505,48 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
           op: 'remove_skill',
           target: `characters.${key}`,
           value: { name: rmTarget },
-          metadata: { source: 'vars_update', path, remove: true },
+          metadata: { source: 'vars_update', path, remove: true, ...deliveryMeta },
         });
         break;
     }
   }
 
+  // --- items.add（禁止：唯一映射是 characters.add.inventory → add_item） ---
+  for (const invalidAdd of parsed.items?.add ?? []) {
+    const deliveryMeta = readDeliveryMeta(invalidAdd);
+    const itemName = invalidAdd?.target ?? invalidAdd?.name;
+    const message = `items.add 不受支持（物品「${itemName ?? '未知'}」增量必须走 characters.add.inventory → add_item）`;
+    console.warn('[Orchestrator]', message);
+    issues.push({
+      code: 'forbidden_items_add',
+      message,
+      deliveryId: deliveryMeta.deliveryId,
+      owner: invalidAdd?.owner,
+      itemName,
+    });
+  }
+
   // --- items.consume → remove_item ---
   for (const c of parsed.items?.consume ?? []) {
+    const deliveryMeta = readDeliveryMeta(c);
+    const qty = readPatchQuantity(c.quantity, 1);
+    if (qty === null) {
+      const message = `items.consume「${c.target ?? '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(c.quantity)}`;
+      console.warn('[Orchestrator]', message);
+      issues.push({
+        code: 'invalid_quantity',
+        message,
+        deliveryId: deliveryMeta.deliveryId,
+        owner: c.owner,
+        itemName: c.target,
+      });
+      continue;
+    }
     patches.push({
       op: 'remove_item',
       target: `characters.${c.owner}`,
-      value: { name: c.target, quantity: c.quantity ?? 1 },
-      metadata: { source: 'vars_update', operation: 'consume' },
+      value: { name: c.target, quantity: qty },
+      metadata: { source: 'vars_update', operation: 'consume', ...deliveryMeta },
     });
   }
 
@@ -459,7 +557,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       op: 'equip_item',
       target: `characters.${e.owner}`,
       value: { name: e.target, slot: e.slot },
-      metadata: { source: 'vars_update', operation: 'equip' },
+      metadata: { source: 'vars_update', operation: 'equip', ...readDeliveryMeta(e) },
     });
   }
 
@@ -470,30 +568,56 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       op: 'unequip_item',
       target: `characters.${u.owner}`,
       value: { name: u.target },
-      metadata: { source: 'vars_update', operation: 'unequip' },
+      metadata: { source: 'vars_update', operation: 'unequip', ...readDeliveryMeta(u) },
     });
   }
 
   // --- items.transfer → transfer_item（M3: 单 patch 原子转移，杀 #5 transfer 断裂） ---
   for (const t of parsed.items?.transfer ?? []) {
+    const deliveryMeta = readDeliveryMeta(t);
+    const qty = readPatchQuantity(t.quantity, 1);
+    if (qty === null) {
+      const message = `items.transfer「${t.target ?? '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(t.quantity)}`;
+      console.warn('[Orchestrator]', message);
+      issues.push({
+        code: 'invalid_quantity',
+        message,
+        deliveryId: deliveryMeta.deliveryId,
+        owner: t.from,
+        itemName: t.target,
+      });
+      continue;
+    }
     patches.push({
       op: 'transfer_item',
       target: `characters.${t.from}`,
-      value: { name: t.target, to: t.to, quantity: t.quantity ?? 1 },
-      metadata: { source: 'vars_update', operation: 'transfer' },
+      value: { name: t.target, to: t.to, quantity: qty },
+      metadata: { source: 'vars_update', operation: 'transfer', ...deliveryMeta },
     });
   }
 
   // --- items.modify → update_item ---
   for (const m of parsed.items?.modify ?? []) {
     // M2: itemUpdate 假字段被 update_character 白名单拒 → 改专用 op update_item {name, changes} // M3 重写
-    // changes 里的 name/quantity/id 是 update_item 禁改键 → 剥离（防 AI 夹带触发 throw）
-    const { name: _n, quantity: _q, id: _i, ...changes } = (m.changes ?? {}) as Record<string, any>;
+    // changes 里的 name/quantity/id 是 update_item 禁改键 → 剥离（防 AI 夹带触发 throw），
+    // 且严禁从 description 推测任何数量变化。
+    const rawChanges = (m.changes ?? {}) as Record<string, any>;
+    const deliveryMeta = readDeliveryMeta(m);
+    if ('quantity' in rawChanges && rawChanges.quantity !== undefined) {
+      issues.push({
+        code: 'forbidden_modify_quantity',
+        message: `items.modify「${m.target ?? '未知物品'}」禁止修改 quantity（已剥离；数量变更请走 characters.add.inventory 或 items.consume）`,
+        deliveryId: deliveryMeta.deliveryId,
+        owner: m.owner,
+        itemName: m.target,
+      });
+    }
+    const { name: _n, quantity: _q, id: _i, ...changes } = rawChanges;
     patches.push({
       op: 'update_item',
       target: `characters.${m.owner}`,
       value: { name: m.target, changes },
-      metadata: { source: 'vars_update', operation: 'modify' },
+      metadata: { source: 'vars_update', operation: 'modify', ...deliveryMeta },
     });
   }
 
@@ -508,7 +632,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       op: 'set_affection',
       target: `affections.${s.name}`,
       value: s.value,
-      metadata: { source: 'vars_update' },
+      metadata: { source: 'vars_update', ...readDeliveryMeta(s) },
     });
   }
   for (const d of parsed.affections?.delta ?? []) {
@@ -520,7 +644,7 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       op: 'delta_affection',
       target: `affections.${d.name}`,
       amount: d.amount,
-      metadata: { source: 'vars_update' },
+      metadata: { source: 'vars_update', ...readDeliveryMeta(d) },
     });
   }
 
@@ -534,11 +658,16 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
       op: 'delta_variable',
       target: 'profile.fp',
       amount: fpDelta,
-      metadata: { source: 'vars_update' },
+      metadata: { source: 'vars_update', ...readDeliveryMeta(parsed.fp) },
     });
   }
 
-  return patches;
+  return { patches, issues };
+}
+
+/** vars_update 的 `<json>` → 角色 / 物品 / 好感度补丁 */
+export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[] {
+  return buildVarsUpdatePatchesWithIssues(parsed).patches;
 }
 
 /** vars_update 的 `<json>.quests` → 任务补丁（Phase 10g） */
@@ -546,13 +675,13 @@ export function buildQuestPatches(quests: Record<string, any>): StatePatch[] {
   const patches: StatePatch[] = [];
 
   for (const q of quests.upsert ?? []) {
-    const { name, ...questFields } = q;
+    const { name, deliveryId: _d, delivery: _d2, order: _o, ...questFields } = q;
     if (!name) continue;
     patches.push({
       op: 'update_quest',
       target: `quests.${name}`,
       value: { name, ...questFields },
-      metadata: { source: 'vars_update', operation: 'upsert' },
+      metadata: { source: 'vars_update', operation: 'upsert', ...readDeliveryMeta(q) },
     });
   }
 
@@ -561,7 +690,7 @@ export function buildQuestPatches(quests: Record<string, any>): StatePatch[] {
       op: 'remove_quest',
       target: `quests.${q.name}`,
       value: { name: q.name }, // #40: 形态统一为 {name} 对象
-      metadata: { source: 'vars_update', operation: 'remove' },
+      metadata: { source: 'vars_update', operation: 'remove', ...readDeliveryMeta(q) },
     });
   }
 

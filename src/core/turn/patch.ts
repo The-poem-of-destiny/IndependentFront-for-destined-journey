@@ -264,45 +264,117 @@ type Touch = {
   count: number;
   debit: boolean;
   credit: boolean;
+  creditAfterDebit: boolean;
+  preDebitAcquire: number;
+  debited: number;
+  credited: number;
+  snapshots: Stat[];
 };
 
-// 同一物品的一次整堆转移已包括两端的库存变化，不能再对任一端补扣或补发。
+export type InventoryFlow = {
+  path: Path;
+  owner: string;
+  item: string;
+  before: number;
+  after: number;
+  acquired: number;
+  debited: number;
+  credited: number;
+  snapshots: Stat[];
+};
+
+function itemSignature(item: Stat): Stat {
+  const copy: Stat = { ...item, 数量: 0 };
+  if (copy._隐藏 === false) delete copy._隐藏;
+  return copy;
+}
+
+// 同一物品的一次整堆转移已包括两端的库存变化，不能再对任一端补扣或补发；
+// 仅允许来源端在整项转移之前先执行纯增量采集，转移后两端均不可再改写。
 function track(
   touched: Map<string, Touch>,
+  openDebits: Map<string, number>,
   initial: Stat,
   path: Path,
   label: string,
   count: number,
+  afterItem: unknown,
   moved: boolean,
+  moveRole?: 'source' | 'target',
 ) {
   const key = JSON.stringify(path);
+  const name = path[path.length - 1];
   const prior = touched.get(key);
-  if (prior && (moved || prior.moved)) throw new Error('整项转移与其他背包写入冲突');
+  if (prior) {
+    if (prior.moved) throw new Error('整项转移与其他背包写入冲突');
+    if (moved && (moveRole !== 'source' || prior.debit || !prior.credit)) {
+      throw new Error('整项转移与其他背包写入冲突');
+    }
+  }
   const previous = prior?.count ?? quantity(read(initial, path));
+  const delta = count - previous;
+  const snapshots = prior ? prior.snapshots : [];
+  if (!prior) {
+    const before = read(initial, path);
+    if (record(before)) snapshots.push(itemSignature(before));
+  }
+  if (record(afterItem)) snapshots.push(itemSignature(afterItem));
+
+  let open = openDebits.get(name) ?? 0;
+  let preDebitAcquire = prior?.preDebitAcquire ?? 0;
+  let creditAfterDebit = prior?.creditAfterDebit ?? false;
+  let debited = prior?.debited ?? 0;
+  let credited = prior?.credited ?? 0;
+  if (delta < 0) {
+    const amount = -delta;
+    debited += amount;
+    open += amount;
+  } else if (delta > 0) {
+    credited += delta;
+    if (prior?.debit) {
+      creditAfterDebit = true;
+      open = Math.max(0, open - delta);
+    } else {
+      const matched = Math.min(open, delta);
+      open -= matched;
+      preDebitAcquire += delta - matched;
+    }
+  }
+  openDebits.set(name, open);
+
   touched.set(key, {
     path,
     label,
     count,
-    moved,
-    debit: prior?.debit || count < previous,
-    credit: prior?.credit || count > previous,
+    moved: moved || prior?.moved === true,
+    debit: prior?.debit || delta < 0,
+    credit: prior?.credit || delta > 0,
+    creditAfterDebit,
+    preDebitAcquire,
+    debited,
+    credited,
+    snapshots,
   });
 }
 
 // 只核对同名物品发生跨人收支的交易，独立获得或消耗不要求全局守恒。
+// 同一持有者先增后扣的明确采集增量与跨人转交分开核算，仍拒绝少扣多给、重复扣除、扣后回补和属性不符。
 function verifyTrades(initial: Stat, final: Stat, touched: Map<string, Touch>) {
   const trades = new Map<
     string,
     {
       total: number;
+      acquired: number;
       debit: boolean;
       credit: boolean;
+      creditAfterDebit: boolean;
       owners: number;
-      items: unknown[];
+      items: Stat[];
       label: string;
     }
   >();
-  for (const { path, label, debit, credit } of touched.values()) {
+  for (const entry of touched.values()) {
+    const { path, label, debit, credit, creditAfterDebit, preDebitAcquire, snapshots } = entry;
     const before = read(initial, path);
     const after = read(final, path);
     const change = quantity(after) - quantity(before);
@@ -310,27 +382,58 @@ function verifyTrades(initial: Stat, final: Stat, touched: Map<string, Touch>) {
     const name = path[path.length - 1];
     const trade = trades.get(name) ?? {
       total: 0,
+      acquired: 0,
       debit: false,
       credit: false,
+      creditAfterDebit: false,
       owners: 0,
       items: [],
       label,
     };
     trade.total += change;
+    if (debit) trade.acquired += preDebitAcquire;
     trade.owners++;
     trade.debit ||= debit;
     trade.credit ||= credit;
-    for (const item of [before, after]) {
-      if (record(item)) trade.items.push({ ...item, 数量: 0 });
-    }
+    trade.creditAfterDebit ||= creditAfterDebit;
+    trade.items.push(...snapshots);
+    if (record(after)) trade.items.push(itemSignature(after));
     trades.set(name, trade);
   }
   for (const trade of trades.values()) {
     if (trade.owners < 2 || !trade.debit || !trade.credit) continue;
-    if (trade.total !== 0 || trade.items.some((item) => !deepEqualVars(item, trade.items[0]))) {
+    if (
+      trade.creditAfterDebit ||
+      trade.total !== trade.acquired ||
+      trade.items.some((item) => !deepEqualVars(item, trade.items[0]))
+    ) {
       throw new Error(trade.label + '：物品转移数量或属性不一致');
     }
   }
+}
+
+function summarizeInventory(
+  initial: Stat,
+  final: Stat,
+  touched: Map<string, Touch>,
+): InventoryFlow[] {
+  const flows: InventoryFlow[] = [];
+  for (const entry of touched.values()) {
+    const { path, debit, preDebitAcquire, debited, credited, snapshots } = entry;
+    const owner = path[0] === '主角' ? '主角' : path[1];
+    flows.push({
+      path: [...path],
+      owner,
+      item: path[path.length - 1],
+      before: quantity(read(initial, path)),
+      after: quantity(read(final, path)),
+      acquired: debit ? preDebitAcquire : credited,
+      debited,
+      credited,
+      snapshots: structuredClone(snapshots),
+    });
+  }
+  return flows;
 }
 
 export function applyPatches(
@@ -343,6 +446,7 @@ export function applyPatches(
   const warnings: string[] = [];
   const conversions: { operation: number; changes: TurnChange[] }[] = [];
   const touched = new Map<string, Touch>();
+  const openDebits = new Map<string, number>();
   for (const [index, row] of operations.entries()) {
     const label =
       '操作 ' +
@@ -383,8 +487,20 @@ export function applyPatches(
         if (quantity(read(next, item)) !== count || (from && read(next, from) !== undefined)) {
           throw new Error('物品转移或扣除未被完整接纳');
         }
-        track(touched, initial, item, label, count, !!from);
-        if (from) track(touched, initial, from, label, 0, true);
+        if (from) {
+          track(touched, openDebits, initial, from, label, 0, undefined, true, 'source');
+        }
+        track(
+          touched,
+          openDebits,
+          initial,
+          item,
+          label,
+          count,
+          read(next, item),
+          !!from,
+          from ? 'target' : undefined,
+        );
       }
       if (row.op !== 'remove' && !deepEqualVars(expected, actual)) {
         if (
@@ -404,5 +520,11 @@ export function applyPatches(
     }
   }
   verifyTrades(initial, stat, touched);
-  return { stat, warnings, ...(conversions.length ? { conversions } : {}) };
+  const inventory = summarizeInventory(initial, stat, touched);
+  return {
+    stat,
+    warnings,
+    ...(conversions.length ? { conversions } : {}),
+    ...(inventory.length ? { inventory } : {}),
+  };
 }

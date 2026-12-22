@@ -5,6 +5,7 @@ import {
   setRewriteLoadoutImpl,
   setRewriteProseImpl,
   setAutosaveImpl,
+  setRetryStoryArchivesImpl,
 } from '../../stores/game-store';
 import { useAutosave } from '../../composables/useAutosave';
 import { useUIStore } from '../../stores/ui-store';
@@ -54,7 +55,10 @@ import PluginSurfaceLayer from './PluginSurfaceLayer.vue';
 import { usePluginRuntimeStore } from '../../stores/plugin-runtime-store';
 import { hasOpenDialog } from '../../lib/modal-focus';
 import { getSave } from '@engine/persistence/database';
-import { decideStoryContextAdmission } from '@engine/story/story-context-mode';
+import {
+  decideStoryContextAdmission,
+  isStoryContextV2Save,
+} from '@engine/story/story-context-mode';
 import { storyContextRejectionMessage } from '../../lib/story-context-admission';
 import {
   acquireSaveTabLock,
@@ -282,6 +286,9 @@ onMounted(async () => {
       setAutosaveImpl(() =>
         pipeline ? pipeline.autosaveCurrentTurn() : Promise.resolve(undefined),
       );
+      setRetryStoryArchivesImpl(() =>
+        pipeline ? pipeline.retryBackgroundArchiveRefinements() : Promise.resolve(undefined),
+      );
       // 🎵 曲库必须在这里装 —— 此前只有设置页音频分区和迷你播放器会 init()，
       // 没打开过它们的会话曲库是空的，选曲永远命中不了任何东西。
       // 装完按当前地点起一次场景配乐（读档回来的第一眼也该有音乐）。
@@ -291,6 +298,9 @@ onMounted(async () => {
         .catch((err) => console.warn('[GamePage] 音频初始化失败（不影响游戏）:', err));
       // 🆕 C4：刷新续战 —— 本存档有未终局的沙盒战斗时恢复面板，跳过开场 Prompt。
       loadingSave.value = false;
+      if (isStoryContextV2Save(game.activeSave) && s.storyContextV2Enabled === true) {
+        void pipeline.recoverPendingArchiveRefinements();
+      }
       const resumedCombat =
         game.generationMode === 'agent' &&
         (await pipeline.resumeCombatSandbox().catch((err) => {
@@ -346,6 +356,14 @@ watch(
   () => game.activeSaveId,
   (id) => {
     if (pluginSaveEntered !== null && id !== pluginSaveEntered) leavePluginRuntime();
+  },
+);
+
+// 回退或快照恢复后：中止旧分支的后台归档细化并重新同步当前分支的未完成任务
+watch(
+  () => game.timelineRestoreSeq,
+  () => {
+    pipeline?.handleTimelineRestore();
   },
 );
 
@@ -472,6 +490,7 @@ onBeforeUnmount(() => {
   // 会把为 A 生成的正文追加进 B 并以 saveId:B 落库，永久留在 B 的历史里。
   // （漏网写入还有第二道闸：GamePipeline 内的 emitMessage 存档归属检查。）
   pipeline?.dispose();
+  setRetryStoryArchivesImpl(null);
   // 🆕 T4（设计 §8.1 / §9）：离开游戏页 = 存档切换/销毁的既有清理点。本 pipeline 是
   //    per-save 实例，invalidatePromptSessions 只清自己的 saveId 的全部 prompt session
   //    （切档/删档都发生在离开游戏页之后，而 session 是模块级内存态，不清会一直驻留）。

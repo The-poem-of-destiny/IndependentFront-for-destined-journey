@@ -53,6 +53,11 @@ export class PatchRehearsal {
     this.working = new Map(snapshot);
   }
 
+  /** 读取角色在当前预演中的工作副本（未触及则返回原快照，只读） */
+  inspectCharacter(key: string): CharacterState {
+    return this.current(this.resolve(key));
+  }
+
   private resolve(key: string): CharacterState {
     return resolveCharacterByName(this.characters, key);
   }

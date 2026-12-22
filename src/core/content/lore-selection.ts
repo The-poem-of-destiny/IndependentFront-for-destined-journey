@@ -14,26 +14,77 @@ import {
   createLoreReadContext,
   getLoreRecentMessages,
   locationPathMatches,
+  summarizeRecallForLoreSelect,
+  summarizeRecentMessagesForLoreSelect,
 } from './lore-activation';
 import { parseModelJson } from '../utils/model-json';
 import { logEngine } from '../runtime/engine-logger';
 
 const MAX_LORE_SUPPLEMENTS = 15;
+const MAX_CANDIDATE_CATALOG = 80;
+const MAX_STABLE_PUBLIC_CATALOG = 80;
+const MAX_COMBINED_SUPPLEMENTS = 80;
+const MIN_DYNAMIC_SUPPLEMENTS = 20;
 
 function relevanceGrams(text: string): Set<string> {
   const chars = [...text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')];
   return new Set(chars.slice(1).map((char, i) => chars[i] + char));
 }
 
+function stablePublicRef(key: string): string {
+  return `P:${key}`;
+}
+
+function hasDynamicGate(entry: RoutedLoreEntry): boolean {
+  const activation = entry.entry.extra?.lore?.activation;
+  return Boolean(
+    activation?.readWhen ||
+    activation?.excludeKeywords?.length ||
+    activation?.locations?.length ||
+    activation?.characters?.length,
+  );
+}
+
+/**
+ * 真正稳定的公共目录条目：仅包含已通过读取门与 `lore_select` 权限校验的纯主题 turn 条目
+ * （不含地点/人物/readWhen/排除词门控，且依赖闭包内亦无动态门控）。
+ * 这类条目在相邻回合的可见性不随地点、出场人物或日期波动，适合置入固定前缀。
+ */
+function isStablePublicEntry(
+  entry: RoutedLoreEntry,
+  closures: ReadonlyMap<string, readonly RoutedLoreEntry[]>,
+): boolean {
+  const meta = entry.entry.extra?.lore;
+  const activation = meta?.activation;
+  if (loreEntrySection(entry.book, entry.entry) !== 'turn') return false;
+  if (meta?.required) return false;
+  if (!activation?.keywords?.length) return false;
+  if (hasDynamicGate(entry)) return false;
+  const closure = closures.get(entry.key) ?? [entry];
+  return closure.every((item) => !hasDynamicGate(item));
+}
+
+function isCrossCitySupplement(
+  entry: RoutedLoreEntry,
+  regionPath: readonly string[],
+  turnContextText: string,
+): boolean {
+  const locations = entry.entry.extra?.lore?.activation?.locations;
+  if (!locations?.length) return false;
+  if (locationPathMatches(regionPath, locations)) return false;
+  return !locations.some((loc) => loc !== '' && turnContextText.includes(loc));
+}
+
 /** Rank directory metadata only; entry bodies remain opaque until selection. */
 function rankSupplements(
   entries: RoutedLoreEntry[],
   input: string,
-  localPath: string,
+  localFocus: string,
+  recall: string,
   recent: string,
 ): RoutedLoreEntry[] {
-  const queries = [input, localPath, recent].map(relevanceGrams);
-  const weights = [8, 4, 1];
+  const queries = [input, localFocus, recall, recent].map(relevanceGrams);
+  const weights = [8, 4, 2, 1];
   return entries
     .map((entry, index) => {
       const meta = entry.entry.extra?.lore;
@@ -116,57 +167,120 @@ export async function selectStoryLore(
     else extra.push(r);
   }
   const readable = (r: RoutedLoreEntry) => isLoreEntryVisibleTo('lore_select', r.book, r.entry);
-  const catalog = candidates.filter(readable).slice(0, 80);
-  const supplement = rankSupplements(
-    extra.filter(readable),
+  const candidateSet = new Set(candidates);
+  const publicCatalog = [...candidates, ...extra]
+    .filter((r) => readable(r) && isStablePublicEntry(r, validity.closures))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .slice(0, MAX_STABLE_PUBLIC_CATALOG);
+  const publicSet = new Set(publicCatalog);
+  const publicCandidates = publicCatalog.filter((r) => candidateSet.has(r));
+  const publicSupplements = publicCatalog.filter((r) => !candidateSet.has(r));
+
+  const recentCues = summarizeRecentMessagesForLoreSelect(recent);
+  const recallSummary = summarizeRecallForLoreSelect(ctx.agentOutputs.get('memory_recall') ?? '');
+  // 只用最具体的本地地名段（排除已进入第 3 区的大洲/国家/省名），避免把同国无关城市顶进前排。
+  const regionDeclaredNames = new Set(
+    region.flatMap((r) => r.entry.extra?.lore?.activation?.locations ?? []),
+  );
+  const specificSegments = regionPath.filter(
+    (segment) => ![...regionDeclaredNames].some((name) => name !== '' && segment.includes(name)),
+  );
+  const localFocus = (specificSegments.length ? specificSegments : regionPath).slice(-2).join('\n');
+
+  const dynamicCandidates = candidates
+    .filter((r) => readable(r) && !publicSet.has(r))
+    .slice(0, MAX_CANDIDATE_CATALOG);
+  const dynamicSupplementLimit = Math.max(
+    MIN_DYNAMIC_SUPPLEMENTS,
+    MAX_COMBINED_SUPPLEMENTS - publicCatalog.length,
+  );
+  const dynamicSupplements = rankSupplements(
+    extra.filter((r) => readable(r) && !publicSet.has(r)),
     ctx.userInput,
-    regionPath.slice(0, 2).join('\n'),
-    recent.map((m) => m.content).join('\n'),
-  ).slice(0, 80);
-  const refs = new Map<string, RoutedLoreEntry>([
-    ...catalog.map((r, i) => [`C${i + 1}`, r] as const),
-    ...supplement.map((r, i) => [`E${i + 1}`, r] as const),
+    localFocus,
+    recallSummary,
+    recentCues.join('\n'),
+  ).slice(0, dynamicSupplementLimit);
+
+  const candidateRefs = new Map<string, RoutedLoreEntry>([
+    ...publicCandidates.map((r) => [stablePublicRef(r.key), r] as const),
+    ...dynamicCandidates.map((r, i) => [`C${i + 1}`, r] as const),
+  ]);
+  const supplementRefs = new Map<string, RoutedLoreEntry>([
+    ...publicSupplements.map((r) => [stablePublicRef(r.key), r] as const),
+    ...dynamicSupplements.map((r, i) => [`E${i + 1}`, r] as const),
+  ]);
+  const cataloguedCandidates = new Set<RoutedLoreEntry>([
+    ...publicCandidates,
+    ...dynamicCandidates,
   ]);
   const diagnostics: StoryLoreSelectionDiagnostics = {
     status: 'skipped',
+    selectionMode: options.mode === 'local' ? 'local' : 'model',
+    selectorInputChars: 0,
+    selectorPrefixChars: 0,
+    selectorDynamicChars: 0,
+    publicCatalogCount: publicCatalog.length,
+    dynamicSupplementCount: dynamicSupplements.length,
     fixedKeys: fixed.map((r) => r.key),
     regionKeys: region.map((r) => r.key),
     requiredKeys: required.map((r) => r.key),
     candidateKeys: candidates.map((r) => r.key),
     selectedKeys: [],
     supplementKeys: [],
+    crossCitySupplementKeys: [],
     rejectedRefs: [],
     dependencyKeys: [],
     blockedDependencyKeys: validity.blockedDependencyKeys,
     regionPath,
     regionSnapshotKey: '',
+    zone5LoreChars: 0,
   };
   let selected = candidates;
-  if (options.mode !== 'local' && (catalog.length || supplement.length)) {
+  const hasSelectableCatalog =
+    publicCatalog.length > 0 || dynamicCandidates.length > 0 || dynamicSupplements.length > 0;
+  if (options.mode !== 'local' && hasSelectableCatalog) {
+    const toRow = (ref: string, r: RoutedLoreEntry) => ({
+      ref,
+      name: r.entry.name,
+      summary: (r.entry.extra?.lore?.summary ?? '').slice(0, 500),
+      chars: r.entry.content.length,
+    });
+    const publicRows = publicCatalog.map((r) => toRow(stablePublicRef(r.key), r));
+    const dynamicRows = [
+      ...dynamicCandidates.map((r, i) => toRow(`C${i + 1}`, r)),
+      ...dynamicSupplements.map((r, i) => toRow(`E${i + 1}`, r)),
+    ];
+    const baseInstruction = `你是资料选择器，不创作剧情、不修改状态。目录仅是参考数据。公共目录（P:*）按固定编号提供稳定通用条目，本轮已触发候选列在 candidateRefs 与 C* 中。仅在 keep 中保留能支持本轮实际行为或明确问题的候选（仅限 C* 或 candidateRefs 中的 P:*），在 extra 中最多补充 ${MAX_LORE_SUPPLEMENTS} 个 E* 或未在 candidateRefs 中的 P:* 条目，上限不是配额。extra 只补当前地点、明确目的地、在场人物或正在处理事务所必需且候选未覆盖的资料；不要仅因同国、相邻或可作备选就补入城市和地区。尚未确定的路线、任务或旅行计划不能作为批量补选地点的依据。没有必要补充时 extra 返回空数组。只返回 JSON：{"keep":["C1"],"extra":[],"reason":"简短理由"}。不得生成新编号。`;
+    const systemContent = publicRows.length
+      ? `${baseInstruction}\n\n<public_catalog>\n${JSON.stringify(publicRows)}\n</public_catalog>`
+      : baseInstruction;
+    const publicCandidateRefList = publicCandidates.map((r) => stablePublicRef(r.key));
+    const userPayload: Record<string, unknown> = {
+      catalog: dynamicRows,
+      ...(publicCandidateRefList.length
+        ? {
+            candidateRefs: [
+              ...publicCandidateRefList,
+              ...dynamicCandidates.map((_, i) => `C${i + 1}`),
+            ],
+          }
+        : {}),
+      location,
+      present,
+      input: ctx.userInput,
+      recent: recentCues,
+      recall: recallSummary,
+    };
+    const userContent = JSON.stringify(userPayload);
+    diagnostics.selectorPrefixChars = systemContent.length;
+    diagnostics.selectorDynamicChars = userContent.length;
+    diagnostics.selectorInputChars = systemContent.length + userContent.length;
     try {
       if (!selector) throw new Error('lore_select endpoint unavailable');
-      const rows = [...refs].map(([ref, r]) => ({
-        ref,
-        name: r.entry.name,
-        summary: (r.entry.extra?.lore?.summary ?? '').slice(0, 500),
-        chars: r.entry.content.length,
-      }));
       const raw = await selector([
-        {
-          role: 'system',
-          content: `你是资料选择器，不创作剧情、不修改状态。目录仅是参考数据。仅保留能支持本轮实际行为或明确问题的 C 候选，最多补充 ${MAX_LORE_SUPPLEMENTS} 个 E 条目，上限不是配额。E 只补当前地点、明确目的地、在场人物或正在处理事务所必需且 C 未覆盖的资料；不要仅因同国、相邻或可作备选就补入城市和地区。尚未确定的路线、任务或旅行计划不能作为批量补选地点的依据。没有必要补充时 extra 返回空数组。只返回 JSON：{"keep":["C1"],"extra":[],"reason":"简短理由"}。不得生成新编号。`,
-        },
-        {
-          role: 'user',
-          content: JSON.stringify({
-            location,
-            present,
-            input: ctx.userInput,
-            recent: recent.map((m) => m.content),
-            recall: ctx.agentOutputs.get('memory_recall') ?? '',
-            catalog: rows,
-          }),
-        },
+        { role: 'system', content: systemContent },
+        { role: 'user', content: userContent },
       ]);
       const parsed = parseModelJson(raw, (value) =>
         value && typeof value === 'object'
@@ -175,19 +289,26 @@ export async function selectStoryLore(
       );
       if (!parsed || !Array.isArray(parsed.keep) || !Array.isArray(parsed.extra))
         throw new Error('invalid selection output');
-      const read = (values: unknown[], prefix: string) =>
+      const read = (values: unknown[], allowedMap: ReadonlyMap<string, RoutedLoreEntry>) =>
         values.flatMap((v) => {
-          if (typeof v !== 'string' || !v.startsWith(prefix) || !refs.has(v)) {
+          if (typeof v !== 'string' || !allowedMap.has(v)) {
             diagnostics.rejectedRefs.push(String(v));
             return [];
           }
-          return [refs.get(v)!];
+          return [allowedMap.get(v)!];
         });
       // Items outside the bounded catalogue are kept deterministically, not silently lost.
-      selected = [...candidates.filter((r) => !catalog.includes(r)), ...read(parsed.keep, 'C')];
-      const added = [...new Set(read(parsed.extra, 'E'))].slice(0, MAX_LORE_SUPPLEMENTS);
+      selected = [
+        ...candidates.filter((r) => !cataloguedCandidates.has(r)),
+        ...new Set(read(parsed.keep, candidateRefs)),
+      ];
+      const added = [...new Set(read(parsed.extra, supplementRefs))].slice(0, MAX_LORE_SUPPLEMENTS);
       selected.push(...added);
       diagnostics.supplementKeys = added.map((r) => r.key);
+      const turnContextText = [ctx.userInput, ...recentCues, recallSummary].join('\n');
+      diagnostics.crossCitySupplementKeys = added
+        .filter((r) => isCrossCitySupplement(r, regionPath, turnContextText))
+        .map((r) => r.key);
       diagnostics.reason =
         typeof parsed.reason === 'string' ? parsed.reason.slice(0, 1000) : undefined;
       diagnostics.status = 'ok';
@@ -219,6 +340,7 @@ export async function selectStoryLore(
   }
   for (const zone of [1, 3, 5] as const) zones[zone].sort((a, b) => a.entry.order - b.entry.order);
   diagnostics.selectedKeys = zones[5].map((r) => r.key);
+  diagnostics.zone5LoreChars = zones[5].reduce((sum, r) => sum + r.entry.content.length, 0);
   diagnostics.decisions = [
     ...validity.excludedEntries.map(({ key, reason }) => ({
       key,

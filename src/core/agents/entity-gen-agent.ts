@@ -24,6 +24,7 @@
 
 import type {
   AgentContext,
+  AgentProviderRound,
   ApiEndpoint,
   EntityGenOutput,
   EntityGenRequestMarker,
@@ -37,11 +38,26 @@ import type {
   ToolExecutionContext,
 } from '../types/types';
 import { createDefaultCharacterState } from '../types/types';
-import { buildAgentMessagesAsync } from '../prompts/agent-templates';
+import { buildAgentMessagesAsync, buildReadOnlyEjsContext } from '../prompts/agent-templates';
 import { getTierConfig, calcResources } from '../character/tier-constants';
 import { xpToNextNumber } from '../character/exp-table';
 import { getToolsForAgent, executeToolCall } from './agent-tools';
 import { normalizeRarity, normalizeSlot } from '../content/field-enums';
+import {
+  buildEntityLoreRequestFromCraft,
+  buildEntityLoreRequestFromMarkers,
+  buildEntityLoreRequestFromRewrite,
+  createEntityLoreQueryTool,
+  endpointSupportsToolCalls,
+  ENTITY_LORE_QUERY_TOOL_NAME,
+  executeEntityLoreQueryTool,
+  inferEntityLoreFilterRequestFromLocalParams,
+  resolveAllowedTools,
+  type CraftEntityLoreMeta,
+  type EntityGenExecutionDiagnostics,
+  type EntityLoreFilterRequest,
+  type EntityLoreFilterResult,
+} from '../content/entity-lore-filter';
 import { parseEntityGenOutput } from './entity-gen-parse';
 import { logEngine } from '../runtime/engine-logger';
 
@@ -89,6 +105,10 @@ export interface EntityGenClientResult {
   cacheHit: boolean;
   duration: number;
   error?: string;
+  /** 单次请求 prompt token（可选，由 AgentClient 提供） */
+  promptTokens?: number;
+  /** Agentic 多轮调用的逐轮 provider 用量（可选，由 AgentClient 提供） */
+  providerRounds?: AgentProviderRound[];
 }
 
 /**
@@ -119,6 +139,8 @@ export interface EntityGenChainResult {
   narrativeSummary: string;
   /** 实体产出（物品/技能/状态/登神路径） */
   itemOutput: EntityGenOutput;
+  /** CTX-04 世界书筛选与调用开销诊断 */
+  diagnostics?: EntityGenExecutionDiagnostics;
 }
 
 /** 重铸目标：要重写的那一个条目（三选一，按名字寻址） */
@@ -149,6 +171,8 @@ export interface RewriteLoadoutResult {
   patches: StatePatch[];
   itemOutput: EntityGenOutput;
   reason?: string;
+  /** CTX-04 世界书筛选与调用开销诊断 */
+  diagnostics?: EntityGenExecutionDiagnostics;
 }
 
 const EMPTY_OUTPUT: EntityGenOutput = { skills: [], equipment: [], inventory: [], statuses: [] };
@@ -262,7 +286,27 @@ async function runCharacterGen(
   marker: EntityGenRequestMarker,
   deps: EntityGenDeps,
 ): Promise<EntityGenChainResult> {
-  const output = await callEntityGenRaw(request, deps, buildCharacterLocalParams(request, marker));
+  const extraCues = [
+    request.plotThreadInjection ?? '',
+    request.narrativeCharacter ? JSON.stringify(request.narrativeCharacter.profile_changes) : '',
+    request.characterDefinition ? JSON.stringify(request.characterDefinition.profile) : '',
+    ...(request.characterDefinition?.past?.map((p) => `${p.title} ${p.summary}`) ?? []),
+  ].filter(Boolean);
+  const whitelistKeys = request.characterDefinition?.loreEntry
+    ? [request.characterDefinition.loreEntry]
+    : undefined;
+  const loreRequest = buildEntityLoreRequestFromMarkers([marker], request.context, {
+    extraCues,
+    whitelistKeys,
+  });
+
+  let diagnostics: EntityGenExecutionDiagnostics | undefined;
+  const output = await callEntityGenRaw(request, deps, buildCharacterLocalParams(request, marker), {
+    loreRequest,
+    onDiagnostics: (d) => {
+      diagnostics = d;
+    },
+  });
 
   if (!output.character) {
     throw new Error('entity_gen 角色输出无法解析（缺 <character> 块且 JSON 兜底失败）');
@@ -289,7 +333,7 @@ async function runCharacterGen(
   const charData = output.character;
   const narrativeSummary = `新角色「${charData.name}」已生成: ${charData.race} ${charData.occupation.join('/')}, T${charData.tier} Lv.${charData.level}, ${charData.background.slice(0, 100)}`;
 
-  return { character, patches, narrativeSummary, itemOutput: output };
+  return { character, patches, narrativeSummary, itemOutput: output, diagnostics };
 }
 
 /** Bind save-local narrative identity without issuing a generation request. */
@@ -425,14 +469,21 @@ async function runEntityItemGen(
     CRAFT_RESULT: '',
   };
 
-  const output = await callEntityGenRaw(request, deps, localParams);
+  const loreRequest = buildEntityLoreRequestFromMarkers(markers, request.context);
+  let diagnostics: EntityGenExecutionDiagnostics | undefined;
+  const output = await callEntityGenRaw(request, deps, localParams, {
+    loreRequest,
+    onDiagnostics: (d) => {
+      diagnostics = d;
+    },
+  });
   const patches = buildEntityGenPatches(output, characterId);
 
   if (deps.stateManager && patches.length > 0) {
     await deps.stateManager.commitDomainCommand(patches);
   }
 
-  return { patches, narrativeSummary: '', itemOutput: output };
+  return { patches, narrativeSummary: '', itemOutput: output, diagnostics };
 }
 
 /**
@@ -570,6 +621,13 @@ function mapAscension(
 
 // ---------- 通用调用体 ----------
 
+export interface CallEntityGenRawOptions {
+  /** 显式实体世界书筛选请求（缺省时由 `localParams` 自动推断） */
+  loreRequest?: EntityLoreFilterRequest;
+  /** 本次调用诊断回调 */
+  onDiagnostics?: (diagnostics: EntityGenExecutionDiagnostics) => void;
+}
+
 /**
  * 调 `entity_gen` 的公共执行体（角色/物品/制作/重铸共用）。
  * localParams 由调用方决定，注入模板占位符。
@@ -586,12 +644,25 @@ export async function callEntityGenRaw(
   },
   deps: EntityGenDeps,
   localParams: Record<string, string>,
+  options?: CallEntityGenRawOptions,
 ): Promise<EntityGenOutput> {
   const contextWithStory: AgentContext = {
     ...request.context,
     ...(request.storyOutput !== undefined
       ? { agentOutputs: new Map([['story', request.storyOutput]]) }
       : {}),
+  };
+
+  const loreRequest =
+    options?.loreRequest ??
+    inferEntityLoreFilterRequestFromLocalParams(contextWithStory, localParams);
+  let filteredLore: EntityLoreFilterResult | undefined;
+  let renderedEjsPass: AgentContext['ejsPass'];
+  let postRenderStats = {
+    loreStaticChars: 0,
+    loreDynamicChars: 0,
+    loreTotalChars: 0,
+    promptTotalChars: 0,
   };
 
   try {
@@ -602,34 +673,154 @@ export async function callEntityGenRaw(
       request.worldBooks,
       request.presets,
       localParams,
+      (renderedCtx) => {
+        renderedEjsPass = renderedCtx.ejsPass;
+      },
+      {
+        entityLoreRequest: loreRequest,
+        onEntityLoreFiltered: (res) => {
+          filteredLore = res;
+        },
+        onPostRenderStats: (stats) => {
+          postRenderStats = stats;
+        },
+      },
     );
     if (!messages || messages.length === 0) {
       // 模板找不到 / 空 messages 时返回空，不阻塞主流程（也避免打 API 触发 400）
       return EMPTY_OUTPUT;
     }
 
+    const promptChars =
+      postRenderStats.promptTotalChars ||
+      messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0);
+
+    const entityConfig = request.configs?.find((c) => c.agentId === 'entity_gen');
     const client = deps.clientFactory('entity_gen', request.endpoint, request.saveId);
-    const tools = getToolsForAgent('entity_gen');
+    const canUseTools = endpointSupportsToolCalls(request.endpoint, entityConfig, client);
+
+    // 仅在存在权限内被局部省略的合法条目时，才将只读世界书补查工具纳入候选；
+    // 注册与执行共用同一份 resolveAllowedTools 白名单结果，避免工具在过滤后被额外追加或绕过执行。
+    const hasOmittedLore = Boolean(filteredLore && filteredLore.omittedEntries.length > 0);
+    const candidateTools: ToolDefinition[] = hasOmittedLore
+      ? [...getToolsForAgent('entity_gen'), createEntityLoreQueryTool()]
+      : getToolsForAgent('entity_gen');
+    const { tools, allowedToolNames } = canUseTools
+      ? resolveAllowedTools(candidateTools, entityConfig?.allowedToolIds)
+      : { tools: [] as ToolDefinition[], allowedToolNames: new Set<string>() };
+    const loreQueryToolEnabled = allowedToolNames.has(ENTITY_LORE_QUERY_TOOL_NAME);
+    const toolsActive = canUseTools && tools.length > 0;
+
     const toolContext: ToolExecutionContext = {
       characters: request.context.characters ?? [],
       variables: request.context.variables ?? {},
       saveId: request.saveId,
     };
 
+    let loreQueryEjsContext: AgentContext['ejsPass'] | undefined;
+    const getLoreQueryEjsContext = () => {
+      if (!loreQueryEjsContext) {
+        loreQueryEjsContext = buildReadOnlyEjsContext(
+          'entity_gen',
+          contextWithStory,
+          entityConfig,
+          request.configs,
+          request.worldBooks,
+          request.worldBooks,
+          renderedEjsPass?.stDefinitions,
+        );
+      }
+      return loreQueryEjsContext;
+    };
+
+    let cumulativeToolChars = 0;
+    let peakRoundChars = promptChars;
+
+    const executeAllowedTool = async (name: string, args: Record<string, any>) => {
+      if (!allowedToolNames.has(name)) {
+        throw new Error(`工具 ${name} 不在 entity_gen 当前允许白名单内，禁止调用。`);
+      }
+      const toolResult =
+        name === ENTITY_LORE_QUERY_TOOL_NAME && loreQueryToolEnabled && filteredLore
+          ? await executeEntityLoreQueryTool(args, filteredLore.validEntries, {
+              ejsContext: getLoreQueryEjsContext(),
+              fixedLore: contextWithStory.fixedLore,
+            })
+          : await executeToolCall(name, args, toolContext);
+      const serializedLen = JSON.stringify(toolResult ?? null).length;
+      cumulativeToolChars += serializedLen;
+      peakRoundChars = Math.max(peakRoundChars, promptChars + cumulativeToolChars);
+      return toolResult;
+    };
+
     let result: EntityGenClientResult;
-    if (client.chatWithTools) {
+    if (toolsActive && client.chatWithTools) {
       // Agentic 路径（生产）：function calling 多轮循环
       result = await client.chatWithTools(
-        { messages, tools, tool_choice: tools.length > 0 ? 'auto' : 'none' },
-        async (name, args) => executeToolCall(name, args, toolContext),
-        { maxRounds: 10 },
+        { messages, tools, tool_choice: 'auto' },
+        executeAllowedTool,
+        { maxRounds: entityConfig?.maxToolCallRounds ?? 10 },
       );
     } else if (client.chat) {
-      // 兜底（测试替身 / craft 共用 client）
+      // 当前端点不支持工具调用、允许白名单为空或仅提供普通 chat → 走无工具直呼
       result = await client.chat(messages);
+    } else if (client.chatWithTools) {
+      // 测试替身仅有 chatWithTools，但端点禁用工具或白名单为空 → 显式传空 tools + tool_choice:'none'
+      result = await client.chatWithTools(
+        { messages, tools: [], tool_choice: 'none' },
+        canUseTools
+          ? executeAllowedTool
+          : async () => {
+              throw new Error('当前端点不支持工具调用');
+            },
+        { maxRounds: 1 },
+      );
     } else {
       return EMPTY_OUTPUT;
     }
+
+    const providerRounds = result.providerRounds?.length ?? 1;
+    const roundTokenSamples = (result.providerRounds ?? [])
+      .map((r) => r.promptTokens ?? r.tokensUsed ?? 0)
+      .filter((n) => n > 0);
+    const peakRoundTokens =
+      roundTokenSamples.length > 0
+        ? Math.max(...roundTokenSamples)
+        : (result.promptTokens ?? result.tokensUsed ?? 0);
+
+    const diagnostics: EntityGenExecutionDiagnostics = {
+      lore: filteredLore?.diagnostics ?? {
+        entityTypes: [...new Set(loreRequest.items.map((it) => it.entityType))],
+        baselineEntryCount: 0,
+        baselineRawChars: 0,
+        selectedEntryCount: 0,
+        selectedRawChars: 0,
+        omittedEntryCount: 0,
+        countsByCategory: {},
+        baselineCountsByCategory: {},
+        selectedKeys: [],
+        dependencyKeys: [],
+        whitelistKeys: [],
+        rejectedRoots: [],
+        excludedEntries: [],
+        selectionReasons: {},
+      },
+      postRenderLoreChars: postRenderStats.loreTotalChars,
+      postRenderPromptChars: promptChars,
+      toolsEnabled: toolsActive,
+      loreQueryToolEnabled,
+      providerRounds,
+      peakRoundTokens,
+      peakRoundChars,
+    };
+    options?.onDiagnostics?.(diagnostics);
+    logEngine(
+      'info',
+      'sidechain.entity_gen.diagnostics',
+      `entity_gen 诊断：世界书 ${diagnostics.lore.selectedEntryCount}/${diagnostics.lore.baselineEntryCount} 条，渲染后 ${diagnostics.postRenderLoreChars} 字，调用 ${diagnostics.providerRounds} 轮，单轮峰值 ${diagnostics.peakRoundTokens} tok / ${diagnostics.peakRoundChars} 字`,
+      () => ({ diagnostics }),
+      { saveId: request.saveId, agentId: 'entity_gen' },
+    );
 
     if (result.error) {
       console.warn('entity_gen 调用失败:', result.error);
@@ -646,7 +837,8 @@ export async function callEntityGenRaw(
 }
 
 /**
- * 制作产物链入口（craft_gen 复用）：把 craft 的 `<item_requests>` 作为 ENTITY_REQUEST 注入。
+ * 制作产物链入口（craft_gen 复用）：把 craft 的 `<item_requests>` 作为 ENTITY_REQUEST 注入，
+ * 并沿用同一套 `entity-lore-filter` 世界书局部筛选规则。
  */
 export async function callEntityGenForCraft(
   itemRequestsXML: string,
@@ -661,13 +853,26 @@ export async function callEntityGenForCraft(
     presets?: import('../types/types').AgentPreset[];
   },
   deps: EntityGenDeps,
+  craftMeta?: CraftEntityLoreMeta,
+  onDiagnostics?: (diagnostics: EntityGenExecutionDiagnostics) => void,
 ): Promise<EntityGenOutput> {
-  const output = await callEntityGenRaw(request, deps, {
-    ENTITY_REQUEST: itemRequestsXML,
-    CRAFT_RESULT: craftDataXML,
-    REWRITE_TARGET: '',
-    REWRITE_REASON: '',
-  });
+  const loreRequest = buildEntityLoreRequestFromCraft(
+    itemRequestsXML,
+    craftDataXML,
+    request.context,
+    craftMeta,
+  );
+  const output = await callEntityGenRaw(
+    request,
+    deps,
+    {
+      ENTITY_REQUEST: itemRequestsXML,
+      CRAFT_RESULT: craftDataXML,
+      REWRITE_TARGET: '',
+      REWRITE_REASON: '',
+    },
+    { loreRequest, onDiagnostics },
+  );
   return output;
 }
 
@@ -900,20 +1105,33 @@ export async function rewriteLoadoutItem(
     CRAFT_RESULT: '',
   };
 
+  const loreRequest = buildEntityLoreRequestFromRewrite(
+    request.target,
+    request.characterId,
+    request.userDescription,
+    request.context,
+  );
+  let diagnostics: EntityGenExecutionDiagnostics | undefined;
   const output = await callEntityGenRaw(
     { ...request, storyOutput: request.storyOutput ?? '' },
     deps,
     localParams,
+    {
+      loreRequest,
+      onDiagnostics: (d) => {
+        diagnostics = d;
+      },
+    },
   );
 
   const r = buildRewritePatches(output, request.characterId, targetName);
-  if (!r.ok) return { ok: false, patches: [], itemOutput: output, reason: r.reason };
+  if (!r.ok) return { ok: false, patches: [], itemOutput: output, reason: r.reason, diagnostics };
 
   if (deps.stateManager && r.patches.length > 0) {
     await deps.stateManager.commitDomainCommand(r.patches);
   }
 
-  return { ok: true, patches: r.patches, itemOutput: output };
+  return { ok: true, patches: r.patches, itemOutput: output, diagnostics };
 }
 
 // ========== Helpers ==========

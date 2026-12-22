@@ -301,10 +301,293 @@ describe('库存与赠礼', () => {
       [move, { op: 'remove', path: target }],
       [move, { ...gift, path: source }],
       [move, { op: 'delta', path: target + '/数量', value: 1 }],
+      [debit, move],
     ].map((ops) => ({ ops })),
   )('不完整转移、重复结算或超扣拒收整楼 $ops', ({ ops }) => {
     const snapshot = structuredClone(initial);
     expect(() => apply([time, ...ops])).toThrow();
     expect(initial).toEqual(snapshot);
+  });
+});
+
+describe('同回合先采集后转交（CTX-01a）', () => {
+  const herb = (数量: number, 品质 = '普通') => ({
+    数量,
+    品质,
+    标签: ['材料'],
+    _隐藏: false,
+  });
+  const heroHerb = '/主角/背包/草药';
+  const merchantHerb = '/关系列表/药商/背包/草药';
+  const questDone = [
+    { op: 'delta', path: '/主角/金钱', value: 350 },
+    { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
+  ];
+
+  function makeState(heroCount: number, merchantCount = 0) {
+    return {
+      世界: { 时间: '早晨' },
+      主角: {
+        金钱: 0,
+        背包:
+          heroCount > 0
+            ? { 草药: herb(heroCount) }
+            : ({} as Record<string, ReturnType<typeof herb>>),
+      },
+      关系列表: {
+        药商: {
+          在场: true,
+          背包:
+            merchantCount > 0
+              ? { 草药: herb(merchantCount) }
+              : ({} as Record<string, ReturnType<typeof herb>>),
+        },
+        同伴: {
+          在场: true,
+          背包: {} as Record<string, ReturnType<typeof herb>>,
+        },
+      },
+      任务列表: { 采药委托: { 状态: '进行中', 目标: '向药商交付「草药」×20', 奖励: '350Z' } },
+    };
+  }
+
+  function normalizeHerb(stat: Record<string, unknown>) {
+    const copy = structuredClone(stat) as ReturnType<typeof makeState>;
+    for (const bag of [copy.主角.背包, copy.关系列表.药商.背包, copy.关系列表.同伴.背包]) {
+      if (bag.草药?.数量 !== undefined && bag.草药.数量 <= 0) {
+        Reflect.deleteProperty(bag, '草药');
+      }
+      if (bag.草药) bag.草药._隐藏 ??= false;
+    }
+    return copy;
+  }
+
+  it('初始 12 株先加 8 株再以 delta 扣 20 并入药商背包 20，核算采集增量与转交守恒', () => {
+    const state = makeState(12);
+    const result = applyPatches(
+      state,
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: 8 },
+        { op: 'delta', path: heroHerb + '/数量', value: -20 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+      false,
+    );
+    expect(result.stat).not.toHaveProperty('主角.背包.草药');
+    expect(result.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
+    expect(result.stat).toHaveProperty('主角.金钱', 350);
+    expect(result.inventory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          owner: '主角',
+          item: '草药',
+          before: 12,
+          after: 0,
+          acquired: 8,
+          debited: 20,
+        }),
+        expect.objectContaining({
+          owner: '药商',
+          item: '草药',
+          before: 0,
+          after: 20,
+          debited: 0,
+          credited: 20,
+        }),
+      ]),
+    );
+  });
+
+  it('初始 12 株先加 8 株再通过 remove 或 move 整堆转交药商均可通过', () => {
+    const viaRemove = applyPatches(
+      makeState(12),
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: 8 },
+        { op: 'remove', path: heroHerb },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+      ],
+      normalizeHerb,
+      false,
+    );
+    expect(viaRemove.stat).not.toHaveProperty('主角.背包.草药');
+    expect(viaRemove.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
+
+    const viaMove = applyPatches(
+      makeState(12),
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: 8 },
+        { op: 'move', from: heroHerb, to: merchantHerb },
+      ],
+      normalizeHerb,
+      false,
+    );
+    expect(viaMove.stat).not.toHaveProperty('主角.背包.草药');
+    expect(viaMove.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
+  });
+
+  it('支持零库存采集后整堆转交、留存余量、分步采集与药商已有同名堆叠合并', () => {
+    const fromZero = applyPatches(
+      makeState(0),
+      [
+        { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        { op: 'move', from: heroHerb, to: merchantHerb },
+      ],
+      normalizeHerb,
+      false,
+    );
+    expect(fromZero.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
+
+    const keepSurplus = applyPatches(
+      makeState(8, 5),
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: 4 },
+        { op: 'delta', path: heroHerb + '/数量', value: 10 },
+        { op: 'delta', path: heroHerb + '/数量', value: -20 },
+        { op: 'delta', path: merchantHerb + '/数量', value: 20 },
+      ],
+      normalizeHerb,
+      false,
+    );
+    expect(keepSurplus.stat).toHaveProperty('主角.背包.草药.数量', 2);
+    expect(keepSurplus.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 25);
+  });
+
+  it('同回合接力转交（主角 → 同伴 → 药商）仍保持全局守恒', () => {
+    const relay = applyPatches(
+      makeState(12),
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: -5 },
+        {
+          op: 'insert',
+          path: '/关系列表/同伴/背包/草药',
+          value: { 数量: 5, 品质: '普通', 标签: ['材料'] },
+        },
+        { op: 'remove', path: '/关系列表/同伴/背包/草药' },
+        { op: 'insert', path: merchantHerb, value: { 数量: 5, 品质: '普通', 标签: ['材料'] } },
+      ],
+      normalizeHerb,
+      false,
+    );
+    expect(relay.stat).toHaveProperty('主角.背包.草药.数量', 7);
+    expect(relay.stat).not.toHaveProperty('关系列表.同伴.背包.草药');
+    expect(relay.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 5);
+  });
+
+  it('继续拒绝无前置采集的少扣多给、先采后少扣、重复扣除与先扣成负值', () => {
+    // 12 直接扣 12 却给药商 20（无 +8 来源）
+    expect(() =>
+      applyPatches(
+        makeState(12),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: -12 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('数量或属性不一致');
+
+    // 先 +8，却只扣 12、给药商 20
+    expect(() =>
+      applyPatches(
+        makeState(12),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'delta', path: heroHerb + '/数量', value: -12 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('数量或属性不一致');
+
+    // 重复扣除：15 + 8 - 20 - 2 却只给药商 20
+    expect(() =>
+      applyPatches(
+        makeState(15),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'delta', path: heroHerb + '/数量', value: -2 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('数量或属性不一致');
+
+    // 中间态为负：12 先扣 20 再补 8
+    expect(() =>
+      applyPatches(
+        makeState(12),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('库存不足');
+  });
+
+  it('拒绝扣减后回补刷物以及先采后交中的属性篡改', () => {
+    // 扣后回补：12 -> -10 -> 药商 +10 -> 主角 +10
+    expect(() =>
+      applyPatches(
+        makeState(12),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+          { op: 'delta', path: heroHerb + '/数量', value: 10 },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('数量或属性不一致');
+
+    // 初始 12 品质普通，入药商背包改成稀有
+    expect(() =>
+      applyPatches(
+        makeState(12),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('数量或属性不一致');
+
+    // 零库存入包普通、删空后入药商稀有（即使初始与最终主角均无该条目也要拦截）
+    expect(() =>
+      applyPatches(
+        makeState(0),
+        [
+          { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+          { op: 'remove', path: heroHerb },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('数量或属性不一致');
+
+    // move 后仍不允许继续写入来源或目标
+    expect(() =>
+      applyPatches(
+        makeState(12),
+        [
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'move', from: heroHerb, to: merchantHerb },
+          { op: 'delta', path: merchantHerb + '/数量', value: 1 },
+        ],
+        normalizeHerb,
+        false,
+      ),
+    ).toThrow('整项转移');
   });
 });

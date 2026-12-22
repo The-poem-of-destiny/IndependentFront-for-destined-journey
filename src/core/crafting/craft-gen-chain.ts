@@ -33,6 +33,7 @@ import type {
 } from '../types/types';
 import { buildAgentMessagesAsync } from '../prompts/agent-templates';
 import { getToolsForAgent, executeToolCall } from '../agents/agent-tools';
+import { endpointSupportsToolCalls, resolveAllowedTools } from '../content/entity-lore-filter';
 import { normalizeSlot, normalizeItemType } from '../content/field-enums';
 import type { ToolExecutionContext } from '../types/types';
 // 🔴 2026-10-02 硬改名：制作产物数值由 entity_gen 统一生成（原 item_gen 已退役）。
@@ -211,12 +212,15 @@ export async function callCraftGenAgent(
     throw new Error('craft_gen 模板未找到 — 请检查 AGENT_TEMPLATES 注册');
   }
 
+  const craftConfig = request.configs?.find((c) => c.agentId === 'craft_gen');
   const client = deps.clientFactory('craft_gen', request.endpoint, request.saveId);
+  const canUseTools = endpointSupportsToolCalls(request.endpoint, craftConfig, client);
+  const { tools, allowedToolNames } = canUseTools
+    ? resolveAllowedTools(getToolsForAgent('craft_gen'), craftConfig?.allowedToolIds)
+    : { tools: [] as ToolDefinition[], allowedToolNames: new Set<string>() };
 
   // Agentic 路径: function calling 多轮循环
-  if (client.chatWithTools) {
-    const tools = getToolsForAgent('craft_gen');
-
+  if (canUseTools && tools.length > 0 && client.chatWithTools) {
     const settlementPatches: StatePatch[] = [];
     const parseOutput = (output: string): CraftGenOutput => ({
       ...parseCraftResultXML(output),
@@ -236,10 +240,13 @@ export async function callCraftGenAgent(
         tool_choice: 'auto',
       },
       async (name: string, args: Record<string, any>) => {
+        if (!allowedToolNames.has(name)) {
+          throw new Error(`工具 ${name} 不在 craft_gen 当前允许白名单内，禁止调用。`);
+        }
         return executeToolCall(name, args, toolContext);
       },
       // maxRounds=10 统一三条链口径 (item/char/craft)，craft_gen 需 get_inventory→craft_check→craft_settle 多轮往返
-      { maxRounds: 10 },
+      { maxRounds: craftConfig?.maxToolCallRounds ?? 10 },
     );
 
     if (result.error) {
@@ -315,6 +322,10 @@ export async function callItemGenForCraft(
       ]),
     };
 
+    const ownerName =
+      getMarkerAttr(request.marker, 'characterId') ??
+      request.context.characters?.find((c) => c.type === 'player')?.name;
+
     return await callEntityGenForCraft(
       itemRequestsXML,
       craftDataXML,
@@ -328,6 +339,14 @@ export async function callItemGenForCraft(
         presets: request.presets,
       },
       { clientFactory: deps.clientFactory },
+      {
+        owner: ownerName,
+        productName: craftOutput.productName,
+        industry: craftOutput.craftParams.industry,
+        materials: craftOutput.craftParams.materials,
+        quality: craftOutput.quality,
+        itemRequests: craftOutput.itemRequests,
+      },
     );
   } catch (err) {
     // entity_gen 失败不阻塞主流程（与旧 item_gen 链一致的容错策略）

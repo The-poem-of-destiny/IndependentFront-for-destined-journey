@@ -7,7 +7,12 @@ import { selectStoryLore, type LoreSelector } from '../../../src/core/content/lo
 import { buildStoryContextV2Messages } from '../../../src/core/prompts/story-context-v2';
 import { buildAgentMessagesAsync } from '../../../src/core/prompts/agent-templates';
 import { getEntriesForAgent } from '../../../src/core/content/worldbook-loader';
-import { createLoreReadContext, loreRecentText } from '../../../src/core/content/lore-activation';
+import {
+  createLoreReadContext,
+  loreRecentText,
+  summarizeRecallForLoreSelect,
+  summarizeRecentMessagesForLoreSelect,
+} from '../../../src/core/content/lore-activation';
 
 // 中文显示名使用确定的 ASCII 测试 slug，英文 slug 保持可读。
 const uid = (slug: string) =>
@@ -132,7 +137,11 @@ describe('Story lore selection', () => {
           },
         ],
       ]);
-      const selector = vi.fn<LoreSelector>(async () => JSON.stringify({ keep: ['C1'], extra: [] }));
+      const selector = vi.fn<LoreSelector>(async (messages) => {
+        const parsed = JSON.parse(messages[1].content);
+        const ref = parsed.candidateRefs?.[0] ?? 'C1';
+        return JSON.stringify({ keep: [ref], extra: [] });
+      });
       const result = await selectStoryLore([b], ctx, selector);
       const payload = JSON.parse(selector.mock.calls[0][0][1].content);
 
@@ -270,7 +279,7 @@ describe('Story lore selection', () => {
         ['candidate', { section: 'turn' }, 'SECRET BODY'],
         ['private', { section: 'turn', audiences: ['story'] }],
         ['blocked', { section: 'turn', activation: { excludeKeywords: ['交易'] } }],
-        ['extra', { section: 'turn', activation: { keywords: ['旅行'] } }],
+        ['extra', { section: 'turn', activation: { locations: ['远方'], keywords: ['旅行'] } }],
       ]),
     ];
     const selector = vi.fn(async (messages) => {
@@ -311,7 +320,10 @@ describe('Story lore selection', () => {
   it('ranks relevant supplement metadata before the eighty-entry cap without reading bodies', async () => {
     const fillers: Array<[string, LoreEntryMeta, string?]> = Array.from({ length: 85 }, (_, i) => [
       `unrelated-${i}`,
-      { section: 'turn', activation: { keywords: [`unused-${i}`] } },
+      {
+        section: 'turn',
+        activation: { locations: [`other-place-${i}`], keywords: [`unused-${i}`] },
+      },
       '秘密码头是渔船停靠处，正文中的匹配词不得影响目录排序',
     ]);
     const b = book([
@@ -321,7 +333,7 @@ describe('Story lore selection', () => {
         {
           section: 'turn',
           summary: '秘密码头的泊位、渔船与船工',
-          activation: { keywords: ['disabled-trigger'] },
+          activation: { locations: ['other-dock'], keywords: ['disabled-trigger'] },
         },
         'BODY_MUST_STAY_PRIVATE',
       ],
@@ -330,13 +342,17 @@ describe('Story lore selection', () => {
         {
           section: 'turn',
           summary: '秘密码头',
-          activation: { keywords: ['disabled-trigger'] },
+          activation: { locations: ['other-dock'], keywords: ['disabled-trigger'] },
           audiences: ['char_gen'],
         },
       ],
       [
         'disabled',
-        { section: 'turn', summary: '秘密码头', activation: { keywords: ['disabled-trigger'] } },
+        {
+          section: 'turn',
+          summary: '秘密码头',
+          activation: { locations: ['other-dock'], keywords: ['disabled-trigger'] },
+        },
       ],
     ]);
     b.entries[b.entries.length - 1].enabled = false;
@@ -362,16 +378,31 @@ describe('Story lore selection', () => {
 
   it('uses current input, location and bounded recent messages to rank supplements, preserving tie order', async () => {
     const b = book([
-      ['无关一', { section: 'turn', activation: { keywords: ['unused'] } }],
-      ['无关二', { section: 'turn', activation: { keywords: ['unused'] } }],
+      ['无关一', { section: 'turn', activation: { locations: ['远方'], keywords: ['unused'] } }],
+      ['无关二', { section: 'turn', activation: { locations: ['远方'], keywords: ['unused'] } }],
       [
         '旧线索',
-        { section: 'turn', summary: '北岸矿井矿工', activation: { keywords: ['unused'] } },
+        {
+          section: 'turn',
+          summary: '北岸矿井矿工',
+          activation: { locations: ['远方'], keywords: ['unused'] },
+        },
       ],
-      ['当前位置', { section: 'turn', summary: '月湖码头', activation: { keywords: ['unused'] } }],
+      [
+        '当前位置',
+        {
+          section: 'turn',
+          summary: '月湖码头',
+          activation: { locations: ['远方'], keywords: ['unused'] },
+        },
+      ],
       [
         '当前问题',
-        { section: 'turn', summary: '贷款抵押利率', activation: { keywords: ['unused'] } },
+        {
+          section: 'turn',
+          summary: '贷款抵押利率',
+          activation: { locations: ['远方'], keywords: ['unused'] },
+        },
       ],
     ]);
     const ctx = context('贷款抵押利率');
@@ -417,15 +448,15 @@ describe('Story lore selection', () => {
         ['root', { section: 'fixed', dependsOn: [uid('unreadable')] }],
         ...keys.map(
           (key) =>
-            [key, { section: 'turn', activation: { keywords: ['other'] } }] as [
-              string,
-              LoreEntryMeta,
-            ],
+            [
+              key,
+              { section: 'turn', activation: { locations: ['远方'], keywords: ['other'] } },
+            ] as [string, LoreEntryMeta],
         ),
       ]),
     ];
     const result = await selectStoryLore(books, context(), async (messages) => {
-      expect(messages[0].content).toContain('最多补充 15 个 E 条目');
+      expect(messages[0].content).toContain('最多补充 15 个');
       return JSON.stringify({
         keep: [],
         extra: ['E1', 'E1', ...keys.map((_, i) => `E${i + 1}`), 'E99', 'C1'],
@@ -446,7 +477,7 @@ describe('Story lore selection', () => {
           key,
           {
             section: 'turn',
-            activation: { keywords: ['other'] },
+            activation: { locations: ['远方'], keywords: ['other'] },
           },
         ]),
       ),
@@ -542,7 +573,10 @@ describe('Story lore selection', () => {
           ['root', { dependsOn: [uid('denied')] }],
           ['excluded', { activation: { excludeKeywords: ['交易'] } }],
           ['candidate', { section: 'turn' }],
-          ['supplement', { section: 'turn', activation: { keywords: ['other'] } }],
+          [
+            'supplement',
+            { section: 'turn', activation: { locations: ['远方'], keywords: ['other'] } },
+          ],
         ]),
       ],
       context(),
@@ -623,4 +657,243 @@ it('direct local selection never calls a selector or inherits another agent perm
       .map((row) => row.key),
   ).toEqual([uid('direct-rule')]);
   expect(selected.diagnostics.blockedDependencyKeys).toContain(uid('combat-only'));
+});
+
+describe('CTX-06 资料选择压缩、稳定前缀与本地对照', () => {
+  afterEach(resetMapRuntime);
+
+  it('保留玩家动作条件，压缩冗长助手正文与回忆原文，仅携带事件名/概括/来源定位', async () => {
+    const longAssistant =
+      '<thinking>内部草稿</thinking><scene_image>插画提示词</scene_image>' +
+      '<div>开场场景描写。</div>' +
+      '铺垫描写。'.repeat(120) +
+      '结尾柜台掌柜递来货单并提醒核对封蜡。';
+    const recentCues = summarizeRecentMessagesForLoreSelect([
+      { role: 'user', content: '我按约定条件验收十株草药并核对品相与截止时限，绝不提前结款。' },
+      { role: 'assistant', content: longAssistant },
+    ]);
+    expect(recentCues).toHaveLength(2);
+    expect(recentCues[0]).toContain('验收十株草药并核对品相与截止时限');
+    expect(recentCues[1]).not.toContain('内部草稿');
+    expect(recentCues[1]).not.toContain('插画提示词');
+    expect(recentCues[1]).not.toContain('<div>');
+    expect(recentCues[1]).toContain('开场场景描写');
+    expect(recentCues[1]).toContain('核对封蜡');
+    expect(recentCues[1].length).toBeLessThanOrEqual(240);
+
+    const verboseRecall = [
+      '以下是与本轮相关的过往记忆。摘要与档案是整理稿；涉及原话、约定、数字与期限时，以「原文」为准。',
+      '',
+      '【事件档案】药铺交割（成功完成）',
+      '概括：旅人在南街药铺售出药剂并记下采集条件。',
+      '起因：' + '详细起因正文。'.repeat(80),
+      '经过：' + '详细经过对话。'.repeat(200),
+      '结局：交易结清。',
+      '约定：数量十株，带根不搓叶。',
+      '影响：准备次日出城采集。',
+      '〔第3回合〕来源定位：人物：旅人、掌柜｜地点：南街药铺｜主题：药剂、采集',
+      '〔第3回合〕原文：',
+      '玩家：按约定成交。',
+      '正文：' + '大段历史原文。'.repeat(200),
+    ].join('\n');
+    const summary = summarizeRecallForLoreSelect(verboseRecall);
+    expect(summary).toContain('【事件档案】药铺交割（成功完成）');
+    expect(summary).toContain('概括：旅人在南街药铺售出药剂并记下采集条件。');
+    expect(summary).toContain('来源定位：人物：旅人、掌柜｜地点：南街药铺｜主题：药剂、采集');
+    expect(summary).not.toContain('详细经过对话');
+    expect(summary).not.toContain('大段历史原文');
+    expect(summary.length).toBeLessThan(300);
+  });
+
+  it('固定指令与稳定公共目录置前（system 稳定前缀），跨回合切换候选与地点时前缀逐字节一致且不突破权限或读取门', async () => {
+    const b = book([
+      [
+        'industry-alchemy',
+        {
+          section: 'turn',
+          summary: '药剂、药水与工坊认证规则',
+          activation: { keywords: ['药剂', '药铺'] },
+        },
+      ],
+      [
+        'industry-gather',
+        {
+          section: 'turn',
+          summary: '草药采集、货单交割与商队流通',
+          activation: { keywords: ['采草', '货单', '卸货'] },
+        },
+      ],
+      [
+        'story-only-public',
+        {
+          section: 'turn',
+          audiences: ['story'],
+          summary: '仅 story 可见，不得泄露到公共目录',
+          activation: { keywords: ['药剂'] },
+        },
+      ],
+      [
+        'readwhen-gated',
+        {
+          section: 'turn',
+          summary: '受 readWhen 门控，不得进入静态公共目录',
+          activation: { readWhen: { any: [{ keywords: ['限定节庆'] }] } },
+        },
+      ],
+      [
+        'excluded-public',
+        {
+          section: 'turn',
+          summary: '受排除词门控，不得进入静态公共目录',
+          activation: { keywords: ['药剂'], excludeKeywords: ['禁用'] },
+        },
+      ],
+      [
+        'city-south',
+        {
+          section: 'turn',
+          summary: '南镇地理与集市',
+          activation: { locations: ['南镇'], keywords: ['南镇'] },
+        },
+      ],
+      [
+        'city-north',
+        {
+          section: 'turn',
+          summary: '北镇地理与驿站',
+          activation: { locations: ['北镇'], keywords: ['北镇'] },
+        },
+      ],
+    ]);
+
+    const captured: Array<Array<{ role: 'system' | 'user'; content: string }>> = [];
+    const selector: LoreSelector = async (messages) => {
+      captured.push(messages);
+      const user = JSON.parse(messages[1].content);
+      return JSON.stringify({
+        keep:
+          user.candidateRefs ??
+          user.catalog
+            .filter((r: { ref: string }) => r.ref.startsWith('C'))
+            .map((r: { ref: string }) => r.ref),
+        extra: [],
+      });
+    };
+
+    const turnA = context('我在药铺出售药剂');
+    turnA.characters[0].location = '大陆-王国-南镇-集市';
+    const resA = await selectStoryLore([b], turnA, selector);
+
+    const turnB = context('我按货单卸货并准备出城采草');
+    turnB.characters[0].location = '大陆-王国-北镇-驿站';
+    const resB = await selectStoryLore([b], turnB, selector);
+
+    // 固定指令 + 稳定公共目录位于 messages[0]，两回合之间即使候选翻转、地点变化也逐字节一致
+    expect(captured[0][0].role).toBe('system');
+    expect(captured[0][0].content).toBe(captured[1][0].content);
+    expect(captured[0][0].content).toContain('<public_catalog>');
+    expect(captured[0][0].content).toContain(`P:${uid('industry-alchemy')}`);
+    expect(captured[0][0].content).toContain(`P:${uid('industry-gather')}`);
+    // 顺序按稳定键确定性排列
+    expect(captured[0][0].content.indexOf(`P:${uid('industry-alchemy')}`)).toBeLessThan(
+      captured[0][0].content.indexOf(`P:${uid('industry-gather')}`),
+    );
+    // 绝不绕过 lore_select 权限、readWhen 与 excludeKeywords 门控，也不把地点条目塞进静态公共目录
+    expect(captured[0][0].content).not.toContain('story-only-public');
+    expect(captured[0][0].content).not.toContain('readwhen-gated');
+    expect(captured[0][0].content).not.toContain('excluded-public');
+    expect(captured[0][0].content).not.toContain('city-south');
+    expect(captured[0][0].content).not.toContain('city-north');
+
+    // 第 1 回合选中炼金 + 南镇 + story-only（不被目录隐藏丢失），第 2 回合选中采集 + 北镇
+    expect(resA.zones[5].map((r) => r.key)).toEqual(
+      expect.arrayContaining([
+        uid('industry-alchemy'),
+        uid('story-only-public'),
+        uid('city-south'),
+      ]),
+    );
+    expect(resB.zones[5].map((r) => r.key)).toEqual(
+      expect.arrayContaining([uid('industry-gather'), uid('city-north')]),
+    );
+    expect(resA.diagnostics.selectorPrefixChars).toBe(captured[0][0].content.length);
+    expect(resA.diagnostics.selectorDynamicChars).toBe(captured[0][1].content.length);
+    expect(resA.diagnostics.selectorInputChars).toBe(
+      captured[0][0].content.length + captured[0][1].content.length,
+    );
+    expect(resA.diagnostics.publicCatalogCount).toBe(2);
+  });
+
+  it('动态补充仅按具体本地地名段与召回摘要排序，不因同国名把无关城市顶进前排并标记跨城市过选', async () => {
+    const unrelatedCities: Array<[string, LoreEntryMeta, string?]> = Array.from(
+      { length: 20 },
+      (_, i) => [
+        `empire-town-${i + 1}`,
+        {
+          section: 'turn',
+          summary: `大帝国-旁镇${i + 1}的集市与城防`,
+          activation: { locations: [`旁镇${i + 1}`], keywords: [`旁镇${i + 1}`] },
+        },
+        `旁镇${i + 1}正文`.repeat(40),
+      ],
+    );
+    const b = book([
+      ...unrelatedCities,
+      [
+        'current-town',
+        {
+          section: 'turn',
+          summary: '大帝国-风磨镇的仓房与交接',
+          activation: { locations: ['风磨镇'], keywords: ['风磨镇'] },
+        },
+        '风磨镇正文'.repeat(20),
+      ],
+      [
+        'recall-origin',
+        {
+          section: 'turn',
+          summary: '大帝国-旧都账房与旧记录',
+          activation: { locations: ['旧都'], keywords: ['旧都'] },
+        },
+        '旧都正文'.repeat(20),
+      ],
+    ]);
+
+    const ctx = context('我抵达风磨镇外核对货箱并复查旧记录');
+    ctx.characters[0].location = '大陆-大帝国-官道-风磨镇外';
+    ctx.agentOutputs.set(
+      'memory_recall',
+      '【事件档案】旧都售药（成功完成）\n概括：曾在旧都药铺核账。',
+    );
+
+    // 1. 模拟跨城市过选（同时选中回忆提及的旧都 + 2 个未提及的同国旁镇）
+    const modelRes = await selectStoryLore([b], ctx, async (messages) => {
+      const user = JSON.parse(messages[1].content);
+      // 回忆提及的旧都应排在无关旁镇前面
+      const eNames = user.catalog
+        .filter((r: { ref: string }) => r.ref.startsWith('E'))
+        .map((r: { name: string }) => r.name);
+      expect(eNames[0]).toBe('recall-origin');
+      const eRefs = user.catalog
+        .filter((r: { ref: string }) => r.ref.startsWith('E'))
+        .slice(0, 3)
+        .map((r: { ref: string }) => r.ref);
+      return JSON.stringify({ keep: ['C1'], extra: eRefs });
+    });
+
+    // 旧都在回忆中出现，不计入跨城市过选；其余 2 个未提及旁镇计入 crossCitySupplementKeys
+    expect(modelRes.diagnostics.supplementKeys).toHaveLength(3);
+    expect(modelRes.diagnostics.crossCitySupplementKeys).toHaveLength(2);
+    expect(modelRes.diagnostics.crossCitySupplementKeys).not.toContain(uid('recall-origin'));
+    expect(modelRes.diagnostics.zone5LoreChars).toBeGreaterThan(0);
+
+    // 2. 对照本地选择路径：零选择器输入、零跨城市过选，但也会漏掉仅出现在回忆中的旧都补充
+    const localRes = await selectStoryLore([b], ctx, undefined, { mode: 'local' });
+    expect(localRes.diagnostics.selectionMode).toBe('local');
+    expect(localRes.diagnostics.selectorInputChars).toBe(0);
+    expect(localRes.diagnostics.crossCitySupplementKeys).toEqual([]);
+    expect(localRes.zones[5].map((r) => r.key)).toEqual([uid('current-town')]);
+    expect(localRes.zones[5].map((r) => r.key)).not.toContain(uid('recall-origin'));
+    expect(localRes.diagnostics.zone5LoreChars!).toBeLessThan(modelRes.diagnostics.zone5LoreChars!);
+  });
 });

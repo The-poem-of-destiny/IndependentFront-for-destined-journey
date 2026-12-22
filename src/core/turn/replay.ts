@@ -1,6 +1,8 @@
 import { settle } from './settle';
 import { changesBetween } from './changes';
 import { assertNoDoubleSettlement, assertSettledChanges } from './actions';
+import { assertQuestDeliveries, normalizeQuestDeliveries, type DeliveryIntent } from './delivery';
+import { assertGiftOutcome, type GiftIntent } from './gift';
 import type { CardPrompt } from './prompt/types';
 import type { FloorData } from './floor-store';
 
@@ -32,9 +34,12 @@ function build(
   input: string,
   raw: string,
   seed: number,
+  delivery?: DeliveryIntent,
+  gift?: GiftIntent,
 ) {
   if (parent && parent.contentId !== rules.contentId)
     throw new Error('内容版本已变化，无法继续旧分支');
+  if (delivery && gift) throw new Error('不能同时指定赠礼和交付目标');
   const base = parent?.stat ?? rules.normalize(structuredClone(rules.initial));
   const result = settle(structuredClone(base), raw, rules.normalize, { opening: !parent });
   if (parent) assertNoDoubleSettlement(parent, result.operations);
@@ -45,13 +50,34 @@ function build(
     structuredClone(parent?.runtime ?? {}),
     seed,
   );
+  let questDeliveries: Record<string, unknown> | undefined;
+  if (parent) {
+    if (gift) assertGiftOutcome(base, after.stat, gift);
+    questDeliveries = assertQuestDeliveries(
+      base,
+      after.stat,
+      result.inventory ?? [],
+      delivery,
+      parent.runtime.questDeliveries,
+      {
+        ...(gift ? { gift } : {}),
+        input,
+        text: result.text,
+      },
+    );
+    normalizeQuestDeliveries(base, after.stat, rules.normalize);
+  }
   const changes = changesBetween(base, after.stat);
-  if (parent) assertSettledChanges(parent, changes);
+  if (parent) {
+    assertSettledChanges(parent, changes);
+  }
+  const { questDeliveries: _staleQuestDeliveries, ...afterRuntime } = after.runtime;
   const data: FloorData = {
     stat: after.stat,
     runtime: {
-      ...after.runtime,
+      ...afterRuntime,
       ...(parent?.runtime.generationMode ? { generationMode: parent.runtime.generationMode } : {}),
+      ...(questDeliveries ? { questDeliveries } : {}),
       kind: parent ? 'story' : 'opening',
       choices: result.choices ?? [],
       conversions: result.conversions ?? [],
@@ -78,7 +104,9 @@ export function replay(
   input: string,
   raw: string,
   seed: number,
+  delivery?: DeliveryIntent,
+  gift?: GiftIntent,
 ) {
   if (!input.trim()) throw new Error('缺少本轮玩家输入');
-  return build(rules, parent, input, raw, seed).data;
+  return build(rules, parent, input, raw, seed, delivery, gift).data;
 }

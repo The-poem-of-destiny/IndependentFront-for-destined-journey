@@ -7,6 +7,16 @@
 
 ---
 
+## 2026-12-22 · Story v2 交付一致性与上下文优化（CTX-01 至 CTX-06）｜分支 `fix/story-v2-ctx-01-06`，**已实施，离线全过、待真机复测**
+
+- **CTX-01 交付一致性（旧 Agent + 原卡）**：旧 Agent 新增显式 `add` 增量、结构化净额契约 `DeliveryNetContract` 与 `state/delivery-settlement.ts`、`StateManager.commitDeliverySettlement` 事务级写锁复核（按调度顺序演进工作态，防重放、余额覆盖、多余回执与矛盾终态，冲突仅回滚本笔并保留先提交交付与独立收入，结算冲突阻断虚假成功归档）；原卡新增 `turn/delivery.ts`，支持同回合先采后交与分支本地跨回合已验证账本 `questDeliveries`，预扣除显式赠礼并拦截自用、私人转交及遗漏扣货（保留可修正草稿）。同步内容仓 `request_dispatcher` / `vars_update` 提示词与示例。
+- **CTX-02 记忆召回预筛选与窗口预算**：`memory/story-recall.ts` 与 `agents/agent-orchestrator.ts` 引入默认 40 条 / 8,000 token 候选预筛选（「继续」场景回退、归档与来源双向关联），首轮及格式重试均按实际外发输出上限核算整包预算，超窗时跳过模型调用并回退本地补取。
+- **CTX-03 归档详情后台细化**：`memory/story-archive*.ts`、`persistence/database.ts`、`ui/lib/game-pipeline.ts` 与 `ui/lib/story-archive-status.ts` 将归档详情细化移出前台等待，简要归档先落库后恢复输入，后台按条串行细化并支持前台优先、锁内指纹复核与跨刷新恢复。
+- **CTX-04 实体生成世界书收窄与安全补查**：新增 `content/entity-lore-filter.ts`，在模板装配与 EJS 求值前按实体类型与场景裁剪可读世界书；统一注册与执行侧 `allowedToolIds` 白名单（`[]` 禁用全部、`undefined` 默认允许），`query_lore` 复用只读 EJS 渲染并抑制未安全展开的模板源码。
+- **CTX-05 状态更新分层投影**：`prompts/context-visibility.ts`、`placeholder-registry.ts`、`prompt-state-projection.ts` 与 `prompt-session-assembler.ts` 保留全员简表并按更新对象、物主与在场状态分层提供详情，统一去重背包与 `detailScope` 生命周期。
+- **CTX-06 资料选择稳定前缀与目录触发**：`content/lore-activation.ts`、`content/lore-selection.ts`、`prompts/story-context-v2.ts` 精简情境并将固定指令与稳定目录置前，同步内容仓炼金、材料采集与贸易等 4 条世界书触发与摘要。
+- 验证：引擎全量测试（662/662 文件、14,465 通过）、53/53 专项验收用例（`round4-` / `recheck-` / `review-`）与静态检查全部通过；真实供应商计费/缓存命中、模型生成质量、真机恢复输入延迟与完整原卡长程对照仍待实机验证。详见[52 回合实测复核](reviews/2026-12-21-story-v2-52-turn-review.md)与[独立验收报告](reviews/2026-12-22-story-v2-acceptance.md)。
+
 ## 2026-12-21 · 原卡回合、预设助手与直出建档
 
 - 原卡与旧版建档只提供直出和缓存直出，已有 Agent 档仍可读取、备份与维护。恢复旧向导时保留人物和开场，需重新选择有效的直出模式。

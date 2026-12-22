@@ -483,6 +483,8 @@ describe('R01: durable original-turn archive draft, not next-turn evidence', () 
     (next as any).getClientFactory = () => () => ({ chat: detail });
     network('You leave the city, far from the old commission.');
     expect(await next.run('Travel away.')).toBe(true);
+    // CTX-03：旧任务重试在后台异步执行，不阻塞前台回合完成
+    await next.waitForBackgroundArchiveRefinement();
     expect(await getStoryArchiveRetries(saveId)).toEqual([]);
     const archives = await getStoryArchives(saveId);
     expect(archives).toHaveLength(1);

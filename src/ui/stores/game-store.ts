@@ -56,6 +56,10 @@ import { allocateAttributePoint } from '@engine/character/attribute-allocation';
 import type { AllocatableAttr } from '@engine/character/attribute-allocation';
 import { detach } from './db-write';
 import { agentActivityLabel, presentToolActivity } from '../lib/agent-activity';
+import {
+  createIdleArchiveRefinementState,
+  type StoryArchiveRefinementState,
+} from '../lib/story-archive-status';
 import { buildTurnFailure, sanitizeFailureDetail } from '../lib/turn-failure';
 // 🆕 重铸（2026-08-24）：单条目重铸的类型 + 注入缝（实现由 GamePage 挂 GamePipeline.rewriteLoadoutItem）
 import type { RewriteTarget } from '@engine/agents/entity-gen-agent';
@@ -107,6 +111,15 @@ let autosaveImpl: AutosaveImpl | null = null;
 /** 由 GamePage 在创建 GamePipeline 后调用（照 setRewriteLoadoutImpl）。 */
 export function setAutosaveImpl(impl: AutosaveImpl): void {
   autosaveImpl = impl;
+}
+
+/** 后台归档细化手动重试注入缝 —— 由 GamePage 挂 GamePipeline.retryBackgroundArchiveRefinements */
+export type RetryStoryArchivesImpl = () => Promise<void>;
+
+let retryStoryArchivesImpl: RetryStoryArchivesImpl | null = null;
+
+export function setRetryStoryArchivesImpl(impl: RetryStoryArchivesImpl | null): void {
+  retryStoryArchivesImpl = impl;
 }
 
 /**
@@ -593,6 +606,40 @@ export const useGameStore = defineStore('game', () => {
   // === 玩家可见的回合活动 ===
   const agentActivityRuns = ref<AgentActivityRun[]>([]);
   let activitySequence = 0;
+
+  // === Story v2 后台归档细化状态（非阻塞，独立于 isGenerating） ===
+  const archiveRefinement = ref<StoryArchiveRefinementState>(createIdleArchiveRefinementState());
+  /** 后台归档详情每成功写回一条即递增，驱动 StoryMemoryV2Panel 等读者实时刷新。 */
+  const archiveRefinementRevision = ref(0);
+
+  function setArchiveRefinementState(next: StoryArchiveRefinementState) {
+    if (next.saveId && activeSaveId.value && next.saveId !== activeSaveId.value) return;
+    archiveRefinement.value = { ...next };
+  }
+
+  function clearArchiveRefinementState(saveId?: string) {
+    if (saveId && archiveRefinement.value.saveId && archiveRefinement.value.saveId !== saveId) {
+      return;
+    }
+    archiveRefinement.value = createIdleArchiveRefinementState(activeSaveId.value);
+  }
+
+  function dismissArchiveEmbeddingWarning() {
+    if (!archiveRefinement.value.embeddingError) return;
+    const next = { ...archiveRefinement.value };
+    delete next.embeddingError;
+    archiveRefinement.value = next;
+  }
+
+  function markArchiveRefinementCommitted(saveId: string) {
+    if (activeSaveId.value && saveId !== activeSaveId.value) return;
+    archiveRefinementRevision.value++;
+  }
+
+  async function retryStoryArchiveRefinements(): Promise<void> {
+    if (!retryStoryArchivesImpl) return;
+    await retryStoryArchivesImpl();
+  }
 
   const currentAgentActivityRun = computed(
     () =>
@@ -1463,6 +1510,7 @@ export const useGameStore = defineStore('game', () => {
 
   function clearSessionRuntime() {
     clearAllAgentStatus();
+    archiveRefinement.value = createIdleArchiveRefinementState(null);
     isGenerating.value = false;
     characters.value = [];
     messages.value = [];
@@ -2000,6 +2048,13 @@ export const useGameStore = defineStore('game', () => {
     clearItemFocus,
     agentActivityRuns,
     currentAgentActivityRun,
+    archiveRefinement,
+    archiveRefinementRevision,
+    setArchiveRefinementState,
+    clearArchiveRefinementState,
+    dismissArchiveEmbeddingWarning,
+    markArchiveRefinementCommitted,
+    retryStoryArchiveRefinements,
     startAgentActivityRun,
     finishAgentActivityRun,
     markAgentActivityStopping,

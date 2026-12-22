@@ -3243,9 +3243,14 @@ describe('AgentOrchestrator — Story 上下文新模式（v2）', () => {
     async function runRecall(opts: {
       responses: Array<string | Error>;
       segments?: (typeof segment)[];
+      history?: typeof history;
       mode?: 'llm' | 'embedding';
       userInput?: string;
       signal?: AbortSignal;
+      window?: number;
+      recallMaxTokens?: number;
+      storyMaxTokens?: number;
+      endpointOverrides?: Partial<ApiEndpoint>;
     }) {
       const fetchMock = vi.fn();
       for (const r of opts.responses) {
@@ -3258,18 +3263,34 @@ describe('AgentOrchestrator — Story 上下文新模式（v2）', () => {
         await import('../../../src/core/memory/story-recall');
       const orch = new AgentOrchestrator({
         pipeline: recallPipeline,
-        context: makeContext({ userInput: opts.userInput ?? '继续', history }),
+        context: makeContext({
+          userInput: opts.userInput ?? '继续',
+          history: opts.history ?? history,
+        }),
         agentConfigs: [
           makeAgentConfig({
             agentId: 'memory_recall',
+            ...(opts.recallMaxTokens !== undefined
+              ? { maxTokens: opts.recallMaxTokens }
+              : opts.window
+                ? { maxTokens: 1024 }
+                : {}),
             systemPrompt: STORY_RECALL_SYSTEM_PROMPT,
             template: STORY_RECALL_TEMPLATE,
             abortSignal: opts.signal,
             maxRetries: 0,
           }),
-          makeAgentConfig({ agentId: 'story' }),
+          makeAgentConfig({
+            agentId: 'story',
+            ...(opts.storyMaxTokens !== undefined ? { maxTokens: opts.storyMaxTokens } : {}),
+          }),
         ],
-        endpoints: [makeEndpoint()],
+        endpoints: [
+          makeEndpoint({
+            ...(opts.window ? { contextWindowTokens: opts.window } : {}),
+            ...(opts.endpointOverrides ?? {}),
+          }),
+        ],
         saveId: 'save_v2',
         memoryRetrieval: { mode: opts.mode ?? 'llm', candidateCount: 20, resultCount: 5 },
         storyContext: {
@@ -3282,6 +3303,218 @@ describe('AgentOrchestrator — Story 上下文新模式（v2）', () => {
       const run = await orch.run();
       return { run, orch, onRecall, fetchMock };
     }
+
+    it.each([800, 2000])('review-召回请求输入与实际输出上限不能超过窗口 %i', async (repeat) => {
+      const { fetchMock } = await runRecall({
+        window: 2048,
+        responses: ['<json>{"memories":[]}</json>', '正文'],
+        userInput: '继续'.repeat(repeat),
+      });
+      for (const call of fetchMock.mock.calls) {
+        const req = JSON.parse(call[1].body);
+        if (!req.messages[0]?.content?.includes('记忆召回系统')) continue;
+        const estimate = Math.ceil(
+          req.messages.reduce((sum: number, m: { content: string }) => sum + m.content.length, 0) /
+            1.5,
+        );
+        expect(estimate + req.max_tokens).toBeLessThanOrEqual(2048);
+      }
+    });
+
+    it('固定提示词加实际输出上限超窗时跳过召回 LLM、记录明确诊断并走本地回退完成 Story', async () => {
+      const { run, orch, onRecall, fetchMock } = await runRecall({
+        window: 2048,
+        recallMaxTokens: 1024,
+        storyMaxTokens: 256,
+        responses: ['正文'],
+        userInput: `核对借匕首的归还期限。${'补充说明'.repeat(420)}`,
+      });
+      expect(run.status).toBe('completed');
+      const recallCalls = fetchMock.mock.calls.filter((call) =>
+        JSON.parse(call[1].body).messages[0]?.content?.includes('记忆召回系统'),
+      );
+      expect(recallCalls).toHaveLength(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(orch.getResults().get('memory_recall')!.output).toContain('三天后归还匕首');
+      expect(
+        orch
+          .getResults()
+          .get('story')!
+          .requestMessages!.map((m) => m.content)
+          .join('\n'),
+      ).toContain('三天后归还匕首');
+      expect(onRecall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'ok',
+          notices: expect.arrayContaining([
+            expect.stringMatching(/超出上下文窗口.*已跳过模型调用.*补取 1 条/),
+          ]),
+          filter: expect.objectContaining({
+            actualInputEstimatedTokens: expect.any(Number),
+          }),
+        }),
+      );
+    });
+
+    it('按实际外发 bodyOverrides.max_tokens 预留，避免配置值小于实际输出上限导致超窗', async () => {
+      const { onRecall, fetchMock } = await runRecall({
+        window: 2048,
+        recallMaxTokens: 256,
+        storyMaxTokens: 128,
+        endpointOverrides: { bodyOverrides: { max_tokens: 1800 } },
+        responses: ['正文'],
+        userInput: '借匕首什么时候归还',
+      });
+      const recallCalls = fetchMock.mock.calls.filter((call) =>
+        JSON.parse(call[1].body).messages[0]?.content?.includes('记忆召回系统'),
+      );
+      expect(recallCalls).toHaveLength(0);
+      expect(onRecall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          notices: expect.arrayContaining([expect.stringContaining('输出上限 1800 > 窗口 2048')]),
+        }),
+      );
+    });
+
+    it('格式重试整包超窗且无法继续收紧时跳过重试，不发超窗请求并回退本地补取', async () => {
+      // 先测得首轮实际输入估算，构造「首轮刚好入窗、追加格式重试提示后超窗」的精确边界窗口
+      const probe = await runRecall({
+        responses: ['<json>{"memories":[]}</json>', '正文'],
+        userInput: '匕首的归还期限是什么？',
+      });
+      const probeRecallReq = JSON.parse(probe.fetchMock.mock.calls[0][1].body);
+      const baseEstimate = Math.ceil(
+        probeRecallReq.messages.reduce(
+          (sum: number, m: { content: string }) => sum + m.content.length,
+          0,
+        ) / 1.5,
+      );
+      const tightWindow = baseEstimate + 512 + 10;
+
+      const { run, orch, onRecall, fetchMock } = await runRecall({
+        window: tightWindow,
+        recallMaxTokens: 512,
+        storyMaxTokens: 128,
+        responses: ['这不是JSON', '正文'],
+        userInput: '匕首的归还期限是什么？',
+      });
+      expect(run.status).toBe('completed');
+      const recallCalls = fetchMock.mock.calls.filter((call) =>
+        JSON.parse(call[1].body).messages[0]?.content?.includes('记忆召回系统'),
+      );
+      // 仅发送首次请求，跳过会超窗的格式重试
+      expect(recallCalls).toHaveLength(1);
+      for (const call of recallCalls) {
+        const req = JSON.parse(call[1].body);
+        const estimate = Math.ceil(
+          req.messages.reduce((sum: number, m: { content: string }) => sum + m.content.length, 0) /
+            1.5,
+        );
+        expect(estimate + req.max_tokens).toBeLessThanOrEqual(tightWindow);
+      }
+      expect(orch.getResults().get('memory_recall')!.output).toContain('三天后归还匕首');
+      const report = onRecall.mock.calls[0][0];
+      expect(report.status).toBe('ok');
+      expect(report.notices).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/格式重试请求超出上下文窗口.*已跳过重试.*补取 1 条/),
+        ]),
+      );
+      expect(report.notices.some((n: string) => n.includes('进行一次格式重试'))).toBe(false);
+    });
+
+    it('格式重试超窗但收紧候选后可入窗时，按收紧后的整包重试并满足窗口约束', async () => {
+      const manyHistory = [
+        { id: 'u1', role: 'user' as const, content: '借匕首', timestamp: 1 },
+        {
+          id: 'a1',
+          role: 'assistant' as const,
+          content: '铁匠把匕首借给你，说好三天后归还。',
+          timestamp: 2,
+        },
+        ...Array.from({ length: 12 }, (_, i) => [
+          {
+            id: `u${i + 2}`,
+            role: 'user' as const,
+            content: `巡街第${i + 1}次`,
+            timestamp: i * 2 + 3,
+          },
+          {
+            id: `a${i + 2}`,
+            role: 'assistant' as const,
+            content: `你在集市走了第${i + 1}圈，沿路记录了许多琐碎见闻与路人闲谈。`,
+            timestamp: i * 2 + 4,
+          },
+        ]).flat(),
+        { id: 'u99', role: 'user' as const, content: '赶路', timestamp: 99 },
+        { id: 'a99', role: 'assistant' as const, content: '你走进森林。', timestamp: 100 },
+      ];
+      const turns = collectCompleteStoryTurns(manyHistory);
+      const manySegments = turns.slice(0, -1).map((t, idx) => ({
+        id: `seg-${idx + 1}`,
+        saveId: 'save_v2',
+        ...storyTurnSource(t),
+        order: 0,
+        content:
+          idx === 0
+            ? '答应三天后归还匕首'
+            : `第${idx + 1}次集市闲逛记录：在南区摊位间来回巡视、记录天气与行商往来琐事若干字。`,
+        eventName: idx === 0 ? '借匕首' : `巡街${idx}`,
+        createdAt: idx + 1,
+      }));
+
+      // 先在不限窗情况下测量含多条候选的完整长度，选一个首轮刚好贴窗、重试需收紧候选的窗口
+      const probe = await runRecall({
+        history: manyHistory,
+        segments: manySegments,
+        responses: ['<json>{"memories":[]}</json>', '正文'],
+        userInput: '匕首的归还期限是什么？',
+      });
+      const probeReq = JSON.parse(probe.fetchMock.mock.calls[0][1].body);
+      const fullEstimate = Math.ceil(
+        probeReq.messages.reduce(
+          (sum: number, m: { content: string }) => sum + m.content.length,
+          0,
+        ) / 1.5,
+      );
+      // 令首轮恰好贴近预算上限（迫使重排筛选），重试追加提示后必须再次收紧候选才能入窗
+      const tightWindow = fullEstimate + 512 - 120;
+
+      const { run, orch, onRecall, fetchMock } = await runRecall({
+        history: manyHistory,
+        segments: manySegments,
+        window: tightWindow,
+        recallMaxTokens: 512,
+        storyMaxTokens: 128,
+        responses: ['格式坏了', '<json>{"memories":[{"id":"S1","reason":"期限"}]}</json>', '正文'],
+        userInput: '匕首的归还期限是什么？',
+      });
+      expect(run.status).toBe('completed');
+      const recallCalls = fetchMock.mock.calls.filter((call) =>
+        JSON.parse(call[1].body).messages[0]?.content?.includes('记忆召回系统'),
+      );
+      expect(recallCalls).toHaveLength(2);
+      const firstRecallReq = JSON.parse(recallCalls[0][1].body);
+      const retryRecallReq = JSON.parse(recallCalls[1][1].body);
+      const countCandidateRefs = (req: { messages: Array<{ content: string }> }) =>
+        (req.messages[0].content.match(/\[S\d+\]/g) ?? []).length;
+      expect(countCandidateRefs(retryRecallReq)).toBeLessThan(countCandidateRefs(firstRecallReq));
+      for (const call of recallCalls) {
+        const req = JSON.parse(call[1].body);
+        const estimate = Math.ceil(
+          req.messages.reduce((sum: number, m: { content: string }) => sum + m.content.length, 0) /
+            1.5,
+        );
+        expect(estimate + req.max_tokens).toBeLessThanOrEqual(tightWindow);
+      }
+      expect(orch.getResults().get('memory_recall')!.output).toContain('三天后归还匕首');
+      expect(onRecall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'ok',
+          notices: expect.arrayContaining([expect.stringContaining('进行一次格式重试')]),
+        }),
+      );
+    });
 
     it('LLM 模式：按编号挑候选，展开成摘要 + 原文，进前置资料与 Story 第 5 区', async () => {
       const { run, orch, onRecall, fetchMock } = await runRecall({
@@ -3452,5 +3685,138 @@ describe('AgentOrchestrator — Story 上下文新模式（v2）', () => {
     expect(run.status).toBe('failed');
     expect(orch.getResults().get('story')!.error).toContain('Story 上下文新模式组装失败');
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('CTX-04: callAgenticAgent 统一遵守 allowedToolIds 白名单语义', () => {
+  it('undefined 允许默认全部工具、[] 禁用全部工具、显式白名单同时约束注册与执行', async () => {
+    const captureBodies = (responses: Array<Record<string, unknown>>) => {
+      const bodies: Array<Record<string, unknown>> = [];
+      let idx = 0;
+      const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        const payload = responses[Math.min(idx++, responses.length - 1)];
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => payload,
+          text: async () => JSON.stringify(payload),
+        };
+      });
+      return { bodies, fetchMock };
+    };
+
+    const runVarsUpdate = async (
+      allowedToolIds: string[] | undefined,
+      responses: Array<Record<string, unknown>>,
+    ) => {
+      const { bodies, fetchMock } = captureBodies(responses);
+      const toolEvents: Array<{ name: string; result: unknown }> = [];
+      globalThis.fetch = fetchMock;
+      const orch = new AgentOrchestrator(
+        {
+          pipeline: makeSimplePipeline(['vars_update']),
+          context: makeContext({
+            characters: [
+              {
+                id: 'c1',
+                saveId: 'test',
+                name: '林远',
+                type: 'player',
+                hp: 100,
+                maxHp: 100,
+                mp: 50,
+                maxMp: 50,
+                sp: 50,
+                maxSp: 50,
+                money: 0,
+                location: '青石镇',
+                inventory: [{ name: '银叶草', quantity: 5 }],
+                skills: [],
+                statusEffects: [],
+              } as any,
+            ],
+          }),
+          agentConfigs: [
+            makeAgentConfig({
+              agentId: 'vars_update',
+              toolsEnabled: true,
+              allowedToolIds,
+            }),
+          ],
+          endpoints: [makeEndpoint()],
+          saveId: 'test',
+        },
+        {
+          onToolCall: (_agentId, name, _args, result) => {
+            toolEvents.push({ name, result });
+          },
+        },
+      );
+      const run = await orch.run();
+      return { run, bodies, toolEvents, result: orch.getResults().get('vars_update') };
+    };
+
+    // 1) allowedToolIds === undefined → 允许 vars_update 默认白名单全部工具
+    const defaultCase = await runVarsUpdate(undefined, [
+      { choices: [{ message: { content: '<json>{}</json>' } }], usage: { total_tokens: 10 } },
+    ]);
+    expect(defaultCase.run.status).toBe('completed');
+    const defaultToolNames = (
+      (defaultCase.bodies[0].tools as Array<{ function: { name: string } }>) ?? []
+    ).map((t) => t.function.name);
+    expect(defaultToolNames).toEqual(['get_character', 'get_inventory']);
+
+    // 2) allowedToolIds === [] → 显式禁用全部工具，走普通无工具路径
+    const emptyCase = await runVarsUpdate(
+      [],
+      [{ choices: [{ message: { content: '<json>{}</json>' } }], usage: { total_tokens: 10 } }],
+    );
+    expect(emptyCase.run.status).toBe('completed');
+    expect(emptyCase.bodies[0].tools).toBeUndefined();
+
+    // 3) allowedToolIds === ['get_inventory'] → 注册仅含 get_inventory，且执行期拦截越权调用 get_character
+    const restrictedCase = await runVarsUpdate(
+      ['get_inventory'],
+      [
+        {
+          choices: [
+            {
+              message: {
+                content: '',
+                tool_calls: [
+                  {
+                    id: 'tc-disallowed',
+                    type: 'function',
+                    function: { name: 'get_character', arguments: '{"characterId":"林远"}' },
+                  },
+                  {
+                    id: 'tc-allowed',
+                    type: 'function',
+                    function: { name: 'get_inventory', arguments: '{"characterId":"林远"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { total_tokens: 20 },
+        },
+        { choices: [{ message: { content: '<json>{}</json>' } }], usage: { total_tokens: 15 } },
+      ],
+    );
+    expect(restrictedCase.run.status).toBe('completed');
+    const restrictedToolNames = (
+      (restrictedCase.bodies[0].tools as Array<{ function: { name: string } }>) ?? []
+    ).map((t) => t.function.name);
+    expect(restrictedToolNames).toEqual(['get_inventory']);
+
+    const blockedEvent = restrictedCase.toolEvents.find((e) => e.name === 'get_character');
+    expect((blockedEvent?.result as { error?: string } | undefined)?.error).toContain('允许白名单');
+    const allowedEvent = restrictedCase.toolEvents.find((e) => e.name === 'get_inventory');
+    expect(allowedEvent?.result).toMatchObject({
+      characterName: '林远',
+      itemCount: 1,
+    });
   });
 });

@@ -70,6 +70,7 @@ import {
   type PromptRebaseReason,
   type PromptStateProjection,
 } from './prompt-state-projection';
+import { VARS_UPDATE_PROJECTION_RULE_VERSION } from './context-visibility';
 
 // ═══════════════════════════════════════════════════════════
 // 常量
@@ -98,6 +99,19 @@ export const PROMPT_SESSION_PROTOCOL_VERSION = 'delta-v1';
  */
 const REBASE_GROWTH_RATIO = 1.4;
 
+/**
+ * CTX-05：`vars_update` 累积字符增长重建下限 / 上限。
+ * 按实际累积增长（相对基线字符数）而非单轮 `fresh` 波动判断重建，
+ * 避免角色进出场导致 `fresh` 暂时缩小就立即重建、打碎前缀缓存。
+ */
+export const VARS_UPDATE_MIN_GROWTH_REBUILD_CHARS = 12_000;
+const VARS_UPDATE_MAX_GROWTH_REBUILD_CHARS = 40_000;
+
+/** 返回指定 Agent 纳入基线签名的投影规则版本（非分层 Agent 为空串，保持既有签名不变）。 */
+export function getPromptProjectionRuleVersion(agentId: string): string {
+  return agentId === 'vars_update' ? VARS_UPDATE_PROJECTION_RULE_VERSION : '';
+}
+
 /** 一次装配 pass 预渲染的产物（EJS pass + 动态世界书文本）；供预算判断与 delta/baseline 共用。 */
 interface RenderPass {
   ejsPass: NonNullable<AgentContext['ejsPass']>;
@@ -116,6 +130,10 @@ const DELTA_PROTOCOL_NOTE = [
   '3) 可选的末尾指令（如果有）。',
   '<context_delta> 为空表示状态未变化。旧消息一律不重写、不删除。',
 ].join('\n');
+
+const VARS_UPDATE_TIERED_DELTA_NOTE =
+  '角色采用分层可见性：当 <context_delta> 对某角色发出 field="detailScope" 且 status="revoked" 时，' +
+  '此前会话中该角色的详情字段/背包/技能/状态详情/好感均已失效，不可再视为当前值；当 status="entered" 时以新下发快照为准。';
 
 // ═══════════════════════════════════════════════════════════
 // 类型
@@ -208,6 +226,8 @@ interface PromptSession {
   /** 是否存在未完成调用（重入判定：inFlight 时再次 prepare → 重基线）。 */
   inFlight: boolean;
   baselineSignature: string;
+  /** 基线初始字符长度（用于衡量增量实际增长，避免场景进出抖动误触发重基线）。 */
+  baselineChars: number;
   /** 上一次实际 wire transcript（含 baseline + 各轮 assistant；不含本轮未提交 user）。 */
   transcript: PromptWireMessage[];
   /** 上一成功轮的投影（下一轮 diff 的起点）。 */
@@ -253,6 +273,8 @@ export interface PersistedPromptSession {
   sessionId: number;
   revision: number;
   baselineSignature: string;
+  /** 基线初始字符长度（旧持久化行缺席时按首两条消息长度回推）。 */
+  baselineChars?: number;
   transcript: PromptWireMessage[];
   projection: PromptStateProjection;
   lastPromptTokens?: number;
@@ -318,6 +340,7 @@ function toPersistedSession(session: PromptSession): PersistedPromptSession {
     sessionId: session.sessionId,
     revision: session.revision,
     baselineSignature: session.baselineSignature,
+    baselineChars: session.baselineChars,
     transcript: session.transcript,
     projection: session.projection,
     lastPromptTokens: session.lastPromptTokens,
@@ -338,6 +361,10 @@ function fromPersistedSession(record: PersistedPromptSession): PromptSession {
     revision: record.revision,
     inFlight: false,
     baselineSignature: record.baselineSignature,
+    baselineChars:
+      typeof record.baselineChars === 'number'
+        ? record.baselineChars
+        : measureTranscript(record.transcript.slice(0, 2)),
     transcript: record.transcript,
     projection: record.projection,
     pendingProjection: null,
@@ -530,11 +557,14 @@ function computeBaselineSignature(input: PreparePromptSessionInput): string {
   const template = config?.template || getDefaultTemplate(agentId);
   const historyLayers = config?.historyLayers ?? defaultHistoryLayers(agentId);
 
+  const projectionRuleVersion = getPromptProjectionRuleVersion(agentId);
   const parts = [
     PROMPT_SESSION_PROTOCOL_VERSION,
     agentId === 'story' && input.ctx.characterDefinitions !== undefined
       ? 'character-system-v1'
-      : '',
+      : projectionRuleVersion
+        ? `projection-rule:${projectionRuleVersion}`
+        : '',
     endpointId ?? '',
     model ?? '',
     endpointSignature ?? '',
@@ -679,8 +709,16 @@ function renderTurnContext(
  * 首轮 user：'继续'触发 + code 固定协议说明 + 本轮插件块 + 可选 tail（空的省略，tail 位于最后）。
  * 插件块放这里而不放 baseline system：见 `PLUGIN_TURN_PLACEHOLDERS`。
  */
-function composeFirstUserMessage(tailPrompt: string | undefined, pluginBlocks = ''): string {
-  return [USER_PLACEHOLDER_CONTENT, DELTA_PROTOCOL_NOTE, pluginBlocks, normalizeTail(tailPrompt)]
+function composeFirstUserMessage(
+  tailPrompt: string | undefined,
+  pluginBlocks = '',
+  agentId?: string,
+): string {
+  const protocolNote =
+    agentId === 'vars_update'
+      ? `${DELTA_PROTOCOL_NOTE}\n${VARS_UPDATE_TIERED_DELTA_NOTE}`
+      : DELTA_PROTOCOL_NOTE;
+  return [USER_PLACEHOLDER_CONTENT, protocolNote, pluginBlocks, normalizeTail(tailPrompt)]
     .filter((s) => s !== '')
     .join('\n\n');
 }
@@ -759,16 +797,16 @@ function measureFreshPrompt(
     withoutPluginBlocks(input.localParams),
   );
   if (!raw || raw.length === 0) return 0;
-  let total = composeFirstUserMessage(input.tailPrompt).length;
+  let total = composeFirstUserMessage(input.tailPrompt, '', input.agentId).length;
   for (const m of raw) total += m.content?.length ?? 0;
   return total;
 }
 
 /**
- * 增长重基线判据（问题 1 修正）：累积 transcript 已比「当轮纯 prompt 层」长出
- * `REBASE_GROWTH_RATIO` 以上时重基线，把它收回成紧凑的全量渲染。
- *
- * 不做 provider token 依赖，故 story 流式路径同样生效（旧 token 预算对它是恒 false）。
+ * 增长重基线判据（问题 1 修正 + CTX-05 分层会话预算守卫）：
+ * - `vars_update` 按「相对基线的实际累积增长」对比字符增长预算（`[MIN, MAX]` 间取 40% 参考值），
+ *   角色进出场景造成的单轮 `fresh` 波动不会触发无谓重基线。
+ * - 其余 Agent 维持原有 `transcript > fresh * 1.4` 判据。
  */
 function shouldRebaseForGrowth(
   session: PromptSession,
@@ -777,7 +815,20 @@ function shouldRebaseForGrowth(
 ): boolean {
   const fresh = measureFreshPrompt(input, ejsPass);
   if (fresh <= 0) return false;
-  return measureTranscript(session.transcript) > fresh * REBASE_GROWTH_RATIO;
+  const currentTranscriptChars = measureTranscript(session.transcript);
+  if (input.agentId === 'vars_update') {
+    const accumulatedGrowthChars = Math.max(0, currentTranscriptChars - session.baselineChars);
+    const referenceChars = Math.max(session.baselineChars, fresh);
+    const growthBudget = Math.min(
+      VARS_UPDATE_MAX_GROWTH_REBUILD_CHARS,
+      Math.max(
+        VARS_UPDATE_MIN_GROWTH_REBUILD_CHARS,
+        Math.round(referenceChars * (REBASE_GROWTH_RATIO - 1)),
+      ),
+    );
+    return accumulatedGrowthChars >= growthBudget;
+  }
+  return currentTranscriptChars > fresh * REBASE_GROWTH_RATIO;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -815,6 +866,7 @@ async function buildBaseline(
   const firstUserContent = composeFirstUserMessage(
     tailPrompt,
     renderPluginTurnBlocks(agentId, ctx, config, configs, worldBooks, localParams),
+    agentId,
   );
   const transcript: PromptWireMessage[] = [
     ...raw.map((m) => toWireMessage(m.role as ChatMessage['role'], m.content)),
@@ -830,6 +882,7 @@ async function buildBaseline(
     revision: 0,
     inFlight: true,
     baselineSignature: signature,
+    baselineChars: measureTranscript(transcript),
     transcript,
     // 首轮 diff 起点 = 当前投影（baseline 已含完整状态；下一轮 delta 反映 baseline → 本轮变化）。
     projection,

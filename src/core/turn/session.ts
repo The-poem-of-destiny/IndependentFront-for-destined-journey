@@ -4,7 +4,8 @@ import type { PromptTrace, TemplateState } from './prompt/types';
 import { assemblePrompt } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
-import { assertGiftOutcome, giftInput, type GiftIntent } from './gift';
+import { giftInput, type GiftIntent } from './gift';
+import { deliveryInput, type DeliveryIntent } from './delivery';
 import { stripUnopenedThinking } from './settle';
 import { replay, type ReplayRules } from './replay';
 import { applyLocalAction, type LocalAction } from './actions';
@@ -27,6 +28,7 @@ export type TurnMode = 'next' | 'resample' | 'rebuild';
 export type TurnView = NonNullable<Awaited<ReturnType<FloorStore['branch']>>>;
 type SavedPrompt = {
   gift?: GiftIntent;
+  delivery?: DeliveryIntent;
   request: TurnRequest;
   sources: PromptTrace;
   template: TemplateState;
@@ -34,6 +36,7 @@ type SavedPrompt = {
 };
 type TurnInput = {
   gift?: GiftIntent;
+  delivery?: DeliveryIntent;
   saveId: string;
   expected: Head;
   client: TurnClient;
@@ -76,7 +79,7 @@ function attempt(expected: Head, parent: string, input: string, retry?: FloorDra
 }
 
 function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt {
-  const { request, sources, template, presetSnapshot, gift } = (runtime ??
+  const { request, sources, template, presetSnapshot, gift, delivery } = (runtime ??
     {}) as Partial<SavedPrompt>;
   if (
     !request ||
@@ -96,6 +99,7 @@ function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt 
     template,
     ...(presetSnapshot ? { presetSnapshot } : {}),
     ...(gift ? { gift } : {}),
+    ...(delivery ? { delivery } : {}),
   };
 }
 
@@ -153,8 +157,11 @@ export class TurnSession {
       retry,
     );
     const sampling = { ...card.sampling, ...client.sampling };
+    if (!original && args.gift && args.delivery) throw new Error('不能同时指定赠礼和交付目标');
     if (!original && args.gift && giftInput(base.stat, args.gift) !== draft.input)
       throw new Error('赠礼行动已修改，请重新选择赠礼或改为自由输入');
+    if (!original && args.delivery && deliveryInput(base.stat, args.delivery) !== draft.input)
+      throw new Error('交付行动已修改，请重新选择交付目标或改为自由输入');
     let prompt: SavedPrompt;
     if (original) {
       prompt = structuredClone(savedPrompt(retry ? retry.runtime : reply.data.runtime));
@@ -231,6 +238,7 @@ export class TurnSession {
       );
       prompt = {
         ...(args.gift ? { gift: structuredClone(args.gift) } : {}),
+        ...(args.delivery ? { delivery: structuredClone(args.delivery) } : {}),
         request: {
           model: client.model,
           provider: client.provider,
@@ -257,6 +265,8 @@ export class TurnSession {
     }
     if (original && prompt.gift && giftInput(base.stat, prompt.gift) !== draft.input)
       throw new Error('原始赠礼行动与父楼不一致，请重新组装');
+    if (original && prompt.delivery && deliveryInput(base.stat, prompt.delivery) !== draft.input)
+      throw new Error('原始交付行动与父楼不一致，请重新组装');
     if (client.transport.plan) {
       const wire = await client.transport.plan(prompt.request);
       if (original && !deepEqualVars(wire, prompt.request.wire))
@@ -274,8 +284,15 @@ export class TurnSession {
   private settle(prepared: Prepared) {
     const { draft, base, prompt } = prepared;
     draft.stage = 'settle';
-    const data = replay(this.rules, base, draft.input, draft.raw, prompt.sources.seed);
-    if (prompt.gift) assertGiftOutcome(base.stat, data.stat, prompt.gift);
+    const data = replay(
+      this.rules,
+      base,
+      draft.input,
+      draft.raw,
+      prompt.sources.seed,
+      prompt.delivery,
+      prompt.gift,
+    );
     data.runtime = {
       ...data.runtime,
       ...forStorage(prompt),

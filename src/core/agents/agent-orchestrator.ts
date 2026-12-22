@@ -29,6 +29,7 @@ import type {
   CombatSummaryResult,
   PlayAudioMarker,
   EntityGenRequestMarker,
+  CharUpdateRequestMarker,
   ItemUpdateRequestMarker,
   CraftGenRequestMarker,
   EventTriggerMarker,
@@ -37,6 +38,8 @@ import type {
   StoryContextV2Diagnostics,
   StoryRecallReport,
   NewsItem,
+  DeliverySettlementOutcome,
+  TurnDeliverySettlementReport,
 } from '../types/types';
 import type { SceneImageMarker } from '../types/types-image';
 import { AgentClient, ensureUserMessage } from './agent-client';
@@ -47,7 +50,7 @@ import type { DirectCombatRecord } from '../combat/direct-combat';
 import type { ChatRequest } from './agent-client';
 import { buildAgentMessagesAsync } from '../prompts/agent-templates';
 import { getPreset, getPresetPrefill } from '../prompts/preset-loader';
-import { scanMarkers } from '../story/marker-protocol';
+import { scanMarkers, scanQuestUpdateRequests } from '../story/marker-protocol';
 import {
   recallByEmbedding,
   recallMemories,
@@ -57,30 +60,45 @@ import {
   type RecallDiagnostics,
 } from '../memory/memory-store';
 import {
+  attachStoryRecallActualInput,
   buildStoryRecallCandidates,
   buildStoryRecallQuery,
+  evaluateStoryRecallWindowBudget,
   expandStoryRecall,
+  filterStoryRecallCandidatesForLlm,
   parseStoryRecallSelection,
   rankStoryRecallFallback,
   selectStoryRecallQueryFallback,
-  renderStoryRecallCandidates,
   type StoryRecallCandidate,
+  type StoryRecallFilterDiagnostics,
   type StoryRecallRawMode,
   type StoryRecallSegment,
 } from '../memory/story-recall';
+import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
+import { estimateTokensFromChars } from '../utils/token-estimate';
 import { applyRerank, requestRerank } from '../api/reranker';
 import type { RerankerApiSource } from '../types/types-api';
 import { buildLlmRequest } from '../api/llm-adapter';
 import { buildZoneContext } from '../prompts/context-visibility';
 import { getToolsForAgent, executeToolCall } from './agent-tools';
+import { resolveAllowedTools } from '../content/entity-lore-filter';
 import { rescueStoryOutput } from '../story/story-rescue';
 // Q-19：AI JSON → StatePatch 的纯映射（本文件此前把它和 stage 归类、抠块、落库、
 // marker 回调编排一起塞在一个 560 行私有方法里）
 import {
   buildDispatcherPatches,
   buildQuestPatches,
-  buildVarsUpdatePatches,
+  buildVarsUpdatePatchesWithIssues,
 } from '../variables/vars-update-translator';
+// CTX-01：旧 Agent 路径交付原子结算（收齐调度/实体/变量/任务变更、预演并原子提交）
+import {
+  DeliverySettlementCollector,
+  buildDeliverySettlementPlan,
+  buildTurnDeliverySettlementReport,
+  formatDeliveryConflictNotice,
+  rehearseDeliveryBundle,
+  type DeliveryBundlePlan,
+} from '../state/delivery-settlement';
 // daily_check（Phase 3）：周期/条件结算的 AI JSON → StatePatch 纯映射
 import { buildDailyCheckPatches } from '../variables/daily-check-translator';
 // T3: LLM 组装层 Delta 会话深模块（独占 (saveId, agentId) 会话状态；orchestrator 只跨小 interface）
@@ -102,6 +120,8 @@ export interface OrchestratorOptions {
   agentConfigs: AgentConfig[];
   endpoints: ApiEndpoint[];
   saveId: string;
+  /** 本回合来源键（StoryTurn.key），供交付结算去重 `(saveId, sourceTurnKey, deliveryId)` 与冲突记录 */
+  sourceTurnKey?: string;
   /** 回合取消/存档归属检查；等待异步任务后不得继续启动提交。 */
   isCurrent?: () => boolean;
   /** Phase 8: 预加载的世界书 */
@@ -153,6 +173,9 @@ export interface OrchestratorEvents {
   onStageComplete?: (stageIndex: number) => void;
   /** StatePatch 提交后存在失败项时触发（source = 'request_dispatcher' | 'vars_update' 等） */
   onStateCommitError?: (source: string, errors: string[]) => void;
+
+  /** CTX-01: 本回合交付原子结算完成（含失败/去重）时触发，供管线约束摘要/归档并呈现待核提示 */
+  onDeliverySettlement?: (report: TurnDeliverySettlementReport) => void | Promise<void>;
 
   /**
    * 🆕 工坊 P2 (ADR-30 D5): 一个 stage 的 Agent 全部跑完、**在本 stage 的标记处理
@@ -297,6 +320,11 @@ export class AgentOrchestrator {
   private currentStage: string | null = null;
   private status: 'idle' | 'running' | 'completed' | 'failed' = 'idle';
   private runId: string;
+  private sourceTurnKey: string;
+  private deliveryCollector: DeliverySettlementCollector | null = null;
+  private deliveryOutcomes: DeliverySettlementOutcome[] = [];
+  private deliverySettlementReport: TurnDeliverySettlementReport | null = null;
+  private deliveryStageSettled = false;
 
   /** Phase 8: 预加载的世界书和预设 */
   private worldBooks: WorldBook[];
@@ -347,6 +375,7 @@ export class AgentOrchestrator {
     this.worldBooks = options.worldBooks ?? [];
     this.presets = options.presets ?? [];
     this.runId = crypto.randomUUID();
+    this.sourceTurnKey = options.sourceTurnKey ?? options.context.sourceTurnKey ?? this.runId;
     this.memoryRetrieval = options.memoryRetrieval;
     this.storyContext = options.storyContext;
     this.isCurrent = options.isCurrent ?? (() => true);
@@ -511,6 +540,13 @@ export class AgentOrchestrator {
     // 并行化改造：新一轮清空上一轮残留的侧链簿记（正常路径已清，这里是防御）
     this.pendingSideChains = [];
     this.pendingCharGen = null;
+    // CTX-01：本轮交付结算收集器，挂载到 context 供 entity_gen 侧链按 deliveryId 暂存补丁
+    this.deliveryCollector = new DeliverySettlementCollector(this.saveId, this.sourceTurnKey);
+    this.deliveryOutcomes = [];
+    this.deliverySettlementReport = null;
+    this.deliveryStageSettled = false;
+    this.context.sourceTurnKey = this.sourceTurnKey;
+    this.context.deliverySettlementCollector = this.deliveryCollector;
 
     logEngine(
       'info',
@@ -627,6 +663,12 @@ export class AgentOrchestrator {
     if (this.pendingSideChains.length > 0) {
       await Promise.allSettled(this.pendingSideChains);
       this.pendingSideChains = [];
+    }
+
+    // CTX-01 兜底：若 Stage 2 已收齐交付声明/暂存回执，但 Stage 3 vars_update 未执行（如失败或被跳过），
+    // 仍须生成冲突报告，避免沉默丢弃或误进摘要/归档。
+    if (!this.cancelled && !this.deliveryStageSettled && this.deliveryCollector) {
+      await this.finalizeUnsettledDeliveriesOnMissingVarsUpdate();
     }
 
     // 🎲 每回合胶水（随机事件 v1 §4.3）：本轮全部落库动作已经跑完，这时候的上下文
@@ -1271,9 +1313,12 @@ export class AgentOrchestrator {
    */
   private async callAgenticAgent(config: AgentConfig, endpoint: ApiEndpoint): Promise<AgentResult> {
     const startTime = Date.now();
-    const tools = getToolsForAgent(config.agentId);
+    const { tools, allowedToolNames } = resolveAllowedTools(
+      getToolsForAgent(config.agentId),
+      config.allowedToolIds,
+    );
     if (tools.length === 0) {
-      // 没有工具的 Agent 走普通路径
+      // 没有可用工具（含 allowedToolIds: [] 显式禁用全部工具）的 Agent 走普通路径
       return this.callAgent({ ...config, toolsEnabled: false });
     }
 
@@ -1330,6 +1375,13 @@ export class AgentOrchestrator {
     const result = await client.chatWithTools(
       request,
       async (name, args) => {
+        if (!allowedToolNames.has(name)) {
+          const error = new Error(
+            `工具 ${name} 不在 ${config.agentId} 当前允许白名单内，禁止调用。`,
+          );
+          this.events.onToolCall?.(config.agentId, name, args, { error: error.message });
+          throw error;
+        }
         try {
           const toolResult = await executeToolCall(name, args, toolContext);
           this.events.onToolCall?.(config.agentId, name, args, toolResult);
@@ -1527,7 +1579,7 @@ export class AgentOrchestrator {
       archives: story.archives,
     });
     const notices: string[] = [];
-    const report = (r: Pick<StoryRecallReport, 'status' | 'error' | 'expansion'>) => {
+    const report = (r: Pick<StoryRecallReport, 'status' | 'error' | 'expansion' | 'filter'>) => {
       try {
         story.recall?.onRecall?.({ mode, candidateCount: candidates.length, notices, ...r });
       } catch (err) {
@@ -1556,19 +1608,21 @@ export class AgentOrchestrator {
     });
     let picked: StoryRecallCandidate[];
     let result: Partial<AgentResult>;
+    let filter: StoryRecallFilterDiagnostics | undefined;
     try {
       const outcome =
         mode === 'embedding'
           ? await this.pickStoryRecallByEmbedding(candidates, query, topK, config, notices)
-          : await this.pickStoryRecallByLlm(candidates, topK, config, notices);
+          : await this.pickStoryRecallByLlm(candidates, query, topK, config, notices);
+      filter = 'filter' in outcome ? outcome.filter : undefined;
       if ('error' in outcome) {
         if (config.abortSignal?.aborted || mode !== 'llm') {
-          report({ status: 'failed', error: outcome.error });
+          report({ status: 'failed', error: outcome.error, ...(filter ? { filter } : {}) });
           return emptyResult(outcome.result);
         }
         picked = selectStoryRecallQueryFallback(candidates, query, topK);
         if (!picked.length) {
-          report({ status: 'failed', error: outcome.error });
+          report({ status: 'failed', error: outcome.error, ...(filter ? { filter } : {}) });
           return emptyResult(outcome.result);
         }
         notices.push(`${outcome.error}；已按当前问题相关性补取 ${picked.length} 条记忆（最多3条）`);
@@ -1579,7 +1633,7 @@ export class AgentOrchestrator {
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
-      report({ status: 'failed', error });
+      report({ status: 'failed', error, ...(filter ? { filter } : {}) });
       return emptyResult();
     }
 
@@ -1592,7 +1646,7 @@ export class AgentOrchestrator {
       rawMode: story.recall?.rawMode ?? 'turn',
       probe: query,
     });
-    report({ status: 'ok', expansion: expansion.diagnostics });
+    report({ status: 'ok', expansion: expansion.diagnostics, ...(filter ? { filter } : {}) });
     return {
       tokensUsed: 0,
       rawResponse: '',
@@ -1607,25 +1661,126 @@ export class AgentOrchestrator {
   /** v2 召回 · LLM：覆盖后的 memory_recall 提示词读编号清单，返回编号（代码校验）。 */
   private async pickStoryRecallByLlm(
     candidates: StoryRecallCandidate[],
+    query: string,
     topK: number,
     config: AgentConfig,
     notices: string[],
   ): Promise<
-    | { picked: StoryRecallCandidate[]; result: Partial<AgentResult> }
-    | { error: string; result?: Partial<AgentResult> }
+    | {
+        picked: StoryRecallCandidate[];
+        result: Partial<AgentResult>;
+        filter?: StoryRecallFilterDiagnostics;
+      }
+    | { error: string; result?: Partial<AgentResult>; filter?: StoryRecallFilterDiagnostics }
   > {
     const endpoint = this.endpoints.get(config.apiEndpointId);
     if (!endpoint) return { error: `Endpoint "${config.apiEndpointId}" not found` };
-    this.context.storyRecallCandidates = renderStoryRecallCandidates(candidates);
-    const messages = await buildAgentMessagesAsync(
-      config.agentId,
-      this.context,
-      Array.from(this.agentConfigs.values()),
-      this.worldBooks,
-      this.presets,
-      undefined,
-    );
-    if (!messages) return { error: `No template found for agent "${config.agentId}"` };
+    const present = this.context.characters.filter((c) => c.present);
+    const windowTokens =
+      typeof endpoint.contextWindowTokens === 'number' && endpoint.contextWindowTokens > 0
+        ? Math.floor(endpoint.contextWindowTokens)
+        : undefined;
+    const protocol =
+      endpoint.protocol === 'gemini' || endpoint.protocol === 'anthropic-messages'
+        ? endpoint.protocol
+        : 'openai-chat';
+    // 按实际发出请求的输出上限预留，避免本地预留小于请求体 max_tokens 导致超窗
+    const actualOutputTokens =
+      buildLlmRequest({
+        protocol,
+        model: config.model || endpoint.defaultModel,
+        messages: [],
+        maxTokens: config.maxTokens ?? endpoint.defaultParameters?.maxTokens,
+        stream: false,
+        userId: 'budget',
+        bodyOverrides: endpoint.bodyOverrides,
+        bodyOmitPaths: endpoint.bodyOmitPaths,
+      }).outputBudget ?? 0;
+    const outputReserveTokens = windowTokens !== undefined ? actualOutputTokens : undefined;
+    const baseFilter = {
+      candidates,
+      query,
+      userInput: this.context.userInput ?? '',
+      characters: present.map((c) => c.name),
+      locations: present.map((c) => c.location).filter(Boolean),
+    };
+    const buildRecallMessages = async (renderedCandidates: string) => {
+      this.context.storyRecallCandidates = renderedCandidates;
+      return buildAgentMessagesAsync(
+        config.agentId,
+        this.context,
+        Array.from(this.agentConfigs.values()),
+        this.worldBooks,
+        this.presets,
+        undefined,
+      );
+    };
+    const measureWireMessages = (rawMessages: ReadonlyArray<{ role: string; content: string }>) => {
+      // 对齐 AgentClient.buildRequestBody 的出口消息变换，避免漏计 ensureUserMessage 追加的触发消息
+      const wireMessages = ensureUserMessage(
+        filterNsfwMessages(rawMessages, nsfwEnabled()) as ChatRequest['messages'],
+      ).map((m) => ({ content: m.content ?? '' }));
+      return {
+        wireMessages,
+        budget: evaluateStoryRecallWindowBudget({
+          messages: wireMessages,
+          outputReserveTokens: actualOutputTokens,
+          contextWindowTokens: windowTokens,
+        }),
+      };
+    };
+
+    let filtered = filterStoryRecallCandidatesForLlm({
+      ...baseFilter,
+      budget: {
+        ...(windowTokens !== undefined ? { contextWindowTokens: windowTokens } : {}),
+        ...(outputReserveTokens !== undefined ? { outputReserveTokens } : {}),
+      },
+    });
+    let messages = await buildRecallMessages(filtered.rendered);
+    if (!messages) {
+      return {
+        error: `No template found for agent "${config.agentId}"`,
+        filter: filtered.diagnostics,
+      };
+    }
+    let measured = measureWireMessages(messages);
+    let filterDiag = attachStoryRecallActualInput(filtered.diagnostics, measured.wireMessages);
+    if (windowTokens !== undefined && measured.budget.exceedsWindow) {
+      const overheadChars = Math.max(
+        0,
+        measured.budget.inputChars - filtered.diagnostics.afterChars,
+      );
+      const maxCandidateChars = Math.max(0, (measured.budget.maxInputChars ?? 0) - overheadChars);
+      filtered = filterStoryRecallCandidatesForLlm({
+        ...baseFilter,
+        budget: {
+          contextWindowTokens: windowTokens,
+          outputReserveTokens: actualOutputTokens,
+          promptOverheadTokens: estimateTokensFromChars(overheadChars),
+          maxChars: maxCandidateChars,
+        },
+      });
+      messages = (await buildRecallMessages(filtered.rendered)) ?? messages;
+      measured = measureWireMessages(messages);
+      filterDiag = attachStoryRecallActualInput(filtered.diagnostics, measured.wireMessages);
+    }
+    if (windowTokens !== undefined && measured.budget.exceedsWindow) {
+      return {
+        error: `召回请求超出上下文窗口（估算输入 ${measured.budget.inputEstimatedTokens} + 输出上限 ${actualOutputTokens} > 窗口 ${windowTokens} tokens），已跳过模型调用`,
+        filter: filterDiag,
+      };
+    }
+    if (filtered.candidates.length === 0) {
+      return {
+        error:
+          windowTokens !== undefined
+            ? `召回窗口剩余预算不足以容纳候选记忆（估算输入 ${measured.budget.inputEstimatedTokens} + 输出上限 ${actualOutputTokens}，窗口 ${windowTokens} tokens），已跳过模型调用`
+            : '召回候选预算不足以容纳候选记忆，已跳过模型调用',
+        filter: filterDiag,
+      };
+    }
+
     const client = new AgentClient({
       endpoint,
       agentId: config.agentId,
@@ -1633,20 +1788,27 @@ export class AgentOrchestrator {
       timeout: config.timeout || endpoint.timeout,
       maxRetries: config.maxRetries ?? (config.retryOnFail ? 1 : 0),
     });
+    const retryPromptMessage = {
+      role: 'user' as const,
+      content:
+        '上次没有返回有效的召回编号。只返回 <json>{"memories":[{"id":"候选编号"}]}</json>；无需召回时返回 <json>{"memories":[]}</json>。',
+    };
     const attempts: AgentResult[] = [];
     let failure = '';
+    let lastResult: Partial<AgentResult> | undefined;
+    let requestMessages = messages;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const requestMessages =
-        attempt === 0
-          ? messages
-          : [
-              ...messages,
-              {
-                role: 'user' as const,
-                content:
-                  '上次没有返回有效的召回编号。只返回 <json>{"memories":[{"id":"候选编号"}]}</json>；无需召回时返回 <json>{"memories":[]}</json>。',
-              },
-            ];
+      // 发送前整包核算闸门：确保首次与格式重试均满足 估算输入 + 实际输出上限 <= 窗口
+      if (windowTokens !== undefined) {
+        const preSend = measureWireMessages(requestMessages);
+        if (preSend.budget.exceedsWindow) {
+          return {
+            error: `召回请求超出上下文窗口（估算输入 ${preSend.budget.inputEstimatedTokens} + 输出上限 ${actualOutputTokens} > 窗口 ${windowTokens} tokens），已跳过模型调用`,
+            ...(lastResult ? { result: lastResult } : {}),
+            filter: attachStoryRecallActualInput(filtered.diagnostics, preSend.wireMessages),
+          };
+        }
+      }
       const response = await client.chat(
         {
           messages: requestMessages,
@@ -1662,7 +1824,7 @@ export class AgentOrchestrator {
       response.requestMessages = requestMessages;
       const selection = response.error
         ? null
-        : parseStoryRecallSelection(response.rawResponse || '', candidates, topK);
+        : parseStoryRecallSelection(response.rawResponse || '', filtered.candidates, topK);
       failure =
         response.error ??
         (selection ? '' : response.rawResponse.trim() ? '召回输出无法解析' : '召回返回空响应');
@@ -1701,24 +1863,76 @@ export class AgentOrchestrator {
           finishReason: r.finishReason,
         })),
       };
+      lastResult = result;
       if (selection) {
         if (selection.unknownRefs.length > 0)
           notices.push(`忽略了清单外的编号：${selection.unknownRefs.join('、')}`);
-        const byRef = new Map(candidates.map((c) => [c.ref, c]));
+        const byRef = new Map(filtered.candidates.map((c) => [c.ref, c]));
         return {
           picked: selection.refs.flatMap((ref) => {
             const candidate = byRef.get(ref);
             return candidate ? [candidate] : [];
           }),
           result,
+          filter: filterDiag,
         };
       }
       // Network failures already use AgentClient's configured retries; cancellation never retries.
       if (response.error || config.abortSignal?.aborted || attempt === 1)
-        return { error: failure, result };
+        return { error: failure, result, filter: filterDiag };
+
+      // 准备格式重试：发送前整包核算，必要时收紧候选；仍超窗则跳过重试并走本地回退
+      let nextMessages = [...messages, retryPromptMessage];
+      if (windowTokens !== undefined) {
+        let retryMeasured = measureWireMessages(nextMessages);
+        if (retryMeasured.budget.exceedsWindow) {
+          const retryOverheadChars = Math.max(
+            0,
+            retryMeasured.budget.inputChars - filtered.diagnostics.afterChars,
+          );
+          const maxRetryCandidateChars = Math.max(
+            0,
+            (retryMeasured.budget.maxInputChars ?? 0) - retryOverheadChars,
+          );
+          const retryFiltered = filterStoryRecallCandidatesForLlm({
+            ...baseFilter,
+            budget: {
+              contextWindowTokens: windowTokens,
+              outputReserveTokens: actualOutputTokens,
+              promptOverheadTokens: estimateTokensFromChars(retryOverheadChars),
+              maxChars: maxRetryCandidateChars,
+            },
+          });
+          if (retryFiltered.candidates.length > 0) {
+            const retryBaseMessages = await buildRecallMessages(retryFiltered.rendered);
+            if (retryBaseMessages) {
+              const shrunkNextMessages = [...retryBaseMessages, retryPromptMessage];
+              const shrunkMeasured = measureWireMessages(shrunkNextMessages);
+              if (!shrunkMeasured.budget.exceedsWindow) {
+                filtered = retryFiltered;
+                messages = retryBaseMessages;
+                nextMessages = shrunkNextMessages;
+                retryMeasured = shrunkMeasured;
+                filterDiag = attachStoryRecallActualInput(
+                  retryFiltered.diagnostics,
+                  shrunkMeasured.wireMessages,
+                );
+              }
+            }
+          }
+        }
+        if (retryMeasured.budget.exceedsWindow) {
+          return {
+            error: `${failure}；格式重试请求超出上下文窗口（估算输入 ${retryMeasured.budget.inputEstimatedTokens} + 输出上限 ${actualOutputTokens} > 窗口 ${windowTokens} tokens），已跳过重试`,
+            result,
+            filter: filterDiag,
+          };
+        }
+      }
       notices.push(`${failure}，进行一次格式重试`);
+      requestMessages = nextMessages;
     }
-    return { error: failure };
+    return { error: failure, filter: filterDiag };
   }
 
   /** v2 召回 · Embedding：复用旧召回的向量核与重排；没有向量的候选按时间先后兜底。 */
@@ -2086,21 +2300,56 @@ export class AgentOrchestrator {
         { saveId: this.saveId, agentId: 'request_dispatcher' },
       );
       const markers = scanResult.markers;
+      const questUpdateMarkers = scanQuestUpdateRequests(varsOutput);
+      const entityGenMarkers = markers.filter(
+        (m): m is EntityGenRequestMarker => m.type === 'entity_gen_request',
+      );
+      const charUpdateMarkers = markers.filter(
+        (m): m is CharUpdateRequestMarker => m.type === 'char_update_request',
+      );
+      const itemUpdateMarkers = markers.filter(
+        (m): m is ItemUpdateRequestMarker => m.type === 'item_update_request',
+      );
+      const craftGenMarkers = markers.filter(
+        (m): m is CraftGenRequestMarker => m.type === 'craft_gen_request',
+      );
 
-      // Step C: 解析 <json> 块中的全局变量 → StatePatch（先执行）
+      // Step C: 解析 <json> 块中的全局变量 → StatePatch（先执行；带 deliveryId 的暂存到 Stage 3 原子结算）
       const dispatcherJson = jsonText ? this.parseStageJson(jsonText, 'request_dispatcher') : null;
+      let deltaTime: number | undefined;
+      let translatedDispatcher: import('../types/types').StatePatch[] = [];
       if (dispatcherJson) {
         const parsed = dispatcherJson;
-        let deltaTime: number | undefined;
         // Q-19: 纯翻译搬进 vars-update-translator；这里只剩「抠块 → 翻译 → 落库」。
         // delta_time 不产 patch（它走 applyTimeAdvance），由翻译层一并带出来。
-        const translated = this.buildPatches('request_dispatcher', () => {
+        translatedDispatcher = this.buildPatches('request_dispatcher', () => {
           const out = buildDispatcherPatches(parsed);
           deltaTime = out.deltaTime;
           return out.patches;
         });
+      }
 
-        await this.commitPatches(translated, 'request_dispatcher');
+      const collector =
+        this.deliveryCollector ??
+        (this.deliveryCollector = new DeliverySettlementCollector(this.saveId, this.sourceTurnKey));
+      this.context.deliverySettlementCollector = collector;
+      const { independentDispatcherPatches } = collector.recordDispatcherDeclarations({
+        dispatcherPatches: translatedDispatcher,
+        itemUpdateMarkers,
+        charUpdateMarkers,
+        entityGenMarkers,
+        questUpdateMarkers,
+      });
+
+      if (collector.standaloneValidationErrors.length > 0) {
+        this.events.onStateCommitError?.(
+          'request_dispatcher:item_update',
+          collector.standaloneValidationErrors,
+        );
+      }
+
+      if (dispatcherJson) {
+        await this.commitPatches(independentDispatcherPatches, 'request_dispatcher');
 
         if (deltaTime !== undefined) {
           await this.advanceTime(deltaTime, 'request_dispatcher');
@@ -2117,25 +2366,30 @@ export class AgentOrchestrator {
 
       // Step C: 新格式 request 标签 → 并行回调
       // 🔴 2026-10-02 硬改名：char_gen_request + item_gen_request 合并为 entity_gen_request。
-      const entityGenMarkers = markers.filter(
-        (m): m is EntityGenRequestMarker => m.type === 'entity_gen_request',
-      );
-      const itemUpdateMarkers = markers.filter(
-        (m): m is ItemUpdateRequestMarker => m.type === 'item_update_request',
-      );
-      const craftGenMarkers = markers.filter(
-        (m): m is CraftGenRequestMarker => m.type === 'craft_gen_request',
-      );
-
       const promises: Promise<void>[] = [];
       let entityGenPromise: Promise<void> | null = null;
 
       if (entityGenMarkers.length > 0 && this.events.onEntityGenRequest) {
-        entityGenPromise = this.events.onEntityGenRequest(
-          entityGenMarkers,
-          varsOutput,
-          this.context,
-        );
+        const linkedDeliveryIds = [
+          ...new Set(
+            entityGenMarkers
+              .map((m) => collector.resolveEntityGenDeliveryId(m))
+              .filter((id): id is string => !!id),
+          ),
+        ];
+        entityGenPromise = Promise.resolve(
+          this.events.onEntityGenRequest(entityGenMarkers, varsOutput, this.context),
+        )
+          .then(() => {
+            for (const dId of linkedDeliveryIds) collector.markEntityGenCompleted(dId);
+          })
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            for (const dId of linkedDeliveryIds) {
+              collector.recordStageFailure(dId, 'entity_gen', `回执/奖励实体生成失败：${msg}`);
+            }
+            throw err;
+          });
         promises.push(entityGenPromise);
       }
       if (itemUpdateMarkers.length > 0 && this.events.onItemUpdateRequest) {
@@ -2232,39 +2486,108 @@ export class AgentOrchestrator {
         this.pendingSideChains = [];
       }
 
-      // Step A: 提取 <json> 块 → 解析 char ops + item ops → StatePatch
+      // Step A: 提取 <json> 块 → 解析 char ops + item ops → StatePatch（暂不提前落库）
       // Q-14: 只 parse 一次，下面的 quests 分支复用同一个 parsed —— 旧实现把同一段
       // 文本 parse 两遍，两次的失败还分别落进两个不同的 catch，报出两条不同的话。
       const jsonMatch = varsOutput.match(/<json>([\s\S]*?)<\/json>/);
       const varsJson = jsonMatch ? this.parseStageJson(jsonMatch[1], 'vars_update') : null;
+      let varsPatches: import('../types/types').StatePatch[] = [];
+      let translationIssues: import('../variables/vars-update-translator').VarsUpdateTranslationIssue[] =
+        [];
       if (varsJson) {
         const parsed = varsJson;
-        const patches = this.buildPatches('vars_update', () => buildVarsUpdatePatches(parsed));
-
-        await this.commitPatches(patches, 'vars_update');
+        varsPatches = this.buildPatches('vars_update', () => {
+          const out = buildVarsUpdatePatchesWithIssues(parsed);
+          translationIssues = out.issues;
+          return out.patches;
+        });
       }
 
-      // Step B: 提取 <status_effects> 块 → 解析效果定义 → apply
+      // Step B: 提取 <status_effects> 块 → 解析效果定义
       const seMatch = varsOutput.match(/<status_effects>([\s\S]*?)<\/status_effects>/);
+      let statusEffectPatches: import('../types/types').StatePatch[] = [];
       if (seMatch) {
         const { parseStatusEffectsXML } = await import('./entity-gen-parse');
-        const patches = this.buildPatches('vars_update:status_effects', () =>
+        statusEffectPatches = this.buildPatches('vars_update:status_effects', () =>
           parseStatusEffectsXML(seMatch[1].trim()).map((e) => ({
             op: 'add_status_effect' as const,
             target: `characters.${e.owner}`,
             value: e,
-            metadata: { source: 'vars_update' },
+            metadata: { source: 'vars_update:status_effects' },
           })),
         );
-        await this.commitPatches(patches, 'vars_update:status_effects');
       }
 
       // Step C: 提取 <json> 中 quests 块 → StatePatch (Phase 10g)
+      let questPatches: import('../types/types').StatePatch[] = [];
       if (varsJson?.quests) {
         const quests = varsJson.quests;
-        const patches = this.buildPatches('vars_update:quests', () => buildQuestPatches(quests));
+        questPatches = this.buildPatches('vars_update:quests', () => buildQuestPatches(quests));
+      }
 
-        await this.commitPatches(patches, 'vars_update:quests');
+      // CTX-01 第 3 步：收齐 dispatcher/entity_gen/vars_update/quests 后拆分交付事务与独立变更
+      const collector =
+        this.deliveryCollector ??
+        (this.deliveryCollector = new DeliverySettlementCollector(this.saveId, this.sourceTurnKey));
+      const currentCharacters = await this.loadCurrentCharactersForSettlement();
+      const currentProfile = await this.loadCurrentProfileForSettlement();
+      const plan = buildDeliverySettlementPlan({
+        collector,
+        varsPatches,
+        statusEffectPatches,
+        questPatches,
+        translationIssues,
+        currentCharacters,
+        currentProfile,
+      });
+      this.deliveryStageSettled = true;
+
+      for (const warning of plan.warnings) {
+        console.warn('[Orchestrator] 交付结算告警:', warning);
+      }
+
+      // 非交付翻译校验错误（如非法 add 数量、误用 items.add）上浮给调用方
+      const standaloneTranslationErrors = translationIssues
+        .filter((i) => !i.deliveryId && plan.bundles.length === 0)
+        .map((i) => i.message);
+      if (standaloneTranslationErrors.length > 0) {
+        this.events.onStateCommitError?.('vars_update', standaloneTranslationErrors);
+      }
+
+      // 1) 交付事务组：先 PatchRehearsal 预演，再在写锁内复核并按 commitDomainCommand 原子提交
+      if (plan.bundles.length > 0) {
+        await this.commitDeliveryBundles(plan.bundles, currentCharacters);
+      }
+
+      // 2) 独立变更：严格保留现有提交方式（按来源分批走 commitChatState）
+      if (plan.bundles.length === 0) {
+        await this.commitPatches(varsPatches, 'vars_update');
+        await this.commitPatches(
+          statusEffectPatches.map((p) => ({
+            ...p,
+            metadata: { ...(p.metadata ?? {}), source: 'vars_update' },
+          })),
+          'vars_update:status_effects',
+        );
+        await this.commitPatches(questPatches, 'vars_update:quests');
+      } else {
+        const statusSet = new Set(statusEffectPatches);
+        const questSet = new Set(questPatches);
+        const indepVars: import('../types/types').StatePatch[] = [];
+        const indepStatus: import('../types/types').StatePatch[] = [];
+        const indepQuests: import('../types/types').StatePatch[] = [];
+        for (const p of plan.independentPatches) {
+          if (statusSet.has(p)) {
+            indepStatus.push({ ...p, metadata: { ...(p.metadata ?? {}), source: 'vars_update' } });
+          } else if (questSet.has(p)) {
+            indepQuests.push(p);
+          } else {
+            indepVars.push(p);
+          }
+        }
+        await this.commitPatches(indepVars, 'vars_update');
+        await this.commitPatches(indepStatus, 'vars_update:status_effects');
+        await this.commitPatches(indepQuests, 'vars_update:quests');
       }
     }
   }
@@ -2280,6 +2603,178 @@ export class AgentOrchestrator {
   // 无参的，于是 ③ 会印成「<json> 解析失败」并把异常整个丢掉，专为把落库失败上浮给 UI
   // 才存在的 `onStateCommitError` 也不触发。真机 debug loop 看见这条会去改 prompt，
   // 而实际该查的是 StateManager —— 掉状态且界面无提示，是最贵的一类误导。
+
+  /** 读取用于交付预演的当前角色快照：优先数据库权威状态，无数据时回落 context.characters */
+  private async loadCurrentCharactersForSettlement(): Promise<
+    import('../types/types').CharacterState[]
+  > {
+    try {
+      const { getCharacters } = await import('../persistence/database');
+      const dbChars = await getCharacters(this.saveId);
+      if (dbChars.length > 0) return dbChars;
+    } catch {
+      // 单测未初始化 Dexie 时回落内存上下文快照
+    }
+    return this.context.characters ?? [];
+  }
+
+  /** 读取用于交付预演的当前存档 profile（用于读取实时 FP 与已结算去重账本） */
+  private async loadCurrentProfileForSettlement(): Promise<
+    import('../types/types').SaveProfile | null
+  > {
+    try {
+      const { getProfile } = await import('../state/save-profile');
+      return await getProfile(this.saveId);
+    } catch {
+      // 单测未初始化 Dexie 时返回 null
+      return null;
+    }
+  }
+
+  /**
+   * CTX-01 第 3/4 步：执行全部交付事务组（先 PatchRehearsal 预演，再进写锁复核并原子提交），
+   * 生成并派发 `TurnDeliverySettlementReport`。
+   */
+  private async commitDeliveryBundles(
+    bundles: readonly DeliveryBundlePlan[],
+    currentCharacters: readonly import('../types/types').CharacterState[],
+  ): Promise<void> {
+    this.assertCurrent();
+    const { createStateManager } = await import('../state/state-manager');
+    this.assertCurrent();
+    const sm = createStateManager(this.saveId);
+
+    let latestCharacters: readonly import('../types/types').CharacterState[] = currentCharacters;
+    for (const bundle of bundles) {
+      const preflightErrors = [...bundle.preflightErrors];
+      if (preflightErrors.length === 0) {
+        // 锁外预演角色补丁（快速检出库存不足等冲突）
+        const rehearsal = rehearseDeliveryBundle(bundle.patches, latestCharacters);
+        if (!rehearsal.ok) {
+          preflightErrors.push(...rehearsal.errors);
+        }
+      }
+
+      let outcome: DeliverySettlementOutcome;
+      if (typeof sm.commitDeliverySettlement === 'function') {
+        outcome = await sm.commitDeliverySettlement({
+          sourceTurnKey: this.sourceTurnKey,
+          deliveryId: bundle.deliveryId,
+          patches: bundle.patches,
+          questNames: bundle.questNames,
+          itemNames: bundle.itemNames,
+          receiptNames: bundle.receiptNames,
+          preflightErrors,
+          netContract: bundle.netContract,
+          isCurrent: () => !this.cancelled,
+        });
+      } else {
+        // 仅兜底未 mock commitDeliverySettlement 的旧单测桩
+        const errors = preflightErrors.length > 0 ? preflightErrors : [];
+        if (errors.length > 0) {
+          outcome = {
+            deliveryId: bundle.deliveryId,
+            saveId: this.saveId,
+            sourceTurnKey: this.sourceTurnKey,
+            status: 'failed',
+            questNames: bundle.questNames,
+            itemNames: bundle.itemNames,
+            receiptNames: bundle.receiptNames,
+            errors,
+            conflictNotice: formatDeliveryConflictNotice({
+              deliveryId: bundle.deliveryId,
+              questNames: bundle.questNames,
+              itemNames: bundle.itemNames,
+              errors,
+            }),
+            patchesApplied: 0,
+          };
+        } else {
+          const r = await sm.commitChatState(bundle.patches, { isCurrent: () => !this.cancelled });
+          outcome =
+            r.errors.length > 0
+              ? {
+                  deliveryId: bundle.deliveryId,
+                  saveId: this.saveId,
+                  sourceTurnKey: this.sourceTurnKey,
+                  status: 'failed',
+                  questNames: bundle.questNames,
+                  itemNames: bundle.itemNames,
+                  receiptNames: bundle.receiptNames,
+                  errors: r.errors,
+                  conflictNotice: formatDeliveryConflictNotice({
+                    deliveryId: bundle.deliveryId,
+                    questNames: bundle.questNames,
+                    itemNames: bundle.itemNames,
+                    errors: r.errors,
+                  }),
+                  patchesApplied: 0,
+                }
+              : {
+                  deliveryId: bundle.deliveryId,
+                  saveId: this.saveId,
+                  sourceTurnKey: this.sourceTurnKey,
+                  status: 'committed',
+                  questNames: bundle.questNames,
+                  itemNames: bundle.itemNames,
+                  receiptNames: bundle.receiptNames,
+                  errors: [],
+                  patchesApplied: r.patchesApplied,
+                };
+        }
+      }
+
+      if (outcome.status === 'committed') {
+        latestCharacters = await this.loadCurrentCharactersForSettlement();
+      }
+      this.deliveryOutcomes.push(outcome);
+      if (outcome.status === 'failed') {
+        this.events.onStateCommitError?.('delivery_settlement', outcome.errors);
+      }
+    }
+
+    this.deliverySettlementReport = buildTurnDeliverySettlementReport(
+      this.saveId,
+      this.sourceTurnKey,
+      this.deliveryOutcomes,
+    );
+    await this.events.onDeliverySettlement?.(this.deliverySettlementReport);
+  }
+
+  /**
+   * 兜底：若 Stage 2 已有交付声明或暂存补丁，但 vars_update 未能执行，明确产出失败报告而不静默丢弃。
+   */
+  private async finalizeUnsettledDeliveriesOnMissingVarsUpdate(): Promise<void> {
+    const collector = this.deliveryCollector;
+    if (!collector) return;
+    const pendingIds = new Set<string>([
+      ...collector.heldDispatcherPatches.keys(),
+      ...collector.stagedEntityPatches.keys(),
+      ...collector.stageFailures.keys(),
+      ...collector.declaredEntityGens.map((d) => d.deliveryId),
+      ...collector.declaredQuestUpdates.map((d) => d.deliveryId),
+      ...collector.declaredItemUpdates.map((d) => d.deliveryId).filter((id): id is string => !!id),
+    ]);
+    if (pendingIds.size === 0) return;
+
+    const bundles: DeliveryBundlePlan[] = [...pendingIds].map((deliveryId) => ({
+      deliveryId,
+      patches: [],
+      questNames: collector.declaredQuestUpdates
+        .filter((q) => q.deliveryId === deliveryId && q.marker.attributes.name)
+        .map((q) => q.marker.attributes.name as string),
+      itemNames: collector.declaredItemUpdates
+        .filter((d) => d.deliveryId === deliveryId && d.marker.attributes.target.trim())
+        .map((d) => d.marker.attributes.target.trim()),
+      receiptNames: [],
+      preflightErrors: [
+        ...(collector.stageFailures.get(deliveryId) ?? []),
+        '状态更新阶段（vars_update）未完成，交付未结算',
+      ],
+    }));
+    const currentCharacters = await this.loadCurrentCharactersForSettlement();
+    await this.commitDeliveryBundles(bundles, currentCharacters);
+  }
 
   /** ① 解析 stage 输出里的 `<json>` 块；失败返回 null 并带上异常对象 */
   private parseStageJson(jsonText: string, source: string): Record<string, any> | null {
@@ -2472,10 +2967,18 @@ export class AgentOrchestrator {
       currentStage: this.currentStage,
       agentResults: new Map(this.results),
       status: this.status,
+      ...(this.deliverySettlementReport
+        ? { deliverySettlement: this.deliverySettlementReport }
+        : {}),
     };
   }
 
   // ========== Getters ==========
+
+  /** 获取本回合交付结算报告（无交付事务时为 null） */
+  getDeliverySettlementReport(): TurnDeliverySettlementReport | null {
+    return this.deliverySettlementReport;
+  }
 
   /** 获取当前所有 Agent 结果 */
   getResults(): ReadonlyMap<string, AgentResult> {

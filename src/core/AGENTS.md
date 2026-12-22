@@ -43,7 +43,7 @@
 
 - `content/lore-routing.ts`：双模式唯一 audiences 权限、停用/排除与依赖闭包共同判据（含 EJS 间接读取）、旧作者默认映射与诊断；Agent 世界书清单已退役。
 - `memory/story-memory-source.ts`：生成/读取/锁内提交共用完整来源与正文指纹；v29 `storyArchiveRetries` 绑定原判断回合自动恢复，不以后一轮证据替代。旧缺指纹记录失效可补建，语义未知不伪造。
-- `content/lore-selection.ts`：无正文目录、独立选择调用、区域快照键、依赖闭包；`content/lore-protocol.ts` 验证显式路由修订。
+- `content/lore-selection.ts`：无正文目录、独立选择调用、区域快照键、依赖闭包；`content/lore-protocol.ts` 验证显式路由修订；`content/entity-lore-filter.ts` 按实体类型/场景在模板与 EJS 求值前裁剪 `entity_gen` 可读世界书并提供只读安全 `query_lore` 渲染。
 - 日历 v1：`calendar/calendar-{sources,view,store}.ts` + `types/types-calendar.ts`。按存档隔离、完全本地；来源是世界书 `keyDates`、已登场角色生日与玩家条目。Dexie v33 `saveCalendars` 每存档一行，**不进快照**，进两种备份，删档级联。🔴 `prompts/` `agents/` `memory/` 不得引用日历模块（`tests/calendar-isolation-gate.test.ts`）。显示选择的写入是增量的（`persistCalendarHidden`），别改回整份列表替换 —— 界面连点两下会互相覆盖。设计见 [日历系统 v1](../../docs/planning/2026-11-13-calendar-system-v1-design.md)。
 - 📌 2026-11-20 露骨内容开关：`content/nsfw-filter.ts` 是唯一真源（`<nsfw>`/`<sfw>` 语义、lint、`filterNsfwBooks`、`filterNsfwMessages`、`isPresetPromptActive`；开关经 `runtime/engine-settings.ts` 的 `nsfwContent`，缺省 false）。🔴 只在使用时过滤、永不写回：世界书正文在 `worldbook-loader` 的 EJS 渲染**之后**逐条剥，开局冻结的 fixedLore 在 `story-context-v2` 读取时剥，`AgentClient.buildRequestBody` 是出口安全网（只碰字符串 `content`，不碰 `native`）。挑预设条目一律走 `isPresetPromptActive`，别再写 `p.enabled !== false`。内容仓 `tools/nsfw-markup.mjs` 是镜像，两仓共用 `tests/fixtures/nsfw-markup-vectors.json`。设计见 [露骨内容开关](../../docs/planning/2026-11-20-explicit-content-switch-design.md)。📌 2026-11-25（审查 A10 / A11，`fix/nsfw-switch-leaks`）：开关为开时 Agent 模式 baseline signature 末尾多一个字段（开 → 关重基线，关时签名不变）；缓存直出的会话签名同理（见上方缓存直出条）。给模型的角色定义经 `resolveCharacterLoreLinks(…, {enabled, sourceBooks})` 按开关投影，`buildCharacterContext` 关模式以投影为准；旧档首轮冻结与挂定义经 `prepareTurnCharacterDefinitions` 的 `toFreeze`，用开关过滤前（同一存档白名单）的书，给模型的是 `forModel`。
 - `content/lore-key-dates.ts`：条目元数据 `extra.lore.keyDates`（节庆等关键日期）的严格校验、容错解析与日期判定，每月 30 天。🔴 只供本地日历，**不进入任何提示词**，也不参与 `regionSnapshotKey`；内容包安装校验的字段白名单在 `lore-protocol.ts`，内容仓 `tools/lore-protocol-conditions.mjs` 另有一份。格式见 [关键日期格式设计](../../docs/planning/2026-11-13-key-date-lore-format-design.md)。
@@ -64,7 +64,7 @@ src/core/                    ← 核心引擎
 │   ├── session.ts / transport.ts / provider-messages.ts  ← 候选、重抽、单次主请求与协议适配
 │   ├── presets.ts / preset-config.ts / preset-adapter.ts / body-pool.ts ← ST 配置、按档差异、模型组合、历史过滤与权重
 │   ├── prompt/              ← 包内预设、世界书、宏、QuickJS 投影及 Prime 消息重排
-│   ├── replay.ts / settle.ts / patch.ts / changes.ts    ← 开局、更新块、MVU 操作与实际差异
+│   ├── replay.ts / settle.ts / patch.ts / delivery.ts / changes.ts ← 开局、更新块、MVU 操作、交付账本校验与实际差异
 │   ├── actions/             ← 本地操作和双扣保护
 │   └── floor-store.ts / floor-backup.ts / archive.ts    ← 指针与草稿并发校验、只读分支、备份、恢复及删除预检
   │
@@ -418,6 +418,7 @@ src/core/                    ← 核心引擎
   │         `amendCurrentTurnSnapshot`（后者自己拿锁，放进锁内就是自等死锁）
   ├── state/patch-reducer.ts              ← 🆕 [2026-11-25 / 审查 R5] 补丁纯变换唯一实现（角色域 + 档案域）；StateManager handler、
   │                                    状态树翻译层（`reduceStatePatch`）与 `state/patch-rehearsal.ts` 共用
+  ├── state/delivery-settlement.ts        ← 🆕 [2026-12-22 / CTX-01] 旧 Agent 交付计划构建、工作态顺序演进与 `DeliveryNetContract` 事务净额核验
   ├── character/attribute-allocation.ts       ← 自由属性点分配的引擎侧唯一入口（校验上限查 `getTierConfig`，
   │                                    落库走 `commitChatState`）。🔴 补丁只写 attributes + freeAttrPoints，
   │                                    **绝不碰 level/tier** —— 那两个字段的差值正是自动加点钩子的判据
