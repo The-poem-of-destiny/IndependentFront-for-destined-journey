@@ -449,7 +449,6 @@ function onEscapeCapture(e: KeyboardEvent) {
   if (turn) {
     if (
       turn.panel ||
-      turn.creating ||
       turn.library ||
       turn.editor ||
       turn.confirming ||
@@ -716,7 +715,7 @@ function onModalOpenChange(v: boolean) {
         </ChatFlow>
         <StatusHUD
           :turn-floor="turn?.active?.data"
-          :turn-user="turn?.rules?.prompt?.user"
+          :turn-user="turn?.view?.history[0]?.data.creation?.name ?? turn?.rules?.prompt?.user"
           :turn-busy="turn?.busy"
           @tool-click="handleToolClick"
         />

@@ -61,6 +61,17 @@ beforeEach(() => {
   });
 });
 
+it('选择自定义性别后可以填写建档资料', () => {
+  mockCreate.gender = '自定义';
+  const wrapper = shallowMount(CreateStepBasic);
+  const input = wrapper
+    .findAllComponents({ name: 'FormInput' })
+    .find((field) => field.props('label') === '自定义性别')!;
+  input.vm.$emit('update:modelValue', '测试性别');
+  expect(mockCreate.customGender).toBe('测试性别');
+  wrapper.unmount();
+});
+
 describe('CreateStepBasic — 消耗明细', () => {
   it('★ 列出等级、额外属性点、金钱、命运点数的花费与合计（C-09）', () => {
     const text = shallowMount(CreateStepBasic).find('.cost-summary').text();

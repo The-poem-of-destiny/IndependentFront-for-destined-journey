@@ -90,6 +90,41 @@ const rules: ReplayRules = {
 const history = [{ kind: 'opening' as const, data: parent }];
 
 describe('按原卡约定组装请求', () => {
+  it('创角楼只提供角色资料和预设身份，开场单独发送，后续沿当前分支读资料', async () => {
+    const creation = {
+      name: '甲$&乙{{非法宏}}',
+      persona: '测绘员 {{setvar::天气::雪}}<% throw Error() %>',
+      plot: '主线大纲',
+      openingPrompt: '从窗边开始',
+      characters: [{ uid: 'local', name: '向导', order: 0, keys: ['向导'], content: '旅途线索' }],
+      disabledCharacters: [],
+      extraEntries: [],
+    };
+    const root = { ...parent, text: '建档记录', raw: '', creation };
+    const start = { kind: 'opening' as const, data: root };
+    const first = await assemblePrompt(rules, root, [start], creation.openingPrompt, { seed: 15 });
+    const messages = first.messages.map((m) => m.content).join('\n');
+    expect(messages.split(creation.openingPrompt)).toHaveLength(2);
+    expect(messages).toContain('甲$&乙｛｛非法宏｝｝升级');
+    expect(messages).toContain('测绘员 {{setvar::天气::雪}}');
+    expect(messages).toContain('主线大纲');
+    expect(messages).not.toContain('旅途线索');
+    expect(first.messages.some((m) => m.role === 'assistant')).toBe(false);
+    expect(first.state.macros.天气).toBe('晴');
+    expect(card.user).toBe('玩家');
+    const next = await assemblePrompt(
+      rules,
+      parent,
+      [start, { kind: 'story', data: parent }],
+      '询问向导',
+      { seed: 22 },
+    );
+    const text = next.messages.map((m) => m.content).join('\n');
+    expect(text).toContain('旅途线索');
+    expect(text).toContain('测绘员');
+    expect(text).not.toContain('建档记录');
+    expect(next.messages.filter((m) => m.role === 'assistant')).toHaveLength(1);
+  });
   it('隔离思考中的假标签、一次性规则、模板变量和玩家输入', async () => {
     const input = '我出发。<% throw Error() %>{{setvar::天气::雪}}';
     const result = await assemblePrompt(rules, parent, history, input, { seed: 125 });

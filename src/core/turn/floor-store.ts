@@ -12,6 +12,7 @@ import { floorDiagnostics, journalDiagnostics } from './diagnostics';
 
 /** 已结算的完整快照。运行状态与正文一起恢复，切换分支时不重放操作。 */
 export type FloorData = {
+  creation?: import('./creation').CreatedRole;
   stat: Record<string, unknown>;
   runtime: Record<string, unknown>;
   text: string;
@@ -80,7 +81,7 @@ type FloorSummary = Omit<Floor, 'data'> & {
   data: Pick<FloorData, 'input' | 'text'>;
 };
 type Message = FloorSummary & {
-  data: Pick<FloorData, 'input' | 'text' | 'raw' | 'contentId'>;
+  data: Pick<FloorData, 'input' | 'text' | 'raw' | 'contentId' | 'creation'>;
   presentation?: { location?: string; summary?: string };
   sequence?: number;
 };
@@ -133,7 +134,7 @@ function message(row: Floor | Message): Message {
     id,
     saveId,
     parentId,
-    data: { input, text, raw, contentId },
+    data: { input, text, raw, contentId, creation },
   } = row;
   if ('kind' in row) return row;
   const kind =
@@ -144,7 +145,7 @@ function message(row: Floor | Message): Message {
     saveId,
     parentId,
     kind,
-    data: { input, text, raw, contentId },
+    data: { input, text, raw, contentId, ...(creation ? { creation } : {}) },
     ...(presentation ? { presentation } : {}),
   };
 }
@@ -352,14 +353,20 @@ export class FloorStore {
     return (await this.orderedHeads()).map(({ saveId, updatedAt }) => ({ id: saveId, updatedAt }));
   }
 
+  async creation(saveId: string) {
+    return (await this.floors.get([saveId, ROOT_ID]))?.data.creation;
+  }
+
   async list() {
     return this.db.transaction('r', this.heads, this.floors, async () => {
       const heads = await this.orderedHeads();
       const rows = await this.floors.bulkGet(heads.map((h) => [h.saveId, h.headId]));
+      const roots = await this.floors.bulkGet(heads.map((h) => [h.saveId, ROOT_ID]));
       return heads.map((h, i) => {
         const row = rows[i];
         return {
           saveId: h.saveId,
+          name: roots[i]?.data.creation?.name,
           head: pointer(h),
           contentId: row?.data.contentId ?? '',
           text: row?.data.text ?? '存档缺少活动楼层，请从备份恢复',

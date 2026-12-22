@@ -14,8 +14,6 @@ import { useUIStore } from '@ui/stores/ui-store';
 const mocks = vi.hoisted(() => ({
   dbName: '',
   confirm: vi.fn(async () => true),
-  loadDefault: vi.fn(async () => ({ name: '测试预设', mode: 'direct', warnings: [] })),
-  fromPack: false,
   generate: vi.fn<TurnSession['generate']>(),
   local: vi.fn<TurnSession['local']>(),
   client: vi.fn((_pool: unknown, endpointId: string) => ({ endpointId })),
@@ -35,9 +33,6 @@ vi.mock('@engine/turn/floor-store', async (importActual) => {
 vi.mock('@ui/lib/turn-rules', () => ({
   loadReferenceRules: async () =>
     ({
-      get presetFromPack() {
-        return mocks.fromPack;
-      },
       contentId: 'test',
       plan: { version: 'test' },
       initial: {},
@@ -80,7 +75,6 @@ vi.mock('@ui/stores/api-source-store', () => ({
 }));
 vi.mock('@ui/lib/turn-client', () => ({ createTurnClient: mocks.client }));
 vi.mock('@ui/lib/turn-presets', () => ({
-  loadNewGamePreset: mocks.loadDefault,
   resolveTurnPreset: vi.fn(),
 }));
 vi.mock('@engine/turn/session', () => ({
@@ -96,9 +90,7 @@ let page: VueWrapper;
 beforeEach(() => {
   setActivePinia(createPinia());
   mocks.dbName = 'turn-game-test-' + crypto.randomUUID();
-  mocks.fromPack = false;
   mocks.confirm.mockReset().mockResolvedValue(true);
-  mocks.loadDefault.mockClear();
   mocks.generate.mockReset().mockResolvedValue({ status: 'cancelled' });
   mocks.local.mockReset();
   mocks.client.mockClear();
@@ -153,12 +145,20 @@ async function menu(id: 'settings' | 'saves' | 'home') {
   await page.get('button[data-menu="' + id + '"]').trigger('click');
 }
 
-async function start() {
+async function start(generationMode = 'direct') {
   const ui = useUIStore();
-  ui.navigate('turn');
+  const saveId = 'card-' + Date.now() + '-' + crypto.randomUUID();
+  await store.start(saveId, {
+    text: '抵达驿站',
+    raw: '抵达驿站',
+    input: '',
+    contentId: 'test',
+    operations: [],
+    stat: {},
+    runtime: { kind: 'opening', endpointId: 'first', generationMode },
+  });
+  ui.navigate('turn', saveId);
   display();
-  await vi.waitFor(() => expect(button('开始旅程').attributes('disabled')).toBeUndefined());
-  await button('开始旅程').trigger('click');
   await vi.waitFor(() => expect(endpoint()).toBe('first'));
   expect(page.get('[data-floor="0"]').text()).toContain('抵达驿站');
   expect(ui.turnSaveId).toMatch(/^card-/);
@@ -182,19 +182,9 @@ async function leaveDraft(stage: 'settle' | 'generate' = 'settle') {
   return { id, draft, floor };
 }
 
-it('建档确认前不写开场，两种直出共用存档入口，缓存档进入设置仍保留模式', async () => {
+it('缓存直出档沿用游戏页，进入设置仍保留模式', async () => {
   const ui = useUIStore();
-  ui.navigate('turn');
-  display();
-  await vi.waitFor(() => expect(button('开始旅程').attributes('disabled')).toBeUndefined());
-  expect(await store.list()).toHaveLength(0);
-  expect(page.findAll('.mode-choices input').map((el) => el.attributes('value'))).toEqual([
-    'direct',
-    'direct_cached',
-  ]);
-  await page.get('input[value="direct_cached"]').setValue(true);
-  await button('开始旅程').trigger('click');
-  await vi.waitFor(() => expect(endpoint()).toBe('first'));
+  await start('direct_cached');
   expect(page.find('.game-page-layout .top-bar').exists()).toBe(true);
   expect(page.find('.game-body .side-toolbar [data-tool="preset"]').exists()).toBe(true);
   expect(page.find('.game-body .chat-flow .input-bar').exists()).toBe(true);
@@ -233,24 +223,95 @@ it.each(['', 'second'])(
   },
 );
 
-it('从原卡存档目录修复新档默认预设时不传当前档，不覆盖原档的行动', async () => {
-  mocks.fromPack = true;
+it('创角时暂存原档未发行动，取消后回到原档', async () => {
   const id = await start();
+  const ui = useUIStore();
   await input().setValue('尚未发送的行动');
   await menu('saves');
   await vi.waitFor(() => expect(button('新建存档').element.disabled).toBe(false));
-  mocks.loadDefault.mockRejectedValueOnce(new Error('默认偏好损坏'));
+  mocks.confirm.mockResolvedValueOnce(false);
   await button('新建存档').trigger('click');
-  await vi.waitFor(() => expect(button('检查预设').element.disabled).toBe(false));
-  await button('检查预设').trigger('click');
-  expect(page.get('.apply-default').text()).toBe('应用为默认');
-  await button('应用为默认').trigger('click');
-  await vi.waitFor(() => expect(button('开始旅程').element.disabled).toBe(false));
-  expect(mocks.loadDefault).toHaveBeenCalledTimes(3);
-  expect(useUIStore().turnSaveId).toBe(id);
-  expect(input().element.value).toBe('尚未发送的行动');
+  expect(ui.currentView).toBe('turn');
+  await button('新建存档').trigger('click');
+  await vi.waitFor(() => expect(ui.currentView).toBe('create'));
+  expect(ui.turnComposer?.input).toBe('尚未发送的行动');
+  page.unmount();
+  ui.back();
+  display();
+  await vi.waitFor(() => expect(input().element.value).toBe('尚未发送的行动'));
+  expect(ui.turnSaveId).toBe(id);
   expect(await store.list()).toHaveLength(1);
+  expect(mocks.generate).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  '创建后按本次确认发送开场，重新读档只回填（自动发送 %s）',
+  async (autoOpen) => {
+    const ui = useUIStore();
+    const id = 'card-new';
+    await store.start(id, {
+      text: '测试角色 · Lv.2',
+      input: '',
+      raw: '',
+      stat: {},
+      operations: [],
+      contentId: 'test',
+      creation: {
+        name: '测试角色',
+        persona: '人物',
+        openingPrompt: '从雨夜开始',
+        characters: [],
+        disabledCharacters: [],
+        extraEntries: [],
+      },
+      runtime: { kind: 'opening', endpointId: 'second', generationMode: 'direct' },
+    });
+    ui.navigate('turn', id);
+    if (autoOpen) ui.turnOpeningId = id;
+    display();
+    await vi.waitFor(() => expect(input().element.value).toBe('从雨夜开始'));
+    expect(page.get('[data-floor="0"]').text()).toContain('测试角色');
+    expect(endpoint()).toBe('second');
+    if (autoOpen) {
+      await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+      expect(mocks.generate.mock.calls[0][0]).toMatchObject({
+        mode: 'next',
+        input: '从雨夜开始',
+        saveId: id,
+        client: { endpointId: 'second' },
+      });
+    }
+    expect(ui.turnOpeningId).toBeUndefined();
+    page.unmount();
+    display();
+    await vi.waitFor(() => expect(input().element.value).toBe('从雨夜开始'));
+    expect(mocks.generate).toHaveBeenCalledTimes(autoOpen ? 1 : 0);
+    expect((await store.read(id))?.floors).toHaveLength(1);
+    page.unmount();
+    const local = {
+      text: '整理装备',
+      input: '',
+      raw: '',
+      stat: {},
+      operations: [],
+      contentId: 'test',
+      runtime: { kind: 'local', generationMode: 'direct' },
+    };
+    await store.commit(id, { headId: '0', revision: 0 }, '0', '准备', local);
+    display();
+    await vi.waitFor(() => expect(input().element.value).toBe('从雨夜开始'));
+    page.unmount();
+    await store.commit(id, { headId: '准备', revision: 1 }, '准备', '第一幕', {
+      ...local,
+      runtime: { kind: 'story', generationMode: 'direct' },
+      text: '雨停',
+      raw: '雨停',
+    });
+    display();
+    await vi.waitFor(() => expect(input().element.value).toBe(''));
+    expect(mocks.generate).toHaveBeenCalledTimes(autoOpen ? 1 : 0);
+  },
+);
 
 it('新建后从设置返回和从存档目录继续都沿用同一原卡档', async () => {
   const id = await start();
@@ -439,7 +500,7 @@ it('另一页推进后又回到同一楼，旧版本草稿只可查看，丢弃�
   expect(mocks.generate).not.toHaveBeenCalled();
 });
 
-it('游玩中从存档管理新建，真正的建档弹窗位于存档窗口上方且可取消', async () => {
+it('游玩中从存档管理新建进入原创建页，不再叠加第二个简易建档弹窗', async () => {
   const id = await start();
   page.unmount();
   display(true);
@@ -452,12 +513,9 @@ it('游玩中从存档管理新建，真正的建档弹窗位于存档窗口上�
     );
   await vi.waitFor(() => expect(findStart()?.disabled).toBe(false));
   findStart()!.click();
-  const dialogs = () => Array.from(document.querySelectorAll<HTMLElement>('[role=dialog]'));
-  await vi.waitFor(() => expect(dialogs()).toHaveLength(2));
-  expect(dialogs()[0].querySelector('.save-panel')).not.toBeNull();
-  expect(dialogs()[1].querySelector('.mode-choices')).not.toBeNull();
-  dialogs()[1].querySelector<HTMLButtonElement>('.modal-close')!.click();
-  await vi.waitFor(() => expect(dialogs()).toHaveLength(1));
+  await vi.waitFor(() => expect(useUIStore().currentView).toBe('create'));
+  expect(document.querySelectorAll('[role=dialog]')).toHaveLength(1);
+  expect(document.querySelector('.mode-choices')).toBeNull();
   expect(useUIStore().turnSaveId).toBe(id);
   expect(await store.list()).toHaveLength(1);
 });

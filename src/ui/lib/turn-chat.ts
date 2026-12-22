@@ -36,7 +36,11 @@ export function turnChatMessages(
       timestamp: 0,
       turn,
       floor: {
-        label: turn === 0 ? '序章' : '第 ' + turn + ' 楼' + (kind === 'local' ? ' · 本地行动' : ''),
+        label: data.creation
+          ? '角色创建'
+          : turn === 0
+            ? '序章'
+            : '第 ' + turn + ' 楼' + (kind === 'local' ? ' · 本地行动' : ''),
         location: turnNarrativeText(filter(presentation?.location)),
         summary: turnNarrativeText(filter(presentation?.summary)),
       },

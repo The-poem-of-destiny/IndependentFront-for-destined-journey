@@ -1,5 +1,6 @@
 import { hashMediaBytes } from '../assets/media-hash';
 import { isDirectMode } from '../story/generation-mode';
+import { createdRole } from './creation';
 import { DANGEROUS_PATH_SEGMENTS } from '../variables/var-resolver';
 import type { Floor, FloorStore, Head, JournalEntry } from './floor-store';
 
@@ -239,6 +240,11 @@ function validate(payload: unknown): asserts payload is Payload {
     ) {
       throw new Error('楼层快照损坏');
     }
+    if (
+      data.creation !== undefined &&
+      (row.id !== '0' || !createdRole.safeParse(data.creation).success)
+    )
+      throw new Error('角色创建资料损坏或不在起始楼层');
     if (contentId && contentId !== data.contentId) throw new Error('存档内容版本不一致');
     // 旧版原卡档没有此字段，始终按普通直出读取。切换到兄弟楼也不能切换模式。
     const saved = data.runtime.generationMode;

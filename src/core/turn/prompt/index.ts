@@ -15,6 +15,8 @@ import { historyText } from '../settle';
 import { createMacros } from './macros';
 import { renderTemplates } from './templates';
 import { selectLore } from './world';
+import { creationLore } from './creation-lore';
+import { creationContext, scopedCardPrompt } from '../creation';
 import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
 
@@ -53,7 +55,7 @@ function historyMessages(
       throw new Error('历史消息含未处理的更新块');
     return content;
   };
-  const chat = history.filter((row) => row.kind !== 'local');
+  const chat = history.filter((row) => row.kind !== 'local' && !row.data.creation);
   const cached = cache?.history.project(cache.scope, chat, render);
   if (cached) trace.cachedHistory = cached.hits;
   for (const [index, item] of chat.entries()) {
@@ -107,9 +109,10 @@ export async function assemblePrompt(
   input: string,
   options: Options,
 ) {
-  const card = rules.prompt;
-  if (!card || !rules.geo || parent.contentId !== rules.contentId)
+  if (!rules.prompt || !rules.geo || parent.contentId !== rules.contentId)
     throw new Error('缺少匹配的卡片、地理或预设');
+  const creation = history[0]?.data.creation;
+  const card = scopedCardPrompt(rules.prompt, creation);
   if (!input.trim()) throw new Error('缺少本轮玩家输入');
   const trace: PromptTrace = {
     preset: card.preset,
@@ -144,7 +147,9 @@ export async function assemblePrompt(
   }
   const injections = (parent.runtime.prompts ?? []) as Injection[];
   const { selected, sticky } = selectLore(
-    card.lore,
+    creation
+      ? creationLore(card.lore, creation, rules.creationEntries ?? [], parent.stat)
+      : card.lore,
     past.map((m) => m.content),
     state.sticky,
     expand,
@@ -222,7 +227,7 @@ export async function assemblePrompt(
       throw new Error('未支持的规则注入位置 ' + p.id);
     inject(p.depth, {
       role: 'system',
-      content: p.content.replace(/{{user}}/g, card.user),
+      content: p.content.replace(/{{user}}/g, () => card.user),
       ids: ['rule.' + p.id],
     });
   }
@@ -272,6 +277,15 @@ export async function assemblePrompt(
       ...local,
     ]);
   }
+  if (creation)
+    inject(1, {
+      role: 'system',
+      content: creationContext(
+        creation,
+        past.slice(-2).map((m) => m.content),
+      ),
+      ids: ['creation'],
+    });
   // 已确认的分层记忆只作为纯文本插入，不能触发模板、世界书或宏。
   for (const item of options.journal?.injections ?? [])
     inject(item.depth, { role: 'system', content: item.content, ids: ['summary.' + item.id] });

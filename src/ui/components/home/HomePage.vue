@@ -187,9 +187,9 @@ onUnmounted(() => {
   document.body.classList.remove('home-entered');
 });
 
-/** 与存档管理窗口走同一入口。固定原卡使用卡内开局。 */
+/** 首页和存档管理共用八步创建向导。 */
 function newGame() {
-  ui.navigate(turnCardEnabled ? 'turn' : 'create');
+  ui.navigate('create');
 }
 
 function exitApp() {

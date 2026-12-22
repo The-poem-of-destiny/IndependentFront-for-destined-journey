@@ -52,9 +52,12 @@ const selectedTurn = computed(() => {
 });
 const title = !turn && turnCardEnabled ? '旧档管理' : '存档管理';
 
-function turnTitle(id: string) {
+function turnTitle(id: string, name?: string) {
   const stamp = /^card-(\d+)-/.exec(id)?.[1];
-  return stamp ? new Date(Number(stamp)).toLocaleString('zh-CN') : '恢复档 · ' + id.slice(-8);
+  const label = stamp
+    ? new Date(Number(stamp)).toLocaleString('zh-CN')
+    : '恢复档 · ' + id.slice(-8);
+  return name ? filter(name) + ' · ' + label : label;
 }
 
 // 持久化的待修复回复会随存档继续保留，不属于需要确认放弃的临时输入。
@@ -210,7 +213,7 @@ function continuePlaying() {
 
 function newGame() {
   close();
-  ui.navigate(turnCardEnabled ? 'turn' : 'create');
+  ui.navigate('create');
 }
 
 function loadGame(saveId: string) {
@@ -550,7 +553,7 @@ function formatTime(timestamp: number) {
                 /></span>
                 <span class="save-info">
                   <span class="save-name"
-                    >{{ turnTitle(item.saveId) }}
+                    >{{ turnTitle(item.saveId, item.name) }}
                     <span
                       v-if="turn.active?.saveId === item.saveId"
                       class="save-badge save-badge-playing"
@@ -653,7 +656,7 @@ function formatTime(timestamp: number) {
                     <i class="fa-solid fa-book-open" />
                   </div>
                   <div class="preview-info">
-                    <h3>{{ turnTitle(selectedTurn.saveId) }}</h3>
+                    <h3>{{ turnTitle(selectedTurn.saveId, selectedTurn.name) }}</h3>
                     <p v-if="!turn.compatible(selectedTurn.contentId)" class="text-muted text-sm">
                       需要匹配的原卡版本才能继续游玩。
                     </p>

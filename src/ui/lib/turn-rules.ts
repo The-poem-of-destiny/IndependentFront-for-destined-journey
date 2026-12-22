@@ -1,4 +1,5 @@
 import type { ReplayRules } from '@engine/turn/replay';
+import { creationEntries } from '@engine/turn/creation';
 import { hashMediaBytes } from '@engine/assets/media-hash';
 import {
   getActivePackPayload,
@@ -114,6 +115,7 @@ export async function loadReferenceRules(): Promise<ReplayRules> {
   const sandbox = isolate(quickJS, module, pack);
   const rules: ReplayRules = {
     ...data,
+    creationEntries: creationEntries(pack.worldBooks),
     normalize: (stat) => sandbox.run('normalize', [stat]),
     apply: (stat, previous, { date, messageId, prompts }, seed, local = false) =>
       sandbox.run('apply', [stat, previous, { date, messageId, prompts }, seed, local]),

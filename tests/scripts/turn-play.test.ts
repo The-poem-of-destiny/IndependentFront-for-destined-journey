@@ -1,0 +1,92 @@
+// @vitest-environment node
+import { createServer, request } from 'node:http';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { localCardOnly } from '../../scripts/turn-lab/play-content.mjs';
+
+// Windows 受限账户不能创建链接。只替换链接解析结果，其余文件仍走真实路径。
+vi.mock('node:fs/promises', async (load) => {
+  const fs = await load<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    realpath: (file: string) =>
+      file.endsWith('bloodlines.json') ? join(__dirname, 'outside.json') : fs.realpath(file),
+  };
+});
+
+describe('本机原卡开发入口', () => {
+  const root = realpathSync(mkdtempSync(join(__dirname, '.play-')));
+  const data = join(root, 'data');
+  const files = [
+    'content/catalog',
+    'content/characters',
+    'worldbooks/system_core',
+    'worldbooks/character',
+    'defaults/agent-config',
+    'defaults/turn-presets',
+  ];
+  const handle = localCardOnly(data, 5173);
+  const server = createServer((req, res) => {
+    handle(req, res, () => res.writeHead(404).end());
+  });
+  let port: number;
+
+  beforeAll(async () => {
+    for (const dir of ['content', 'defaults', 'worldbooks']) {
+      mkdirSync(join(data, dir), { recursive: true });
+    }
+    for (const file of [...files, 'defaults/not-public']) {
+      writeFileSync(join(data, file + '.json'), JSON.stringify({ file }));
+    }
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('未分配测试端口');
+    port = address.port;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function get(path: string, method = 'GET', headers = {}) {
+    return new Promise<{ status: number; body: string; cache?: string }>((resolve, reject) => {
+      request(
+        { host: '127.0.0.1', port, path, method, headers: { host: 'localhost:5173', ...headers } },
+        (res) => {
+          let body = '';
+          res.setEncoding('utf8').on('data', (data) => {
+            body += data;
+          });
+          res.on('end', () =>
+            resolve({ status: res.statusCode!, body, cache: res.headers['cache-control'] }),
+          );
+        },
+      )
+        .on('error', reject)
+        .end();
+    });
+  }
+
+  it('向导、原卡预设和大纲只读同一套明确列出的 JSON', async () => {
+    for (const file of files) {
+      const response = await get('/data/' + file + '.json?v=1');
+      expect(response).toEqual({ status: 200, body: JSON.stringify({ file }), cache: 'no-store' });
+    }
+  });
+
+  it('禁止写入、跨源和越界文件，缺少指定文件时不回退占位', async () => {
+    const url = '/data/content/catalog.json';
+    expect((await get(url, 'PUT')).status).toBe(405);
+    expect((await get(url, 'GET', { origin: 'https://example.invalid' })).status).toBe(403);
+    expect((await get(url, 'GET', { host: 'example.invalid' })).status).toBe(403);
+    expect((await get('/data/defaults/not-public.json')).status).toBe(404);
+    expect((await get('/data/content/../defaults/not-public.json')).status).toBe(404);
+    expect((await get('/data/content/locations.json')).status).toBe(404);
+  });
+
+  it('拒绝将目录链接到只读根之外', async () => {
+    expect((await get('/data/content/bloodlines.json')).status).toBe(403);
+  });
+});

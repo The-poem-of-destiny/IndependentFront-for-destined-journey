@@ -205,7 +205,7 @@ afterEach(() => {
 });
 
 describe('HomePage 主存档按钮', () => {
-  it('原卡配置的首页只提供一个存档入口，开局和存档目录共用游戏页', async () => {
+  it('原卡首页从原向导新建角色，存档管理打开楼层目录', async () => {
     mocks.turnCardEnabled = true;
     mocks.game.saves.push({ id: '旧存档', updatedAt: 300 });
     const home = await mountHome();
@@ -213,10 +213,10 @@ describe('HomePage 主存档按钮', () => {
     const guide = home.getComponent(HomeOnboarding).props('model');
     expect(guide.steps[0]).toMatchObject({ required: true, status: 'todo' });
     expect(guide.steps[1].sub).toBeUndefined();
-    expect(guide.steps[2].hint).toContain('缓存直出');
+    expect(guide.steps[2].hint).toContain('创建角色');
     expect(guide.doneCount).toBe(0);
     await home.get('.btn-new-game').trigger('click');
-    expect(mocks.ui.navigate).toHaveBeenCalledWith('turn');
+    expect(mocks.ui.navigate).toHaveBeenCalledWith('create');
     expect(home.find('.btn-legacy-saves').exists()).toBe(false);
     await home.get('.btn-load').trigger('click');
     expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn', '@list');
@@ -236,7 +236,7 @@ describe('HomePage 主存档按钮', () => {
     await home.get('.btn-new-game').trigger('click');
     expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn', 'card-first');
     await home.get('.btn-new-save').trigger('click');
-    expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn');
+    expect(mocks.ui.navigate).toHaveBeenLastCalledWith('create');
     expect(mocks.saveIndex).toHaveBeenCalledOnce();
     expect(mocks.game.loadSaves).not.toHaveBeenCalled();
   });

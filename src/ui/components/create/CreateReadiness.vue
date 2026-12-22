@@ -16,6 +16,7 @@ import type { ReadinessIssue } from '../../lib/journey-readiness';
 import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
+import { turnCardEnabled, turnSource } from '../../lib/turn-route';
 
 const props = defineProps<{
   generationMode: GenerationMode | '';
@@ -99,7 +100,7 @@ const blockedReason = computed(() =>
   <section class="readiness" aria-labelledby="readiness-title">
     <h1 id="readiness-title" class="readiness-title">启程前的准备</h1>
     <p class="readiness-lead">先选定生成模式并确认本机配置，再开始创建角色。</p>
-    <ContentStatusBanner />
+    <ContentStatusBanner v-if="turnSource !== 'pinned'" />
 
     <div class="readiness-section">
       <h2 id="readiness-mode-label" class="section-label">生成模式</h2>
@@ -123,11 +124,15 @@ const blockedReason = computed(() =>
           <li>直出（无缓存优化）适合按请求次数计费的渠道。</li>
           <li>直出（缓存优化）适合按 Token 计费且支持缓存的渠道。</li>
           <li>实际命中与费用取决于渠道。</li>
-          <li>所有模式都保留独立记忆调用，因此整楼可能不止一次请求。</li>
+          <li v-if="turnCardEnabled">
+            开场只发起一次主生成。启用预设的后台总结后，可能产生额外请求。
+          </li>
+          <li v-else>所有模式都保留独立记忆调用，因此整楼可能不止一次请求。</li>
         </ul>
       </details>
     </div>
 
+    <slot />
     <div class="readiness-section">
       <h2 class="section-label">本机配置检查</h2>
       <p v-if="checking" class="check-status" role="status">正在检查本机配置…</p>
@@ -161,7 +166,9 @@ const blockedReason = computed(() =>
     <div class="readiness-actions">
       <div class="action-row">
         <AppButton variant="primary" :disabled="blocked" @click="emit('accept')">{{
-          contentSource === 'placeholder' ? '使用演示内容创建角色' : '开始创建角色'
+          !turnCardEnabled && contentSource === 'placeholder'
+            ? '使用演示内容创建角色'
+            : '开始创建角色'
         }}</AppButton>
         <AppButton variant="secondary" :disabled="checking" @click="emit('recheck')"
           >重新检查</AppButton

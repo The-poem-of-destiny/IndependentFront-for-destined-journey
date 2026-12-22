@@ -183,7 +183,7 @@ watch(
 let stopPrefetch: (() => void) | undefined;
 onMounted(() => {
   const upcoming: AppView[] = turnCardEnabled
-    ? ['turn', 'settings']
+    ? ['create', 'turn', 'settings']
     : ['create', 'game', 'settings', 'extensions', 'workshop'];
   stopPrefetch = views.prefetch(upcoming, {
     startDelayMs: 2500,

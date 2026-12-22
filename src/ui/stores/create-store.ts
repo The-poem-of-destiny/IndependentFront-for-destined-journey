@@ -21,6 +21,7 @@ import { ref, computed, watch, onScopeDispose } from 'vue';
 import {
   getActivePackPayload,
   getPackRuntimeRevision,
+  isProtectedContentInstalled,
   subscribePackRuntime,
 } from '@engine/content/pack-runtime';
 import type {
@@ -48,11 +49,14 @@ import {
   type ParsedOutlineOutput,
 } from '@engine/plot/plot-outline';
 import type { AgentContext } from '@engine/types/types';
+import type { CreationEntry as TurnCreationEntry } from '@engine/turn/creation';
 import { GAME_EPOCH_YEAR } from '@engine/time/time-system';
 import { buildOpeningPrompt as buildEngineOpeningPrompt } from '@engine/prompts/opening-prompt';
-import { buildStartLoadout } from '@engine/content/start-loadout';
+import { buildStartLoadout, type StartLoadoutInput } from '@engine/content/start-loadout';
 import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
 import { useSettingsStore } from './settings-store';
+import { useUIStore } from './ui-store';
+import { turnCardEnabled, turnSource } from '../lib/turn-route';
 import { useCreateCustomLibraryStore } from './create-custom-library-store';
 import { parseAgeHint } from '@engine/character/character-age';
 import { createStoryContextV2Marker } from '@engine/story/story-context-mode';
@@ -78,7 +82,10 @@ import {
 } from '@engine/content/start-catalog';
 import { ensureContentRegistryLoaded, getContentRegistry } from './content-store';
 import { getBranding } from '../branding-defaults';
-import { loadWorldBooksWithFallback } from '@engine/content/builtin-worldbooks';
+import {
+  loadBuiltInWorldBooks,
+  loadWorldBooksWithFallback,
+} from '@engine/content/builtin-worldbooks';
 import { useWorldBookStore } from './worldbook-store';
 import { useWorkshopStore } from './workshop-store';
 import { getAgentSettings, resolveAgentLlmParams } from './agent-settings';
@@ -103,6 +110,28 @@ import { MISSING_FIELDS_PREFIX } from '../lib/create-options';
  * 这里 re-export 同一个名字，`PresetModal.vue` 等既有消费方的 import 路径一字未改。
  */
 export type { CreatePreset } from '@engine/types/types';
+
+type CreateTurnSave = (saveId: string, input: TurnCreationData) => Promise<void>;
+
+/** 八步创建结果。只含普通数据，由楼层引擎负责建档。 */
+export interface TurnCreationData {
+  character: CharacterState;
+  generationMode: 'direct' | 'direct_cached';
+  difficulty: DifficultyPreset;
+  experienceMode: ExperienceMode;
+  destinyPoints: number;
+  remainingPoints: number;
+  era: string;
+  loadout: StartLoadoutInput;
+  openingPrompt: string;
+  plotSettings: PlotSettings;
+  outline?: PlotOutline;
+  outlineChapters: ParsedOutlineOutput['chapters'];
+  core?: TurnCreationEntry;
+  characters: TurnCreationEntry[];
+  disabledCharacters: TurnCreationEntry[];
+  extraEntries: TurnCreationEntry[];
+}
 
 /** 选择步骤里「玩家自制条目全局库」那一组的分组名；有条目时排在子分类最前 */
 export const CUSTOM_LIBRARY_GROUP = '我的自定义';
@@ -430,6 +459,7 @@ export const useCreateStore = defineStore('create', () => {
       era.value = getBranding().era;
       contentStatus.value = isCatalogPopulated(catalog.value) ? 'ready' : 'empty';
       pruneRestoredBackground();
+      if (turnCardEnabled) warmSelectionCatalog();
     })();
     return contentPromise;
   }
@@ -716,6 +746,8 @@ export const useCreateStore = defineStore('create', () => {
 
   /** 勾选的工坊项目 id（**不含**被选作命定核心的那个，见下） */
   const enabledWorkshopProjectIds = ref<Set<string>>(new Set());
+  /** 关联角色和工坊的正文不在候选列表里，按本次加载的过滤结果查找。 */
+  const creationEntries = new Map<string, WorldBookEntry>();
 
   /**
    * 上游标了「系统」标签的工坊项目 —— 它们是**命定核心候选**，不是附加内容。
@@ -765,26 +797,32 @@ export const useCreateStore = defineStore('create', () => {
     enabledWorkshopProjectIds.value = next;
   }
 
-  /**
-   * 加载 system_core 和 character 条目。
-   *
-   * Phase 0 起改读 worldbook-store（Dexie 全量：内置 + 用户导入/编辑 + 将来的工坊书），
-   * 不再直读 `data/worldbooks/*.json` —— 此前用户在设置页对内置书的编辑
-   * 进不了捏人页。store 为空（IndexedDB 不可用）时仍回落 fetch 本地 JSON。
-   */
+  /** 本机原卡可能与占位版共用浏览器库，同 id 的内置书只在本次读取中替换。 */
+  async function loadCreationBooks(): Promise<WorldBook[]> {
+    const wb = useWorldBookStore();
+    await Promise.all([wb.init(), ensureContentRegistryLoaded()]);
+    if (turnSource !== 'pinned' || getActivePackPayload()) {
+      return loadWorldBooksWithFallback(wb.books);
+    }
+    const local = await loadBuiltInWorldBooks();
+    if (!local.length) throw new Error('本机原卡的世界书加载失败，请重试');
+    return [
+      ...local,
+      ...wb.books.filter((book) => !book.builtIn || book.partition === 'creative_workshop'),
+    ];
+  }
+
+  /** 加载命定核心、可选角色与工坊。 */
   async function loadWorldBookEntries() {
     coreCatalogStatus.value = 'loading';
     try {
-      const wb = useWorldBookStore();
-      await wb.init();
-      const rawBooks = await loadWorldBooksWithFallback(wb.books as WorldBook[]);
-      const { ensureContentRegistryLoaded } = await import('./content-store');
-      await ensureContentRegistryLoaded();
+      const rawBooks = await loadCreationBooks();
       const { availableCharacterDefinitions } =
         await import('@engine/character/character-definitions');
       // 角色候选要看原书判断「链接到整条露骨人设条目」；列表展示用开关投影后的书
       characterDefinitions.value = availableCharacterDefinitions(rawBooks);
       const books = filterNsfwBooks(rawBooks, nsfwEnabled());
+      const linked = new Set(characterDefinitions.value.map(characterLoreEntryUid));
       migrateCharacterSelections();
       systemCoreEntries.value = books
         .filter((b) => b.partition === 'system_core')
@@ -794,20 +832,32 @@ export const useCreateStore = defineStore('create', () => {
         .flatMap((b) =>
           b.entries.filter(
             (e) =>
+              // 原卡有包裹角色分区的成对标签，不是可选角色。
+              !(turnCardEnabled && !e.key?.length && /^<\/?[^<>]+>$/.test(e.content.trim())) &&
               // 被某个角色定义链接的人设条目随定义一起选，不再单列一项
-              !characterDefinitions.value.some((d) => characterLoreEntryUid(d) === e.uid),
+              !linked.has(e.uid),
           ),
         );
       // P1-5: 工坊项目走自己的项目级列表（未安装的不出现）
       const ws = useWorkshopStore();
       await ws.init();
       workshopOptions.value = buildWorkshopEnableOptions(ws.projects, books);
+      creationEntries.clear();
+      for (const option of workshopOptions.value) {
+        for (const uid of option.entryUids) linked.add(uid);
+      }
+      for (const book of books) {
+        for (const entry of book.entries) {
+          if (linked.has(entry.uid)) creationEntries.set(entry.uid, entry);
+        }
+      }
       coreCatalogStatus.value = 'loaded';
       // 名单到了才能判断预设/草稿里的核心 id 是否仍有效（见 pruneUnresolvedCoreSelection）
       pruneUnresolvedCoreSelection();
     } catch (err) {
       // 加载失败要让命定核心步骤显示错误 + 重试，而不是永远停在「正在加载」
       console.warn('[create-store] 世界书条目加载失败:', err);
+      creationEntries.clear();
       systemCoreEntries.value = [];
       characterEntries.value = [];
       characterDefinitions.value = [];
@@ -1014,23 +1064,54 @@ export const useCreateStore = defineStore('create', () => {
     }
   }
 
-  // 三类并行加载（Node 测试环境 fetch 失败则保持空 {}，筛选相关测试见空跳过）
-  // `void` + `.catch` 是刻意的：这是发射后不管的预热，失败就保持空目录（上面
-  // loadGroupedCatalog 已经自己吞过一层），但**不能**让拒绝漏成未处理拒绝。
-  void Promise.all([
-    loadGroupedCatalog('equipments', 'equipment'),
-    loadGroupedCatalog('items', 'item'),
-    loadGroupedCatalog('skills', 'skill'),
-  ])
-    .then(([eq, it, sk]) => {
-      equipmentGroups.value = eq;
-      itemGroups.value = it;
-      skillGroups.value = sk;
-      pruneRestoredCatalogSelections();
-    })
-    .catch((err: unknown) => {
-      console.error('[create-store] 目录预热失败，保持空目录:', err);
-    });
+  /** 内容包使用扁平目录。装备按装备标签细分，物品和技能按类型分组。 */
+  function groupSelectionPool(pool: CatalogItem[]) {
+    const groups: Record<string, CatalogItem[]> = Object.create(null);
+    const used = new Set<string>();
+    for (const item of pool) {
+      const group = (item.category === 'equipment' && item.tag?.[0]) || item.type || '其他';
+      // 不同版本的同名装备可能共用 id，选择、删除和恢复草稿都需要区分它们。
+      let id = item.id;
+      for (let i = 2; used.has(id); i++) id = `${item.id}#${i}`;
+      used.add(id);
+      (groups[group] ??= []).push(id === item.id ? item : { ...item, id });
+    }
+    return groups;
+  }
+
+  // 楼层模式先使用已加载目录，只有缺失的分类才回落到原始分组文件。
+  // 不等待外部仓库响应，不能让技能加载阻塞已可用的装备、物品。
+  let selectionRevision = 0;
+  function warmSelectionCatalog() {
+    const revision = ++selectionRevision;
+    const source = turnCardEnabled ? catalog.value : undefined;
+    const missing: Promise<void>[] = [];
+    function load(
+      category: CatalogItem['category'],
+      target: typeof equipmentGroups,
+      pool: CatalogItem[] = [],
+    ) {
+      target.value = groupSelectionPool(pool);
+      if (!pool.length) {
+        missing.push(
+          loadGroupedCatalog(`${category}s`, category).then((groups) => {
+            if (revision === selectionRevision) target.value = groups;
+          }),
+        );
+      }
+    }
+    load('equipment', equipmentGroups, source?.equipmentPool);
+    load('item', itemGroups, source?.itemPool);
+    load('skill', skillGroups, source?.skillPool);
+    void Promise.all(missing)
+      .then(() => {
+        if (revision === selectionRevision) pruneRestoredCatalogSelections();
+      })
+      .catch((err: unknown) => {
+        console.error('[create-store] 目录预热失败:', err);
+      });
+  }
+  if (!turnCardEnabled) warmSelectionCatalog();
 
   /** 当前大分类对应的分组数据 */
   const customLibrary = useCreateCustomLibraryStore();
@@ -1331,8 +1412,15 @@ export const useCreateStore = defineStore('create', () => {
 
   /** 取消当前大纲生成（用户主动中止） */
   function abortPlotGeneration(): void {
-    plotAbortController?.abort();
+    const controller = plotAbortController;
+    if (!controller) return;
+    plotAbortController = null;
+    controller.abort();
+    isPlotGenerating.value = false;
+    plotStreamStats.value = null;
+    plotGenerationError.value = '大纲生成已取消';
   }
+  onScopeDispose(abortPlotGeneration);
   /** 最近一次大纲生成的完整 AI 数据（供导出） */
   const lastPlotGenerationMeta = ref<{
     messages: Array<{ role: string; content: string }>;
@@ -1346,8 +1434,10 @@ export const useCreateStore = defineStore('create', () => {
   onScopeDispose(
     subscribePackRuntime(() => {
       const next = getActivePackPayload();
+      if (isProtectedContentInstalled()) lastPlotGenerationMeta.value = null;
       if (next !== outlinePackPayload) {
         outlinePackPayload = next;
+        creationEntries.clear();
         abortPlotGeneration();
         lastPlotGenerationMeta.value = null;
       }
@@ -1432,11 +1522,9 @@ export const useCreateStore = defineStore('create', () => {
       const store = useSettingsStore();
       const s = store.settings;
       const pool = buildApiEndpoints(s.apiPool ?? []);
-      const poolId = getAgentSettings(
-        s,
-        'plot_outline',
-        store.projectAgentDefaults?.agents ?? {},
-      ).model;
+      const poolId = turnCardEnabled
+        ? useUIStore().creationEndpointId
+        : getAgentSettings(s, 'plot_outline', store.projectAgentDefaults?.agents ?? {}).model;
       const resolution = resolveAgentEndpoint({ boundPoolId: poolId, apiPool: pool });
       if (resolution.status === 'resolved') return { ok: true, endpoint: resolution.endpoint };
       if (resolution.status === 'stale-binding') {
@@ -1542,11 +1630,7 @@ export const useCreateStore = defineStore('create', () => {
    */
   async function loadPlotOutlineWorldBooks(): Promise<WorldBook[]> {
     try {
-      // 统一数据源：读 worldbook-store（Dexie，含用户在 WorldBookEditor 的 enabled 修改），
-      // 不再绕过 store 读原始文件
-      const wb = useWorldBookStore();
-      await wb.init();
-      const all = await loadWorldBooksWithFallback(wb.books as WorldBook[]);
+      const all = await loadCreationBooks();
       // 对齐游戏页面：只注入用户在捏人页勾选的角色 + 命定核心
       const enabledEntries = buildEnabledWorldBookEntries();
       return filterBooksByEnabledEntries(filterNsfwBooks(all, nsfwEnabled()), enabledEntries);
@@ -1634,6 +1718,7 @@ export const useCreateStore = defineStore('create', () => {
       messages: Array<{ role: string; content: string }>;
     },
     round: number,
+    signal: AbortSignal,
   ): Promise<{
     rawResponse: string;
     reasoning?: string;
@@ -1642,12 +1727,13 @@ export const useCreateStore = defineStore('create', () => {
     error?: string;
     cancelled?: boolean;
   }> {
-    return new Promise((resolve) => {
-      const controller = new AbortController();
-      plotAbortController = controller;
+    return new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => resolve({ rawResponse: '', cancelled: true }), {
+        once: true,
+      });
       const startedAt = Date.now();
       let fullText = '';
-      let fullReasoning = '';
+      let reasoningChars = 0;
       plotStreamStats.value = {
         phase: 'connecting',
         round,
@@ -1663,9 +1749,9 @@ export const useCreateStore = defineStore('create', () => {
       const window_: Array<{ ts: number; chars: number }> = [];
 
       const finishStats = () => {
-        if (!plotStreamStats.value) return;
+        if (signal.aborted || !plotStreamStats.value) return;
         plotStreamStats.value.chars = fullText.length;
-        plotStreamStats.value.reasoningChars = fullReasoning.length;
+        plotStreamStats.value.reasoningChars = reasoningChars;
         plotStreamStats.value.elapsedSec = Math.round((Date.now() - startedAt) / 1000);
       };
 
@@ -1673,9 +1759,9 @@ export const useCreateStore = defineStore('create', () => {
       // 只认正文（旧实现）会让推理模型在整段思考期卡在 connecting（正文 0 字 → 永不翻态）。
       const updateStats = (phase: 'thinking' | 'streaming') => {
         const st = plotStreamStats.value;
-        if (!st) return;
+        if (signal.aborted || !st) return;
         const now = Date.now();
-        const totalChars = fullText.length + fullReasoning.length;
+        const totalChars = fullText.length + reasoningChars;
         window_.push({ ts: now, chars: totalChars });
         const cutoff = now - 10000;
         while (window_.length > 0 && window_[0].ts < cutoff) window_.shift();
@@ -1686,7 +1772,7 @@ export const useCreateStore = defineStore('create', () => {
         const cps = span > 0 ? (delta * 1000) / span : 0;
         st.phase = phase;
         st.chars = fullText.length;
-        st.reasoningChars = fullReasoning.length;
+        st.reasoningChars = reasoningChars;
         st.charsPerSec = Math.round(cps);
         st.elapsedSec = Math.round((now - startedAt) / 1000);
         // 数据足够（≥200 字）才给剩余估算；宁偏大不偏小（×1.15 缓冲）
@@ -1698,74 +1784,100 @@ export const useCreateStore = defineStore('create', () => {
         }
       };
 
-      void client.chatStream(
-        request,
-        {
-          onChunk(text, _isComplete) {
-            fullText += text;
-            updateStats('streaming');
+      void client
+        .chatStream(
+          request,
+          {
+            onChunk(text, _isComplete) {
+              if (signal.aborted) return;
+              fullText += text;
+              updateStats('streaming');
+            },
+            onReasoning(text) {
+              reasoningChars += text.length;
+              // 正文尚未开始 = 思考阶段；正文已开始（思考与正文交错）保持 streaming
+              updateStats(fullText.length > 0 ? 'streaming' : 'thinking');
+            },
+            onComplete(result) {
+              if (signal.aborted) return;
+              fullText = result.fullText;
+              reasoningChars = result.reasoning?.length ?? reasoningChars;
+              finishStats();
+              resolve({
+                rawResponse: result.fullText,
+                reasoning: isProtectedContentInstalled()
+                  ? undefined
+                  : result.reasoning || undefined,
+                completionTokens: result.completionTokens,
+              });
+            },
+            onError(err) {
+              finishStats();
+              const cancelled = err === 'Request aborted';
+              resolve({
+                rawResponse: fullText,
+                error: cancelled ? undefined : err,
+                cancelled,
+              });
+            },
           },
-          onReasoning(text) {
-            fullReasoning += text;
-            // 正文尚未开始 = 思考阶段；正文已开始（思考与正文交错）保持 streaming
-            updateStats(fullText.length > 0 ? 'streaming' : 'thinking');
-          },
-          onComplete(result) {
-            fullText = result.fullText;
-            fullReasoning = result.reasoning || '';
-            finishStats();
-            resolve({
-              rawResponse: result.fullText,
-              reasoning: result.reasoning || undefined,
-              completionTokens: result.completionTokens,
-            });
-          },
-          onError(err) {
-            finishStats();
-            const cancelled = err === 'Request aborted';
-            resolve({
-              rawResponse: fullText,
-              reasoning: fullReasoning || undefined,
-              error: cancelled ? undefined : err,
-              cancelled,
-            });
-          },
-        },
-        controller.signal,
-      );
+          signal,
+        )
+        .catch(reject);
     });
   }
 
   /** 核心生成循环: 通过模板系统 buildAgentMessagesAsync 构建上下文，selfCritique.score < 6 时重试（最多 2 次调用） */
   async function runOutlineGeneration(initialUserMessage: string): Promise<boolean> {
-    plotGenerationError.value = null;
-    const { useContentStore } = await import('./content-store');
-    const content = useContentStore();
-    if (!(await content.ensurePackLeaseActive())) {
-      plotGenerationError.value = content.leaseMessage;
-      return false;
-    }
-    const packRevision = getPackRuntimeRevision();
-    await useSettingsStore().initApiSecrets();
-    // 🔴 F10：端点解析失败时区分「还没配」与「绑定了但已失效」——
-    //    前者让人去配置，后者是设置页里那个池被删了，指引到生成配置重选。
-    const resolved = resolvePlotOutlineEndpoint();
-    if (!resolved.ok) {
-      plotGenerationError.value =
-        resolved.reason === 'stale-binding'
-          ? `「大纲生成」绑定的 API 池已失效（原 id: ${resolved.requestedPoolId ?? ''}），请在设置 → 生成配置重新选择`
-          : '未配置 API 端点或模型，请在设置 → 生成配置中为「大纲生成」选择 API';
-      return false;
-    }
-    const endpoint = resolved.endpoint;
-    if (!endpoint.defaultModel) {
-      plotGenerationError.value =
-        '未配置 API 端点或模型，请在设置 → 生成配置中为「大纲生成」选择 API';
-      return false;
-    }
-
+    // 锁覆盖授权检查、模板准备和网络请求。取消后可立即开始下一次生成。
+    const controller = new AbortController();
+    plotAbortController = controller;
+    const { signal } = controller;
     isPlotGenerating.value = true;
+    plotGenerationError.value = null;
+    let protectedSource = isProtectedContentInstalled();
+    if (protectedSource) lastPlotGenerationMeta.value = null;
     try {
+      const { useContentStore } = await import('./content-store');
+      const content = useContentStore();
+      const active = await content.ensurePackLeaseActive();
+      if (signal.aborted) return false;
+      protectedSource = isProtectedContentInstalled();
+      if (!active) {
+        plotGenerationError.value = content.leaseMessage;
+        return false;
+      }
+      const packRevision = getPackRuntimeRevision();
+      await useSettingsStore().initApiSecrets();
+      if (signal.aborted) return false;
+      // 🔴 F10：端点解析失败时区分「还没配」与「绑定了但已失效」——
+      //    前者让人去配置，后者是设置页里那个池被删了，指引到生成配置重选。
+      const resolved = resolvePlotOutlineEndpoint();
+      if (
+        turnCardEnabled &&
+        (!resolved.ok ||
+          !resolved.endpoint.defaultModel.trim() ||
+          !resolved.endpoint.id ||
+          !resolved.endpoint.baseUrl.trim())
+      ) {
+        plotGenerationError.value =
+          '当前连接不可用，请在 API 设置中配置模型，并在建档前选择有效连接';
+        return false;
+      }
+      if (!resolved.ok) {
+        plotGenerationError.value =
+          resolved.reason === 'stale-binding'
+            ? `「大纲生成」绑定的 API 池已失效（原 id: ${resolved.requestedPoolId ?? ''}），请在设置 → 生成配置重新选择`
+            : '未配置 API 端点或模型，请在设置 → 生成配置中为「大纲生成」选择 API';
+        return false;
+      }
+      const endpoint = resolved.endpoint;
+      if (!endpoint.defaultModel) {
+        plotGenerationError.value =
+          '未配置 API 端点或模型，请在设置 → 生成配置中为「大纲生成」选择 API';
+        return false;
+      }
+
       const settingsStore = useSettingsStore();
       const settings = settingsStore.settings;
 
@@ -1777,6 +1889,7 @@ export const useCreateStore = defineStore('create', () => {
       const { buildAgentMessagesAsync } = await import('@engine/prompts/agent-templates');
       const agentConfigs = await loadOutlineAgentConfigs();
       const worldBooks = await loadPlotOutlineWorldBooks();
+      if (signal.aborted || packRevision !== getPackRuntimeRevision()) return false;
 
       // 构建 AgentContext
       // 🆕 大纲必须看到主角开局状态：把开场背景 + 初始装备/技能/物品补进角色 background
@@ -1818,9 +1931,11 @@ export const useCreateStore = defineStore('create', () => {
         : [{ role: 'system', content: '' }];
 
       const client = new AgentClient({
-        endpoint,
+        endpoint: turnCardEnabled ? { ...endpoint, defaultParameters: undefined } : endpoint,
+        protectedContent: isProtectedContentInstalled(),
         agentId: 'plot_outline',
         saveId: 'create',
+        ...(turnCardEnabled ? { maxRetries: 0 } : {}),
         // 真机修(2026-07-21): plot_outline 一次性重操作 — 大 systemPrompt(世界书注入 ~40 万字符)
         // + 复杂产出(先 if_absent 再切 event + 多事件 desc/trigger/complete/fail) + 自检重试，
         // AI 生成稳定 >120s。提至 300s。配合 agent-client 的 AbortError 友好化。
@@ -1834,10 +1949,10 @@ export const useCreateStore = defineStore('create', () => {
       // D44 修正 1 + 源级默认：合默认层 + API 池 defaultParameters ——
       // 优先级 Agent 覆写 ?? 池默认 ?? 默认层（pack > 占位）?? 硬兜底。
       const plotLlmParams = resolveAgentLlmParams(
-        settings,
+        turnCardEnabled ? {} : settings,
         'plot_outline',
         settingsStore.projectAgentDefaults?.agents ?? {},
-        endpoint.defaultParameters,
+        turnCardEnabled ? undefined : endpoint.defaultParameters,
       );
       const llmParams = {
         model: endpoint.defaultModel,
@@ -1859,10 +1974,20 @@ export const useCreateStore = defineStore('create', () => {
           messages.push({ role: 'user', content: userMessage });
         }
 
-        if (packRevision !== getPackRuntimeRevision() || !(await content.ensurePackLeaseActive()))
+        if (
+          signal.aborted ||
+          !(await content.ensurePackLeaseActive()) ||
+          signal.aborted ||
+          packRevision !== getPackRuntimeRevision()
+        )
           return false;
-        const result = await streamOutlineChat(client, { ...llmParams, messages }, attempt + 1);
-        if (packRevision !== getPackRuntimeRevision()) return false;
+        const result = await streamOutlineChat(
+          client,
+          { ...llmParams, messages },
+          attempt + 1,
+          signal,
+        );
+        if (signal.aborted || packRevision !== getPackRuntimeRevision()) return false;
         if (result.cancelled) {
           plotGenerationError.value = '大纲生成已取消';
           plotStreamStats.value = null;
@@ -1870,9 +1995,22 @@ export const useCreateStore = defineStore('create', () => {
         }
         if (result.error || !result.rawResponse) {
           if (best) break;
-          plotGenerationError.value = `大纲生成失败: ${result.error ?? 'AI 返回为空'}`;
+          plotGenerationError.value = protectedSource
+            ? '大纲生成失败，请检查连接后重试'
+            : `大纲生成失败: ${result.error ?? 'AI 返回为空'}`;
           plotStreamStats.value = null;
           return false;
+        }
+        // 受保护的模板、世界书与原始输出不进入调试缓存、导出文件或控制台。
+        if (!protectedSource) {
+          lastPlotGenerationMeta.value = {
+            messages: messages.map((m) => ({ ...m })),
+            rawResponse: result.rawResponse,
+            reasoning: result.reasoning,
+            finishReason: result.finishReason,
+            model: llmParams.model,
+            timestamp: Date.now(),
+          };
         }
         const parsed = tryParseOutline(result.rawResponse);
         if (!parsed) {
@@ -1885,40 +2023,26 @@ export const useCreateStore = defineStore('create', () => {
           // 特征形；纯垃圾输出（连 <outline 都没有）不算截断，是格式损坏。
           const hasOutlineOpen = /<\s*outline\b/i.test(raw);
           const truncated = result.finishReason === 'length' || (hasOutlineOpen && !hasClosing);
-          console.error('[PlotOutline] 大纲输出解析失败', {
-            finishReason: result.finishReason ?? '未知',
-            rawLength: raw.length,
-            hasClosingOutlineTag: hasClosing,
-            completionTokens: result.completionTokens ?? 0,
-            head: raw.slice(0, 200),
-            tail: raw.slice(-400),
-          });
-          // 失败轮也留档 —— 「导出 AI 调试数据」按钮可导出原始输出
-          lastPlotGenerationMeta.value = {
-            messages: messages.map((m) => ({ ...m })),
-            rawResponse: raw,
-            reasoning: result.reasoning ?? undefined,
-            model: llmParams.model,
-            finishReason: result.finishReason,
-            timestamp: Date.now(),
-          };
+          if (!protectedSource)
+            console.error('[PlotOutline] 大纲输出解析失败', {
+              finishReason: result.finishReason ?? '未知',
+              rawLength: raw.length,
+              hasClosingOutlineTag: hasClosing,
+              completionTokens: result.completionTokens ?? 0,
+              head: raw.slice(0, 200),
+              tail: raw.slice(-400),
+            });
           plotGenerationError.value = truncated
             ? '大纲输出被截断（输出未完整闭合），请减少章节/事件数量后重试，或检查 API 输出上限'
-            : '大纲输出解析失败，请重试（失败详情已写入控制台，可导出 AI 调试数据）';
+            : protectedSource
+              ? '大纲输出解析失败，请重试'
+              : '大纲输出解析失败，请重试（失败详情已写入控制台，可导出 AI 调试数据）';
           plotStreamStats.value = null;
           return false;
         }
         best = { parsed, raw: result.rawResponse };
-        // 保存本轮完整 AI 数据，供导出调试用
-        lastPlotGenerationMeta.value = {
-          messages: messages.map((m) => ({ ...m })),
-          rawResponse: best.raw,
-          reasoning: result.reasoning ?? undefined,
-          finishReason: result.finishReason,
-          model: llmParams.model,
-          timestamp: Date.now(),
-        };
-
+        // 楼层模式下由玩家决定是否重新生成，一次点击只发送一次。
+        if (turnCardEnabled) break;
         const critique = extractSelfCritique(result.rawResponse);
         if (!critique || critique.score >= 6) break;
         userMessage = [
@@ -1957,16 +2081,23 @@ export const useCreateStore = defineStore('create', () => {
       autoSaveDraft();
       return true;
     } catch (err) {
-      plotGenerationError.value = `大纲生成失败: ${err instanceof Error ? err.message : String(err)}`;
+      if (signal.aborted) return false;
+      plotGenerationError.value =
+        protectedSource || isProtectedContentInstalled()
+          ? '大纲生成失败，请检查连接后重试'
+          : `大纲生成失败: ${err instanceof Error ? err.message : String(err)}`;
       return false;
     } finally {
-      isPlotGenerating.value = false;
+      if (plotAbortController === controller) {
+        plotAbortController = null;
+        isPlotGenerating.value = false;
+      }
     }
   }
 
   /** 导出本轮 AI 调试数据（系统提示词 + 思维链 + 正文输出） */
   function exportAIDebugDump(): boolean {
-    if (!lastPlotGenerationMeta.value) return false;
+    if (isProtectedContentInstalled() || !lastPlotGenerationMeta.value) return false;
     const m = lastPlotGenerationMeta.value;
     const data = {
       exportedAt: new Date().toISOString(),
@@ -2048,6 +2179,7 @@ export const useCreateStore = defineStore('create', () => {
   /** 回退到上一版大纲 */
   function rollbackOutline(): boolean {
     if (outlineHistory.value.length === 0) return false;
+    abortPlotGeneration();
     const prev = outlineHistory.value[outlineHistory.value.length - 1];
     outlineHistory.value = outlineHistory.value.slice(0, -1);
     const prevChapters = chaptersHistory.value[chaptersHistory.value.length - 1] ?? [];
@@ -2065,12 +2197,20 @@ export const useCreateStore = defineStore('create', () => {
   /** 将文本中的 &lt;user&gt; 替换为当前角色名（未填写时用中性占位名） */
   function substituteUser(text: string): string {
     const userName = name.value.trim() || '未命名者';
-    return text.replace(/<user>/g, userName);
+    return text.replace(/<user>/g, () => userName);
   }
 
   // ═══════════════════════════════════════════════════════
   // 提交: 变量路径
   // ═══════════════════════════════════════════════════════
+
+  function selectedLoadout(): StartLoadoutInput {
+    return {
+      equipments: selectedEquipments.value,
+      items: selectedItems.value,
+      skills: selectedSkills.value,
+    };
+  }
 
   function buildCharacterState(saveId: string): CharacterState {
     const charId = crypto.randomUUID();
@@ -2088,11 +2228,7 @@ export const useCreateStore = defineStore('create', () => {
     // 新档在 metadata 打 `startLoadoutPersisted: true`（persistJourney 同一次写入），
     // 管线据此不再把开场提示词交给 {{SKILL_STATE}} 重解析；旧档（无此标记）仍走原来的开场提示词路径。
     // HP/MP/SP/五维等基础属性仍在此 Code 计算。
-    const loadout = buildStartLoadout({
-      equipments: selectedEquipments.value,
-      items: selectedItems.value,
-      skills: selectedSkills.value,
-    });
+    const loadout = buildStartLoadout(selectedLoadout());
 
     return {
       id: charId,
@@ -2158,19 +2294,14 @@ export const useCreateStore = defineStore('create', () => {
   // 提交: 开场提示词 — 首条用户消息（📌 2026-11-20 精简）
   // ═══════════════════════════════════════════════════════
   // 角色、属性、金钱、装备、背包、技能都已结构化落库，经各模式的状态区块注入；
-  // 开场提示词只交代「需要创作的开局」，正文由引擎纯函数 `prompts/opening-prompt.ts` 构造，
-  // 这里只负责把捏人页的选择解析成它的输入（自定义身份 / 性别与 buildCharacterState 同口径）。
-
-  /** 未选择时按普通直出预览，建档仍须显式选择。 */
-  function buildOpeningPrompt(): string {
+  function openingInput() {
     const scenario = selectedBackground.value
       ? { title: selectedBackground.value.name, text: selectedBackground.value.fullText }
       : customBackgroundText.value.trim()
         ? { title: '自定义开局', text: customBackgroundText.value.trim() }
         : null;
     const coreName = selectedSystemCoreEntry.value?.name || selectedWorkshopCore.value?.name || '';
-    return buildEngineOpeningPrompt({
-      generationMode: isDirectMode(generationMode.value) ? generationMode.value : 'direct',
+    return {
       name: name.value,
       identity: identity.value === '自定义' ? customIdentity.value || '非贵族平民' : identity.value,
       gender: gender.value === '自定义' ? customGender.value : gender.value,
@@ -2179,6 +2310,32 @@ export const useCreateStore = defineStore('create', () => {
       startLocation: startLocationLabel.value,
       ...(coreName ? { coreName } : {}),
       scenario,
+    };
+  }
+
+  /** 原卡的输出协议由卡和预设决定，开场只描述当前角色与开局。 */
+  function buildTurnOpeningPrompt(): string {
+    const input = openingInput();
+    const player = input.name.trim() || '未命名者';
+    return [
+      '请结合当前角色资料、世界设定与以下开局信息，展开第一幕。',
+      `姓名：${player}`,
+      `身份：${input.identity}`,
+      `性别：${input.gender}`,
+      `年龄：${input.age}岁`,
+      ...(input.birthday ? [`生日：${input.birthday.month}月${input.birthday.day}日`] : []),
+      `起始地点：${input.startLocation}`,
+      ...(input.coreName ? [`命定核心：${input.coreName}`] : []),
+      ...(input.scenario ? ['', input.scenario.title, substituteUser(input.scenario.text)] : []),
+    ].join('\n');
+  }
+
+  /** 未选择时按普通直出预览，建档仍须显式选择。 */
+  function buildOpeningPrompt(): string {
+    if (turnCardEnabled) return buildTurnOpeningPrompt();
+    return buildEngineOpeningPrompt({
+      ...openingInput(),
+      generationMode: isDirectMode(generationMode.value) ? generationMode.value : 'direct',
     });
   }
 
@@ -2226,17 +2383,30 @@ export const useCreateStore = defineStore('create', () => {
   const isCreating = ref(false);
   let creationPromise: Promise<string> | null = null;
 
-  function startJourney(): Promise<string> {
+  async function persistTurnJourney(create?: CreateTurnSave): Promise<string> {
+    if (!create) throw new Error('原卡建档入口不可用，请重新进入角色创建页');
+    const saveId = `card-${Date.now()}-${crypto.randomUUID()}`;
+    await create(saveId, buildTurnCreation(saveId));
+    return saveId;
+  }
+
+  function startJourney(create?: CreateTurnSave): Promise<string> {
     if (creationPromise) return creationPromise;
     isCreating.value = true;
-    creationPromise = persistJourney().finally(() => {
-      creationPromise = null;
-      isCreating.value = false;
-    });
+    const pending = turnCardEnabled ? persistTurnJourney(create) : persistJourney();
+    creationPromise = pending
+      .then((saveId) => {
+        clearDraft();
+        return saveId;
+      })
+      .finally(() => {
+        creationPromise = null;
+        isCreating.value = false;
+      });
     return creationPromise;
   }
 
-  async function persistJourney(): Promise<string> {
+  function validateCreation() {
     // 最终持久化边界必须聚合重验全部必填项：步骤条可自由跳转、角色预设可以在任一步加载，
     // 不能只依赖「曾经通过过」前面的步骤。失败时跳回第一个缺项的步骤并说明缺什么。
     // 生成模式也在缺项清单里，所以先跑聚合校验，玩家看到的是完整清单而不是单条模式报错。
@@ -2250,6 +2420,104 @@ export const useCreateStore = defineStore('create', () => {
     // 老档的 Agent 模式仍可读取，但新建入口仅接纳两种直出。
     const mode = generationMode.value;
     if (!isDirectMode(mode)) throw new Error(`${MISSING_FIELDS_PREFIX}生成模式`);
+    return mode;
+  }
+
+  /** 两条建档路径共用最终校验，楼层模式不写旧存档，也不在成功前丢弃草稿。 */
+  function buildTurnCreation(saveId: string): TurnCreationData {
+    const mode = validateCreation();
+    const pack = getActivePackPayload();
+    const packed = new Set(pack?.worldBooks?.flatMap((book) => book.entries.map((e) => e.uid)));
+    function reference(entry: WorldBookEntry, enabled = true): TurnCreationEntry {
+      return {
+        uid: entry.uid,
+        name: entry.name,
+        keys: entry.key ?? [],
+        order: entry.order ?? 0,
+        ...(enabled && !packed.has(entry.uid) ? { content: entry.content } : {}),
+      };
+    }
+
+    const characters: TurnCreationEntry[] = [];
+    const disabledCharacters: TurnCreationEntry[] = [];
+    for (const d of characterDefinitions.value) {
+      const enabled = enabledCharacterDefinitionIds.value.has(d.id);
+      const uid = characterLoreEntryUid(d) ?? d.id;
+      const linked = creationEntries.get(uid);
+      const target = enabled ? characters : disabledCharacters;
+      if (linked) {
+        target.push({ ...reference(linked, enabled), name: d.name });
+      } else {
+        const local = enabled && !pack?.characters?.some((item) => item.id === d.id);
+        target.push({
+          uid,
+          name: d.name,
+          keys: [d.name],
+          order: 0,
+          ...(local ? { content: d.lore || JSON.stringify(d.profile) } : {}),
+        });
+      }
+    }
+    for (const entry of characterEntries.value) {
+      const enabled = enabledCharacterEntryUids.value.has(entry.uid);
+      (enabled ? characters : disabledCharacters).push(reference(entry, enabled));
+    }
+
+    function workshopEntries(option: WorkshopEnableOption) {
+      return option.entryUids.flatMap((uid) => {
+        const entry = creationEntries.get(uid);
+        return entry ? [reference(entry)] : [];
+      });
+    }
+    const extraEntries = workshopExtraOptions.value
+      .filter((option) => enabledWorkshopProjectIds.value.has(option.projectId))
+      .flatMap(workshopEntries);
+    const workshopCore = selectedWorkshopCore.value;
+    let core: TurnCreationEntry | undefined;
+    if (selectedSystemCoreEntry.value) {
+      core = reference(selectedSystemCoreEntry.value);
+    } else if (workshopCore) {
+      const parts = workshopEntries(workshopCore);
+      core = {
+        uid: workshopCore.projectId,
+        name: workshopCore.name,
+        keys: [],
+        order: parts[0]?.order ?? 0,
+        content: parts
+          .map((part) => part.content)
+          .filter(Boolean)
+          .join('\n\n'),
+      };
+    }
+
+    const outline =
+      plotMode.value !== 'off' && plotOutline.value
+        ? { ...plotOutline.value, saveId, confirmed: true }
+        : undefined;
+    const result: TurnCreationData = {
+      character: buildCharacterState(saveId),
+      generationMode: mode,
+      difficulty: difficulty.value!,
+      experienceMode: experienceMode.value,
+      destinyPoints: destinyPoints.value,
+      remainingPoints: remainingPoints.value,
+      era: era.value,
+      loadout: selectedLoadout(),
+      openingPrompt: openingPromptDraft.value ?? buildTurnOpeningPrompt(),
+      plotSettings: plotSettings.value,
+      outline,
+      outlineChapters: outline ? plotOutlineChapters.value : [],
+      core,
+      characters,
+      disabledCharacters,
+      extraEntries,
+    };
+    // 目录、章节和嵌套物品都可能含 Vue Proxy，不能直接交给 structuredClone / IndexedDB。
+    return JSON.parse(JSON.stringify(result));
+  }
+
+  async function persistJourney(): Promise<string> {
+    const mode = validateCreation();
 
     const saveId = crypto.randomUUID();
     const charState = buildCharacterState(saveId);
@@ -2329,13 +2597,6 @@ export const useCreateStore = defineStore('create', () => {
     };
     const { createJourney } = await import('@engine/persistence/create-journey');
     return createJourney(input);
-  }
-
-  /** 成功开局后清除草稿 */
-  async function startJourneyAndClearDraft(): Promise<string> {
-    const saveId = await startJourney();
-    clearDraft();
-    return saveId;
   }
 
   // ═══════════════════════════════════════════════════════
@@ -2511,6 +2772,7 @@ export const useCreateStore = defineStore('create', () => {
       return false;
     }
     try {
+      abortPlotGeneration();
       applyWizardDraft(draft);
       return true;
     } catch (err) {
@@ -2692,6 +2954,7 @@ export const useCreateStore = defineStore('create', () => {
 
   /** 清除当前大纲（回到未生成状态）；不动角色捏人数据 */
   function clearOutline() {
+    abortPlotGeneration();
     plotOutline.value = null;
     plotOutlineChapters.value = [];
     outlineHistory.value = [];
@@ -2762,6 +3025,7 @@ export const useCreateStore = defineStore('create', () => {
    * 起始地、开局背景、命定核心、扩展与角色勾选、剧情设置与大纲、开场提示词改写一概不动。
    */
   function applyPresetData(data: CreatePreset, scope: 'all' | 'persona' = 'all'): number | null {
+    abortPlotGeneration();
     const full = scope === 'all';
     if (full) selectDifficulty(data.difficulty);
     name.value = data.character.name;
@@ -2885,6 +3149,7 @@ export const useCreateStore = defineStore('create', () => {
     age.value = 18;
     birthday.value = null;
     generationMode.value = '';
+    experienceMode.value = 'normal';
     race.value = '人类';
     customRace.value = '';
     identity.value = '非贵族平民';
@@ -2901,12 +3166,18 @@ export const useCreateStore = defineStore('create', () => {
     attributePoints.value = { 力量: 0, 敏捷: 0, 体质: 0, 智力: 0, 精神: 0 };
     destinyPoints.value = 0;
     money.value = 0;
+    activeCategory.value = 'equipment';
+    rarityFilter.value = 'all';
+    typeFilter.value = 'all';
     clearAllSelections();
     destinyCore.value = null;
     selectedBackground.value = null;
     customBackgroundText.value = '';
     restoreDefaultOpeningPrompt();
     draftLevelClampedFrom.value = null;
+    abortPlotGeneration();
+    lastPlotGenerationMeta.value = null;
+    plotStreamStats.value = null;
     plotOutline.value = null;
     isPlotGenerating.value = false;
     plotOutlineChapters.value = [];
@@ -2930,6 +3201,7 @@ export const useCreateStore = defineStore('create', () => {
     enabledCharacterEntryUids.value = new Set();
     enabledCharacterDefinitionIds.value = new Set();
     enabledWorkshopProjectIds.value = new Set();
+    creationEntries.clear();
     systemCoreEntries.value = [];
     characterEntries.value = [];
     characterDefinitions.value = [];
@@ -3137,7 +3409,8 @@ export const useCreateStore = defineStore('create', () => {
     openingPromptStale,
     setOpeningPromptText,
     restoreDefaultOpeningPrompt,
-    startJourney: startJourneyAndClearDraft,
+    buildTurnCreation,
+    startJourney,
     isCreating,
     // 模板
     substituteUser,
