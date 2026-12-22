@@ -124,6 +124,19 @@ describe('BeautifiedNarrative', () => {
     expect(hardenedProps()).toEqual([true, true]);
   });
 
+  it('楼层只美化可见正文，原生卡片和美化帧均不能执行模型脚本', () => {
+    state.rules = [rule({ pattern: '(可见文字)' })];
+    const wrapper = mountNarrative(
+      '可见文字<think>隐藏</think><item_info>花灯<script>执行()</script></item_info>',
+      { floor: true },
+    );
+    const frames = wrapper.findAllComponents({ name: 'BeautifierFrame' });
+    expect(frames).toHaveLength(1);
+    expect(frames[0].props()).toMatchObject({ scripts: 'block', hardened: true });
+    expect(wrapper.get('.sheet').text()).toContain('花灯');
+    expect(wrapper.text()).not.toMatch(/隐藏|执行/);
+  });
+
   it('keeps unmatched narrative native while isolating each rich match', () => {
     state.rules = [
       rule({

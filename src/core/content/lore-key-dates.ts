@@ -187,7 +187,8 @@ export function keyDateOccursInYear(date: Pick<LoreKeyDate, 'repeat'>, year: num
   return (((year - repeat.anchorYear) % interval) + interval) % interval === 0;
 }
 
-const dayOfYear = (md: { month: number; day: number }) => (md.month - 1) * DAYS_PER_MONTH + md.day;
+// 这里只比较先后，不算天数。为原卡日历的 31 日保留独立位置，避免与次月 1 日重合。
+const monthDayKey = (md: { month: number; day: number }) => md.month * 100 + md.day;
 
 function inSpan(
   value: number,
@@ -216,9 +217,9 @@ export function keyDateCoversDay(
   if (date.repeat?.unit === 'month') return inSpan(day.day, when.start.day, end.day) !== 'no';
   if (when.start.month === undefined || end.month === undefined) return false;
   const span = inSpan(
-    dayOfYear(day),
-    dayOfYear({ month: when.start.month, day: when.start.day }),
-    dayOfYear({ month: end.month, day: end.day }),
+    monthDayKey(day),
+    monthDayKey({ month: when.start.month, day: when.start.day }),
+    monthDayKey({ month: end.month, day: end.day }),
   );
   if (span === 'no') return false;
   return keyDateOccursInYear(date, span === 'wrapTail' ? day.year - 1 : day.year);

@@ -212,6 +212,19 @@ describe('原卡预设助手', () => {
     expect(view.text()).toContain('尚未应用的预设修改');
     expect(io.savePreset).not.toHaveBeenCalled();
   });
+  it('同名模型切换连接后清除旧校验，应用仍只更新默认预设', async () => {
+    await display();
+    await view.setProps({ endpointId: '连接甲' });
+    io.validatePresetRequest.mockResolvedValueOnce('连接甲校验通过');
+    await button('验证预设').trigger('click');
+    await flushPromises();
+    expect(view.text()).toContain('连接甲校验通过');
+    await view.setProps({ endpointId: '连接乙' });
+    expect(view.text()).not.toContain('连接甲校验通过');
+    await button('应用为默认').trigger('click');
+    await flushPromises();
+    expect(io.savePreset).toHaveBeenCalledWith(expect.objectContaining({ id: '甲' }), undefined);
+  });
   it('模型输出上限无效时阻止应用，失败后保留修改供重试', async () => {
     await display();
     await button('工具').trigger('click');
@@ -253,6 +266,7 @@ describe('原卡预设助手', () => {
     expect(button('导出 JSON').attributes('disabled')).toBeDefined();
     expect(button('预览请求').attributes('disabled')).toBeDefined();
     io.validatePresetRequest.mockResolvedValueOnce('本机校验已通过');
+    await view.setProps({ endpointId: '创角连接' });
     await button('验证预设').trigger('click');
     await flushPromises();
     expect(io.validatePresetRequest).toHaveBeenCalledWith(
@@ -260,6 +274,7 @@ describe('原卡预设助手', () => {
       undefined,
       'gemini-3.8-flash',
       undefined,
+      '创角连接',
     );
     expect(view.text()).toContain('本机校验已通过');
     expect(view.text()).not.toContain('协议原文');

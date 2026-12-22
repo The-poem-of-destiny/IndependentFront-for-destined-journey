@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { splitTurnNarrative } from '@ui/lib/turn-narrative';
+import { splitTurnNarrative, type TurnSegment } from '@ui/lib/turn-narrative';
 import ActionPanel from './ActionPanel.vue';
 
-const props = defineProps<{ text: string; streaming?: boolean }>();
-const parts = computed(() => splitTurnNarrative(props.text, props.streaming));
+const props = defineProps<{
+  text?: string;
+  streaming?: boolean;
+  card?: Extract<TurnSegment, { kind: 'card' }>;
+}>();
+const parts = computed(() =>
+  props.card ? [props.card] : splitTurnNarrative(props.text ?? '', props.streaming),
+);
 </script>
 
 <template>

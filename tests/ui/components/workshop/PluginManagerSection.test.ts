@@ -108,6 +108,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.confirmDialog.mockImplementation(async () => true);
   h.plugin = reactive({
+    floorSaves: [],
+    activeFloorId: '',
+    loadFloorSaves: vi.fn(async () => {}),
     listing: { enabled: true, dir: 'E:/poem-plugins', dirExists: true, plugins: [] },
     listingError: null,
     selfCheck: null,
@@ -137,7 +140,8 @@ describe('PluginManagerSection', () => {
     expect(h.plugin.refresh).toHaveBeenCalledTimes(1);
     expect(h.plugin.refresh).toHaveBeenCalledWith({ devAutoReload: false });
     expect(h.plugin.ensureSelfCheck).toHaveBeenCalledTimes(1);
-    expect(h.game.loadSaves).toHaveBeenCalled();
+    expect(h.plugin.loadFloorSaves).toHaveBeenCalledOnce();
+    expect(h.game.loadSaves).not.toHaveBeenCalled();
   });
 
   it('自检未通过时写明是哪一项失败，并说明插件已停用', async () => {
@@ -278,11 +282,11 @@ describe('PluginManagerSection', () => {
   });
 
   it('有存档时显示按存档启用列表，默认选中当前存档', async () => {
-    h.game.saves = [
-      { id: 'a', name: '甲', updatedAt: 2, slot: 0, metadata: {} },
-      { id: 'b', name: '乙', updatedAt: 1, slot: 1, metadata: {} },
+    h.plugin.floorSaves = [
+      { saveId: 'a', name: '甲' },
+      { saveId: 'b', name: '乙' },
     ];
-    h.game.activeSaveId = 'b';
+    h.plugin.activeFloorId = 'b';
     const w = await mountSection();
     expect(w.get('[data-testid="save-list"]').attributes('data-save-id')).toBe('b');
   });

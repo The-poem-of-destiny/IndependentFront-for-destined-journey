@@ -4,7 +4,11 @@ import { FloorStore, type Head } from '../../../src/core/turn/floor-store';
 import { assemblePrompt } from '../../../src/core/turn/prompt';
 import { openReference, type ReplayRules } from '../../../src/core/turn/replay';
 import { TurnSession, type TurnClient, type TurnStage } from '../../../src/core/turn/session';
+import { floorPlot } from '@engine/turn/floor-context';
+import { floorThreads } from '@engine/turn/floor-plot-threads';
+import { row } from '@engine/turn/actions/shared';
 import { giftInput } from '../../../src/core/turn/gift';
+import { exportFloorBackup } from '../../../src/core/turn/floor-backup';
 import type { TurnTransport } from '../../../src/core/turn/transport';
 
 // 只替代模板组装和网络。按真实补丁协议结算，经同一套存档事务切换分支。
@@ -122,6 +126,82 @@ describe('原卡回合的请求、草稿与分支', () => {
     if (!view) throw new Error('缺少当前分支');
     return view;
   }
+
+  it('人物、扩展变量和剧情资料跟随分支，空操作、过期表单和格式错误不改变存档', async () => {
+    expect(await session.edit(saveId, initial, '空编辑', () => {})).toBe(false);
+    await session.edit(saveId, initial, '调整人物', ({ stat, meta }) => {
+      stat.主角 = { 金钱: 22 };
+      stat.玩家自定义 = { 纪念品: ['旧票'] };
+      meta.persona = '旅人';
+      meta.plot = '去北方';
+    });
+    const edited = await current();
+    expect(edited.floor.data.runtime).toMatchObject({ kind: 'local', meta: { persona: '旅人' } });
+    expect(edited.history[1].presentation?.changeCount).toBe(2);
+    await expect(session.edit(saveId, initial, '过期', () => {})).rejects.toThrow();
+    await expect(
+      session.edit(saveId, edited.head, '坏数据', ({ stat }) => {
+        stat.数 = NaN;
+      }),
+    ).rejects.toThrow('非有限');
+    expect((await current()).head).toEqual(edited.head);
+    await generate(edited.head);
+    const advanced = await current();
+    expect(advanced.floor.data.stat).toMatchObject({
+      主角: { 金钱: 21 },
+      玩家自定义: { 纪念品: ['旧票'] },
+    });
+    expect(advanced.floor.data.runtime.meta).toEqual({ persona: '旅人', plot: '去北方' });
+    await store.checkout(saveId, advanced.head, '0');
+    expect((await current()).floor.data.stat).toEqual(rules.initial);
+    expect((await current()).floor.data.runtime.meta).toBeUndefined();
+    expect(await store.floor(saveId, advanced.floor.id)).toEqual(advanced.floor);
+    expect(await store.floor('另一档', advanced.floor.id)).toBeUndefined();
+  });
+
+  it('标记不推进剧情，润色进入后续上下文，不会篡改原文或改变兄弟分支', async () => {
+    await generate();
+    const original = await current();
+    const id = original.floor.id;
+    await Promise.all([
+      store.annotate(saveId, original.head, (notes) => {
+        notes.rewrites = { [id]: '新正文' };
+      }),
+      store.annotate(saveId, original.head, (notes) => {
+        notes.name = '北行';
+        notes.bookmarks = { [id]: '第一章' };
+        notes.enabledPluginIds = ['本机插件'];
+      }),
+    ]);
+    expect((await current()).head).toEqual(original.head);
+    expect((await store.list())[0].name).toBe('北行');
+    expect((await current()).floor).toEqual(original.floor);
+    const { verify, backup } = await store.prepareRemoval(saveId);
+    const remove = await verify(backup);
+    await store.annotate(saveId, original.head, (notes) => {
+      notes.newsRead = { 标题: '内容' };
+    });
+    await expect(remove(store)).rejects.toThrow('存档标记');
+    await generate(original.head);
+    const messages = assemble.mock.calls[assemble.mock.calls.length - 1][2];
+    expect(messages[messages.length - 1]?.data.raw).toContain('新正文');
+    const restored = await store.restore(await exportFloorBackup(store, saveId));
+    const copy = (await store.branch(restored))!;
+    const newId = copy.history[1].id;
+    expect(newId).not.toBe(id);
+    expect(copy.notes).toMatchObject({
+      name: '北行',
+      rewrites: { [newId]: '新正文' },
+      bookmarks: { [newId]: '第一章' },
+    });
+    expect(copy.notes).not.toHaveProperty('enabledPluginIds');
+    await store.checkout(saveId, (await current()).head, '0');
+    await generate((await current()).head);
+    expect(JSON.stringify(assemble.mock.calls[assemble.mock.calls.length - 1][2])).not.toContain(
+      '新正文',
+    );
+    expect((await current()).notes).toMatchObject({ name: '北行' });
+  });
 
   it('已保存回复的本地修正从原父楼开始，不重跑提示、不调用模型、不覆盖原分支', async () => {
     await generate();
@@ -409,6 +489,148 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect((await current()).floor.data.runtime.report).toMatchObject({
       notice: expect.stringContaining('旧版插件'),
     });
+  });
+
+  it('主线关键事件随正式结算推进，重抽与回退不串入后续事件或隐藏剧情', async () => {
+    const id = '事件测试';
+    const creation = {
+      name: '小林',
+      persona: '船夫',
+      openingPrompt: '找信',
+      characters: [],
+      extraEntries: [],
+      disabledCharacters: [],
+      plot: JSON.stringify({
+        剧情设置: { mode: 'main' },
+        已确认大纲: {
+          标题: '沿江而行',
+          章节: [{ title: '渡口', keyEvents: [{ title: '密信', description: '未来线索' }] }],
+        },
+      }),
+    };
+    await store.start(id, {
+      ...openReference(rules).data,
+      creation,
+      stat: { 世界: { 时间: '纪元488年-1月-1日-星期日-8:00' }, 事件: {} },
+    });
+    const get = async () => (await store.branch(id))!;
+    const flags = async () => {
+      const data = (await get()).floor.data;
+      return floorThreads(row(data.runtime.meta), data.stat);
+    };
+    const patch = (text: string, value: Record<string, unknown>) => ({
+      raw: reply({ op: 'replace', path: '/事件', value }).replace('正文', text),
+      metrics,
+    });
+    transport.mockResolvedValueOnce(
+      patch('找到了密信', { 开启: true, 标题: '密信', 阶段: '找到信封' }),
+    );
+    await generate(initial, { saveId: id });
+    const first = await get();
+    const plot = floorPlot({}, id, creation, first.floor.data.stat);
+    expect(plot.outline?.chapters[0].status).toBe('active');
+    expect(plot.events[0]).toMatchObject({
+      title: '渡口',
+      status: 'active',
+      visibility: 'revealed',
+    });
+    expect(await flags()).toMatchObject({
+      lastAdvancedTurn: 1,
+      nodes: {
+        密信: {
+          thread: '渡口',
+          gist: '找到信封',
+          visibility: 'revealed',
+          status: 'active',
+        },
+      },
+    });
+    transport.mockResolvedValueOnce(
+      patch('读完密信', { 标题: '密信', 结束: true, 已完成事件: ['密信'] }),
+    );
+    await generate(first.head, { saveId: id });
+    const end = await get();
+    expect((await flags()).nodes.密信.status).toBe('resolved');
+    expect(floorPlot({}, id, creation, end.floor.data.stat).outline?.chapters[0].status).toBe(
+      'completed',
+    );
+    transport.mockResolvedValueOnce(
+      patch('另有发现', { 开启: true, 标题: '暗道', 阶段: '未打开' }),
+    );
+    await generate(end.head, { saveId: id, mode: 'resample' });
+    expect((await flags()).nodes.密信.status).toBe('active');
+    expect((await flags()).nodes.暗道.visibility).toBe('hidden');
+    await store.checkout(id, (await get()).head, first.floor.id);
+    expect(Object.keys((await flags()).nodes)).toEqual(['密信']);
+    expect((await flags()).nodes.密信.status).toBe('active');
+  });
+
+  it('受保护重抽沿用原来的记忆顺序和插件告知，保存时只消费本次实际选中的告知', async () => {
+    const first = { id: 'a', pluginId: 'shop', text: '首条' };
+    const second = { id: 'a', pluginId: '另一插件', text: '新告知' };
+    await store.annotate(saveId, initial, (notes) => {
+      notes.pluginNotes = [first, second];
+    });
+    const selection = { memoryIds: ['记忆乙', '记忆甲'], pluginNotes: [first] };
+    client.preset = {
+      prompt: rules.prompt!,
+      snapshot: {
+        name: '保护',
+        model: 'generic',
+        explicit: false,
+        protected: true,
+        enabled: [],
+        patch: { id: 'example', version: 'a', entries: [], values: {} },
+      },
+    };
+    client.transport.plan = async () => ({
+      version: 1,
+      groups: [],
+      sampling: { maxTokens: 128 },
+      estimatedTokens: 20,
+      fingerprint: 'v1',
+    });
+    const supply = vi.fn<NonNullable<TurnClient['supplements']>>(async (_p, _i, _s, replay) => ({
+      selection: replay ? replay.selection : selection,
+    }));
+    client.supplements = supply;
+    await generate();
+    const saved = await current();
+    expect(saved.notes?.pluginNotes).toEqual([second]);
+    expect(saved.floor.data.runtime.selection).toEqual(selection);
+    expect(saved.floor.data.runtime.request).toMatchObject({ messages: [] });
+    await generate(saved.head, { mode: 'resample' });
+    expect(supply.mock.calls[1][3]).toMatchObject({ selection });
+    expect((await current()).notes?.pluginNotes).toEqual([second]);
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+  });
+
+  it('导入的历史选择格式损坏时提示重新组装，不向模型发送错误的重抽', async () => {
+    await generate();
+    const { head, floor } = await current();
+    await store.commit(saveId, head, floor.id, '损坏', {
+      ...floor.data,
+      runtime: { ...floor.data.runtime, selection: { memoryIds: 5, pluginNotes: [] } },
+    });
+    await expect(generate((await current()).head, { mode: 'resample' })).rejects.toThrow(
+      '记忆或插件记录不完整，请重新组装',
+    );
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('结算失败保留告知，修正草稿提交后清除，不重复发送', async () => {
+    const note = { id: 'a', pluginId: 'shop', text: '一次性' };
+    await store.annotate(saveId, initial, (notes) => {
+      notes.pluginNotes = [note];
+    });
+    client.supplements = async () => ({ selection: { memoryIds: [], pluginNotes: [note] } });
+    transport.mockResolvedValueOnce({ raw: malformedBlock, metrics });
+    const result = await generate();
+    if (result.status !== 'draft') throw new Error('应保留草稿');
+    expect((await current()).notes?.pluginNotes).toEqual([note]);
+    expect(await session.repair(saveId, result.draft, reply())).toMatchObject({ status: 'saved' });
+    expect((await current()).notes?.pluginNotes).toEqual([]);
+    expect(transport).toHaveBeenCalledOnce();
   });
 
   it('受保护预设不把请求正文和临时宏持久化', async () => {

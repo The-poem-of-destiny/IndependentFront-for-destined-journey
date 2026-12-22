@@ -26,6 +26,7 @@ const props = withDefaults(
     view: StagePlaybackView;
     /** 整条正文（剥过 `<beat/>`），用于插画计数与名字首现定位 */
     content: string;
+    floor?: boolean;
     /** 本实例挂载前读者已看到的正文末尾偏移；起点在它之前的节静默显示 */
     settledEnd?: number;
     /** 节序号 → 该节之前要登场的人物名 */
@@ -144,6 +145,7 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
       />
       <BeautifiedNarrative
         class="stage-section"
+        :floor="floor"
         :text="textOf(section)"
         :depth="depth"
         :forward-context-menu="forwardContextMenu"

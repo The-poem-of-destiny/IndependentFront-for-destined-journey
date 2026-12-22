@@ -4,15 +4,22 @@ import type { FloorData } from '@engine/turn/floor-store';
 import { row, visible, type Row } from '@engine/turn/actions/shared';
 import { useSettingsStore } from '@ui/stores/settings-store';
 import { useNsfwText } from '@ui/composables/useNsfwText';
-import TurnCharacterSheet from './TurnCharacterSheet.vue';
+import { useFloorUI } from '@ui/lib/floor-ui';
 import AppButton from '../shared/AppButton.vue';
 
 const props = withDefaults(
-  defineProps<{ floor: FloorData; panel: '角色' | '记录'; busy?: boolean }>(),
+  defineProps<{
+    floor: FloorData;
+    panel: '记录';
+    busy?: boolean;
+    embedded?: boolean;
+    historical?: boolean;
+  }>(),
   { busy: false },
 );
 const emit = defineEmits<{ report: [] }>();
 const settings = useSettingsStore();
+const live = useFloorUI();
 const filter = useNsfwText();
 const people = computed(() => visible(props.floor.stat.关系列表));
 const runtime = computed(() => props.floor.runtime);
@@ -35,7 +42,10 @@ function json(value: unknown) {
 
 const changes = computed(() => list(runtime.value.changes).map(row));
 const warnings = computed(() => list(runtime.value.warnings));
-const messages = computed(() => list(request.value.messages).map(row));
+const protectedPreset = computed(() => row(runtime.value.presetSnapshot).protected === true);
+const messages = computed(() =>
+  protectedPreset.value ? [] : list(request.value.messages).map(row),
+);
 const selected = ref(0);
 const source = computed(() => row(list(trace.value.sources)[selected.value]));
 
@@ -90,7 +100,7 @@ function summary(change: Row) {
 const visibleChanges = computed(() =>
   changes.value.flatMap((change) => {
     const line = summary(change);
-    return line ? [line] : [];
+    return line ? [{ ...line, path: change.path as string }] : [];
   }),
 );
 
@@ -124,6 +134,7 @@ const diagnostics = computed(() => [
   ],
   ['输入 / 输出 token', show(usage.value.inputTokens) + ' / ' + show(usage.value.outputTokens)],
   ['总 token', show(usage.value.totalTokens)],
+  ['推理 token', show(usage.value.reasoningTokens)],
   [
     '缓存读取 / 写入',
     show(usage.value.cacheReadTokens) + ' / ' + show(usage.value.cacheWriteTokens),
@@ -148,12 +159,13 @@ const sections = computed(() =>
     ['自动化结果', runtime.value.automation],
     ['完整变化', runtime.value.changes],
     ['结算警告', warnings.value.length ? warnings.value : undefined],
-    ['模型输入', request.value.messages],
-    ['预设版本、开关与偏好', runtime.value.presetSnapshot],
+    ['模型输入', messages.value.length ? messages.value : undefined],
+    ['工具调用约定', protectedPreset.value ? undefined : request.value.outputTool],
+    ['预设版本、开关与偏好', protectedPreset.value ? undefined : runtime.value.presetSnapshot],
     ['历史摘要与输入筛选', trace.value.filters],
-    ['请求采样', request.value.sampling],
+    ['请求采样', sampling(request.value.sampling)],
     ['渠道消息分组与请求摘要', request.value.wire],
-    ['实际采样', metric.value.sampling],
+    ['实际采样', sampling(metric.value.sampling ?? row(request.value.wire).sampling)],
     ['世界书激活', trace.value.active],
     ['持续激活至消息序号', trace.value.sticky],
     ['上下文与裁剪', trace.value.budget],
@@ -164,6 +176,20 @@ const sections = computed(() =>
   ].filter((pair): pair is [string, unknown] => pair[1] !== undefined),
 );
 const expanded = ref('');
+// 历史采样对象可能还带连接标识和扩展字段，只展示新引擎支持的采样参数。
+function sampling(value: unknown) {
+  if (!value) return;
+  const keys = [
+    'temperature',
+    'topP',
+    'topK',
+    'frequencyPenalty',
+    'presencePenalty',
+    'maxTokens',
+    'reasoningEffort',
+  ];
+  return Object.fromEntries(Object.entries(row(value)).filter(([key]) => keys.includes(key)));
+}
 watch([() => props.floor, () => props.panel, () => settings.settings.developerMode], () => {
   expanded.value = '';
   selected.value = 0;
@@ -171,25 +197,7 @@ watch([() => props.floor, () => props.panel, () => settings.settings.developerMo
 </script>
 
 <template>
-  <section v-if="panel === '角色'" class="inspector" aria-label="角色详情">
-    <h3>主角</h3>
-    <TurnCharacterSheet :person="row(floor.stat.主角)" hero :fate="floor.stat.命运点数" />
-    <h3>人物关系</h3>
-    <p v-if="!people.length">暂无可见人物</p>
-    <details v-for="{ name, item } in people" :key="name" class="person">
-      <summary>
-        <b>{{ filter(name) }}</b> · 好感 {{ show(item.好感度) }}
-        <span
-          >{{ item.在场 === true ? '在场' : item.在场 === false ? '离场' : '位置未知' }} ·
-          {{
-            item.命定契约 === true ? '已契约' : item.命定契约 === false ? '未契约' : '契约未知'
-          }}</span
-        >
-      </summary>
-      <TurnCharacterSheet :person="item" />
-    </details>
-  </section>
-  <section v-else class="inspector" aria-label="本楼记录">
+  <section class="inspector" aria-label="本楼记录">
     <h3>
       {{
         runtime.kind === 'opening' ? '开场记录' : runtime.kind === 'local' ? '本地操作' : '本楼变化'
@@ -202,7 +210,17 @@ watch([() => props.floor, () => props.panel, () => settings.settings.developerMo
     </p>
     <dl>
       <div v-for="(line, i) in visibleChanges" :key="i">
-        <dt>{{ line.label }}</dt>
+        <dt>
+          <button
+            v-if="live && !historical"
+            type="button"
+            class="jump"
+            @click="live.open('variables', line.path)"
+          >
+            {{ line.label }}
+          </button>
+          <template v-else>{{ line.label }}</template>
+        </dt>
         <dd>{{ line.text }}</dd>
       </div>
     </dl>
@@ -211,11 +229,14 @@ watch([() => props.floor, () => props.panel, () => settings.settings.developerMo
     </p>
     <template v-if="settings.settings.developerMode">
       <h3>开发者记录</h3>
-      <AppButton size="sm" :disabled="busy" @click="emit('report')">导出当前分支脱敏统计</AppButton>
-      <p>
+      <AppButton v-if="!embedded" size="sm" :disabled="busy" @click="emit('report')"
+        >导出当前分支脱敏统计</AppButton
+      >
+      <p v-if="!embedded">
         只含已保存楼层的用量、耗时、数量和大小等统计，省略剧情、变量值和连接信息。此文件不能恢复存档。
       </p>
       <template v-if="runtime.request">
+        <p v-if="protectedPreset">受保护预设不展示模型输入和预设内容。</p>
         <p>{{ show(request.provider) }} · {{ show(request.model) }}</p>
         <dl>
           <div v-for="[label, value] in diagnostics" :key="label">
@@ -295,8 +316,7 @@ label {
   padding-block: var(--theme-spacing-xs);
 }
 dt,
-p,
-summary span {
+p {
   color: var(--theme-text-secondary);
 }
 dd {
@@ -309,19 +329,16 @@ p {
 .warning {
   color: var(--theme-warning);
 }
-summary,
 button,
 select {
   cursor: pointer;
 }
-summary {
-  padding-block: var(--theme-spacing-sm);
+.jump {
+  padding: 0;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
-summary span {
-  display: block;
-  font-size: 0.75rem;
-}
-.person,
 .section {
   border-bottom: 1px solid var(--theme-card-border);
 }
@@ -350,8 +367,6 @@ label {
 select {
   min-width: 0;
 }
-summary:hover,
-summary:focus-visible,
 button:hover,
 button:focus-visible,
 button[aria-expanded='true'] {

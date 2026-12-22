@@ -1,0 +1,230 @@
+import { computed, onBeforeUnmount, proxyRefs, ref, watch } from 'vue';
+import { row } from '@engine/turn/actions/shared';
+import { activeRole } from '@engine/turn/creation';
+import {
+  appearanceWriteTarget,
+  buildEffectivePresets,
+  needsBaselineReport,
+} from '@engine/character/character-appearance-resolve';
+import { useUIStore } from '../stores/ui-store';
+import { useGameStore } from '../stores/game-store';
+import { useSettingsStore } from '../stores/settings-store';
+import { useAudioStore } from '../stores/audio-store';
+import { useSceneImageStore } from '../stores/scene-image-store';
+import { useImagePresetStore } from '../stores/image-preset-store';
+import { useCharacterAppearanceStore } from '../stores/character-appearance-store';
+import { usePluginRuntimeStore } from '../stores/plugin-runtime-store';
+import { useApiSourceStore } from '../stores/api-source-store';
+import { getContentRegistry } from '../stores/content-store';
+import { useNsfwText } from '../composables/useNsfwText';
+import { buildSceneImageSeams, runFloorImagePrompt } from './scene-image-seams';
+import { provideFloorUI, type FloorUI } from './floor-ui';
+import { floorCharacters } from './floor-characters';
+import { turnScene } from './turn-overview';
+import type { TurnControls } from './use-turn-controls';
+
+/** 只有一份正在游玩的楼层。旧控件需要的角色、时间等都由这份快照派生。 */
+export function useFloorSurface(session: TurnControls) {
+  const turn = proxyRefs(session);
+  const ui = useUIStore();
+  const game = useGameStore();
+  const settings = useSettingsStore().settings;
+  const audio = useAudioStore();
+  const images = useSceneImageStore();
+  const presets = useImagePresetStore();
+  const appearance = useCharacterAppearanceStore();
+  const sources = useApiSourceStore();
+  const plugins = usePluginRuntimeStore();
+  const filter = useNsfwText();
+  const target = ref('');
+  const music = ref(false);
+  const floor: FloorUI = {
+    get active() {
+      return turn.ready ? turn.active : undefined;
+    },
+    get saveId() {
+      return floor.active?.saveId ?? '';
+    },
+    get floorId() {
+      return floor.active?.id ?? '';
+    },
+    get view() {
+      return turn.ready ? turn.view : undefined;
+    },
+    get rules() {
+      return turn.rules;
+    },
+    get creation() {
+      return floor.view?.history[0]?.data.creation;
+    },
+    get stat() {
+      return floor.active?.data.stat ?? {};
+    },
+    get meta() {
+      return row(floor.active?.data.runtime.meta);
+    },
+    get notes() {
+      return floor.view?.notes ?? {};
+    },
+    get blocked() {
+      return !turn.ready || turn.blocked || turn.revise;
+    },
+    get target() {
+      return target.value;
+    },
+    async edit(label, change, editSeed) {
+      if (floor.blocked) throw new Error('请先结束当前操作');
+      await turn.edit(label, change, editSeed);
+    },
+    annotate: turn.annotate,
+    async act(action) {
+      if (floor.blocked) throw new Error('请先结束当前操作');
+      await turn.act(action, true);
+    },
+    gift(intent) {
+      if (floor.blocked) return;
+      void turn.offer(intent).then((accepted) => {
+        if (accepted) floor.close();
+      });
+    },
+    open(tool, focus = '') {
+      if (!turn.ready || (tool === 'debug' && !settings.developerMode)) return;
+      if (tool === 'audio') {
+        music.value = !music.value;
+        return;
+      }
+      target.value = focus;
+      if (['journal', 'branches', 'actions', 'records', 'preset'].includes(tool)) {
+        turn.openTool(tool);
+        if (turn.panel === tool) game.closeModal();
+      } else {
+        turn.panel = undefined;
+        game.showModal(tool);
+      }
+    },
+    close() {
+      game.closeModal();
+      turn.panel = undefined;
+      target.value = '';
+    },
+    fill(text) {
+      if (floor.blocked || !text.trim()) return;
+      floor.close();
+      turn.choose(turn.input.trim() ? turn.input.trimEnd() + '\n' + text : text);
+    },
+    ask: turn.ask,
+    rollback: turn.rollback,
+    async locate(id) {
+      floor.close();
+      return turn.locateJournal(id);
+    },
+    async checkout(id) {
+      if (turn.blocked || !(await turn.confirmReplace('切换楼层会恢复当时的状态。'))) return;
+      await turn.checkout(id, true);
+      if (floor.floorId === id) floor.close();
+    },
+    readFloor: turn.readFloor,
+  };
+  provideFloorUI(floor);
+  const scene = computed(() => floor.active && turnScene(floor.active.data, filter));
+  watch(
+    () => floor.active,
+    (active) => {
+      game.characters = active
+        ? floorCharacters(active, activeRole(floor.creation, floor.meta)).characters
+        : [];
+    },
+    { immediate: true, flush: 'sync' },
+  );
+  watch(
+    () => turn.busy,
+    (busy) => {
+      game.isGenerating = busy;
+    },
+  );
+
+  async function loadMedia(saveId: string, current: () => boolean) {
+    await images.load(saveId, current);
+    if (!current()) return;
+    await Promise.all([sources.initialize(), presets.init(), appearance.load(saveId, current)]);
+    if (!current()) return;
+    images.setSeams(
+      buildSceneImageSeams({
+        settings: () => settings,
+        imageConnections: () => sources.imageConnections,
+        rawDialects: () => getContentRegistry().imageDialects,
+        presets: () => buildEffectivePresets(presets.presets, appearance.rows),
+        world: () => ({
+          gameTime: scene.value?.time ?? undefined,
+          weather: scene.value?.weather,
+          location: scene.value?.location,
+        }),
+        charactersNeedingBaseline: (names) =>
+          names.filter((name) =>
+            needsBaselineReport(presets.find('character', name), appearance.patchOf(name)),
+          ),
+        applyAppearances: async (list) => {
+          for (const item of list) {
+            if (!current()) return;
+            const dest = appearanceWriteTarget(presets.find('character', item.name));
+            if (dest.kind !== 'skip') await appearance.applyPatch(item.name, dest.base, item.patch);
+          }
+        },
+        runPromptAgent: (request, signal, system) =>
+          runFloorImagePrompt(turn.ask, request, signal, system),
+      }),
+    );
+    turn.mediaSaveId = saveId;
+  }
+
+  watch(
+    () => floor.saveId,
+    (saveId, _, cleanup) => {
+      floor.close();
+      turn.mediaSaveId = '';
+      if (!saveId) return;
+      let live = true;
+      const current = () => live && floor.saveId === saveId;
+      cleanup(() => {
+        live = false;
+        images.abortAll();
+        images.setSeams({});
+        if (plugins.saveId === saveId) plugins.leaveSave();
+      });
+      void plugins.enterSave(saveId, floor).catch(() => {
+        if (current()) ui.toast('未能载入本档插件', 'warning');
+      });
+      void loadMedia(saveId, current).catch(() => {
+        if (current()) ui.toast('配图资料未能载入，请检查图像设置', 'warning');
+      });
+    },
+    { immediate: true },
+  );
+  watch(
+    () => plugins.pendingInputFill,
+    (text) => {
+      if (text == null) return;
+      plugins.pendingInputFill = null;
+      if (plugins.saveId === floor.saveId) floor.fill(text);
+    },
+  );
+  watch(
+    () => scene.value?.location,
+    async (location) => {
+      if (!location || settings.audioSceneAutoPlay === false) return;
+      try {
+        await audio.init();
+        if (location === scene.value?.location && floor.saveId)
+          await audio.playByScene({ location, characters: scene.value.people.map((p) => p.name) });
+      } catch {
+        ui.toast('场景音乐未能载入', 'warning');
+      }
+    },
+  );
+  onBeforeUnmount(() => {
+    game.closeModal();
+    game.characters = [];
+    game.isGenerating = false;
+  });
+  return { floor, music, scene };
+}

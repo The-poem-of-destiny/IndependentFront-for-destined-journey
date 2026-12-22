@@ -9,6 +9,7 @@
  * 纯展示：不碰 store、不含删除/重铸等动作（那些由宿主用插槽/外部按钮提供）。
  */
 import { computed } from 'vue';
+import { useNsfwText } from '@ui/composables/useNsfwText';
 import { qualityVar } from '../../lib/quality-colors';
 import { vFoil } from '../../lib/fx-foil';
 import {
@@ -26,6 +27,7 @@ const props = defineProps<{
 }>();
 
 const quality = computed(() => qualityOf(props.entry));
+const nsfw = useNsfwText();
 const effects = computed(() => entryEffects(props.entry));
 </script>
 
@@ -40,7 +42,7 @@ const effects = computed(() => entryEffects(props.entry));
     }"
   >
     <div class="d-header">
-      <span class="d-name" :style="{ color: qualityVar(quality) }">{{ entry.row.name }}</span>
+      <span class="d-name" :style="{ color: qualityVar(quality) }">{{ nsfw(entry.row.name) }}</span>
       <span
         class="d-quality"
         :style="{ color: qualityVar(quality), borderColor: qualityVar(quality) }"
@@ -48,23 +50,26 @@ const effects = computed(() => entryEffects(props.entry));
       >
     </div>
     <div class="d-meta">
-      <span>{{ typeLabel(entry, category) }}</span
-      ><span>{{ detailExtra(entry, category) }}</span>
+      <span>{{ nsfw(typeLabel(entry, category)) }}</span
+      ><span>{{ nsfw(detailExtra(entry, category)) }}</span>
+    </div>
+    <div v-if="entry.row.tags?.length" class="d-meta">
+      {{ nsfw(entry.row.tags.join(' · ')) }}
     </div>
 
     <!-- 效果词条 -->
     <div v-if="effects && Object.keys(effects).length > 0" class="fx-section">
       <div class="d-label">效果</div>
       <div v-for="(desc, name) in effects" :key="name" class="fx-row">
-        <span class="fx-name">{{ name }}</span
-        ><span class="fx-desc">{{ desc }}</span>
+        <span class="fx-name">{{ nsfw(name) }}</span
+        ><span class="fx-desc">{{ nsfw(desc) }}</span>
       </div>
     </div>
 
     <!-- 描述 -->
     <div v-if="entry.row.description" class="desc-section">
       <div class="d-label">描述</div>
-      <p class="d-desc">{{ entry.row.description }}</p>
+      <p class="d-desc">{{ nsfw(entry.row.description) }}</p>
     </div>
   </div>
 </template>

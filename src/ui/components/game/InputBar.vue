@@ -46,6 +46,9 @@ const input = computed({
   },
 });
 const showOptions = ref(false);
+watch(locked, (value) => {
+  if (value) showOptions.value = false;
+});
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 
 /** vars_update 解析出的动态行动选项 */
@@ -105,6 +108,13 @@ function selectOption(option: string) {
   showOptions.value = false;
 }
 
+function closeAfterPick(event: MouseEvent) {
+  if (controlled.value && event.target instanceof Element && event.target.closest('button')) {
+    showOptions.value = false;
+    textareaRef.value?.focus();
+  }
+}
+
 function handleSend() {
   if (locked.value || props.sendDisabled) return;
   const text = input.value.trim();
@@ -123,8 +133,15 @@ function handleStop() {
 
 <template>
   <div class="input-bar">
-    <div v-if="!controlled && showOptions" class="options-popup" role="listbox">
+    <div
+      v-if="showOptions && !locked && !holdOptions && (!controlled || $slots.options)"
+      class="options-popup"
+      :role="controlled ? 'group' : 'listbox'"
+      @keydown.esc.stop="showOptions = false"
+      @click="closeAfterPick"
+    >
       <div class="options-title">可选行动</div>
+      <slot name="options" />
       <button
         v-for="(opt, i) in dynamicOptions"
         :key="i"
@@ -139,11 +156,11 @@ function handleStop() {
 
     <!-- 非生成态：显示选项按钮 -->
     <button
-      v-if="!props.disabled && !props.holdOptions && dynamicOptions.length > 0"
+      v-if="!locked && !props.holdOptions && (dynamicOptions.length > 0 || $slots.options)"
       class="input-btn"
       title="可选行动"
       :aria-expanded="showOptions"
-      aria-haspopup="listbox"
+      :aria-haspopup="controlled ? undefined : 'listbox'"
       @click="showOptions = !showOptions"
     >
       <i class="fa-solid fa-list-ul" />
@@ -269,7 +286,9 @@ function handleStop() {
   position: absolute;
   bottom: 100%;
   left: 12px;
-  width: 17.5rem;
+  width: min(26rem, calc(100% - 24px));
+  max-height: min(65dvh, 32rem);
+  overflow-y: auto;
   background: var(--theme-card-bg);
   border: 1px solid var(--theme-card-border);
   border-radius: var(--theme-radius-md, 8px);

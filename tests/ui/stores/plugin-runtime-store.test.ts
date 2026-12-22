@@ -10,12 +10,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick, reactive } from 'vue';
 import { createDefaultSaveProfile } from '@engine/persistence/database';
+import { worldFloor } from '../components/game/world-floor';
+import { floorCharacters } from '@ui/lib/floor-characters';
 import type { PluginManifest, PluginRecord } from '@engine/types/types-plugin';
 import { beautifierHardened } from '../../../src/ui/lib/beautifier-hardening';
 import {
   emitPluginTurnSignal,
   getPluginPromptInputs,
   resetPluginRunSignalsForTest,
+  whenPluginWritesSettled,
+  waitForFloorPlugins,
 } from '../../../src/ui/lib/plugin-run-signals';
 
 // ─── 替身 ───
@@ -156,6 +160,8 @@ function setup(records: PluginRecord[], metadata: Record<string, unknown> = {}) 
   fakeGame.current = game as unknown as Record<string, unknown>;
   const pluginState = reactive({
     records,
+    bindFloor: vi.fn(),
+    enabledIdsOf: () => records.map((r) => r.id),
     selfCheck: { ok: true, innerMode: 'srcdoc', items: [], ranAt: 0 },
     refresh: vi.fn(async () => {}),
     ensureSelfCheck: vi.fn(async () => {}),
@@ -259,6 +265,7 @@ beforeEach(() => {
 
 afterEach(() => {
   usePluginRuntimeStore().leaveSave();
+  vi.restoreAllMocks();
   for (const m of mounted) {
     m.hostPort.close();
     m.framePort.close();
@@ -266,6 +273,118 @@ afterEach(() => {
 });
 
 // ─── 用例 ───
+
+describe('楼层档普通插件的真实宿主与消息桥', () => {
+  async function openShop() {
+    const record = recordOf(
+      manifestOf('shop', {
+        capabilities: {
+          read: ['player', 'messages'],
+          commands: ['money.spend', 'item.grant', 'character.remove'],
+          events: ['timeline.restored'],
+          ai: ['note', 'context'],
+          storage: ['save'],
+        },
+      }),
+    );
+    const { game, pluginState } = setup([record]);
+    const floor = worldFloor(
+      {
+        stat: { 主角: { 金钱: 15, 背包: {} } },
+        runtime: { meta: { privateData: '不可见' } },
+        raw: '不可见',
+        text: '',
+        input: '',
+        contentId: 'demo',
+        operations: [],
+      },
+      {},
+      SAVE_ID,
+    );
+    const player = floorCharacters(floor.active!).player;
+    game.characters = [{ ...player, definition: { text: '不可见' } }];
+    const store = usePluginRuntimeStore();
+    void store.enterSave(SAVE_ID, floor);
+    await waitForFloorPlugins(SAVE_ID);
+    await vi.waitFor(() => expect(store.lockState).toBe('held'));
+    const { frame } = await openAndMount(store, 'shop');
+    return { store, game, pluginState, floor, port: frame.framePort };
+  }
+  it('授权的购买一次落楼，条件不符、中间失败和越权不扣钱', async () => {
+    const { game, floor, port } = await openShop();
+    expect(floor.notes.pluginHardened).toBe(true);
+    const result = await request(port, 'read', ['player']);
+    expect(result).toMatchObject({ ok: true, value: { money: 15 } });
+    expect(JSON.stringify(result)).not.toContain('不可见');
+    expect(await request(port, 'read', ['quests'])).toMatchObject({ ok: false, code: 'DENIED' });
+    const spend = { type: 'money.spend', amount: 10 };
+    const grant = {
+      type: 'item.grant',
+      item: { name: '干粮', quantity: 1, type: '消耗品', rarity: '普通', description: '口粮' },
+    };
+    expect(
+      await request(port, 'commit', [
+        { commands: [spend, { type: 'character.remove', target: '不存在' }] },
+      ]),
+    ).toMatchObject({ ok: false, index: 1 });
+    expect(
+      await request(port, 'commit', [{ commands: [spend, { type: 'money.add', amount: 10 }] }]),
+    ).toMatchObject({ ok: false, code: 'DENIED' });
+    expect(floor.stat.主角).toMatchObject({ 金钱: 15, 背包: {} });
+    expect(floor.floorId).toBe('0');
+    expect(await request(port, 'commit', [{ commands: [spend, grant] }])).toMatchObject({
+      ok: true,
+    });
+    expect(floor.stat.主角).toMatchObject({ 金钱: 5, 背包: { 干粮: { 数量: 1, 描述: '口粮' } } });
+    game.characters = floorCharacters(floor.active!).characters;
+    expect(await request(port, 'commit', [{ commands: [spend, grant] }])).toMatchObject({
+      ok: false,
+      code: 'PRECONDITION_FAILED',
+    });
+    expect(floor.floorId).toBe('1');
+    expect(game.refreshFromDb).not.toHaveBeenCalled();
+    expect(profileMock.readPluginPromptInputs).not.toHaveBeenCalled();
+  });
+  it('存档私有数据、回填、恢复事件与下一轮告知受存档和授权约束', async () => {
+    const { store, game, floor, port, pluginState } = await openShop();
+    expect(await request(port, 'storage.save.set', ['销量', 2])).toMatchObject({ ok: true });
+    expect(await request(port, 'storage.save.get', ['销量'])).toMatchObject({ ok: true, value: 2 });
+    expect(await request(port, 'ai.context.set', ['今日限购'])).toMatchObject({ ok: true });
+    expect(await request(port, 'ai.note', ['已购干粮'])).toMatchObject({ ok: true });
+    expect(await request(port, 'ui.fillInput', ['买东西'])).toMatchObject({ ok: true });
+    expect(store.pendingInputFill).toEqual('买东西');
+    expect(await request(port, 'on', ['timeline.restored'])).toMatchObject({ ok: true });
+    const restored = nextEvent(port, 'timeline.restored');
+    emitPluginTurnSignal({ type: 'timeline.restored', saveId: SAVE_ID });
+    await restored;
+    expect(getPluginPromptInputs('其他档')).toEqual({ contexts: [], notes: [] });
+    const root = { ...floor.active!, id: '父楼' };
+    const parent = {
+      head: { headId: root.id, revision: 0 },
+      floor: root,
+      floors: [],
+      history: [{ ...root, kind: 'opening' as const }],
+      notes: floor.notes,
+    };
+    expect(getPluginPromptInputs(SAVE_ID, parent)).toEqual({ contexts: [], notes: [] });
+    expect(getPluginPromptInputs(SAVE_ID)).toEqual({
+      contexts: [{ pluginName: '插件shop', text: '今日限购' }],
+      notes: [{ pluginName: '插件shop', text: '已购干粮' }],
+    });
+    emitPluginTurnSignal({ type: 'turn.failed', saveId: SAVE_ID });
+    await whenPluginWritesSettled();
+    expect(getPluginPromptInputs(SAVE_ID).notes).toHaveLength(1);
+    emitPluginTurnSignal({ type: 'turn.end', saveId: SAVE_ID });
+    await whenPluginWritesSettled();
+    // 转发完成事件并非提交事务，不能早于落盘删除本次已选告知。
+    expect(getPluginPromptInputs(SAVE_ID).notes).toHaveLength(1);
+    expect(getPluginPromptInputs(SAVE_ID).contexts).toHaveLength(1);
+    pluginState.records = [];
+    expect(getPluginPromptInputs(SAVE_ID)).toEqual({ contexts: [], notes: [] });
+    expect(game.refreshFromDb).not.toHaveBeenCalled();
+    expect(floor.floorId).toBe('0');
+  });
+});
 
 describe('plugin-runtime-store 进出存档', () => {
   it('进入存档申请锁、挂提示词 provider、开加固；离开时全部撤销', async () => {

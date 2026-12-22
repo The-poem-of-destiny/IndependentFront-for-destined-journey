@@ -383,6 +383,9 @@ describe('ui.*', () => {
     const h = harness();
     const host = createPluginHost(h.deps);
     expect(await host.invoke(call('ui.fillInput', [null]))).toMatchObject({ code: 'INVALID' });
+    h.state.guard = 'BUSY';
+    expect(await host.invoke(call('ui.fillInput', ['继续']))).toMatchObject({ code: 'BUSY' });
+    h.state.guard = 'ok';
     expect(await host.invoke(call('ui.fillInput', ['字'.repeat(4001)]))).toMatchObject({
       code: 'INVALID',
     });

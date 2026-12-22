@@ -1,4 +1,5 @@
 import { changesBetween } from '@engine/turn/changes';
+import { parseAgeHint } from '@engine/character/character-age';
 import { createdRole, type CreationEntry } from '@engine/turn/creation';
 import type { FloorData } from '@engine/turn/floor-store';
 import type { ReplayRules } from '@engine/turn/replay';
@@ -19,7 +20,7 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
       身份: character.identity,
       性别: character.gender,
       初始年龄: character.customFields.age,
-      生日: character.customFields.birthday,
+      生日: parseAgeHint(character.customFields, true).birthday,
       外貌: character.appearance || undefined,
       性格: character.personality || undefined,
       背景: character.background || undefined,

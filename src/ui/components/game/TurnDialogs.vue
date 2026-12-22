@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { confirmDialog } from '@ui/lib/confirm-dialog';
+import { useFloorRecord, useFloorUI } from '@ui/lib/floor-ui';
 import type { TurnControls } from '@ui/lib/use-turn-controls';
 import { useUIStore } from '@ui/stores/ui-store';
 import { useNsfwText } from '@ui/composables/useNsfwText';
@@ -61,7 +62,6 @@ const {
   editableDraft,
   currentModel,
   locateJournal,
-  offer,
   switchFloor,
   confirmReplace,
 } = props.session;
@@ -128,11 +128,12 @@ function closeLibrary() {
   if (!view.value) ui.navigate('home');
   else library.value = false;
 }
+const floor = useFloorUI();
+const target = () => (panel.value === 'records' && floor ? floor.target || floor.floorId : '');
+const { record, failed: recordFailed } = useFloorRecord(floor, target);
+const historical = computed(() => !!record.value && record.value.id !== active.value?.id);
 const tools = {
-  characters: '角色详情',
   records: '回合记录',
-  items: '背包与装备',
-  map: '地图与旅行',
   actions: '战斗与行动',
   branches: '存档分支',
 };
@@ -150,13 +151,22 @@ const tool = computed(() => {
     size="lg"
     @update:open="!$event && (panel = undefined)"
   >
-    <TurnInspector
-      v-if="tool === 'characters' || tool === 'records'"
-      :floor="active.data"
-      :panel="tool === 'characters' ? '角色' : '记录'"
-      :busy="busy"
-      @report="exportDiagnostics"
-    />
+    <template v-if="tool === 'records'">
+      <p v-if="recordFailed" role="alert">未能读取所选楼层，请重新打开记录。</p>
+      <p v-else-if="!record" role="status">正在读取这一楼…</p>
+      <template v-else>
+        <p v-if="historical" class="subtle">
+          第 {{ view.history.findIndex((entry) => entry.id === record?.id) }} 楼 · 历史记录只读
+        </p>
+        <TurnInspector
+          :floor="record.data"
+          panel="记录"
+          :historical="historical"
+          :busy="busy"
+          @report="exportDiagnostics"
+        />
+      </template>
+    </template>
     <TurnBranches
       v-else-if="tool === 'branches'"
       :view="view"
@@ -165,14 +175,7 @@ const tool = computed(() => {
     />
     <template v-else>
       <p v-if="revise" class="subtle">重新组装结束后可以执行本地行动。</p>
-      <TurnActions
-        :floor="active.data"
-        :geo="rules.geo ?? {}"
-        :busy="blocked || revise"
-        :initial-tab="tool === 'map' ? '地图' : tool === 'actions' ? '战斗' : '行装'"
-        @action="act"
-        @gift="offer"
-      />
+      <TurnActions :floor="active.data" :busy="blocked || revise" @action="act" />
     </template>
     <p v-if="error" role="alert">{{ filter(error) }}</p>
     <p v-if="notice" role="status">{{ filter(notice) }}</p>

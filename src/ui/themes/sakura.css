@@ -237,7 +237,7 @@
 
 :root[data-theme='sakura'] body .game-page-layout .side-toolbar .tool-btn {
   margin-inline: var(--theme-spacing-xs);
-  padding-block: 7px;
+  padding-block: var(--rail-button-padding, 7px);
   background-color: rgba(31, 18, 29, 0.61);
   border-color: rgba(198, 121, 152, 0.08);
   color: #c9a6b5;

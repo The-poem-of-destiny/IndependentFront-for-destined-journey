@@ -201,6 +201,7 @@ function loadGame(saveId: string) {
 }
 
 let loadingSaves: Promise<void> | undefined;
+const saveIndexFailed = ref(false);
 function ensureSavesLoaded() {
   return (loadingSaves ??= loadSaves());
 }
@@ -215,7 +216,8 @@ async function loadSaves() {
       }
     } else await game.loadSaves();
   } catch {
-    /* IndexedDB 不可用时按无存档处理 */
+    // 索引读取失败时交给存档管理重试，避免「继续」误入建档。
+    saveIndexFailed.value = turnCardEnabled;
   } finally {
     savesLoaded.value = true;
   }
@@ -225,6 +227,7 @@ async function startOrContinue() {
   // 首页刚挂载时存档列表仍可能在读取中；点击不能因此误入新建流程。
   await ensureSavesLoaded();
 
+  if (saveIndexFailed.value) return ui.navigate('turn', TURN_LIST);
   const save = latestSave.value;
   if (save) loadGame(save.id);
   else newGame();
@@ -315,7 +318,9 @@ async function startOrContinue() {
             class="btn-new-game"
             @click="startOrContinue"
           >
-            {{ latestSave ? '✦ 继 续' : '✦ 新 建 存 档' }}
+            {{
+              saveIndexFailed ? '存档读取失败，重新打开' : latestSave ? '✦ 继 续' : '✦ 新 建 存 档'
+            }}
           </AppButton>
           <!-- 主按钮在有存档时变成「继续」，这里补回一级「新建存档」入口（UIL-03），
                否则开新档要绕进存档管理窗口 -->

@@ -4,15 +4,16 @@ import type { GiftIntent } from '@engine/turn/gift';
 import { useUIStore } from '../stores/ui-store';
 import { confirmDialog } from './confirm-dialog';
 import { useTurnGame } from './use-turn-game';
+import { useNsfwText } from '../composables/useNsfwText';
 import type { TurnChatBinding } from './turn-chat';
 
 type Chat = { focusInput(): void; scrollToFloor(index: number): void };
-type TurnPanel =
-  'items' | 'characters' | 'actions' | 'map' | 'journal' | 'branches' | 'records' | 'preset';
+type TurnPanel = 'actions' | 'journal' | 'branches' | 'records' | 'preset';
 
 /** 同一个游戏页只挂一种存档。楼层与聊天区直接对接，不把角色或消息复制进旧档。 */
 export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => void) {
   const ui = useUIStore();
+  const filter = useNsfwText();
   // 先记下离页时的选择。空字符串表示明确跟随首个连接，不能被上一楼绑定覆盖。
   const returnEndpoint = ui.turnEndpointId;
   const game = useTurnGame();
@@ -63,7 +64,14 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   );
   const options = computed(() => {
     const runtime = active.value?.data.runtime;
-    if (!runtime || runtime.kind === 'local') return [];
+    if (!runtime) return [];
+    if (runtime.kind === 'local') {
+      // 加点、记忆等本地操作没有生成下一轮，仍可选择上一段剧情提供的行动。
+      const history = view.value?.history ?? [];
+      for (let i = history.length - 1; i >= 0; i--)
+        if (history[i].kind !== 'local') return history[i].presentation?.choices ?? [];
+      return [];
+    }
     const report = runtime.correction ? {} : row(runtime.report);
     if (Array.isArray(report.choices)) return report.choices;
     return Array.isArray(runtime.choices)
@@ -88,6 +96,12 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (!ready.value || !view.value) return;
     return {
       history: view.value.history,
+      generatedFloorId:
+        game.mediaSaveId.value === active.value?.saveId &&
+        active.value?.id === game.generatedFloorId.value
+          ? game.generatedFloorId.value
+          : undefined,
+      rewrites: row(view.value.notes?.rewrites) as Record<string, string>,
       input: input.value,
       blocked: blocked.value,
       canSend: canSend.value,
@@ -118,7 +132,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     }
     editor.value = false;
     savedEdit.value = undefined;
-    showStory();
+    if (active.value?.data.runtime.kind !== 'local') showStory();
   });
   watch(
     ready,
@@ -142,10 +156,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       case 'preset':
         if (!canLeave.value) return;
         break;
-      case 'items':
-      case 'characters':
       case 'actions':
-      case 'map':
       case 'records':
       case 'branches':
         break;
@@ -156,11 +167,13 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   }
   async function locateJournal(floorId: string) {
     const index = view.value?.history.findIndex((floor) => floor.id === floorId) ?? -1;
-    if (index < 0) return;
+    if (index < 0) return false;
     panel.value = undefined;
     showStory();
     await nextTick();
-    chatFlow.value?.scrollToFloor(index);
+    if (!chatFlow.value || view.value?.history[index]?.id !== floorId) return false;
+    chatFlow.value.scrollToFloor(index);
+    return true;
   }
   function focus() {
     showStory();
@@ -203,6 +216,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (gift.value) {
       panel.value = undefined;
       focus();
+      return true;
     }
   }
   function send() {
@@ -239,6 +253,22 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       return;
     await game.checkout(id);
     if (active.value?.id === id) panel.value = undefined;
+  }
+  /** 回退恢复这一轮实际提交的行动，分支和快照切换则保留目标楼自己的输入。 */
+  async function rollback() {
+    const previous = active.value;
+    if (!previous?.parentId) return;
+    await switchFloor(previous.parentId);
+    if (
+      active.value?.saveId !== previous.saveId ||
+      active.value.id !== previous.parentId ||
+      previous.data.runtime.kind !== 'story' ||
+      draft.value
+    )
+      return;
+    choose(filter(previous.data.input));
+    const originalGift = previous.data.runtime.gift as GiftIntent | undefined;
+    if (originalGift && input.value === previous.data.input) gift.value = { ...originalGift };
   }
   function keepComposer() {
     if (view.value) {
@@ -298,6 +328,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     endpointMissing,
     currentModel,
     openTool,
+    choose,
     locateJournal,
     pickChoice,
     offer,
@@ -305,6 +336,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     resample,
     beginRebuild,
     switchFloor,
+    rollback,
     settings,
     navigate,
     confirmReplace,

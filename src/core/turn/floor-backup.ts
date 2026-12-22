@@ -3,10 +3,27 @@ import { isDirectMode } from '../story/generation-mode';
 import { createdRole } from './creation';
 import { DANGEROUS_PATH_SEGMENTS } from '../variables/var-resolver';
 import type { Floor, FloorStore, Head, JournalEntry } from './floor-store';
+import {
+  checkFloorMedia,
+  mediaForBackup,
+  readFloorMedia,
+  restoredMedia,
+  type FloorMedia,
+} from './floor-media';
 
 const FORMAT = 'pod-if-turn-floors';
 const JOURNAL_VERSION = 2;
-type Payload = { saveId: string; head: Head; floors: Floor[]; journal?: JournalEntry[] };
+const NOTES_VERSION = 3;
+const MEDIA_VERSION = 4;
+const floorKeys = ['rewrites', 'bookmarks'] as const;
+type Payload = {
+  saveId: string;
+  head: Head;
+  floors: Floor[];
+  journal?: JournalEntry[];
+  notes?: Record<string, unknown>;
+  media?: FloorMedia;
+};
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -246,6 +263,19 @@ function validate(payload: unknown): asserts payload is Payload {
     )
       throw new Error('角色创建资料损坏或不在起始楼层');
     if (contentId && contentId !== data.contentId) throw new Error('存档内容版本不一致');
+    const { presetSnapshot, request, template } = data.runtime;
+    if (
+      record(presetSnapshot) &&
+      presetSnapshot.protected === true &&
+      ((record(request) &&
+        (!Array.isArray(request.messages) ||
+          request.messages.length ||
+          request.outputTool !== undefined ||
+          request.stop !== undefined)) ||
+        (record(template) && record(template.macros) && Object.keys(template.macros).length))
+    ) {
+      throw new Error('受保护预设含请求正文或临时宏，不能备份。');
+    }
     // 旧版原卡档没有此字段，始终按普通直出读取。切换到兄弟楼也不能切换模式。
     const saved = data.runtime.generationMode;
     const current = saved === undefined ? 'direct' : saved;
@@ -269,7 +299,18 @@ function validate(payload: unknown): asserts payload is Payload {
     }
     for (const node of path) connected.add(node);
   }
+  if (payload.notes !== undefined) {
+    if (!record(payload.notes)) throw new Error('存档标记格式无效');
+    for (const key of floorKeys) {
+      const entries = payload.notes[key];
+      if (entries === undefined) continue;
+      if (!record(entries) || Object.keys(entries).some((floorId) => !parents.has(floorId))) {
+        throw new Error('存档标记引用了不存在的楼层');
+      }
+    }
+  }
   if (payload.journal !== undefined) checkJournal(payload.journal, saveId, parents);
+  if (payload.media !== undefined) checkFloorMedia(payload.media, saveId, parents);
 }
 
 async function checksum(payload: Payload): Promise<string> {
@@ -278,23 +319,38 @@ async function checksum(payload: Payload): Promise<string> {
   return digest;
 }
 
-/** 只导出一个存档的已提交楼层。排除草稿、连接配置和旧版数据库。 */
-export async function exportFloorBackup(store: FloorStore, saveId: string): Promise<string> {
+/** 删除预检还需保留未标记清理的原始媒体快照，以辨认预检后发生的编辑。 */
+export async function prepareFloorBackup(store: FloorStore, saveId: string) {
   const view = await store.read(saveId);
   if (!view) throw new Error('存档不存在');
+  const original = await readFloorMedia(saveId);
+  const media = mediaForBackup(original);
   const payload = {
     saveId,
     head: view.head,
     floors: view.floors,
     ...(view.journal ? { journal: view.journal } : {}),
+    ...(view.notes ? { notes: view.notes } : {}),
+    ...(media ? { media } : {}),
   };
   validate(payload);
-  return JSON.stringify({
+  const backup = JSON.stringify({
     format: FORMAT,
-    formatVersion: view.journal ? JOURNAL_VERSION : 1,
+    formatVersion: media
+      ? MEDIA_VERSION
+      : view.notes
+        ? NOTES_VERSION
+        : view.journal
+          ? JOURNAL_VERSION
+          : 1,
     payload,
     digest: await checksum(payload),
   });
+  return { backup, original };
+}
+
+export async function exportFloorBackup(store: FloorStore, saveId: string): Promise<string> {
+  return (await prepareFloorBackup(store, saveId)).backup;
 }
 
 /** 校验及重映射全部放在写事务外。摘要识别内容损坏和精确重复导入，不证明来源可信。 */
@@ -308,13 +364,26 @@ export async function parseFloorBackup(json: string) {
   if (
     !record(file) ||
     file.format !== FORMAT ||
-    (file.formatVersion !== 1 && file.formatVersion !== JOURNAL_VERSION)
+    (file.formatVersion !== 1 &&
+      file.formatVersion !== JOURNAL_VERSION &&
+      file.formatVersion !== NOTES_VERSION &&
+      file.formatVersion !== MEDIA_VERSION)
   ) {
     throw new Error('不支持此备份格式或版本');
   }
   const { payload, digest } = file;
   validate(payload);
-  if ((file.formatVersion === JOURNAL_VERSION) !== (payload.journal !== undefined))
+  if ((file.formatVersion === MEDIA_VERSION) !== (payload.media !== undefined))
+    throw new Error('媒体备份版本不匹配');
+  if (
+    file.formatVersion < MEDIA_VERSION &&
+    (file.formatVersion === NOTES_VERSION) !== (payload.notes !== undefined)
+  )
+    throw new Error('存档标记备份版本不匹配');
+  if (
+    file.formatVersion < NOTES_VERSION &&
+    (file.formatVersion === JOURNAL_VERSION) !== (payload.journal !== undefined)
+  )
     throw new Error('讨论或总结备份版本不匹配');
   if (digest !== (await checksum(payload))) throw new Error('备份校验失败，文件可能已损坏');
   const saveId = 'restore-' + digest;
@@ -326,6 +395,14 @@ export async function parseFloorBackup(json: string) {
     data,
   }));
   const head = { headId: ids.get(payload.head.headId)!, revision: payload.head.revision };
+  for (const floor of floors) {
+    const meta = floor.data.runtime.meta;
+    if (record(meta) && id(meta.editorUndo)) {
+      const updated = ids.get(meta.editorUndo);
+      if (updated) meta.editorUndo = updated;
+      else delete meta.editorUndo;
+    }
+  }
   const journal = (payload.journal ?? []).map((entry) => {
     const restored: JournalEntry = {
       ...entry,
@@ -341,7 +418,46 @@ export async function parseFloorBackup(json: string) {
     }
     return restored;
   });
-  return { saveId, head, floors, digest, journal };
+  const { notes } = payload;
+  // 本地插件的运行授权只对原存档生效，导入备份不得自行获得执行权限。
+  if (notes) delete notes.enabledPluginIds;
+  if (notes && record(notes.pluginData)) {
+    for (const [id, versions] of Object.entries(notes.pluginData)) {
+      if (!record(versions)) throw new Error('插件存储格式无效');
+      notes.pluginData[id] = Object.fromEntries(
+        Object.entries(versions).map(([oldId, value]) => {
+          const target = ids.get(oldId);
+          if (!target) throw new Error('插件存储引用了不存在的楼层');
+          return [target, value];
+        }),
+      );
+    }
+  }
+  for (const key of ['pluginNotes', 'pluginNotices']) {
+    if (!notes || notes[key] === undefined) continue;
+    if (!Array.isArray(notes[key])) throw new Error('插件告知格式无效');
+    notes[key] = notes[key].map((note) => {
+      if (!record(note) || !id(note.floorId) || !ids.has(note.floorId))
+        throw new Error('插件告知引用了不存在的楼层');
+      return { ...note, floorId: ids.get(note.floorId) };
+    });
+  }
+  for (const key of floorKeys) {
+    if (notes && record(notes[key])) {
+      notes[key] = Object.fromEntries(
+        Object.entries(notes[key]).map(([id, entry]) => [ids.get(id)!, entry]),
+      );
+    }
+  }
+  return {
+    saveId,
+    head,
+    floors,
+    digest,
+    journal,
+    ...(notes ? { notes } : {}),
+    ...(payload.media ? { media: restoredMedia(payload.media, saveId, ids) } : {}),
+  };
 }
 
 export function importFloorBackup(store: FloorStore, json: string): Promise<string> {

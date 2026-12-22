@@ -20,14 +20,12 @@ import PluginRiskConfirmModal from './PluginRiskConfirmModal.vue';
 import PluginSelfCheckPanel from './PluginSelfCheckPanel.vue';
 import PluginSaveEnableList from './PluginSaveEnableList.vue';
 import { usePluginStore, type PluginEntryView } from '../../stores/plugin-store';
-import { useGameStore } from '../../stores/game-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { buildPluginRiskContent, formatPluginBytes } from '../../lib/plugin-risk-messages';
 
 const plugins = usePluginStore();
-const game = useGameStore();
 const settings = useSettingsStore();
 const ui = useUIStore();
 
@@ -158,19 +156,20 @@ const devAutoReload = computed({
 // ─── 按存档启用 ───
 
 const selectedSaveId = ref('');
-const savesByRecent = computed(() => [...game.saves].sort((a, b) => b.updatedAt - a.updatedAt));
+const savesByRecent = computed(() => plugins.floorSaves);
 
 function chooseDefaultSave() {
-  if (selectedSaveId.value && game.saves.some((s) => s.id === selectedSaveId.value)) return;
+  if (selectedSaveId.value && savesByRecent.value.some((s) => s.saveId === selectedSaveId.value))
+    return;
   selectedSaveId.value =
-    game.activeSaveId && game.saves.some((s) => s.id === game.activeSaveId)
-      ? game.activeSaveId
-      : (savesByRecent.value[0]?.id ?? '');
+    plugins.activeFloorId && savesByRecent.value.some((s) => s.saveId === plugins.activeFloorId)
+      ? plugins.activeFloorId
+      : (savesByRecent.value[0]?.saveId ?? '');
 }
 
 async function loadSaves() {
   try {
-    await game.loadSaves();
+    await plugins.loadFloorSaves();
   } catch {
     /* 存档读不到时存档选择器显示空态，不拦插件管理本身 */
   }
@@ -335,8 +334,8 @@ onMounted(() => {
         <label v-if="savesByRecent.length > 0" class="save-picker">
           <span>配置存档</span>
           <select v-model="selectedSaveId" aria-label="插件配置存档">
-            <option v-for="save in savesByRecent" :key="save.id" :value="save.id">
-              {{ save.name || save.metadata.characterName || `存档 ${save.slot + 1}` }}
+            <option v-for="save in savesByRecent" :key="save.saveId" :value="save.saveId">
+              {{ save.name || `存档 ${save.saveId}` }}
             </option>
           </select>
         </label>

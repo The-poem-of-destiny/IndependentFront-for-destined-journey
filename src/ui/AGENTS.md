@@ -20,6 +20,7 @@
 - 📌 2026-11-22 实验性变量协议（状态树，分支 `experimental-variables`，**未经真实模型与真机游玩验证**）：全局设置 `stateProtocol: 'legacy' | 'tree'`（`stores/settings-types.ts` + `settings-store.ts` 两处声明，经 `main.ts` 接到引擎设置缝；「设置 → 开发者 → 实验性变量协议（状态树）」开关，`DeveloperSection.vue`，缺省 legacy）。`lib/game-pipeline.ts` 接纳直出时把存档档案交给 `buildDirectPatches`、用返回的 `deltaTime`，tree 下把更新记录写到本楼 assistant 消息 `stateUpdates`，并在拍回合快照前清掉更早楼层记录里的前值 / 后值；`stateWriteStats` 补全后进调试记录。新组件 `game/StateEditorPanel.vue`（变量修改器，`activeModal === 'variables'`）与 `game/StateUpdateBlock.vue`（每楼更新块），各配纯函数 `state-editor-view.ts` / `state-update-view.ts`；`lib/status-view.ts` 是状态时长显示的唯一真源（`durationText` 优先）。`stores/game-store.ts` 新增：`readStateEditorSnapshot`、`commitStateEdit`、`undoLastStateEdit`（撤销栈 `stateEditUndoStack` 只在内存、存引擎撤销凭据，换回合清空，`clearStateEditUndo`；📌 2026-11-25 审查 R4 改）、`openStateEditorAt` / `stateEditorFocusPath` / `consumeStateEditorFocus`、`planStateUpdateRevision`、`commitStateUpdateRevision`；写入全走引擎 `StateManager.commitPlayerEdit`。🔴 已知限制：从修改器撤销一次更新块修订只还原状态、不还原该楼记录，之后再修订该行会按现值报冲突。📌 2026-11-25 此条已作废（审查 R4，`refactor/state-edit-snapshot-undo`）：修改器撤销改为内核快照整体还原（`StateManager.undoPlayerEdit`，指纹不符即拒绝）；更新块修订的状态提交与该楼记录写回在同一事务（`commitPlayerEdit` 的 `record` 参数），撤销时该楼记录一并还原，之后再修订该行不报冲突。📌 2026-11-25（审查 R6，`refactor/state-editor-split`）：`readStateEditorSnapshot` / `commitStateEdit` / `undoLastStateEdit` / `stateEditUndoStack` / `clearStateEditUndo` / `openStateEditorAt` / `stateEditorFocusPath` / `consumeStateEditorFocus` / `planStateUpdateRevision` / `commitStateUpdateRevision` 已从 `game-store` 搬到 `stores/state-edit-store.ts`（`useStateEditStore`），名字不变（上文「`stores/game-store.ts` 新增」按此读）。`game-store` 只留 `sessionEpoch` 世代号，切存档 / 时间线恢复时新 store 同步清空撤销栈与定位路径；提交在途时世代变了，旧撤销凭据不压进新会话。「最新一楼」只认 `state-update-view.ts` 的 `latestUpdateFloorId`。设计见 [状态树投影协议设计](../../docs/planning/2026-11-22-mvu-projection-protocol-design.md)。
 - 📌 2026-11-20 露骨内容开关：全局设置 `nsfwContent`（默认 false，「设置 → 内容包 → 露骨内容」）。游戏界面显示内容包文本经 `composables/useNsfwText.ts`；🔴 世界书编辑器与 Agent / 预设提示词编辑器是「直接查看原文」，**不许**过滤（`WorldBookEditor` 只加 NSFW 徽章）。建档页的 `summary()` 必须先过滤再剥 HTML 标签。插画分级上限读 `effectiveMaxRating(imageMaxRating, nsfwContent)`，别直接读 `imageMaxRating`。`game-pipeline.loadActiveWorldBooks` 与 `create-store` 两处世界书加载经 `filterNsfwBooks`。设计见 [露骨内容开关](../../docs/planning/2026-11-20-explicit-content-switch-design.md)。
 - 2026-12-21 起，本机固定资料和发行内容包共用 `GamePage.vue`、`ChatFlow.vue`、`InputBar.vue`、场景和状态面板。`__TURN_SOURCE__` 只指明资料来源。经 `lib/use-turn-game.ts` 从楼层快照读写，新档开放 `direct` 和 `direct_cached`。`TurnPresetPanel.vue` 区分本机默认和本档覆盖。
+- 2026-12-22 起，原面板用 `lib/floor-ui.ts` 与 `lib/use-floor-surface.ts` 读取当前分支。按[原界面逐项验收](../../docs/reference/original-ui-on-floors.md)检查用户入口、保存和回退。首页和创角设置编辑默认预设，游戏设置编辑当前档。来源与入口都不改变对话 API 表单，采样、流式和工具参数归预设。
 - 旧版缓存直出为 `direct_cached`，配置页单列缓存主生成的连接、参数、预设与渠道策略，运行时仍是 `direct_main`。`DebugPanel` 区分缓存读取、写入、普通输入与总输入，缺字段保持未知。详见 [缓存直出](../../docs/reference/direct-generation-cache.md)。
 
 - 原生角色：`stores/content-store.ts` 载入 `characters` 分节；`create-store.ts` 选择并冻结作者定义；`lib/game-pipeline.ts` 暂存主叙事更新，在回合接纳后经 `StateManager` 提交。`CharacterViewerModal.vue` 内嵌 `CharacterChronicleTab.vue`，支持重要筛选、搜索、排序和来源详情；协议与边界见 [角色系统](../../docs/reference/character-system.md)。
@@ -509,7 +510,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   不收 SVG。宿主 origin 下不为插件字节建别的 blob URL（设计 §4.4 规则二）
 │   ├── plugin-client.ts             ← `/api/plugins` 的客户端：列目录、取文件并核对 sha256（判别联合，不抛）
 │   ├── plugin-risk-messages.ts      ← 安装 / 按存档启用两种风险确认的文案（纯函数，两个弹窗共用，模板里不另写）
-│   └── quality-colors.ts / test-fixtures.ts / toSystemEvent.ts
+│   └── quality-colors.ts
 │
 ├── themes/                          ← 🔴 主题 CSS **住在这里，不在 lib/**：
 │                                       variables.css + 10 主题
@@ -1209,7 +1210,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   ├── TurnNarrative.vue / TurnArchiveReader.vue / TurnSaveRemoval.vue ← 正文面板、只读分支和备份核对后删除
 │   │   │   lib/turn-rules.ts 读取本机或包内原卡，lib/turn-preset-source.ts 校验当前包和授权
 │   │   ├── TurnChoices.vue / TurnJournal.vue ← 通用行动选项、按分支管理讨论和总结
-│   │   ├── TurnActions.vue / TurnInspector.vue / TurnCharacterSheet.vue  ← 原卡操作、记录与角色
+│   │   ├── TurnActions.vue / TurnInspector.vue  ← 资产、角色管理、战斗入口与楼层记录
+│   │   │   lib/use-floor-surface.ts 为原面板、图库、插件和回合记录提供同一个 FloorUI
 │   │   ├── TurnReplay.vue           ← 单独的离线样本回放页
 │   │   ├── GamePage.vue             ← 共用游戏页，宽屏三栏，窄屏用故事、场景、状态、工具切换同一组组件
 │   │   │                               原卡用 TurnDialogs 连接工具栏和存档窗口。以下 activeModal 仅针对原有引擎调用

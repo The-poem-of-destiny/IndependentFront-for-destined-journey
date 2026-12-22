@@ -16,9 +16,10 @@ import { createMacros } from './macros';
 import { renderTemplates } from './templates';
 import { selectLore } from './world';
 import { creationLore } from './creation-lore';
-import { creationContext, scopedCardPrompt } from '../creation';
+import { activeRole, creationContext, scopedCardPrompt } from '../creation';
 import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
+import { renderFloorPluginPrompt, withWorkshopEntries } from '../../plugins/floor-plugin-prompt';
 
 type Injection = TurnMessage & {
   should_scan: boolean;
@@ -26,7 +27,16 @@ type Injection = TurnMessage & {
   depth: number;
   position: string;
 };
-type Options = {
+export type TurnSupplements = {
+  creationOverrides?: import('./creation-lore').CreationOverrides;
+  plugins?: import('../../types/types-plugin').PluginPromptInputs;
+  workshopEntries?: unknown;
+  memories?: string[];
+  lore?: string[];
+  excludedLore?: number[];
+  events?: string[];
+};
+type Options = TurnSupplements & {
   journal?: JournalProjection;
   cache?: { scope: string; history: CommittedHistory };
   seed: number;
@@ -111,7 +121,10 @@ export async function assemblePrompt(
 ) {
   if (!rules.prompt || !rules.geo || parent.contentId !== rules.contentId)
     throw new Error('缺少匹配的卡片、地理或预设');
-  const creation = history[0]?.data.creation;
+  const creation = withWorkshopEntries(
+    activeRole(history[0]?.data.creation, parent.runtime.meta),
+    options.workshopEntries,
+  );
   const card = scopedCardPrompt(rules.prompt, creation);
   if (!input.trim()) throw new Error('缺少本轮玩家输入');
   const trace: PromptTrace = {
@@ -146,10 +159,20 @@ export async function assemblePrompt(
     );
   }
   const injections = (parent.runtime.prompts ?? []) as Injection[];
+  const ignored = new Set(options.excludedLore);
+  const creationText = new Map<number, string>();
+  const lore = creation
+    ? creationLore(
+        card.lore,
+        creation,
+        rules.creationEntries ?? [],
+        parent.stat,
+        options.creationOverrides,
+        creationText,
+      )
+    : card.lore;
   const { selected, sticky } = selectLore(
-    creation
-      ? creationLore(card.lore, creation, rules.creationEntries ?? [], parent.stat)
-      : card.lore,
+    ignored.size ? lore.filter((entry) => !ignored.has(entry.id)) : lore,
     past.map((m) => m.content),
     state.sticky,
     expand,
@@ -170,6 +193,7 @@ export async function assemblePrompt(
     depths.set(depth, list);
   }
   for (const { entry, content } of [...selected].sort((a, b) => b.entry.order - a.entry.order)) {
+    if (creationText.has(entry.id)) continue;
     const slot =
       entry.position === 4
         ? String(entry.depth)
@@ -283,10 +307,21 @@ export async function assemblePrompt(
       content: creationContext(
         creation,
         past.slice(-2).map((m) => m.content),
+        rules.creationEntries,
       ),
       ids: ['creation'],
     });
   // 已确认的分层记忆只作为纯文本插入，不能触发模板、世界书或宏。
+  const pluginText = options.plugins ? renderFloorPluginPrompt(options.plugins) : '';
+  const overrides = selected.flatMap(({ entry }) => creationText.get(entry.id) ?? []);
+  for (const [id, entries] of [
+    ['memories', options.memories],
+    ['worldbook', [...overrides, ...(options.lore ?? [])]],
+    ['events', options.events],
+    ['plugins', pluginText ? [pluginText] : []],
+  ] as const) {
+    if (entries?.length) inject(1, { role: 'system', content: entries.join('\n'), ids: [id] });
+  }
   for (const item of options.journal?.injections ?? [])
     inject(item.depth, { role: 'system', content: item.content, ids: ['summary.' + item.id] });
   const cost = (p: Piece) => estimateTokens(p.content) + 4;

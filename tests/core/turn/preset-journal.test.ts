@@ -225,6 +225,45 @@ describe('独立总结任务', () => {
     });
   });
 
+  it('背景查询读取润色后正文和本档人设，角色编辑作为纯文本，原始内容不被改写', async () => {
+    const { client, plugin, transport } = fixture();
+    plugin.options = { query: true };
+    const actor = { uid: 'test:character/guide', name: '向导', keys: ['新旅程'], order: 5 };
+    view.history[0].data.creation = {
+      name: '旅人',
+      persona: '日记',
+      openingPrompt: '启程',
+      characters: [actor],
+      disabledCharacters: [],
+      extraEntries: [],
+    };
+    view.floor.data.runtime.meta = { persona: '此前修改过的档案' };
+    view.notes = { rewrites: { 甲: '新旅程' } };
+    const text = '新稿 {{user}}';
+    client.supplements = async () => ({
+      creationOverrides: {
+        [actor.uid]: { order: actor.order, keys: actor.keys, secondary: [], all: false, text },
+      },
+    });
+    await summarizeBranch(store, view, client, abort(), 'normal', undefined, [
+      {
+        ...actor,
+        key: actor.keys,
+        keysecondary: [],
+        selectiveLogic: 0,
+        position: 1,
+        enabled: false,
+        content: '旧稿',
+      },
+    ]);
+    expect(transport).toHaveBeenCalledOnce();
+    expect(JSON.parse(transport.mock.calls[0][0].messages[0].content)).toMatchObject({
+      worldAfter: text,
+      persona: '此前修改过的档案',
+    });
+    expect(view.history[1].data).toMatchObject({ text: '第一天', raw: '第一天' });
+  });
+
   it('关闭总结、没有计划、已取消或出现越界覆盖时均不发送', async () => {
     const { client, plugin, transport } = fixture();
     plugin.background = false;
@@ -366,7 +405,13 @@ describe('独立总结任务', () => {
   });
 
   it('取消时剧情已推进，也能清理领取状态。旧范围只能在用户重试时按原亲本重建', async () => {
-    const { client, transport } = fixture();
+    const { client, transport, plugin } = fixture();
+    plugin.options = { query: true };
+    const parents: string[] = [];
+    client.supplements = async (branch) => {
+      parents.push(branch.floor.id);
+      return {};
+    };
     const gate = waitForCall();
     transport.mockImplementationOnce(gate.run);
     const controller = new AbortController();
@@ -383,6 +428,7 @@ describe('独立总结任务', () => {
     expect(transport).toHaveBeenCalledOnce();
     const resumed = await summarizeBranch(other, current, client, abort(), undefined, failed);
     expect(resumed).toMatchObject({ floorId: '甲', status: 'done', id: failed.id });
+    expect(parents).toEqual(['甲', '甲']);
     expect(transport.mock.calls[1][0].messages).toEqual(transport.mock.calls[0][0].messages);
   });
 

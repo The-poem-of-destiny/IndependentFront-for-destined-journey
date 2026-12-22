@@ -100,7 +100,7 @@ function pick(item: { text: string; tag: string }) {
   --line: var(--theme-card-border);
   --accent: var(--theme-primary);
   --highlight: var(--theme-primary-bg);
-  margin-top: var(--theme-spacing-lg);
+  margin-block: var(--theme-spacing-xs);
   border: 1px solid var(--line);
   border-radius: var(--theme-radius-md, 8px);
   color: var(--ink);

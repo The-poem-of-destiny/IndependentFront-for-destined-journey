@@ -11,7 +11,6 @@ import {
   detailExtra,
   entryEffects,
   skillCostLabel,
-  skillRewriteEntry,
   type PanelEntry,
 } from '../../../src/ui/lib/item-view';
 
@@ -111,43 +110,5 @@ describe('skillCostLabel / costText 优先（状态树协议 §5.7）', () => {
     expect(skillCostLabel({ costText: '  ', cost: { type: 'SP', amount: 5 } })).toBe('5SP');
     expect(skillCostLabel({})).toBe('');
     expect(detailExtra(skill(), 'skills')).toBe('Lv.3');
-  });
-});
-
-describe('skillRewriteEntry（重铸交给 AI 的技能现状）', () => {
-  it('带上 costText，关键字段透传', () => {
-    const entry = skillRewriteEntry({
-      name: '血祭',
-      description: '以血换力',
-      type: 'active',
-      costText: '一缕寿元',
-      cooldown: 2,
-      skillPower: 30,
-      relevantAttribute: 'int',
-    });
-    expect(entry).toEqual({
-      name: '血祭',
-      description: '以血换力',
-      type: 'active',
-      costText: '一缕寿元',
-      cooldown: 2,
-      skillPower: 30,
-      relevantAttribute: 'int',
-    });
-  });
-  it('数值消耗照旧带 cost，不出现 costText 键', () => {
-    const entry = skillRewriteEntry({
-      name: '火球术',
-      description: '',
-      type: 'passive',
-      cost: { type: 'MP', amount: 10 },
-    });
-    expect(entry).toEqual({
-      name: '火球术',
-      description: '',
-      type: 'passive',
-      cost: { type: 'MP', amount: 10 },
-    });
-    expect('costText' in entry).toBe(false);
   });
 });

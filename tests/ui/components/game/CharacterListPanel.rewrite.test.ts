@@ -1,220 +1,132 @@
-﻿/**
- * CharacterListPanel — NPC 角色面板的重铸（2026-08-24）
- *
- * 覆盖：
- * - 背包 tab（M6 缺口：此前角色面板只有 装备/技能，看不到背包）
- * - 装备/技能/背包条目各自的重铸按钮 → 调 game.rewriteLoadoutItem（角色名 = 当前 NPC）
- * - 查看脚本升级为新版：modifiers/automata 原始 JSON 也展示（旧版只有第一个条目的 scripts）
- *
- * @vitest-environment jsdom
- */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
-import CharacterListPanel from '../../../../src/ui/components/game/CharacterListPanel.vue';
+// @vitest-environment jsdom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { flushPromises, enableAutoUnmount } from '@vue/test-utils';
+import { rewriteFixture } from './floor-rewrite-fixture';
+import CharacterListPanel from '@ui/components/game/CharacterListPanel.vue';
 
-// ---- Mocks ----
-
-let mockGame: any;
-let mockUi: any;
-
-vi.mock('../../../../src/ui/stores/game-store', () => ({
-  useGameStore: () => mockGame,
-}));
-vi.mock('../../../../src/ui/stores/ui-store', () => ({
-  useUIStore: () => mockUi,
-}));
-vi.mock('../../../../src/ui/stores/asset-store', () => ({
+const mockUi = { toast: vi.fn() };
+vi.mock('@ui/stores/game-store', () => ({ useGameStore: () => ({}) }));
+vi.mock('@ui/stores/ui-store', () => ({ useUIStore: () => mockUi }));
+vi.mock('@ui/stores/asset-store', () => ({
   useAssetStore: () => ({
     assets: [],
     assetUrl: vi.fn(async () => null),
     releaseAssetUrl: vi.fn(),
   }),
 }));
-
-function makeNpc() {
-  return {
-    id: 'c1',
-    name: '苏婉',
-    type: 'npc',
-    race: '人族',
-    tierName: '普通',
-    level: 5,
-    inventory: [
-      {
-        name: '精铁剑',
-        quantity: 1,
-        type: '装备',
-        rarity: '稀有',
-        equippedSlot: '武器',
-        stats: { 攻击力: 25 },
-        description: '精铁锻造的长剑',
-      },
-      { name: '草药', quantity: 2, type: '材料', rarity: '普通', description: '野外采的草药' },
-    ],
-    skills: [
-      {
-        name: '斩击',
-        type: 'active',
-        description: '挥剑斩击',
-        level: 1,
-        cost: { type: 'SP', amount: 5 },
-      },
-    ],
-    statusEffects: [],
-    hp: 10,
-    maxHp: 10,
-    mp: 10,
-    maxMp: 10,
-    sp: 10,
-    maxSp: 10,
-    attributes: { str: 1, dex: 1, con: 1, int: 1, spi: 1 },
-  };
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
-  mockGame = {
-    npcs: [makeNpc()],
-    fp: 3,
-    saveProfile: { affections: {}, contracts: [] },
-    getThoughts: vi.fn(() => ''),
-    removeCharacter: vi.fn(async () => ({ ok: true })),
-    rewriteLoadoutItem: vi.fn(async () => ({ ok: true })),
-  };
-  mockUi = {
-    toast: vi.fn(),
-  };
 });
-
-function mountPanel() {
-  return mount(CharacterListPanel);
+enableAutoUnmount(afterEach);
+async function open(tab: string) {
+  const fixture = rewriteFixture();
+  const wrapper = fixture.panel(CharacterListPanel);
+  await wrapper
+    .findAll('.npc-card')
+    .find((c) => c.text().includes('苏婉'))!
+    .trigger('click');
+  await wrapper
+    .findAll('.tab-row button')
+    .find((b) => b.text().startsWith(tab))!
+    .trigger('click');
+  await flushPromises();
+  return { ...fixture, wrapper };
 }
-
-describe('CharacterListPanel — 背包 tab', () => {
-  it('新增背包 tab：显示非装备物品', async () => {
-    const wrapper = mountPanel();
-    await flushPromises();
-
-    const tabs = wrapper.findAll('.tab-row button');
-    const bagTab = tabs.find((b) => b.text().startsWith('背包'));
-    expect(bagTab).toBeDefined();
-
-    await bagTab!.trigger('click');
-    await flushPromises();
-
-    expect(wrapper.text()).toContain('草药');
-    // 装备（精铁剑）不出现在背包 tab
-    const bagCards = wrapper.findAll('.equip-card');
-    expect(bagCards).toHaveLength(1);
+describe('角色详情的原卡条目', () => {
+  it('背包只展示未装备物品，装备不会混入列表', async () => {
+    const { wrapper } = await open('背包');
+    expect(wrapper.findAll('.equip-card')).toHaveLength(1);
+    expect(wrapper.get('.equip-card').text()).toContain('草药');
+    expect(wrapper.get('.equip-card').text()).not.toContain('精铁剑');
   });
-});
-
-describe('CharacterListPanel — 重铸', () => {
-  it('装备条目重铸：确认后调 rewriteLoadoutItem（角色名 = 当前 NPC）', async () => {
-    const wrapper = mountPanel();
-    await flushPromises();
-
-    // 装备 tab
-    const tabs = wrapper.findAll('.tab-row button');
-    await tabs.find((b) => b.text().startsWith('装备'))!.trigger('click');
-    await flushPromises();
-
-    await wrapper.find('.rewrite-btn').trigger('click');
-    await wrapper.find('.rewrite-confirm').trigger('click');
-    await flushPromises();
-
-    expect(mockGame.rewriteLoadoutItem).toHaveBeenCalledTimes(1);
-    const [charId, target] = mockGame.rewriteLoadoutItem.mock.calls[0];
-    expect(charId).toBe('苏婉');
-    expect(target.kind).toBe('equipment');
-    expect(target.entry.name).toBe('精铁剑');
-    expect(target.entry.slot).toBe('武器');
-    expect(target.entry.stats).toEqual({ 攻击力: 25 });
+  it('技能与主角共用详情，展示品质和效果', async () => {
+    const { wrapper } = await open('技能');
+    expect(wrapper.get('.d-quality').text()).toBe('史诗');
+    expect(wrapper.get('.fx-name').text()).toBe('灼烧');
+    expect(wrapper.get('.fx-desc').text()).toBe('每回合造成伤害');
   });
-
-  it('技能条目重铸：target 是 skill', async () => {
-    const wrapper = mountPanel();
+  it.each([
+    ['装备', '精铁剑'],
+    ['技能', '斩击'],
+    ['背包', '草药'],
+  ] as const)(
+    '在%s里重铸%s只改选中的角色，保留其他区、角色、旧楼和未指定字段',
+    async (group, name) => {
+      const { wrapper, source, data, edit, ask, request, current } = await open(group);
+      const previous = source.关系列表.苏婉[group];
+      const before = Object.values(previous)[0];
+      expect(wrapper.get('.d-desc').text()).toBe(before.描述);
+      await wrapper.get('.rewrite-btn').trigger('click');
+      const prompt = '保留效果，说明改为新版。';
+      await wrapper.get('.rewrite-desc').setValue(prompt);
+      await wrapper.get('.rewrite-confirm').trigger('click');
+      await flushPromises();
+      expect(ask).toHaveBeenCalledOnce();
+      expect(request()).toEqual({
+        持有者: '苏婉',
+        等级: 5,
+        职业: ['剑士'],
+        分区: group,
+        名称: name,
+        当前条目: before,
+        重铸要求: prompt,
+      });
+      expect(edit).toHaveBeenCalledOnce();
+      expect(current.value.parentId).toBe('0');
+      expect(data().关系列表.苏婉).toEqual({
+        ...source.关系列表.苏婉,
+        [group]: { [name]: { ...before, 描述: '重铸后的描述' } },
+      });
+      expect(data().关系列表.向导).toEqual(source.关系列表.向导);
+      expect(data().主角).toEqual(source.主角);
+      expect(wrapper.get('.npc-card.selected').text()).toContain('苏婉');
+      expect(wrapper.get('.d-desc').text()).toBe('重铸后的描述');
+      expect(wrapper.find('.rewrite-body').exists()).toBe(false);
+      expect(mockUi.toast).toHaveBeenCalledWith(expect.stringContaining(name), 'success');
+    },
+  );
+  it('原卡拒绝修改时保留输入与旧条目，不误报重铸成功', async () => {
+    const { wrapper, edit, current, opening } = await open('技能');
+    edit.mockRejectedValueOnce(new Error('原卡无法保存修改'));
+    await wrapper.get('.rewrite-btn').trigger('click');
+    await wrapper.get('.rewrite-desc').setValue('斩击伤害类型错了');
+    await wrapper.get('.rewrite-confirm').trigger('click');
     await flushPromises();
-
-    const tabs = wrapper.findAll('.tab-row button');
-    await tabs.find((b) => b.text().startsWith('技能'))!.trigger('click');
-    await flushPromises();
-
-    await wrapper.find('.rewrite-btn').trigger('click');
-    await wrapper.find('.rewrite-confirm').trigger('click');
-    await flushPromises();
-
-    const [, target] = mockGame.rewriteLoadoutItem.mock.calls[0];
-    expect(target.kind).toBe('skill');
-    expect(target.entry.name).toBe('斩击');
+    expect(mockUi.toast).toHaveBeenCalledWith('原卡无法保存修改', 'error');
+    expect(current.value).toBe(opening);
+    expect(wrapper.get('textarea').element.value).toBe('斩击伤害类型错了');
+    expect(wrapper.get('.d-desc').text()).toBe('挥剑斩击');
   });
-
-  it('背包条目重铸：target 是 inventory', async () => {
-    const wrapper = mountPanel();
-    await flushPromises();
-
-    const tabs = wrapper.findAll('.tab-row button');
-    await tabs.find((b) => b.text().startsWith('背包'))!.trigger('click');
-    await flushPromises();
-
-    await wrapper.find('.rewrite-btn').trigger('click');
-    await wrapper.find('.rewrite-confirm').trigger('click');
-    await flushPromises();
-
-    const [, target] = mockGame.rewriteLoadoutItem.mock.calls[0];
-    expect(target.kind).toBe('inventory');
-    expect(target.entry.name).toBe('草药');
-    expect(target.entry.quantity).toBe(2);
-  });
-
-  it('玩家描述透传：确认时把输入框内容作为 userDescription', async () => {
-    const wrapper = mountPanel();
-    await flushPromises();
-
-    const tabs = wrapper.findAll('.tab-row button');
-    await tabs.find((b) => b.text().startsWith('技能'))!.trigger('click');
-    await flushPromises();
-
-    await wrapper.find('.rewrite-btn').trigger('click');
-    await wrapper.find('.rewrite-desc').setValue('斩击伤害类型错了');
-    await wrapper.find('.rewrite-confirm').trigger('click');
-    await flushPromises();
-
-    expect(mockGame.rewriteLoadoutItem.mock.calls[0][2]).toBe('斩击伤害类型错了');
-  });
-});
-
-/**
- * ★ 2026-09-12：NPC 角色面板的装备/技能/背包改用与玩家背包面板共用的 ItemDetailBody ——
- * 此前技能卡**完全没有品质显示**、effects 未归一化。这条钉住一致性。
- */
-describe('CharacterListPanel — 与主角同款渲染', () => {
-  it('技能卡显示品质 + 效果归一化', async () => {
-    mockGame.npcs = [
-      {
-        ...makeNpc(),
-        skills: [
-          {
-            name: '火球术',
-            type: 'active',
-            description: '掷出火球',
-            level: 3,
-            rarity: '史诗',
-            cost: { type: 'MP', amount: 10 },
-            effects: ['灼烧:每回合造成伤害'],
-          },
-        ],
-      },
-    ];
-    const wrapper = mountPanel();
-    await flushPromises();
-
-    const tabs = wrapper.findAll('.tab-row button');
-    await tabs.find((b) => b.text().startsWith('技能'))!.trigger('click');
-    await flushPromises();
-
-    expect(wrapper.find('.d-quality').text()).toBe('史诗');
-    const fxNames = wrapper.findAll('.fx-name').map((n) => n.text());
-    expect(fxNames).toContain('灼烧');
-  });
+  it.each(['切换人物', '切换分区', '取消重铸'])(
+    '%s 时取消旧请求，不会改到另一条目',
+    async (action) => {
+      const { wrapper, ask, edit } = await open('技能');
+      let resolve!: (text: string) => void;
+      ask.mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      );
+      await wrapper.get('.rewrite-btn').trigger('click');
+      await wrapper.get('.rewrite-confirm').trigger('click');
+      if (action === '切换人物')
+        await wrapper
+          .findAll('.npc-card')
+          .find((c) => c.text().includes('向导'))!
+          .trigger('click');
+      else if (action === '切换分区')
+        await wrapper
+          .findAll('.tab-row button')
+          .find((b) => b.text().startsWith('背包'))!
+          .trigger('click');
+      else await wrapper.get('.rewrite-btn').trigger('click');
+      expect(wrapper.find('.rewrite-body').exists()).toBe(false);
+      expect(ask.mock.calls[0][2]?.aborted).toBe(true);
+      resolve(JSON.stringify({ 描述: '迟到的回复' }));
+      await flushPromises();
+      expect(edit).not.toHaveBeenCalled();
+      expect(mockUi.toast).not.toHaveBeenCalled();
+    },
+  );
 });

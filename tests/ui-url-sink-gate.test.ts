@@ -304,6 +304,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '只读存档导出：本机 exportFloorBackup 生成的全部分支 JSON Blob 的 object URL',
   },
   {
+    file: 'src/ui/components/shared/FloorImageExport.vue',
+    snippet: 'link.href = url;',
+    note: '本机存档插画下载：本地图片和清单打包生成的 ZIP Blob 的 object URL',
+  },
+  {
     file: 'src/ui/components/game/TurnSaveRemoval.vue',
     snippet: 'link.href = url;',
     note: '删除前备份：本机删除计划中单档备份 JSON Blob 的 object URL',

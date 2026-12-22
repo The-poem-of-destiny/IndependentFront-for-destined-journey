@@ -83,6 +83,7 @@ const emit = defineEmits<{
 /* 高度 0 的锚：控制条浮在输入框上沿，不参与布局，出现与收起都不挤动正文 */
 .stage-dock {
   position: relative;
+  container-type: inline-size;
   height: 0;
   z-index: 2;
 }
@@ -161,6 +162,24 @@ const emit = defineEmits<{
 .stage-collapse {
   padding: 2px 7px;
   border-color: transparent;
+}
+@container (max-width: 31rem) {
+  .stage-bar {
+    gap: var(--theme-spacing-xs);
+    padding: var(--theme-spacing-xs);
+  }
+  .stage-hint {
+    display: none;
+  }
+  .stage-btn {
+    padding-inline: var(--theme-spacing-sm);
+    min-height: 2.25rem;
+  }
+}
+@container (max-width: 22rem) {
+  .stage-btn {
+    padding-inline: var(--theme-spacing-xs);
+  }
 }
 
 .stage-dock-tab {

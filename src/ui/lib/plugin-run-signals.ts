@@ -15,19 +15,39 @@
  */
 
 import type { PluginPromptInputs } from '@engine/types/types-plugin';
+import type { TurnView } from '@engine/turn/session';
+import { nextTick } from 'vue';
 
 /** 管线发给插件运行时的回合信号 */
 export interface PluginTurnSignal {
-  type: 'turn.start' | 'turn.end' | 'turn.failed';
+  type: 'turn.start' | 'turn.end' | 'turn.failed' | 'timeline.restored';
   saveId: string;
 }
 
 type PluginTurnListener = (signal: PluginTurnSignal) => void;
-type PluginPromptInputProvider = () => PluginPromptInputs;
+type PromptInputs = PluginPromptInputs & {
+  selected?: Array<{ id: string; pluginId: string; text: string }>;
+};
+type PluginPromptInputProvider = (parent?: TurnView) => PromptInputs;
 
 const inflight = new Set<Promise<void>>();
 const listeners = new Set<PluginTurnListener>();
 let promptProvider: PluginPromptInputProvider | null = null;
+let providerSaveId: string | undefined;
+let loading: { saveId: string; ready: Promise<void> } | undefined;
+
+/** 开场可能和进档监听在同一个渲染周期触发。只等对应存档的权限与自检就绪。 */
+export function trackFloorPluginLoad(saveId: string, ready: Promise<void>) {
+  loading = { saveId, ready };
+  const clear = () => {
+    if (loading?.ready === ready) loading = undefined;
+  };
+  void ready.then(clear, clear);
+}
+export async function waitForFloorPlugins(saveId: string) {
+  await nextTick();
+  if (loading?.saveId === saveId) await loading.ready.catch(() => undefined);
+}
 
 /**
  * 登记一笔在途的插件写入，原样返回同一个 Promise 方便链式使用。
@@ -73,8 +93,12 @@ export function onPluginTurnSignal(cb: PluginTurnListener): () => void {
 }
 
 /** 注册（或用 `null` 清除）插件提示词输入的提供方；后注册的覆盖先注册的 */
-export function setPluginPromptInputProvider(fn: PluginPromptInputProvider | null): void {
+export function setPluginPromptInputProvider(
+  fn: PluginPromptInputProvider | null,
+  saveId?: string,
+): void {
   promptProvider = fn;
+  providerSaveId = saveId;
 }
 
 function emptyInputs(): PluginPromptInputs {
@@ -85,12 +109,23 @@ function emptyInputs(): PluginPromptInputs {
  * 取本回合要注入的插件文本。没有 provider、provider 抛错、返回形状不对时都给空列表。
  * 返回的是浅拷贝，调用方改它不影响 provider 内部状态。
  */
-export function getPluginPromptInputs(): PluginPromptInputs {
-  if (!promptProvider) return emptyInputs();
+export function getPluginPromptInputs(saveId?: string, parent?: TurnView): PluginPromptInputs {
+  const { notes, contexts } = readPluginInputs(saveId, parent);
+  return { notes, contexts };
+}
+
+/** 预览和发送都只读。一次性告知由提交楼层的事务按标识清除。 */
+export function readPluginInputs(saveId?: string, parent?: TurnView): PromptInputs {
+  if (!promptProvider || providerSaveId !== saveId || (parent && parent.floor.saveId !== saveId))
+    return emptyInputs();
   try {
-    const raw = promptProvider();
+    const raw = promptProvider(parent);
     if (!raw || !Array.isArray(raw.notes) || !Array.isArray(raw.contexts)) return emptyInputs();
-    return { notes: [...raw.notes], contexts: [...raw.contexts] };
+    return {
+      notes: [...raw.notes],
+      contexts: [...raw.contexts],
+      selected: raw.selected?.map((note) => ({ ...note })),
+    };
   } catch {
     return emptyInputs();
   }
@@ -101,4 +136,6 @@ export function resetPluginRunSignalsForTest(): void {
   inflight.clear();
   listeners.clear();
   promptProvider = null;
+  providerSaveId = undefined;
+  loading = undefined;
 }

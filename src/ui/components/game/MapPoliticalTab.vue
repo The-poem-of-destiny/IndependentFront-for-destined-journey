@@ -25,6 +25,10 @@
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useGameStore } from '../../stores/game-store';
+import { row } from '@engine/turn/actions/shared';
+import { useFloorUI } from '../../lib/floor-ui';
+import { turnScene } from '../../lib/turn-overview';
+import { useNsfwText } from '../../composables/useNsfwText';
 import { getContentRegistry } from '../../stores/content-store';
 import { resolveMapSources } from '../../composables/useMapViewer';
 import { useMapPolitical } from '../../composables/useMapPolitical';
@@ -73,7 +77,7 @@ import { resolveTileByLocation } from '@engine/map/map-index';
 import { findPath } from '@engine/map/map-path';
 import { getMapFactsFlags, getMapFlags } from '@engine/state/save-profile';
 import { toEpochMinutes } from '@engine/time/time-system';
-import type { MapRoute } from '@engine/types/types-map';
+import type { MapRoute, TileFactsEntry } from '@engine/types/types-map';
 
 // ═══ 高亮像素色（RGBA；理由见文件头最后一条） ═══
 const ROUTE_RGBA = [255, 236, 178, 92] as const;
@@ -127,6 +131,10 @@ const FRAME_MS = 260;
 const props = defineProps<{ active?: boolean }>();
 
 const game = useGameStore();
+const floor = useFloorUI();
+const filter = useNsfwText();
+const scene = computed(() => floor?.active && turnScene(floor.active.data, filter));
+const locationName = computed(() => (floor ? scene.value?.location : game.player?.location));
 const ui = useUIStore();
 // 解构成顶层绑定：模板里才会自动解包（`pol.status` 那种嵌套 ref 在模板里**不**解包，
 // 得写成 `pol.status.value` —— 写漏一个 `.value` 的表现是那一格永远为真）
@@ -317,7 +325,9 @@ const playerPinStyle = computed(() => {
   return { transform: `translate(${screen.x}px, ${screen.y}px) translate(-50%, -100%)` };
 });
 
-const playerName = computed(() => game.player?.name ?? '');
+const playerName = computed(() =>
+  floor ? filter(floor.creation?.name) : (game.player?.name ?? ''),
+);
 /**
  * 棋子上的脸。**刻意不传 `'头像'` 这一个类型**，走 composable 默认的脸位链
  * （头像 → 立绘 → 立绘bg）：传裸类型会让回退链失效，只有立绘的角色在头像位显示首字母 ——
@@ -377,11 +387,11 @@ const routeDotRadius = computed(() => 5 / (settledView.value.s || 1));
  *    （§8.2-3 原地不动）拿一个猜来的块当锚。
  */
 const playerTileId = computed<number | null>(() => {
-  const profile = game.saveProfile;
+  const profile = floor ? undefined : game.saveProfile;
   const persisted = profile ? getMapFlags(profile).lastTileId : undefined;
   if (typeof persisted === 'number') return persisted;
 
-  const location = game.player?.location;
+  const location = locationName.value;
   if (typeof location !== 'string' || location.trim().length === 0) return null;
   return resolveTileByLocation(mapIndex.value, location, null);
 });
@@ -390,6 +400,7 @@ const playerTileView = computed(() =>
 );
 
 const journeyFlag = computed(() => {
+  if (floor) return null; // 原卡本地旅行已直接结算到目的地。
   const profile = game.saveProfile;
   if (!profile) return null;
   return getMapFlags(profile).journey ?? null;
@@ -435,7 +446,7 @@ const MINUTES_PER_GAME_DAY = 1440;
  *    代价远大于「倒计时按第 0 日算」。
  */
 const currentGameDay = computed(() => {
-  const gameTime = game.saveProfile?.gameTime;
+  const gameTime = floor ? scene.value?.time : game.saveProfile?.gameTime;
   if (!gameTime) return 0;
   return Math.floor(toEpochMinutes(gameTime) / MINUTES_PER_GAME_DAY);
 });
@@ -455,8 +466,12 @@ const selectedDetail = computed(() => {
   if (view === null) return null;
   const tile = mapIndex.value.tileById.get(view.tileId);
   if (tile === undefined) return null;
-  const profile = game.saveProfile;
-  const entry = profile ? getMapFactsFlags(profile).tiles[tile.name] : undefined;
+  const profile = floor ? undefined : game.saveProfile;
+  const entry = floor
+    ? (row(row(floor.meta.mapFacts).tiles)[tile.name] as TileFactsEntry | undefined)
+    : profile
+      ? getMapFactsFlags(profile).tiles[tile.name]
+      : undefined;
   const pack = getMapPack();
   return buildTileDetailModel(
     tile,
@@ -490,6 +505,7 @@ const canSetLocation = computed(
     selectedTileId.value > 0 &&
     selectedTileId.value !== playerTileId.value &&
     selectedView.value?.impassable !== true &&
+    !floor?.blocked &&
     !settingLocation.value,
 );
 
@@ -969,6 +985,11 @@ function clearPlan(): void {
 function depart(): void {
   const text = departureDirective.value;
   if (text.length === 0) return;
+  if (floor) {
+    floor.fill(text);
+    floor.close();
+    return;
+  }
   game.fillInput(text);
   // 关掉 Modal：输入框就在下面，玩家看得见自己要发什么（也就不需要一句「已填入」的提示）
   game.closeModal();
@@ -991,7 +1012,8 @@ async function setHere(): Promise<void> {
   // 变量名刻意不叫 `view` —— 那是舞台视图的 ref，遮蔽它会让后面读代码的人看错一层
   const target = selectedView.value;
   if (target === null || !canSetLocation.value) return;
-  const from = playerTileView.value?.name || game.player?.location || '未定位';
+  const from = playerTileView.value?.name || locationName.value || '未定位';
+  const floorId = floor?.floorId;
   const confirmed = await confirmDialog({
     title: '修改当前位置',
     message: `当前位置：${from} → ${target.name}`,
@@ -1002,13 +1024,23 @@ async function setHere(): Promise<void> {
     confirmLabel: '设为当前位置',
   });
   // 等确认的这段时间里选中项或可用性可能变了 —— 以确认那一刻的目标为准，但仍要可用
-  if (!confirmed || !canSetLocation.value) return;
+  if (!confirmed || !canSetLocation.value || floorId !== floor?.floorId) return;
   settingLocation.value = true;
   try {
+    if (floor) {
+      await floor.edit('修改当前位置', ({ stat }) => {
+        stat.世界 = { ...row(stat.世界), 地点: target.name };
+      });
+      setLocationError.value = '';
+      ui.toast(`当前位置已改为「${target.name}」`, 'success');
+      return;
+    }
     const result = await game.setPlayerLocation(target.name);
     // 失败只说一句，不改任何界面状态（位置真源在存档里，这里没有本地副本要回滚）
     setLocationError.value = result.ok ? '' : (result.error ?? '落位失败');
     if (result.ok) ui.toast(`当前位置已改为「${target.name}」`, 'success');
+  } catch (error) {
+    setLocationError.value = error instanceof Error ? error.message : '落位失败';
   } finally {
     settingLocation.value = false;
   }

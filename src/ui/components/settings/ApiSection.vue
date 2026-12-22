@@ -36,13 +36,19 @@ import { normalizeHeaderOverrides } from '@engine/api/header-overrides';
 import type { ApiEndpoint } from '@engine/types/types';
 import type { ApiSource, ApiSourceKind, LlmProtocol } from '@engine/types/types-api';
 
+const props = defineProps<{ retrieval?: boolean }>();
 const cfg = useSettingsStore();
 const sourceStore = useApiSourceStore();
 const s = cfg.settings;
 const ui = useUIStore();
-const cardSettings = useCardSettings();
+const sourceSettings = useCardSettings();
+const cardSettings = computed(() => props.retrieval || sourceSettings.value);
 const visibleApis = computed(() =>
-  cardSettings.value ? s.apiPool.filter(isLlmPoolEntry) : s.apiPool,
+  props.retrieval
+    ? s.apiPool.filter((entry) => entry.kind === 'embedding' || entry.kind === 'reranker')
+    : cardSettings.value
+      ? s.apiPool.filter(isLlmPoolEntry)
+      : s.apiPool,
 );
 const rpmSources = computed(() =>
   cardSettings.value ? visibleApis.value : [...s.apiPool, ...sourceStore.imageConnections],
@@ -351,7 +357,7 @@ async function testConnection() {
   apiFormTesting.value = true;
   try {
     const source = draftSource();
-    if (cardSettings.value) {
+    if (cardSettings.value && source.kind === 'llm') {
       // 与新回合使用同一连接策略。保留旧存档的参数，但不应用到此次测试。
       const client = createTurnClient([source]);
       await client.transport(
@@ -468,8 +474,8 @@ function openAddApi() {
   apiForm.baseUrl = '';
   apiForm.apiKey = '';
   apiForm.model = '';
-  apiForm.kind = 'llm';
-  apiForm.protocol = 'openai-chat';
+  apiForm.kind = props.retrieval ? 'embedding' : 'llm';
+  apiForm.protocol = props.retrieval ? 'openai-embeddings' : 'openai-chat';
   apiForm.timeoutMs = '60000';
   apiForm.bodyOverrides = '{}';
   apiForm.bodyOmitPaths = '';
@@ -632,8 +638,11 @@ async function deleteApi(ep: ApiEntry) {
   <section class="section centered">
     <div class="section-head">
       <div>
-        <h3>{{ cardSettings ? '对话 API' : 'API 池管理' }}</h3>
-        <p v-if="cardSettings" class="section-desc">
+        <h3>{{ retrieval ? '记忆检索连接' : cardSettings ? '对话 API' : 'API 池管理' }}</h3>
+        <p v-if="retrieval" class="section-desc">
+          添加向量嵌入或候选重排服务，再在上方选择要使用的连接。
+        </p>
+        <p v-else-if="cardSettings" class="section-desc">
           在这里管理模型连接。生成参数请在「预设助手」中调整。
         </p>
         <p v-else class="section-desc">按用途与协议管理 LLM、Embedding 和 Reranker 来源。</p>
@@ -724,7 +733,7 @@ async function deleteApi(ep: ApiEntry) {
               ep.model || '未选择模型'
             }}</span
             ><span class="text-muted text-xs"
-              >{{ cardSettings ? '' : (ep.kind || 'llm') + ' · '
+              >{{ cardSettings && !retrieval ? '' : (ep.kind || 'llm') + ' · '
               }}{{ ep.protocol || 'openai-chat' }}</span
             ><span class="api-card-url text-muted text-xs">{{ ep.baseUrl }}</span>
           </div>
@@ -735,8 +744,14 @@ async function deleteApi(ep: ApiEntry) {
         </div></AppCard
       >
       <div v-if="visibleApis.length === 0" class="empty-tab">
-        {{ cardSettings ? '还没有对话连接' : '还没有配置任何 API 端点' }}
-        <span class="empty-tab-hint">
+        {{
+          retrieval
+            ? '还没有记忆检索连接'
+            : cardSettings
+              ? '还没有对话连接'
+              : '还没有配置任何 API 端点'
+        }}
+        <span v-if="!retrieval" class="empty-tab-hint">
           点击右上角「＋ 添加 API」，填写服务地址、密钥并选择对话模型。
         </span>
       </div>
@@ -767,9 +782,9 @@ async function deleteApi(ep: ApiEntry) {
       <div class="api-form">
         <label class="form-label"
           >名称<input v-model="apiForm.name" class="form-input" placeholder="连接名称" /></label
-        ><label v-if="!cardSettings" class="form-label"
+        ><label v-if="retrieval || !cardSettings" class="form-label"
           >用途<select v-model="apiForm.kind" class="form-input">
-            <option value="llm">文字 LLM</option>
+            <option v-if="!retrieval" value="llm">文字 LLM</option>
             <option value="embedding">向量嵌入 (Embedding)</option>
             <option value="reranker">候选重排 (Reranker)</option>
           </select>
@@ -868,7 +883,10 @@ async function deleteApi(ep: ApiEntry) {
               >{{ apiFormTesting ? '测试中...' : '测试连接' }}</AppButton
             >
           </div>
-          <p v-if="cardSettings" class="form-hint">
+          <p v-if="retrieval" class="form-hint">
+            连接测试将向选定的检索服务发送示例文字，可能产生费用。
+          </p>
+          <p v-else-if="cardSettings" class="form-hint">
             测试会向当前模型发送一条简短消息，可能产生费用。
           </p>
           <p v-else class="form-hint">
@@ -972,7 +990,7 @@ async function deleteApi(ep: ApiEntry) {
                 placeholder="留空 = 不判断"
               />
             </label>
-            <p v-if="cardSettings" class="form-hint">
+            <p v-if="cardSettings && isLlmEntry" class="form-hint">
               可选。填写服务商允许的最大上下文容量，预设预算在「预设助手」中调整。
             </p>
             <p v-else-if="isLlmEntry" class="form-hint">

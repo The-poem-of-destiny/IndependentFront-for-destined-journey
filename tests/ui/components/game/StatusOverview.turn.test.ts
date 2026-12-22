@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { enableAutoUnmount, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import type { FloorData } from '@engine/turn/floor-store';
 import ScenePanel from '@ui/components/game/ScenePanel.vue';
 import StatusHUD from '@ui/components/game/StatusHUD.vue';
+import PlayerPersonaEditorModal from '@ui/components/game/PlayerPersonaEditorModal.vue';
+import QuestsPanel from '@ui/components/game/QuestsPanel.vue';
+import CalendarPanel from '@ui/components/game/CalendarPanel.vue';
+import { worldFloor } from './world-floor';
 
 // 让误读与误写一样会触发失败，包括缺失值、切换分支及打开详情后的兜底路径。
 vi.mock('@ui/stores/game-store', () => ({
@@ -23,9 +27,13 @@ vi.mock('@ui/stores/game-store', () => ({
 }));
 vi.mock('@ui/stores/settings-store', () => ({ useSettingsStore: () => ({ settings: {} }) }));
 vi.mock('@ui/stores/asset-store', () => ({ useAssetStore: () => ({ assets: [] }) }));
+vi.mock('@ui/stores/worldbook-store', () => ({ useWorldBookStore: () => ({ books: [] }) }));
+const confirmRemoval = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@ui/lib/confirm-dialog', () => ({ confirmDialog: confirmRemoval }));
 
 enableAutoUnmount(afterEach);
 beforeEach(() => setActivePinia(createPinia()));
+afterEach(() => vi.restoreAllMocks());
 
 function floor(stat: FloorData['stat']): FloorData {
   return { stat, runtime: {}, text: '', input: '', raw: '', operations: [], contentId: 'demo' };
@@ -36,6 +44,7 @@ const hidden = { _隐藏: true, 在场: true, 数量: 1 };
 describe('原卡快照复用游戏侧栏', () => {
   it('场景沿用时段、地点、在场人物与好感条，分支变化后不残留旧数据', async () => {
     const scene = mount(ScenePanel, {
+      global: { stubs: { CharacterViewerModal: true } },
       props: {
         turnFloor: floor({
           世界: { 时间: '测试纪元488年-3月-5日-星期一-9:03', 地点: '港口-码头', 天气: masked },
@@ -60,15 +69,17 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(document.querySelector('#npc-thought-pop')?.textContent).toContain('公开');
     expect(document.querySelector('#npc-thought-pop')?.textContent).not.toContain('不应展示');
     await scene.get('.scene-npc-item').trigger('click');
+    expect(scene.getComponent({ name: 'CharacterViewerModal' }).props('name')).toBe('行商');
+    await scene.get('[aria-label="打开日历"]').trigger('click');
     await scene.get('[aria-label="打开地图"]').trigger('click');
-    expect(scene.emitted('toolClick')).toEqual([['characters'], ['map']]);
+    expect(scene.emitted('toolClick')).toEqual([['calendar'], ['map']]);
     await scene.setProps({ turnFloor: floor({ 世界: { 时间: '次日清晨' } }) });
     expect(scene.get('.scene-date-line').text()).toBe('次日清晨');
     expect(scene.find('.scene-npc-item').exists()).toBe(false);
     expect(scene.find('.scene-weather').exists()).toBe(false);
   });
 
-  it('任务使用同一分组，展开世界消息只读快照', async () => {
+  it('任务使用同一分组，新闻已读随档保留且同标题更新后再次提示', async () => {
     const turnFloor = floor({
       任务列表: {
         护送: { 目标: masked, 关注度: '低' },
@@ -79,6 +90,7 @@ describe('原卡快照复用游戏侧栏', () => {
       新闻: { 通报: { 近况: masked, _草稿: '内部消息' }, 未解锁: hidden },
     });
     const before = JSON.stringify(turnFloor);
+    const context = worldFloor(turnFloor);
     const scene = mount(ScenePanel, { props: { turnFloor } });
     const tabs = scene.findAll('.tab-item');
     await tabs[1].trigger('click');
@@ -88,13 +100,22 @@ describe('原卡快照复用游戏侧栏', () => {
       '接应',
     ]);
     expect(scene.get('.quest-obj').text()).toBe('公开');
-    expect(scene.find('[aria-label="打开任务面板"]').exists()).toBe(false);
+    await scene.get('[aria-label="打开任务面板"]').trigger('click');
+    expect(scene.emitted('toolClick')).toEqual([['quests']]);
     await tabs[2].trigger('click');
     expect(scene.findAll('.news-item')).toHaveLength(1);
+    expect(scene.find('.news-dot').exists()).toBe(true);
     await scene.get('.news-item').trigger('click');
+    expect(scene.find('.news-dot').exists()).toBe(false);
     expect(scene.get('.news-content').text()).toContain('公开');
     expect(scene.text()).not.toContain('不应展示');
     expect(JSON.stringify(turnFloor)).toBe(before);
+    expect(context.floorId).toBe('0');
+    const again = mount(ScenePanel, { props: { turnFloor } });
+    await again.findAll('.tab-item')[2].trigger('click');
+    expect(again.find('.news-dot').exists()).toBe(false);
+    await again.setProps({ turnFloor: floor({ 新闻: { 通报: { 近况: '新消息' } } }) });
+    expect(again.find('.news-dot').exists()).toBe(true);
   });
 
   it('角色状态条读取快照上限和经验，指令只交回原卡宿主', async () => {
@@ -118,6 +139,20 @@ describe('原卡快照复用游戏侧栏', () => {
         },
       }),
     };
+    const context = worldFloor({
+      ...props.turnFloor,
+      creation: {
+        name: '旅客',
+        openingPrompt: '出发',
+        characters: [],
+        disabledCharacters: [],
+        extraEntries: [],
+        persona: JSON.stringify({
+          玩家角色: { 身份: ['旅人'], 生日: '3月5日', 性格: '果断' },
+          开局难度: '简单',
+        }),
+      },
+    });
     const hud = mount(StatusHUD, { props });
     expect(hud.get('.summary-name').text()).toBe('旅客');
     expect(hud.get('.identity-line').text()).toContain('公开');
@@ -131,13 +166,26 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(hud.get('.hold-fp').text()).toBe('0 FP');
     expect(hud.get('.hold-money').text()).toBe('73 G');
     expect(hud.get('.attr-free').text()).toContain('3');
-    expect(hud.find('.attr-plus').exists()).toBe(false);
+    expect(hud.findAll('.attr-plus')).toHaveLength(5);
+    await hud.get('.attr-plus').trigger('click');
+    await flushPromises();
+    expect(context.stat.主角).toMatchObject({ 属性点: 2, 属性: { 力量: 10 } });
+    expect(props.turnFloor.stat.主角).toMatchObject({ 属性点: 3, 属性: { 力量: 9 } });
     expect(hud.get('.kv-value').text()).toBe('9');
     expect(hud.findAll('.buff-row')).toHaveLength(1);
     expect(hud.get('.buff-row').text()).toContain('下一场雨');
     await hud.get('.persona-edit-button').trigger('click');
+    const modal = hud.getComponent(PlayerPersonaEditorModal);
+    expect(modal.props('persona')).toMatchObject({ personality: '果断' });
+    modal.vm.$emit('save', { personality: '冷静', appearance: '银发', background: '水手' });
+    await flushPromises();
+    expect(JSON.parse(String(context.meta.persona))).toEqual({
+      玩家角色: { 身份: ['旅人'], 生日: '3月5日', 性格: '冷静', 外貌: '银发', 背景: '水手' },
+      开局难度: '简单',
+    });
+    expect(context.floorId).toBe('2');
     await hud.get('.hold-open-action').trigger('click');
-    expect(hud.emitted('toolClick')).toEqual([['characters'], ['items']]);
+    expect(hud.emitted('toolClick')).toEqual([['items']]);
     await hud.setProps({ turnFloor: floor({}), turnUser: '{{user}}', turnBusy: true });
     expect(hud.get('.summary-name').text()).toBe('主角');
     expect(hud.get('.hold-fp').text()).toBe('— FP');
@@ -145,6 +193,105 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(hud.find('.exp-max').exists()).toBe(false);
     expect(hud.find('.resource-bar').exists()).toBe(false);
     expect(hud.get('.hold-open-action').attributes('disabled')).toBeDefined();
+  });
+
+  it('任务详情、焦点、完成和删除只改变当前分支，删除后清除焦点', async () => {
+    const data = floor({
+      任务列表: { 护送: { 状态: '进行中', 详情: masked, 目标: '出港' }, 密令: hidden },
+    });
+    const context = worldFloor(data);
+    const panel = mount(QuestsPanel);
+    expect(panel.findAll('.quest-card')).toHaveLength(1);
+    await panel.get('.focus-select').setValue('护送');
+    await flushPromises();
+    expect(context.meta.focusQuest).toBe('护送');
+    expect(panel.get('.focus-preview').text()).toContain('出港');
+    await panel.get('.quest-card').trigger('click');
+    expect(document.querySelector('.inspect-modal')?.textContent).toContain('公开');
+    expect(document.querySelector('.inspect-modal')?.textContent).not.toContain('不应展示');
+    await panel.get('.qc-action-btn').trigger('click');
+    await flushPromises();
+    expect(context.stat.任务列表).toMatchObject({ 护送: { 状态: '已完成' } });
+    expect(panel.get('.qc-status').text()).toBe('已完成');
+    await panel.get('.qc-action-danger').trigger('click');
+    await flushPromises();
+    expect(confirmRemoval).toHaveBeenCalledWith(
+      expect.objectContaining({ details: [expect.stringContaining('回退到上一楼')] }),
+    );
+    expect(context.stat.任务列表).toEqual({ 密令: hidden });
+    expect(context.meta.focusQuest).toBe('');
+    expect(data.stat.任务列表).toMatchObject({ 护送: { 状态: '进行中' } });
+    expect(context.floorId).toBe('3');
+  });
+
+  it('原卡 31 日生日不提前，闰日仅在闰年出现，未给年龄时不虚构岁数', async () => {
+    const floorUI = worldFloor({
+      ...floor({ 世界: { 时间: '测试纪元488年-1月-30日-星期二-09:00' } }),
+      creation: {
+        name: '旅客',
+        openingPrompt: '出发',
+        characters: [],
+        disabledCharacters: [],
+        extraEntries: [],
+        persona: JSON.stringify({ 玩家角色: { 初始年龄: 26, 生日: '1月31日' } }),
+      },
+    });
+    const calendar = mount(CalendarPanel);
+    expect(calendar.get('[data-day="30"]').text()).not.toContain('旅客');
+    expect(calendar.get('[data-day="31"]').text()).toContain('旅客');
+    await floorUI.edit('修改生日', ({ meta }) => {
+      meta.persona = JSON.stringify({ 玩家角色: { 生日: '2月29日' } });
+    });
+    await calendar.get('[aria-label="下一月"]').trigger('click');
+    expect(calendar.get('[data-day="29"]').text()).toContain('旅客');
+    expect(calendar.get('[data-day="29"]').text()).not.toContain('满');
+    await floorUI.edit('次年', ({ stat }) => {
+      stat.世界 = { 时间: '测试纪元489年-2月-28日-星期一-09:00' };
+    });
+    const next = mount(CalendarPanel);
+    expect(next.findAll('.cal-cell')).toHaveLength(28);
+    expect(next.get('[data-day="28"]').text()).not.toContain('旅客');
+    await floorUI.edit('无效日期', ({ meta }) => {
+      meta.persona = JSON.stringify({ 玩家角色: { 初始年龄: 30, 生日: '2月30日' } });
+    });
+    await flushPromises();
+    expect(calendar.get('[data-day="29"]').text()).not.toContain('旅客');
+  });
+
+  it('日历沿用原卡星期和月长，跨月日程、沉浸模式和生日保存在同一存档', async () => {
+    const context = worldFloor({
+      ...floor({ 世界: { 时间: '测试纪元488年-1月-31日-星期三-09:00' } }),
+      creation: {
+        name: '旅客',
+        openingPrompt: '出发',
+        characters: [],
+        disabledCharacters: [],
+        extraEntries: [],
+        persona: JSON.stringify({ 玩家角色: { 初始年龄: 26, 生日: '2月1日' } }),
+      },
+    });
+    const calendar = mount(CalendarPanel);
+    expect(calendar.findAll('.cal-cell')).toHaveLength(31);
+    expect(calendar.get('[data-day="31"]').classes()).toContain('today');
+    expect(calendar.get('[data-day="31"]').text()).not.toContain('旅客');
+    await calendar.get('[data-action="add"]').trigger('click');
+    await calendar.get('[data-section="editor"] input.cal-input').setValue('出发');
+    await calendar.get('[data-action="save"]').trigger('click');
+    await flushPromises();
+    expect(calendar.get('[data-day="31"]').text()).toContain('出发');
+    expect(calendar.get('[data-section="upcoming"]').text()).toContain('明天');
+    await calendar.get('[aria-label="下一月"]').trigger('click');
+    expect(calendar.findAll('.cal-blank')).toHaveLength(4);
+    expect(calendar.findAll('.cal-cell')).toHaveLength(29);
+    expect(calendar.get('[data-day="1"]').text()).toContain('旅客');
+    expect(calendar.get('[data-day="1"]').text()).not.toContain('出发');
+    await calendar.get('[data-mode="immersive"]').trigger('click');
+    await flushPromises();
+    expect(calendar.get('[data-day="1"]').text()).not.toContain('旅客');
+    const again = mount(CalendarPanel);
+    expect(again.get('[data-day="31"]').text()).toContain('出发');
+    expect(again.get('[data-mode="immersive"]').attributes('aria-pressed')).toBe('true');
+    expect(context.floorId).toBe('0');
   });
 
   it('持有物四个页签共用行模型且过滤隐藏项和标记', async () => {

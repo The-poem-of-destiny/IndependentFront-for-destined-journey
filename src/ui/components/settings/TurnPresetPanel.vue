@@ -33,11 +33,18 @@ import TurnPresetEditor from './TurnPresetEditor.vue';
 const props = withDefaults(
   defineProps<{
     saveId?: string;
+    endpointId?: string;
     currentModel?: string;
     disabled?: boolean;
     turn?: TurnPreviewContext;
   }>(),
-  { saveId: undefined, currentModel: undefined, disabled: false, turn: undefined },
+  {
+    saveId: undefined,
+    endpointId: undefined,
+    currentModel: undefined,
+    disabled: false,
+    turn: undefined,
+  },
 );
 const emit = defineEmits<{ saved: [] }>();
 const draft = ref<PresetDraft>();
@@ -376,22 +383,32 @@ function download() {
   );
 }
 // 本机检查结果仅适用于本次草稿、模型和待提交行动。
-watch([draftState, () => props.currentModel, () => JSON.stringify(props.turn)], () => {
-  if (!checked.value) return;
-  if (busy.value === validationLabel) {
-    epoch++;
-    busy.value = '';
-  }
-  status.value = '';
-  error.value = '';
-  checked.value = false;
-});
+watch(
+  [draftState, () => props.endpointId, () => props.currentModel, () => JSON.stringify(props.turn)],
+  () => {
+    if (!checked.value) return;
+    if (busy.value === validationLabel) {
+      epoch++;
+      busy.value = '';
+    }
+    status.value = '';
+    error.value = '';
+    checked.value = false;
+  },
+);
 function verify() {
   const current = draft.value;
   if (!canPreview || !current || issue.value || props.turn?.pendingDraft || blocked.value) return;
   return run<string>(
     validationLabel,
-    () => validatePresetRequest(current, props.saveId, props.currentModel, props.turn),
+    () =>
+      validatePresetRequest(
+        current,
+        props.saveId,
+        props.currentModel,
+        props.turn,
+        props.endpointId,
+      ),
     (result) => {
       status.value = result;
     },

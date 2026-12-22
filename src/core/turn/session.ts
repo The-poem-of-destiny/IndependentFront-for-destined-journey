@@ -8,16 +8,28 @@ import { giftInput, type GiftIntent } from './gift';
 import { discussionText, historyText } from './settle';
 import { TransportError } from './transport';
 import { runPresetPlugin } from './preset-plugin';
-import { projectJournal } from './preset-journal';
+import { projectJournal, readingHistory } from './preset-journal';
 import { z } from 'zod';
+import { advanceFloorThreads } from './floor-plot-threads';
 import { replay, type ReplayRules } from './replay';
-import { applyLocalAction, type LocalAction } from './actions';
+import { applyFloorEdit, type EditDraft, applyLocalAction, type LocalAction } from './actions';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { checkFloorValues } from './floor-backup';
 import type { PresetSelection } from './preset-adapter';
+import { row } from './actions/shared';
+import { settleRandomEventTrigger } from '../random-events/random-event-scheduler';
+import type { RandomEventSaveFlags } from '../types/types-random-events';
 import { nsfwEnabled } from '../content/nsfw-filter';
 
 export type TurnClient = Omit<TurnRequest, 'messages'> & {
+  supplements?: (
+    parent: TurnView,
+    input: string,
+    signal: AbortSignal,
+    replay: false | { selection?: TurnSelection; eventState?: EventState },
+  ) => Promise<
+    import('./prompt').TurnSupplements & { eventState?: EventState; selection?: TurnSelection }
+  >;
   transport: TurnTransport;
   context?: number;
   preset?: PresetSelection;
@@ -29,7 +41,17 @@ export type TurnOutcome =
   | { status: 'draft'; draft: FloorDraft; persisted: boolean };
 export type TurnMode = 'next' | 'resample' | 'rebuild';
 export type TurnView = NonNullable<Awaited<ReturnType<FloorStore['branch']>>>;
+
+/** 重抽只需复用选中记忆的顺序与玩家已授权的单次告知，不保存内容包正文。 */
+const turnSelection = z.object({
+  memoryIds: z.array(z.string()),
+  pluginNotes: z.array(z.object({ id: z.string(), pluginId: z.string(), text: z.string() })),
+});
+type TurnSelection = z.infer<typeof turnSelection>;
+type EventState = { day: number; flags: RandomEventSaveFlags };
 type SavedPrompt = {
+  eventState?: EventState;
+  selection?: TurnSelection;
   gift?: GiftIntent;
   request: TurnRequest;
   sources: PromptTrace;
@@ -49,6 +71,7 @@ type TurnInput = {
   onText?: (raw: string) => void;
 };
 type Prepared = {
+  parent: TurnView;
   draft: FloorDraft;
   base: FloorData;
   prompt: SavedPrompt;
@@ -80,7 +103,7 @@ function attempt(expected: Head, parent: string, input: string, retry?: FloorDra
 }
 
 function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt {
-  const { request, sources, template, presetSnapshot, gift } = (runtime ??
+  const { request, sources, template, presetSnapshot, gift, eventState, selection } = (runtime ??
     {}) as Partial<SavedPrompt>;
   if (
     !request ||
@@ -94,12 +117,16 @@ function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt 
     )
   )
     throw new Error('未保留完整请求，请重新组装');
+  const saved = turnSelection.optional().safeParse(selection);
+  if (!saved.success) throw new Error('记忆或插件记录不完整，请重新组装');
   return {
     request,
     sources,
     template,
     ...(presetSnapshot ? { presetSnapshot } : {}),
+    ...(eventState ? { eventState } : {}),
     ...(gift ? { gift } : {}),
+    ...(saved.data ? { selection: saved.data } : {}),
   };
 }
 
@@ -210,10 +237,15 @@ export class TurnSession {
         const rebuilt = await assemblePrompt(
           { ...this.rules, prompt: card },
           base,
-          parent.history,
+          readingHistory(parent),
           draft.input,
           {
             seed: prompt.sources.seed,
+            ...(await client.supplements?.(parent, draft.input, args.signal, {
+              selection: prompt.selection,
+              eventState: prompt.eventState,
+            })),
+            workshopEntries: parent.notes?.workshopEntries,
             journal,
             context: legacy ? client.context : context,
             reserve: request.wire.sampling.maxTokens,
@@ -248,13 +280,16 @@ export class TurnSession {
           )
         : undefined;
       if (cached && !scope) throw new Error('无法核对缓存配置，请通过本机安全连接打开');
+      const extra = await client.supplements?.(parent, draft.input, args.signal, false);
       const assembled = await assemblePrompt(
         { ...this.rules, prompt: card },
         base,
-        parent.history,
+        readingHistory(parent),
         draft.input,
         {
           seed: seed(),
+          ...extra,
+          workshopEntries: parent.notes?.workshopEntries,
           journal,
           reserve,
           context,
@@ -265,6 +300,8 @@ export class TurnSession {
         (p) => !p.ids.every((id) => id.startsWith('preset.')),
       );
       prompt = {
+        ...(extra?.selection ? { selection: extra.selection } : {}),
+        ...(extra?.eventState ? { eventState: extra.eventState } : {}),
         ...(args.gift ? { gift: structuredClone(args.gift) } : {}),
         request: {
           model: client.model,
@@ -305,7 +342,7 @@ export class TurnSession {
     // 只带可持久化的请求数据，不携带连接对象。
     checkFloorValues(prompt);
     draft.runtime = { ...forStorage(prompt) };
-    return { draft, base, prompt };
+    return { draft, base, prompt, parent };
   }
 
   private settle(prepared: Prepared) {
@@ -316,6 +353,7 @@ export class TurnSession {
       ...data.runtime,
       ...forStorage(prompt),
       endpointId: prompt.request.sampling.endpointId,
+      createdAt: Date.now(),
       ...(draft.runtime?.metrics ? { metrics: draft.runtime.metrics } : {}),
       ...(draft.runtime?.report && !draft.runtime.correction
         ? { report: draft.runtime.report }
@@ -325,6 +363,18 @@ export class TurnSession {
         ? {}
         : { originalRaw: draft.runtime.originalRaw }),
     };
+    if (prompt.eventState) {
+      const { day, flags } = prompt.eventState;
+      const event = row(data.stat.事件);
+      const before = row(base.stat.事件);
+      const triggered =
+        event.开启 === true && (before.开启 !== true || event.标题 !== before.标题)
+          ? settleRandomEventTrigger(flags, String(event.标题 ?? ''), day)
+          : null;
+      data.runtime.meta = { ...row(data.runtime.meta), randomEvents: triggered?.flags ?? flags };
+    }
+    const plotThreads = advanceFloorThreads(prepared.parent, data);
+    if (plotThreads) data.runtime.meta = { ...row(data.runtime.meta), plotThreads };
     draft.data = data;
   }
 
@@ -477,7 +527,7 @@ export class TurnSession {
       correction: true,
       metrics: { mainRequests: 0, backgroundRequests: 0 },
     };
-    this.settle({ draft, base: parent.floor.data, prompt });
+    this.settle({ draft, base: parent.floor.data, prompt, parent });
     return this.commit(saveId, draft);
   }
 
@@ -505,17 +555,34 @@ export class TurnSession {
     };
     draft.raw = raw;
     try {
-      this.settle({ draft, base: parent.floor.data, prompt });
+      this.settle({ draft, base: parent.floor.data, prompt, parent });
     } catch (error) {
       return this.failed(saveId, draft, error);
     }
     return this.commit(saveId, draft);
   }
 
+  async edit(
+    saveId: string,
+    expected: Head,
+    label: string,
+    change: (draft: EditDraft) => void,
+    editSeed = seed(),
+  ) {
+    const { floor } = await this.read(saveId, expected);
+    const data = applyFloorEdit(this.rules, floor.data, label, change, editSeed);
+    if (!data) return false;
+    data.runtime.createdAt = Date.now();
+    // 表单仍在面板内，失败后由玩家直接重试，不把表单错误转换成生成草稿。
+    await this.store.commit(saveId, expected, floor.id, crypto.randomUUID(), data, null);
+    return true;
+  }
+
   async local(saveId: string, expected: Head, action: LocalAction): Promise<TurnOutcome> {
     const { floor } = await this.read(saveId, expected);
     const draft = attempt(expected, floor.id, '');
     const data = applyLocalAction(this.rules, floor.data, action, seed());
+    data.runtime.createdAt = Date.now();
     draft.data = data;
     return this.commit(saveId, draft);
   }

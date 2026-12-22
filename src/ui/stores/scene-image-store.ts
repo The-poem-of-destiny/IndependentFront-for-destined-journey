@@ -219,8 +219,14 @@ export interface SceneImageGenerateInput {
 
 export type SceneImageGenerateResult =
   | { ok: true; id: string }
-  /** 被限额拦下 —— 调用方据此降级成手动按钮（自动，D21）或弹一次确认（手动，D24） */
-  | { ok: false; reason: QuotaReason; message: string };
+  /** 仅限额拒绝可重试，已取消的任务不再弹出确认。 */
+  | { ok: false; reason: QuotaReason | 'aborted'; message: string };
+
+const cancelled = {
+  ok: false,
+  reason: 'aborted',
+  message: '存档已切换或页面已关闭，已取消生成。',
+} as const;
 
 // 🪦 **用量统计与「清理」不在本 store**（2026-08-05 收口）。
 //
@@ -307,6 +313,8 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
 
   let seams: SceneImageSeams = {};
   let currentAbort: AbortController | null = null;
+  // 等待准入、队首读库时任务尚无中止信号。代号在请求入口捕获，切走再切回同一存档也不会复活。
+  let queueGeneration = 0;
   let running = false;
   /** 当前这一轮泵的完成 promise —— `whenIdle()` 等的就是它 */
   let pump: Promise<void> = Promise.resolve();
@@ -355,7 +363,11 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
   async function load(saveId: string, isCurrent: () => boolean = () => true): Promise<void> {
     const generation = ++loadGeneration;
     const ownsLoad = () => generation === loadGeneration && isCurrent();
-    if (activeSaveId.value !== null && activeSaveId.value !== saveId) abortAll();
+    if (activeSaveId.value !== null && activeSaveId.value !== saveId) {
+      abortAll();
+      // 不同存档可共用同一楼号，读新库期间不能让旧图短暂挂到新楼上。
+      records.value = [];
+    }
     activeSaveId.value = saveId;
     loading.value = true;
     try {
@@ -652,16 +664,18 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
 
   /** 切存档 / 离开页面：中止在飞的，清空排队的 */
   function abortAll(): void {
+    queueGeneration++;
     currentAbort?.abort();
     const pending = [...queue.value];
     queue.value = [];
-    for (const id of pending) {
-      sessionLive.delete(id);
-      // 与 dequeue 同一条理由：这些记录永远轮不到 runOne 的 finally 去清上下文
-      context.delete(id);
-      void deleteSceneImage(id).catch(() => {});
-      forgetLocal(id);
-    }
+    for (const id of pending) void discardUnsent(id);
+  }
+
+  /** 尚未发出请求的临时记录与普通队列取消一样清除。 */
+  async function discardUnsent(id: string) {
+    dequeue(id);
+    forgetLocal(id);
+    await deleteSceneImage(id).catch(() => {});
   }
 
   // ═══ generate（唯一入口，自动/手动两档共用）═══════════
@@ -685,14 +699,21 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
   function generate(input: SceneImageGenerateInput): Promise<SceneImageGenerateResult> {
     // 🔴 读-判-写整段进闸（见 `serializeAdmission`）：限额是拿落库前读到的记录集算的，
     //    两次调用交错就会各自读到旧快照、双双放行。这是唯一一条会**多花钱**的竞态。
-    return serializeAdmission(() => admitAndEnqueue(input));
+    const owner = queueGeneration;
+    return serializeAdmission(() => admitAndEnqueue(input, owner));
   }
 
   async function admitAndEnqueue(
     input: SceneImageGenerateInput,
+    owner: number,
   ): Promise<SceneImageGenerateResult> {
+    const valid = () =>
+      owner === queueGeneration &&
+      (activeSaveId.value === null || activeSaveId.value === input.saveId);
+    if (!valid()) return cancelled;
     const now = Date.now();
     const existing = await getSceneImages(input.saveId);
+    if (!valid()) return cancelled;
 
     // ── 1. 限额（在侧链之前，D32）──
     // 🔴 手动档被拦下时是「弹一次确认后照发」而不是拦死（D24）—— 玩家点确认之后
@@ -770,18 +791,23 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
       record.dialectId = runtime.dialectId;
     }
 
-    // 侧链要用的上下文不进记录（它们是**这一次**的输入，不是配方的一部分）
-    context.set(record.id, { narrative: input.narrative ?? '', location: input.location });
-
     await put(record);
+    if (!valid()) {
+      await discardUnsent(record.id);
+      return cancelled;
+    }
+    // 侧链上下文只属于这一次入队，不写入配方。
+    context.set(record.id, { narrative: input.narrative ?? '', location: input.location });
     enqueue(record.id);
     return { ok: true, id: record.id };
   }
 
   async function runOne(id: string): Promise<void> {
+    const owner = queueGeneration;
     const start = (await getSceneImage(id)) ?? find(id);
+    if (owner !== queueGeneration) return discardUnsent(id);
     // 记录可能已经被 cancel/remove 掉了 —— 那就什么都不做（尤其**不发请求**）
-    if (!start || start.status !== 'queued') {
+    if (!sessionLive.has(id) || !start || start.status !== 'queued') {
       context.delete(id);
       sessionLive.delete(id);
       return;
@@ -793,7 +819,8 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
     try {
       // 🔴 startedAt 而不是 createdAt（D37）—— 后者是入队时刻
       let current = await patch(id, { status: 'generating', startedAt: Date.now() });
-      if (!current) return;
+      if (owner !== queueGeneration || !sessionLive.has(id)) return discardUnsent(id);
+      if (!current || abort.signal.aborted) return;
 
       // ── 中文 → danbooru（§8.5）──
       const resolved = await resolveScenePrompt(current, abort.signal);

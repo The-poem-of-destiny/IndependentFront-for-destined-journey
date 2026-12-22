@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import type { FloorData } from '@engine/turn/floor-store';
+import { row as record } from '@engine/turn/actions/shared';
+import { getPersona } from '../../lib/floor-characters';
+import { useFloorUI } from '../../lib/floor-ui';
 import { turnHero, turnHoldings } from '../../lib/turn-overview';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { useGameStore } from '../../stores/game-store';
@@ -32,6 +35,7 @@ import AssetCropEditor from '../shared/AssetCropEditor.vue';
 const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean; turnUser?: string }>();
 const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
+const floor = useFloorUI();
 const ui = useUIStore();
 
 const filter = useNsfwText();
@@ -55,12 +59,28 @@ const { display: fpShown, trend: fpTrend } = useTweenedNumber(() =>
 const personaOpen = ref(false);
 const personaSaving = ref(false);
 const personaError = ref('');
-const playerPersona = computed<PlayerPersonaDraft>(() => ({
-  personality: legacy.value?.personality ?? '',
-  appearance: legacy.value?.appearance ?? '',
-  background: legacy.value?.background ?? '',
-}));
+const roleProfile = computed(() =>
+  getPersona(
+    typeof floor?.meta.persona === 'string' ? floor.meta.persona : floor?.creation?.persona,
+  ),
+);
+const role = computed(() => record(roleProfile.value.玩家角色));
+const personaFields = { personality: '性格', appearance: '外貌', background: '背景' } as const;
+const playerPersona = computed<PlayerPersonaDraft>(() => {
+  function field(key: keyof PlayerPersonaDraft) {
+    if (!props.turnFloor) return legacy.value?.[key] ?? '';
+    const text = role.value[personaFields[key]];
+    return typeof text === 'string' ? filter(text) : '';
+  }
+  return {
+    personality: field('personality'),
+    appearance: field('appearance'),
+    background: field('background'),
+  };
+});
 const personaBlockedReason = computed(() => {
+  if (props.turnFloor)
+    return !floor || floor.blocked || props.turnBusy ? '当前回合结束后可编辑人设' : '';
   if (game.isGenerating) return '当前回合生成中，结束后可编辑人设';
   if (game.isInCombat) return '战斗结束后可编辑人设';
   return '';
@@ -79,18 +99,30 @@ function closePersonaEditor() {
 }
 
 async function savePersona(draft: PlayerPersonaDraft) {
-  if (props.turnFloor || personaSaving.value) return;
+  if (personaBlockedReason.value || personaSaving.value) return;
   personaSaving.value = true;
   personaError.value = '';
   try {
-    const result = await game.updatePlayerPersona(draft);
-    if (!result.ok) {
-      personaError.value = result.error;
-      ui.toast(result.error, 'error');
-      return;
+    if (floor) {
+      // 仅替换编辑过的三个叙事字段，保留建档时的身份、生日和难度等资料。
+      const playerRole = { ...role.value };
+      for (const key of Object.keys(personaFields) as (keyof PlayerPersonaDraft)[]) {
+        const value = draft[key].replace(/\r\n?/g, '\n').trim();
+        if (value !== playerPersona.value[key].trim()) playerRole[personaFields[key]] = value;
+      }
+      const persona = JSON.stringify({ ...roleProfile.value, 玩家角色: playerRole });
+      await floor.edit('编辑人设', ({ meta }) => {
+        meta.persona = persona;
+      });
+    } else {
+      const result = await game.updatePlayerPersona(draft);
+      if (!result.ok) throw new Error(result.error);
     }
     personaOpen.value = false;
     ui.toast('人设已更新，将从下一次行动起生效', 'success');
+  } catch (error) {
+    personaError.value = error instanceof Error ? error.message : '人设保存失败，请重试';
+    ui.toast(personaError.value, 'error');
   } finally {
     personaSaving.value = false;
   }
@@ -141,12 +173,22 @@ const popBuff = computed(
 // ═══ 身份元信息 —— 顶部一行（取代原「玩家概要」标题 + 整个「个人信息」区块） ═══
 const identityFields = computed(() => {
   const h = hero.value;
-  if (h)
+  if (h) {
+    const identity = role.value.身份;
+    const rank = record(props.turnFloor?.stat.主角).冒险者等级;
     return [
       { label: '种族', value: h.race || '—', cls: '' },
+      {
+        label: '身份',
+        value:
+          Array.isArray(identity) && typeof identity[0] === 'string' ? filter(identity[0]) : '—',
+        cls: '',
+      },
       { label: '职业', value: h.occupation.join('、') || '—', cls: '' },
       { label: '生命层级', value: h.tierName || '—', cls: 'tier-text' },
+      { label: '冒险者等级', value: typeof rank === 'string' ? filter(rank) : '—', cls: '' },
     ];
+  }
   const p = legacy.value;
   if (!p) return [];
   return [
@@ -213,11 +255,27 @@ const attrEntries = computed(() =>
 
 /** 点「+」→ 花 1 点。失败原因由引擎给（点数不足 / 到顶 / 落库失败），本层只负责播报 */
 async function addAttrPoint(attr: string) {
-  if (props.turnFloor || allocating.value) return;
+  if (allocating.value || props.turnBusy || floor?.blocked) return;
   allocating.value = true;
   try {
+    if (props.turnFloor) {
+      const label = ATTR_LABELS[attr];
+      if (!floor || !label) return;
+      await floor.edit('分配属性点：' + label, ({ stat }) => {
+        const player = record(stat.主角);
+        const attrs = record(player.属性);
+        const value = attrs[label];
+        if (typeof player.属性点 !== 'number' || player.属性点 < 1 || typeof value !== 'number')
+          throw new Error('当前没有可分配的属性点或属性值未同步');
+        attrs[label] = value + 1;
+        player.属性点 -= 1;
+      });
+      return;
+    }
     const result = await game.allocateAttrPoint(attr as AllocatableAttr);
     if (!result.ok) ui.toast(result.error ?? '属性点分配失败', 'error');
+  } catch (error) {
+    ui.toast(error instanceof Error ? error.message : '属性点分配失败', 'error');
   } finally {
     allocating.value = false;
   }
@@ -452,7 +510,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
         />
         <div class="summary-name">{{ player.name || '主角' }}</div>
         <AppButton
-          v-if="!turnFloor"
           class="persona-edit-button"
           variant="ghost"
           size="sm"
@@ -461,16 +518,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
           @click="openPersonaEditor"
         >
           编辑人设
-        </AppButton>
-        <AppButton
-          v-else
-          class="persona-edit-button"
-          variant="ghost"
-          size="sm"
-          :disabled="turnBusy"
-          @click="emit('toolClick', 'characters')"
-        >
-          角色详情
         </AppButton>
       </div>
     </div>
@@ -549,15 +596,20 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
                 v-for="attr in attrEntries"
                 :key="attr.key"
                 class="kv-item"
-                :title="!turnFloor && freeAttrPoints > 0 && attr.atCap ? attr.plusTitle : undefined"
+                :title="freeAttrPoints > 0 && attr.atCap ? attr.plusTitle : undefined"
               >
                 <span class="kv-label">{{ attr.label }}</span>
                 <span class="kv-value">{{ attr.value ?? '—' }}</span>
                 <button
-                  v-if="!turnFloor && freeAttrPoints > 0"
+                  v-if="freeAttrPoints > 0"
                   class="attr-plus"
                   type="button"
-                  :disabled="attr.atCap || allocating"
+                  :disabled="
+                    attr.atCap ||
+                    allocating ||
+                    turnBusy ||
+                    (turnFloor && (!floor || floor.blocked || attr.value == null))
+                  "
                   :title="attr.plusTitle"
                   :aria-label="attr.plusTitle"
                   @click="addAttrPoint(attr.key)"
@@ -786,7 +838,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   />
 
   <PlayerPersonaEditorModal
-    v-if="!turnFloor"
     :open="personaOpen"
     :persona="playerPersona"
     :saving="personaSaving"

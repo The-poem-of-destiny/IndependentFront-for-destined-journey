@@ -4,7 +4,7 @@ import type { TurnClient, TurnView } from './session';
 import type { CardPrompt, PromptPlugin, PromptTrace } from './prompt/types';
 import { selectLore } from './prompt/world';
 import { creationLore } from './prompt/creation-lore';
-import { scopedCardPrompt } from './creation';
+import { activeRole, scopedCardPrompt } from './creation';
 import { createMacros } from './prompt/macros';
 import { applyNsfwMode } from '../content/nsfw-filter';
 import { runPresetPlugin } from './preset-plugin';
@@ -24,8 +24,23 @@ const projection = z.object({
   ),
 });
 
+/** 所有需要阅读历史的功能使用同一份润色文本，原始回复和结算依据始终保留。 */
+export function readingHistory(view: TurnView) {
+  const rewrites = view.notes?.rewrites;
+  if (!rewrites || typeof rewrites !== 'object') return view.history;
+  return view.history.map((entry) => {
+    const text = (rewrites as Record<string, unknown>)[entry.id];
+    if (entry.kind !== 'story' || typeof text !== 'string' || !text.trim()) return entry;
+    const plain = text.replace(
+      /<(?=\/?(?:updatevariable|jsonpatch|gametxt|\w+_output|\w+_body)\b)/gi,
+      '＜',
+    );
+    return { ...entry, data: { ...entry.data, text, raw: '<gametxt>' + plain + '</gametxt>' } };
+  });
+}
+
 function rowsFor(view: TurnView) {
-  return view.history
+  return readingHistory(view)
     .filter((m) => m.kind !== 'local' && !m.data.creation)
     .map(({ id, kind, data }) => ({
       id,
@@ -137,7 +152,12 @@ function asBackground(metrics: Record<string, unknown>, previous?: Record<string
 }
 
 // 后台任务按本次材料独立扫描。深度注入、状态投影和剧情记忆不进入资料槽，不改变主线黏性。
-function summaryBackground(card: CardPrompt, text: string, explicit: boolean) {
+function summaryBackground(
+  card: CardPrompt,
+  text: string,
+  explicit: boolean,
+  overrides: ReadonlyMap<number, string>,
+) {
   const trace: PromptTrace = {
     seed: 0,
     preset: card.preset,
@@ -163,7 +183,7 @@ function summaryBackground(card: CardPrompt, text: string, explicit: boolean) {
   const group = (position: 0 | 1) =>
     selected
       .filter((s) => s.entry.position === position)
-      .map((s) => s.content)
+      .map((s) => overrides.get(s.entry.id) ?? s.content)
       .filter(Boolean)
       .join('\n');
   return {
@@ -243,18 +263,31 @@ export async function summarizeBranch(
     .strict()
     .safeParse(plan);
   if (query.success) {
-    const creation = history[0]?.data.creation;
-    // 总结只检索静态资料，人物开关与主回合一致。不能按当前时间替过去的核心展开日期宏。
+    const base =
+      retry && retry.floorId !== view.floor.id ? await store.branch(saveId, retry.floorId) : view;
+    if (!base) throw new Error('总结所在楼层已不存在，请重新读取');
+    const creation = activeRole(history[0]?.data.creation, base.floor.data.runtime.meta);
+    // 只查静态资料。人物开关与正文一致，不能按当前时间替过去的核心展开日期宏。
     const scoped = scopedCardPrompt(card, creation);
+    const overrides = new Map<number, string>();
+    const extra = await client.supplements?.(base, query.data.backgroundQuery, signal, {});
+    signal.throwIfAborted();
+    const ignored = new Set(extra?.excludedLore);
+    const lore = creation
+      ? creationLore(
+          scoped.lore,
+          { ...creation, core: undefined },
+          entries,
+          {},
+          extra?.creationOverrides,
+          overrides,
+        )
+      : scoped.lore;
     const background = summaryBackground(
-      creation
-        ? {
-            ...scoped,
-            lore: creationLore(scoped.lore, { ...creation, core: undefined }, entries, {}),
-          }
-        : scoped,
+      { ...scoped, lore: lore.filter((e) => !ignored.has(e.id)) },
       query.data.backgroundQuery,
       client.preset?.snapshot.explicit === true,
+      overrides,
     );
     plan = await runPresetPlugin(plugin.definition, 'summary', { ...input, background });
   }

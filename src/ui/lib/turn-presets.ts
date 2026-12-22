@@ -12,7 +12,7 @@ import {
   type PresetPatch,
 } from '@engine/turn/preset-config';
 import { compilePreset } from '@engine/turn/preset-adapter';
-import { scopedCardPrompt } from '@engine/turn/creation';
+import { activeRole, scopedCardPrompt } from '@engine/turn/creation';
 import type { Head } from '@engine/turn/floor-store';
 import type { TurnClient } from '@engine/turn/session';
 import { providerMessages } from '@engine/turn/provider-messages';
@@ -301,6 +301,7 @@ async function inspectPreset(
   saveId?: string,
   model = '',
   turn?: TurnPreviewContext,
+  endpointId?: string,
 ) {
   const { draft, item, patch, ensureCurrent } = await edit(input);
   ensureCurrent();
@@ -346,8 +347,14 @@ async function inspectPreset(
         client.transport.budget = connection.transport.budget;
         client.transport.plan = connection.transport.plan;
       }
-      const base = scopedCardPrompt(rules.prompt, await store.creation(saveId));
+      const view = await store.branch(saveId);
+      const base = scopedCardPrompt(
+        rules.prompt,
+        activeRole(view?.history[0]?.data.creation, view?.floor.data.runtime.meta),
+      );
       client.preset = await compilePreset(base, item, draft, patch, client.model);
+      const { floorSupplements } = await import('./floor-supplements');
+      client.supplements = floorSupplements(client.preset.prompt, true);
       const action = turn.action.trim();
       const { prompt } = await session.prepare({
         saveId,
@@ -395,10 +402,12 @@ async function inspectPreset(
         import('../stores/settings-store'),
       ]);
       const pool = useSettingsStore().settings.apiPool;
-      if (pool?.length) client = createTurnClient(pool, turn?.endpointId);
+      // 创角时没有行动上下文，但本机校验仍须使用向导选择的连接。
+      const selected = turn?.endpointId ?? endpointId;
+      if (selected || pool?.length) client = createTurnClient(pool, selected);
     }
     const { prompt, snapshot } = await compilePreset(
-      scopedCardPrompt(rules.prompt, history[0]?.data.creation),
+      scopedCardPrompt(rules.prompt, activeRole(history[0]?.data.creation, parent.runtime.meta)),
       item,
       draft,
       patch,
@@ -462,8 +471,9 @@ export async function validatePresetRequest(
   saveId?: string,
   model = '',
   turn?: TurnPreviewContext,
+  endpointId?: string,
 ) {
-  const report = await inspectPreset(true, input, saveId, model, turn);
+  const report = await inspectPreset(true, input, saveId, model, turn, endpointId);
   return (
     '本机校验通过，未发送请求。预估输入 ' + report.estimatedTokens + ' tokens · ' + report.note
   );

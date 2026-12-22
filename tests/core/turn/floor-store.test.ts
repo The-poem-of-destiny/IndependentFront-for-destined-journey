@@ -220,7 +220,13 @@ describe('新档楼层存储', () => {
     });
     await expect(store.branch('档', '未知')).rejects.toThrow('指定的楼层');
     expect(await store.list()).toEqual([
-      { saveId: '档', head, contentId: opening.contentId, text: declined.text },
+      {
+        saveId: '档',
+        head,
+        contentId: opening.contentId,
+        text: declined.text,
+        updatedAt: expect.any(Number),
+      },
     ]);
   });
 

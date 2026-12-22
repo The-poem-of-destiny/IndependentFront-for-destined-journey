@@ -7,7 +7,11 @@
  */
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import type { FloorUI } from '../lib/floor-ui';
 import {
+  coerceSaveCalendar,
+  calendarEntryChange,
+  setCalendarHidden,
   getSaveCalendar,
   persistCalendarEntry,
   persistCalendarHidden,
@@ -86,3 +90,51 @@ export const useCalendarStore = defineStore('calendar', () => {
     setLocalRegionOnly,
   };
 });
+
+type CalendarStore = Pick<
+  ReturnType<typeof useCalendarStore>,
+  | 'calendar'
+  | 'setMode'
+  | 'saveEntry'
+  | 'deleteEntry'
+  | 'setHidden'
+  | 'setLocalRegionOnly'
+  | 'failedSaveId'
+  | 'load'
+>;
+
+/** 日历是跨分支的存档笔记。每次操作都在写入时读取最新值，不生成剧情楼。 */
+export function floorCalendar(floor: FloorUI): CalendarStore {
+  function change(saveId: string, update: (calendar: SaveCalendar) => void) {
+    return floor.annotate((notes) => {
+      if (floor.saveId !== saveId) throw new Error('存档已切换');
+      const calendar = coerceSaveCalendar(saveId, notes.calendar, true);
+      update(calendar);
+      calendar.updatedAt = Date.now();
+      notes.calendar = calendar;
+    });
+  }
+  return {
+    get calendar() {
+      return coerceSaveCalendar(floor.saveId, floor.notes.calendar, true);
+    },
+    failedSaveId: null,
+    load: () => Promise.resolve(),
+    setMode: (id, mode) =>
+      change(id, (calendar) => {
+        calendar.mode = mode;
+      }),
+    saveEntry: (id, entry) =>
+      change(id, calendarEntryChange({ ...entry, createdAt: Date.now() }, true)),
+    deleteEntry: (id, key) =>
+      change(id, (calendar) => {
+        calendar.entries = calendar.entries.filter((entry) => entry.id !== key);
+      }),
+    setHidden: (id, target, hidden) =>
+      change(id, (calendar) => setCalendarHidden(calendar, target, hidden)),
+    setLocalRegionOnly: (id, on) =>
+      change(id, (calendar) => {
+        calendar.localRegionOnly = on;
+      }),
+  };
+}

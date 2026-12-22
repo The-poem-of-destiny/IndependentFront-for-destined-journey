@@ -1,26 +1,24 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useTweenedNumber } from '../../composables/useTweenedNumber';
 import { qualityVar } from '../../lib/quality-colors';
 // 条目展示逻辑（品质/分类/详情字段/效果/战斗修正）收敛到 item-view —— 与 NPC 查看器共用同一份
-import {
-  qualityOf,
-  qualityRank,
-  facetOf,
-  listExtra,
-  skillRewriteEntry,
-  type PanelEntry,
-} from '../../lib/item-view';
+import { qualityOf, qualityRank, facetOf, listExtra, type PanelEntry } from '../../lib/item-view';
 import ItemDetailBody from './ItemDetailBody.vue';
+import FloorItemActions from './FloorItemActions.vue';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import { floorCharacters } from '@ui/lib/floor-characters';
+import { removeFloorEntry, rewriteFloorEntry } from '@ui/lib/floor-loadout';
+import { useNsfwText } from '@ui/composables/useNsfwText';
 import PluginSurface from './PluginSurface.vue';
 import { usePluginContributions } from '../../composables/usePluginContributions';
-// 🆕 重铸（2026-08-24）：单条目重铸 —— 把当前条目的完整数据喂给 item_gen 重写
-import type { RewriteTarget } from '@engine/agents/entity-gen-agent';
 
 const game = useGameStore();
 const ui = useUIStore();
+const floor = useFloorUI();
+const nsfw = useNsfwText();
 
 // ═══ 插件插槽 `panel.items.footer`（插件系统设计 §5.7） ═══
 // 每个贡献先是一颗入口按钮（不随面板打开就自动建帧）；`panel` 形态点开后内联在这里，
@@ -42,14 +40,18 @@ const activeCategory = ref<Category>('inventory');
 const activeFilter = ref('全部');
 const selectedIdx = ref(0);
 
-const player = computed(() => game.player);
+const player = computed(() =>
+  floor ? floor.active && floorCharacters(floor.active, floor.creation).player : game.player,
+);
 
 /** 金币变化时数字滚到新值、按涨跌短暂着色（动效 v1；只改显示，见 useTweenedNumber） */
 const { display: moneyShown, trend: moneyTrend } = useTweenedNumber(() => player.value?.money);
 
 // ═══ 数据 ═══
 // M6 完整重构: 装备 = inventory 中 equippedSlot 非空的物品（规范 §3），最小适配 filter 惯用式
-const inventoryItems = computed(() => player.value?.inventory || []);
+const inventoryItems = computed(() =>
+  (player.value?.inventory ?? []).filter((i) => !floor || !i.equippedSlot),
+);
 const equipmentItems = computed(() =>
   (player.value?.inventory ?? []).filter((i) => i.equippedSlot),
 );
@@ -62,7 +64,7 @@ const currentItems = computed<PanelEntry[]>(() => {
   const skills = Array.isArray(player.value?.skills) ? player.value.skills : [];
   switch (activeCategory.value) {
     case 'inventory':
-      return inv.map((row) => ({ kind: 'item' as const, row }));
+      return inventoryItems.value.map((row) => ({ kind: 'item' as const, row }));
     case 'equipment':
       return inv.filter((i) => i.equippedSlot).map((row) => ({ kind: 'item' as const, row }));
     case 'skills':
@@ -94,8 +96,17 @@ const sortedItems = computed(() => {
   );
 });
 
+watch(activeCategory, () => {
+  activeFilter.value = '全部';
+});
 watch([activeCategory, activeFilter], () => {
   selectedIdx.value = 0;
+});
+watch(filterOptions, (options) => {
+  if (!options.includes(activeFilter.value)) activeFilter.value = '全部';
+});
+watch(sortedItems, (items) => {
+  if (selectedIdx.value >= items.length) selectedIdx.value = Math.max(0, items.length - 1);
 });
 
 // ═══ 外部聚焦 — StatusOverview 点击持有物 → 切类目并选中该物品 ═══
@@ -144,15 +155,22 @@ async function removeSelectedSkill() {
   const entry = selected.value;
   if (!entry || entry.kind !== 'skill') return;
   const name = entry.row.name;
-  const ok = window.confirm(`删除技能「${name}」？删除后不可恢复。`);
+  const ok = window.confirm(
+    `删除技能「${name}」？${floor ? '可回退到上一楼。' : '删除后不可恢复。'}`,
+  );
   if (!ok) return;
   removing.value = true;
-  const result = await game.removeSkill(name);
-  removing.value = false;
-  if (result.ok) {
+  try {
+    if (floor) await removeFloorEntry(floor, '技能', name);
+    else {
+      const result = await game.removeSkill(name);
+      if (!result.ok) throw new Error(result.error || '删除失败');
+    }
     ui.toast(`已删除技能「${name}」`, 'info');
-  } else {
-    ui.toast(result.error || '删除失败', 'error');
+  } catch (error) {
+    ui.toast(error instanceof Error ? error.message : '删除失败', 'error');
+  } finally {
+    removing.value = false;
   }
 }
 
@@ -160,66 +178,60 @@ async function removeSelectedSkill() {
 
 const rewriteOpen = ref(false);
 const rewriteDesc = ref('');
-const rewriting = ref(false);
+const pendingRewrite = shallowRef<AbortController>();
+let rewriteFloorId: string | undefined;
+const rewriting = computed(() => !!pendingRewrite.value);
+function cancelRewrite() {
+  pendingRewrite.value?.abort();
+  pendingRewrite.value = undefined;
+}
+onBeforeUnmount(cancelRewrite);
 
-// 切换条目 / 类目时收起重铸面板
-watch([selectedIdx, activeCategory], () => {
+// 切换条目、类目时撤销旧请求。已提交的本地楼会刷新列表，但不取消自身。
+watch([selectedIdx, activeCategory, activeFilter], () => {
+  if (floor?.floorId === rewriteFloorId) cancelRewrite();
   rewriteOpen.value = false;
   rewriteDesc.value = '';
 });
+watch(
+  () => floor?.floorId,
+  () => {
+    rewriteOpen.value = false;
+    rewriteDesc.value = '';
+  },
+);
 
-/**
- * 把当前选中的条目转成引擎的 RewriteTarget（喂给 entity_gen 当 <重铸目标> 的「当前完整数据」）。
- * 关键字段（effects/skillPower…）逐项透传，让 AI 能看到这条现状 —— 否则它无从知道「哪里不对」。
- */
-function buildRewriteTarget(entry: PanelEntry): RewriteTarget {
-  const row = entry.row as any;
-  if (entry.kind === 'skill') {
-    return { kind: 'skill', entry: skillRewriteEntry(entry.row) };
-  }
-  if (row.equippedSlot) {
-    return {
-      kind: 'equipment',
-      entry: {
-        slot: row.equippedSlot,
-        name: row.name,
-        description: row.description ?? '',
-        stats: row.stats ?? {},
-        ...(row.durability !== undefined ? { durability: row.durability } : {}),
-        ...(row.rarity ? { quality: row.rarity } : {}),
-        ...(row.effects ? { effects: row.effects } : {}),
-      },
-    };
-  }
-  return {
-    kind: 'inventory',
-    entry: {
-      name: row.name,
-      description: row.description ?? '',
-      quantity: row.quantity ?? 1,
-      type: row.type ?? '物品',
-      ...(row.rarity ? { rarity: row.rarity } : {}),
-      ...(row.effects ? { effects: row.effects } : {}),
-    },
-  };
+function toggleRewrite() {
+  if (rewriting.value) cancelRewrite();
+  rewriteOpen.value = !rewriteOpen.value;
+  if (!rewriteOpen.value) rewriteDesc.value = '';
 }
 
-/** 执行重铸：remove 旧 + add 新同一事务（引擎侧），成功回读刷新。 */
 async function doRewrite() {
   const entry = selected.value;
-  if (!entry || !game.player?.name) return;
-  rewriting.value = true;
-  const result = await game.rewriteLoadoutItem(
-    game.player.name,
-    buildRewriteTarget(entry),
-    rewriteDesc.value.trim(),
-  );
-  rewriting.value = false;
-  rewriteOpen.value = false;
-  if (result.ok) {
-    ui.toast(`已重铸「${entry.row.name}」`, 'success');
-  } else {
-    ui.toast(result.reason || '重铸失败', 'error');
+  if (!floor || floor.blocked || !entry || rewriting.value || removing.value) return;
+  const task = new AbortController();
+  rewriteFloorId = floor.floorId;
+  pendingRewrite.value = task;
+  const group = entry.kind === 'skill' ? '技能' : entry.row.equippedSlot ? '装备' : '背包';
+  const name = entry.row.name;
+  try {
+    await rewriteFloorEntry(floor, null, group, name, rewriteDesc.value, task.signal);
+    if (task.signal.aborted) return;
+    pendingRewrite.value = undefined;
+    rewriteOpen.value = false;
+    rewriteDesc.value = '';
+    // 品质或分类改变可能重排列表，继续选中刚刚重铸的条目。
+    if (!sortedItems.value.some((item) => item.row.name === name)) activeFilter.value = '全部';
+    await nextTick();
+    const index = sortedItems.value.findIndex((item) => item.row.name === name);
+    if (index >= 0) selectedIdx.value = index;
+    ui.toast(`已重铸「${name}」`, 'success');
+  } catch (error) {
+    if (!task.signal.aborted)
+      ui.toast(error instanceof Error ? error.message : '重铸失败', 'error');
+  } finally {
+    if (pendingRewrite.value === task) pendingRewrite.value = undefined;
   }
 }
 </script>
@@ -279,7 +291,7 @@ async function doRewrite() {
         >
           <span class="dot" :style="{ background: qualityVar(qualityOf(entry)) }" />
           <span class="i-name" :style="{ color: qualityVar(qualityOf(entry)) }">{{
-            entry.row.name
+            nsfw(entry.row.name)
           }}</span>
           <span class="i-tag">{{ facetOf(entry, activeCategory) }}</span>
           <span class="i-extra">{{ listExtra(entry, activeCategory) }}</span>
@@ -289,11 +301,17 @@ async function doRewrite() {
       <!-- 右: 详情（正文与 NPC 查看器共用 ItemDetailBody） -->
       <div v-if="selected" class="detail">
         <ItemDetailBody :entry="selected" :category="activeCategory" />
+        <FloorItemActions
+          v-if="floor"
+          :key="JSON.stringify([floor.saveId, floor.floorId, activeCategory, selected.row.name])"
+          :entry="selected"
+          :disabled="rewriting || removing"
+        />
 
         <!-- 删除/丢弃 -->
         <div class="detail-remove">
           <button
-            v-if="selected.kind === 'item'"
+            v-if="!floor && selected.kind === 'item'"
             class="remove-btn"
             :disabled="removing"
             @click="discardSelectedItem"
@@ -303,13 +321,18 @@ async function doRewrite() {
           <button
             v-else-if="selected.kind === 'skill'"
             class="remove-btn"
-            :disabled="removing"
+            :disabled="removing || rewriting || floor?.blocked"
             @click="removeSelectedSkill"
           >
             删除技能
           </button>
-          <button class="rewrite-btn" :disabled="rewriting" @click="rewriteOpen = !rewriteOpen">
-            {{ rewriteOpen ? '收起重铸' : '重铸' }}
+          <button
+            v-if="floor"
+            class="rewrite-btn"
+            :disabled="removing || floor.blocked"
+            @click="toggleRewrite"
+          >
+            {{ rewriting ? '取消重铸' : rewriteOpen ? '收起重铸' : '重铸' }}
           </button>
         </div>
 
@@ -324,7 +347,11 @@ async function doRewrite() {
             class="rewrite-desc"
             placeholder="可选：哪里不对…"
           />
-          <button class="rewrite-confirm" :disabled="rewriting" @click="doRewrite">
+          <button
+            class="rewrite-confirm"
+            :disabled="rewriting || removing || floor?.blocked"
+            @click="doRewrite"
+          >
             {{ rewriting ? '重铸中…' : '确认重铸' }}
           </button>
         </div>
@@ -438,6 +465,7 @@ async function doRewrite() {
 
 /* ═══ 根 — 书页面板 ═══ */
 .items-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -661,6 +689,8 @@ async function doRewrite() {
 
 /* ═══ 右: 物品详情 — 书卷内页 ═══ */
 .detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   overflow-y: auto;
   display: flex;
@@ -796,5 +826,22 @@ async function doRewrite() {
   color: var(--theme-text-muted);
   font-size: 0.875rem;
   font-style: italic;
+}
+@container (max-width: 42rem) {
+  .master-detail {
+    flex-direction: column;
+  }
+  .item-list {
+    width: 100%;
+    max-height: 13rem;
+    box-sizing: border-box;
+  }
+  .detail {
+    flex: none;
+    max-height: none;
+  }
+  .cat-tabs {
+    flex-wrap: wrap;
+  }
 }
 </style>

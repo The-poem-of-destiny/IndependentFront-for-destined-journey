@@ -4,6 +4,8 @@ import Dexie from 'dexie';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FloorStore, type FloorDraft } from '@engine/turn/floor-store';
+import { giftInput } from '@engine/turn/gift';
+import { useSceneImageStore } from '@ui/stores/scene-image-store';
 import type { ReplayRules } from '@engine/turn/replay';
 import type { TurnSession } from '@engine/turn/session';
 import GamePage from '@ui/components/game/GamePage.vue';
@@ -46,18 +48,6 @@ vi.mock('openseadragon', () => ({ default: vi.fn() }));
 vi.mock('@ui/stores/content-store', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ui/stores/content-store')>()),
   useContentStore: () => ({ ensurePackLeaseActive: async () => true }),
-}));
-vi.mock('@ui/stores/game-store', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@ui/stores/game-store')>()),
-  useGameStore: () => ({
-    clearActive: vi.fn(),
-    messages: [],
-    pendingOptions: [],
-    activeModal: null,
-    characters: [],
-    news: [],
-    saves: [],
-  }),
 }));
 vi.mock('@ui/stores/settings-store', () => ({
   useSettingsStore: () => ({
@@ -154,7 +144,10 @@ async function start(generationMode = 'direct') {
     input: '',
     contentId: 'test',
     operations: [],
-    stat: {},
+    stat: {
+      主角: { 生命值: { 当前: 12, 上限: 20 }, 背包: { 药水: { 类型: '消耗品', 数量: 3 } } },
+      关系列表: { 旅人: { 在场: true } },
+    },
     runtime: { kind: 'opening', endpointId: 'first', generationMode },
   });
   ui.navigate('turn', saveId);
@@ -410,14 +403,17 @@ it('恢复草稿时优先回填原行动和原连接，重新生成携带该草�
 it('填写赠礼后仍可执行本地操作，未发文字继续保留，改写后按实际输入发送', async () => {
   const id = await start();
   const { floor } = (await store.branch(id))!;
-  const gift = { item: '药水', recipient: '旅人', quantity: 2 };
-  const actions = () => page.getComponent({ name: 'TurnActions' });
   await button('背包').trigger('click');
-  actions().vm.$emit('gift', gift);
+  await page.get('.item-row').trigger('click');
+  await button('赠礼').trigger('click');
+  await page.get('.item-panel select').setValue('旅人');
+  await page.get('.item-panel input').setValue('2');
+  await button('写入行动').trigger('click');
   await vi.waitFor(() => expect(input().element.value).toContain('「药水」× 2'));
   const original = input().element.value;
   await button('背包').trigger('click');
-  expect(actions().props('busy')).toBe(false);
+  await page.get('.item-row').trigger('click');
+  expect(button('使用一件').element.disabled).toBe(false);
   mocks.local.mockImplementationOnce(async (saveId, head) => {
     await store.commit(saveId, head, floor.id, 'local-1', {
       ...floor.data,
@@ -425,8 +421,14 @@ it('填写赠礼后仍可执行本地操作，未发文字继续保留，改写�
     });
     return { status: 'saved', id: 'local-1' };
   });
-  actions().vm.$emit('action', { kind: 'use', name: '药水' });
-  await vi.waitFor(() => expect(actions().props('floor').runtime.kind).toBe('local'));
+  await button('使用一件').trigger('click');
+  await vi.waitFor(async () => expect((await store.branch(id))?.floor.id).toBe('local-1'));
+  await vi.waitFor(() => expect(page.text()).not.toContain('正在保存'));
+  expect(mocks.local).toHaveBeenCalledWith(
+    id,
+    { headId: '0', revision: 0 },
+    { kind: 'use', name: '药水' },
+  );
   await button('关闭').trigger('click');
   expect(input().element.value).toBe(original);
   expect(page.text()).toContain('赠礼 · 药水');
@@ -570,11 +572,96 @@ it('回退和分支切换更新同一聊天区，保留兄弟楼层，不调用�
   await button('回退').trigger('click');
   await vi.waitFor(() => expect(page.find('[data-floor="1"]').exists()).toBe(false));
   expect((await store.branch(id))?.head.headId).toBe('0');
+  expect(input().element.value).toBe('推门');
   await page.get('[data-tool="branches"]').trigger('click');
   await page.get('input[aria-label="搜索存档正文"]').setValue('听雨');
   expect(page.findAll('button.branch')).toHaveLength(1);
   await page.get('button.branch').trigger('click');
   await vi.waitFor(() => expect(page.get('[data-floor="1"]').text()).toContain('廊下听雨'));
+  expect((await store.branch(id))?.head.headId).toBe('story-1');
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  '首轮右键回退只填回实际行动，不拼接默认开场，保留赠礼选择（赠礼 %s）',
+  async (withGift) => {
+    const id = 'card-action';
+    const gift = { item: '药水', recipient: '旅人', quantity: 1 };
+    const action = withGift ? giftInput(gift)! : '从被修改的开场开始';
+    const base = {
+      text: '测试角色',
+      raw: '',
+      input: '',
+      contentId: 'test',
+      stat: {},
+      operations: [],
+      runtime: { kind: 'opening', endpointId: 'first' },
+    };
+    await store.start(id, {
+      ...base,
+      creation: {
+        name: '测试角色',
+        persona: '人物',
+        openingPrompt: '默认开场',
+        characters: [],
+        disabledCharacters: [],
+        extraEntries: [],
+      },
+    });
+    await store.commit(id, (await store.branch(id))!.head, '0', 'story', {
+      ...base,
+      input: action,
+      raw: '雨停了',
+      text: '雨停了',
+      runtime: { ...base.runtime, kind: 'story', ...(withGift ? { gift } : {}) },
+    });
+    useUIStore().navigate('turn', id);
+    display();
+    await vi.waitFor(() => expect(page.get('[data-floor="1"]').text()).toContain('雨停了'));
+    await page.get('.bubble-row-player').trigger('contextmenu');
+    document.querySelector<HTMLElement>('.ctx-menu .fa-rotate-left')!.click();
+    await vi.waitFor(() => expect(input().element.value).toBe(action));
+    expect(page.text().includes('赠礼 · 药水')).toBe(withGift);
+    expect((await store.branch(id))?.head.headId).toBe('0');
+    expect(mocks.generate).not.toHaveBeenCalled();
+  },
+);
+
+it('工具页的图鉴跳转先显示故事再定位当前分支的楼层，不切档或生成', async () => {
+  const id = await startStory();
+  const images = useSceneImageStore();
+  await images.load(id);
+  images.records.push({
+    id: 'picture',
+    saveId: id,
+    messageId: 'story-1',
+    anchorKind: 'marker',
+    occurrence: 0,
+    take: 0,
+    turn: 1,
+    status: 'done',
+    source: 'auto',
+    title: '檐下夜雨',
+    description: '',
+    intent: '雨',
+    scenePrompt: 'rain',
+    sceneNegative: '',
+    characters: [],
+    rating: 'general',
+    positive: '',
+    negative: '',
+    model: '测试',
+    params: {},
+    createdAt: 1,
+  });
+  await button('工具').trigger('click');
+  expect(page.get('.game-body').attributes('data-pane')).toBe('tools');
+  await page.get('[data-tool="gallery"]').trigger('click');
+  await vi.waitFor(() => expect(page.find('.cg-cell').exists()).toBe(true));
+  await page.get('.cg-cell').trigger('click');
+  await button('跳回那条消息').trigger('click');
+  await vi.waitFor(() => expect(page.get('.game-body').attributes('data-pane')).toBe('chat'));
+  expect(page.find('.cg-gallery').exists()).toBe(false);
   expect((await store.branch(id))?.head.headId).toBe('story-1');
   expect(mocks.generate).not.toHaveBeenCalled();
 });

@@ -17,8 +17,10 @@ import { useWorkshopStore } from '../stores/workshop-store';
 import { useWorldBookStore } from '../stores/worldbook-store';
 import { buildWorkshopEnableOptions, selectedWorkshopProjectIds } from '../lib/workshop-enable';
 import { workshopBookId } from '@engine/workshop/workshop-types';
+import type { FloorUI } from '../lib/floor-ui';
+import { withWorkshopEntries } from '@engine/plugins/floor-plugin-prompt';
 
-export function useBeautify() {
+export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
   const settings = useSettingsStore();
   const s = settings.settings;
   const game = useGameStore();
@@ -39,8 +41,14 @@ export function useBeautify() {
     const preset = beautifier.presetRules;
     const user = beautifier.userRules;
 
-    const enabledEntries: string[] =
-      (game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? [];
+    const role = withWorkshopEntries(floor?.creation, floor?.notes?.workshopEntries);
+    const enabledEntries: string[] = floor
+      ? [
+          ...(role?.core ? [role.core] : []),
+          ...(role?.characters ?? []),
+          ...(role?.extraEntries ?? []),
+        ].map((entry) => entry.uid)
+      : ((game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? []);
     const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(enabledEntries);
 
     // Workshop rule bindings use `workshop:<projectId>`, while the save stores

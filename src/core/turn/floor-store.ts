@@ -5,10 +5,13 @@ import { withSaveWriteLock } from '../state/state-write-queue';
 import {
   checkFloorValues,
   checkJournal,
-  exportFloorBackup,
+  prepareFloorBackup,
   parseFloorBackup,
 } from './floor-backup';
+import { withFloorMedia, type FloorMedia } from './floor-media';
 import { floorDiagnostics, journalDiagnostics } from './diagnostics';
+import { row as fields } from './actions/shared';
+import { floorNotices, type FloorNotice } from './floor-notices';
 
 /** 已结算的完整快照。运行状态与正文一起恢复，切换分支时不重放操作。 */
 export type FloorData = {
@@ -82,13 +85,25 @@ type FloorSummary = Omit<Floor, 'data'> & {
 };
 type Message = FloorSummary & {
   data: Pick<FloorData, 'input' | 'text' | 'raw' | 'contentId' | 'creation'>;
-  presentation?: { location?: string; summary?: string };
+  presentation?: {
+    choices?: unknown[];
+    notices?: FloorNotice[];
+    location?: string;
+    summary?: string;
+    createdAt?: number;
+    changeCount?: number;
+    hp?: number;
+    maxHp?: number;
+    clock?: string;
+  };
   sequence?: number;
 };
 type Snapshot = Pick<Floor, 'id' | 'saveId'> &
   Pick<FloorData, 'runtime' | 'stat' | 'operations'> & { requestId?: string };
 type StoredRequest = { saveId: string; id: string; request: unknown };
+export type FloorNotes = Record<string, unknown>;
 type StoredHead = Head & {
+  notes?: FloorNotes;
   saveId: string;
   formatVersion: number;
   updatedAt: number;
@@ -139,7 +154,30 @@ function message(row: Floor | Message): Message {
   if ('kind' in row) return row;
   const kind =
     parentId === null ? 'opening' : row.data.runtime.kind === 'local' ? 'local' : 'story';
-  const presentation = presentationOf(row);
+  let presentation = presentationOf(row);
+  const { createdAt, changes, correction, report, choices } = row.data.runtime;
+  const options = (!correction && fields(report).choices) || choices;
+  if (kind !== 'local' && Array.isArray(options) && options.length)
+    presentation = { ...presentation, choices: options };
+  if (kind !== 'opening') {
+    const notices = floorNotices(row.data);
+    if (notices.length) presentation = { ...presentation, notices };
+  }
+  if (typeof createdAt === 'number' && Number.isFinite(createdAt)) {
+    const health = fields(fields(row.data.stat.主角).生命值);
+    const max = fields(health.上限);
+    const clock = fields(row.data.stat.世界).时间;
+    presentation = {
+      ...presentation,
+      createdAt,
+      ...(typeof clock === 'string' ? { clock } : {}),
+      ...(typeof health.当前 === 'number' ? { hp: health.当前 } : {}),
+      ...(typeof max._基础 === 'number' && typeof max.额外 === 'number'
+        ? { maxHp: Math.max(0, max._基础 + max.额外) }
+        : {}),
+      ...(Array.isArray(changes) ? { changeCount: changes.length } : {}),
+    };
+  }
   return {
     id,
     saveId,
@@ -266,7 +304,7 @@ export class FloorStore {
     const snapshot = await this.snapshots.get([saveId, id]);
     if (!snapshot) throw new Error('存档缺少楼层快照');
     const { stat, runtime, operations } = snapshot;
-    if (row.presentation) {
+    if (row.presentation?.location !== undefined || row.presentation?.summary !== undefined) {
       const report = { ...(runtime.report as Record<string, unknown>) };
       if (typeof row.presentation.location === 'string')
         report.location = row.presentation.location;
@@ -324,7 +362,10 @@ export class FloorStore {
   /** floors 包含所有分支，当前对话只沿 floor 的父链读取。 */
   async read(
     saveId: string,
-  ): Promise<{ head: Head; floor: Floor; floors: Floor[]; journal?: JournalEntry[] } | undefined> {
+  ): Promise<
+    | { head: Head; floor: Floor; floors: Floor[]; journal?: JournalEntry[]; notes?: FloorNotes }
+    | undefined
+  > {
     return this.db.transaction(
       'r',
       [this.heads, this.floors, this.snapshots, this.requests, this.journals],
@@ -336,7 +377,13 @@ export class FloorStore {
         const floor = floors.find((row) => row.id === head.headId);
         if (!floor) throw new Error('存档缺少活动楼层');
         const journal = await this.journals.where('saveId').equals(saveId).sortBy('createdAt');
-        return { head: pointer(head), floor, floors, ...(journal.length ? { journal } : {}) };
+        return {
+          head: pointer(head),
+          ...(head.notes ? { notes: head.notes } : {}),
+          floor,
+          floors,
+          ...(journal.length ? { journal } : {}),
+        };
       },
     );
   }
@@ -357,6 +404,29 @@ export class FloorStore {
     return (await this.floors.get([saveId, ROOT_ID]))?.data.creation;
   }
 
+  /** 查看单个历史楼层，不加载整棵分支或改动指针。 */
+  async floor(saveId: string, id: string) {
+    return this.db.transaction('r', [this.floors, this.snapshots, this.requests], async () => {
+      const row = await this.floors.get([saveId, id]);
+      return row ? this.hydrate(row) : undefined;
+    });
+  }
+
+  /** 同一档的阅读状态、命名和标记不挤占剧情楼层。在事务内合并其他面板的新标记。 */
+  async annotate(saveId: string, expected: Head, change: (notes: FloorNotes) => void) {
+    const base = pointer(expected);
+    let saved: FloorNotes = {};
+    await this.write(saveId, async () => {
+      const head = await this.checkHead(saveId, base);
+      const notes = head.notes ?? {};
+      change(notes);
+      checkFloorValues(notes);
+      saved = JSON.parse(JSON.stringify(notes)) as FloorNotes;
+      await this.heads.put({ ...head, notes: saved });
+    });
+    return saved;
+  }
+
   async list() {
     return this.db.transaction('r', this.heads, this.floors, async () => {
       const heads = await this.orderedHeads();
@@ -366,7 +436,21 @@ export class FloorStore {
         const row = rows[i];
         return {
           saveId: h.saveId,
-          name: roots[i]?.data.creation?.name,
+          updatedAt: h.updatedAt,
+          characterName: roots[i]?.data.creation?.name,
+          workshopEntries: h.notes?.workshopEntries ?? roots[i]?.data.creation?.extraEntries,
+          ...(Array.isArray(h.notes?.enabledPluginIds)
+            ? {
+                enabledPluginIds: h.notes.enabledPluginIds.filter(
+                  (id): id is string => typeof id === 'string',
+                ),
+              }
+            : {}),
+          ...(h.notes?.pluginHardened === true ? { pluginHardened: true } : {}),
+          name:
+            typeof h.notes?.name === 'string' && h.notes.name.trim()
+              ? h.notes.name
+              : roots[i]?.data.creation?.name,
           head: pointer(h),
           contentId: row?.data.contentId ?? '',
           text: row?.data.text ?? '存档缺少活动楼层，请从备份恢复',
@@ -424,6 +508,7 @@ export class FloorStore {
         if (current.id !== ROOT_ID) throw new Error('存档缺少开局');
         return {
           head: pointer(head),
+          ...(head.notes ? { notes: head.notes } : {}),
           floor: await this.hydrate(target),
           history: history.reverse(),
           floors: rows.map((row) => summarize(message(row))),
@@ -700,21 +785,39 @@ export class FloorStore {
   /** 只读预检。只有重新读回并验证了同一份单档备份，才返回可供玩家确认的删除操作。 */
   async prepareRemoval(saveId: string) {
     await this.requireNoDraft(saveId);
-    const backup = await exportFloorBackup(this, saveId);
+    const { backup, original } = await prepareFloorBackup(this, saveId);
+    if (
+      original.sceneImages.some(
+        (image) => image.status === 'queued' || image.status === 'generating',
+      )
+    )
+      throw new Error('本档仍有进行中的插画，请先打开存档完成或取消出图。');
     // 导入器会重映射楼层标识。预检与提交都要对照本机原始指针和楼层树。
     const { payload } = JSON.parse(backup) as {
-      payload: { head: Head; floors: Floor[]; journal?: JournalEntry[] };
+      payload: { head: Head; floors: Floor[]; journal?: JournalEntry[]; notes?: FloorNotes };
     };
     const parents = new Set(payload.floors.map((row) => row.parentId));
     return {
       backup,
       floors: payload.floors.length,
       branches: payload.floors.filter((row) => !parents.has(row.id)).length,
+      images: original.sceneImages.length,
+      storedImages: original.sceneImages.filter(
+        (image) => image.status === 'done' && !image.blobDropped,
+      ).length,
+      appearances: original.characterAppearances.length,
       async verify(saved: string) {
         if (saved !== backup) throw new Error('所选文件与本次备份不一致，请选择刚下载的文件。');
         await parseFloorBackup(saved);
         return (store: FloorStore) =>
-          store.removeChecked(saveId, payload.head, payload.floors, payload.journal);
+          store.removeChecked(
+            saveId,
+            payload.head,
+            payload.floors,
+            original,
+            payload.journal,
+            payload.notes,
+          );
       },
     };
   }
@@ -723,49 +826,63 @@ export class FloorStore {
     saveId: string,
     expected: Head,
     floors: Floor[],
+    media: FloorMedia,
     journal?: JournalEntry[],
+    notes?: FloorNotes,
   ): Promise<void> {
-    return this.write(saveId, async () => {
-      await this.checkHead(saveId, expected);
-      await this.requireNoDraft(saveId);
-      // 同名档被删除后重建可能恰好有相同版本。连非活动分支也必须能由备份还原。
-      const current = await this.read(saveId);
-      if (!deepEqualVars(current?.floors, floors)) {
-        throw new Error('楼层与备份不一致，请重新预检存档。');
-      }
-      if (!deepEqualVars(current?.journal, journal))
-        throw new Error('讨论或总结与备份不一致，请重新预检存档。');
-      await this.floors.where('saveId').equals(saveId).delete();
-      await this.snapshots.where('saveId').equals(saveId).delete();
-      await this.requests.where('saveId').equals(saveId).delete();
-      await this.journals.where('saveId').equals(saveId).delete();
-      await this.drafts.delete(saveId);
-      await this.heads.delete(saveId);
-    });
+    return withFloorMedia(saveId, { remove: media }, (apply) =>
+      this.write(saveId, async () => {
+        await this.checkHead(saveId, expected);
+        await this.requireNoDraft(saveId);
+        // 同名档被删除后重建可能恰好有相同版本。连非活动分支也必须能由备份还原。
+        const current = await this.read(saveId);
+        if (!deepEqualVars(current?.floors, floors)) {
+          throw new Error('楼层与备份不一致，请重新预检存档。');
+        }
+        if (!deepEqualVars(current?.notes, notes))
+          throw new Error('存档标记与备份不一致，请重新预检存档。');
+        if (!deepEqualVars(current?.journal, journal))
+          throw new Error('讨论或总结与备份不一致，请重新预检存档。');
+        await this.floors.where('saveId').equals(saveId).delete();
+        await this.snapshots.where('saveId').equals(saveId).delete();
+        await this.requests.where('saveId').equals(saveId).delete();
+        await this.journals.where('saveId').equals(saveId).delete();
+        await this.drafts.delete(saveId);
+        await apply();
+        await this.heads.delete(saveId);
+      }),
+    );
   }
 
   /** 仅接纳已校验的楼层备份。同一份备份再次导入时保留恢复后新增的进度。 */
   async restore(json: string): Promise<string> {
-    const { saveId, head, floors, digest, journal } = await parseFloorBackup(json);
-    await this.write(
+    const { saveId, head, floors, digest, journal, notes, media } = await parseFloorBackup(json);
+    await withFloorMedia(
       saveId,
-      async (insert) => {
-        const previous = await this.getHead(saveId);
-        if (previous) {
-          if (previous.importedFrom === digest) return;
-          throw new Error('恢复目标已存在，不能覆盖');
-        }
-        await insert();
-        if (journal.length) await this.journals.bulkAdd(journal);
-        await this.heads.add({
+      { restore: media ?? { sceneImages: [], characterAppearances: [] } },
+      (apply) =>
+        this.write(
           saveId,
-          ...head,
-          formatVersion: FORMAT_VERSION,
-          updatedAt: Date.now(),
-          importedFrom: digest,
-        });
-      },
-      floors,
+          async (insert) => {
+            const previous = await this.getHead(saveId);
+            if (previous) {
+              if (previous.importedFrom === digest) return;
+              throw new Error('恢复目标已存在，不能覆盖');
+            }
+            await insert();
+            if (journal.length) await this.journals.bulkAdd(journal);
+            await apply();
+            await this.heads.add({
+              saveId,
+              ...head,
+              formatVersion: FORMAT_VERSION,
+              updatedAt: Date.now(),
+              importedFrom: digest,
+              ...(notes ? { notes } : {}),
+            });
+          },
+          floors,
+        ),
     );
     return saveId;
   }
@@ -809,6 +926,22 @@ export class FloorStore {
           await this.drafts.delete(saveId);
         }
         await insert(head.revision + 1);
+        // 只在正文真正落库时消费这次发出的告知。重试、修正和恢复草稿也经过同一事务。
+        const sent = fields(snapshot.runtime.selection).pluginNotes;
+        if (
+          snapshot.runtime.kind === 'story' &&
+          Array.isArray(sent) &&
+          Array.isArray(head.notes?.pluginNotes)
+        ) {
+          const selected = new Map(sent.map(fields).map((note) => [note.id, note]));
+          head.notes.pluginNotes = head.notes.pluginNotes.filter((note) => {
+            const { id, pluginId, text } = fields(note);
+            const selectedNote = typeof id === 'string' && selected.get(id);
+            return (
+              !selectedNote || selectedNote.pluginId !== pluginId || selectedNote.text !== text
+            );
+          });
+        }
         await this.heads.put({
           ...head,
           headId: turnId,

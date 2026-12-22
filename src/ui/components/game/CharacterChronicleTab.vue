@@ -3,7 +3,8 @@ import { useNsfwText } from '../../composables/useNsfwText';
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { liveQuery } from 'dexie';
 import type { CharacterState } from '@engine/types/types';
-import type { CharacterChronicleEntry } from '@engine/types/types-character';
+import { floorChronicle, type ChronicleRow } from '@ui/lib/floor-chronicle';
+import { useFloorUI } from '@ui/lib/floor-ui';
 import { getDatabase } from '@engine/persistence/database';
 import {
   CHRONICLE_IMPORTANCE_THRESHOLD,
@@ -11,9 +12,10 @@ import {
   compareChronicleEntries,
 } from '@engine/character/character-chronicle';
 const nsfw = useNsfwText();
+const floor = useFloorUI();
 
 const props = defineProps<{ character: CharacterState }>();
-const entries = ref<CharacterChronicleEntry[]>([]);
+const entries = ref<ChronicleRow[]>([]);
 const query = ref('');
 const importantOnly = ref(false);
 const newestFirst = ref(true);
@@ -21,8 +23,8 @@ const loading = ref(true);
 const error = ref('');
 let subscription: { unsubscribe(): void } | undefined;
 watch(
-  () => [props.character.saveId, props.character.id],
-  ([saveId, characterId]) => {
+  () => [props.character.saveId, props.character.id, floor?.floorId ?? ''],
+  async ([saveId, characterId], _, onCleanup) => {
     subscription?.unsubscribe();
     entries.value = [];
     query.value = '';
@@ -30,6 +32,21 @@ watch(
     newestFirst.value = true;
     loading.value = true;
     error.value = '';
+    if (floor) {
+      let cancelled = false;
+      onCleanup(() => {
+        cancelled = true;
+      });
+      try {
+        const history = await floorChronicle(floor, props.character, nsfw, () => cancelled);
+        if (!cancelled) entries.value = history;
+      } catch {
+        if (!cancelled) error.value = '经历暂时读取失败，请关闭角色界面后重试。';
+      } finally {
+        if (!cancelled) loading.value = false;
+      }
+      return;
+    }
     subscription = liveQuery(() =>
       getDatabase()
         .characterChronicle.where('[saveId+characterId]')
@@ -139,8 +156,9 @@ function clearFilters() {
           >
             <div class="entry-time">{{ chronicleTimeLabel(entry) }}</div>
             <div class="entry-heading">
-              <h4>{{ entry.title }}</h4>
-              <span class="entry-importance">重要度 {{ entry.importance }}</span>
+              <h4>{{ nsfw(entry.title) }}</h4>
+              <span v-if="entry.excerpt" class="entry-importance">正文摘录</span>
+              <span v-else class="entry-importance">重要度 {{ entry.importance }}</span>
             </div>
             <p class="entry-summary">{{ nsfw(entry.summary) }}</p>
             <div v-if="entry.location || entry.people?.length" class="entry-meta">
@@ -152,7 +170,7 @@ function clearFilters() {
               <dl>
                 <template v-if="entry.impact"
                   ><dt>持续影响</dt>
-                  <dd>{{ entry.impact }}</dd></template
+                  <dd>{{ nsfw(entry.impact) }}</dd></template
                 >
                 <dt>记录来源</dt>
                 <dd>
@@ -165,7 +183,7 @@ function clearFilters() {
                   }}
                 </dd>
                 <dt>来源片段</dt>
-                <dd class="entry-source">{{ entry.sourceText || '来源片段暂不可用' }}</dd>
+                <dd class="entry-source">{{ nsfw(entry.sourceText) || '来源片段暂不可用' }}</dd>
               </dl>
             </details>
           </li>

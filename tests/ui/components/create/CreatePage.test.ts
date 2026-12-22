@@ -76,6 +76,8 @@ beforeEach(() => {
   ui.turnOpeningId = undefined;
   create = reactive({
     currentStep: 0,
+    reincarnationPoints: 1000,
+    totalCost: 0,
     generationMode: 'direct',
     contentStatus: 'ready',
     stepValid: Array(8).fill(true),
@@ -161,6 +163,11 @@ describe('原卡创建向导', () => {
     wrapper.unmount();
   });
   it('默认配置损坏时可以就地修复，编辑助手不接收旧档标识', async () => {
+    ui.creationEndpointId = 'chosen';
+    settings.settings.apiPool = [
+      { id: 'default', model: '默认模型', baseUrl: 'https://default.invalid' },
+      { id: 'chosen', model: '创角模型', baseUrl: 'https://chosen.invalid' },
+    ];
     vi.mocked(loadNewGamePreset).mockRejectedValueOnce(new Error('默认偏好损坏'));
     const wrapper = mountCreatePage(true);
     await flushPromises();
@@ -173,6 +180,9 @@ describe('原卡创建向导', () => {
     await flushPromises();
     const editor = wrapper.getComponent({ name: 'TurnPresetPanel' });
     expect(editor.props('saveId')).toBeUndefined();
+    expect(editor.props('turn')).toBeUndefined();
+    expect(editor.props('endpointId')).toBe('chosen');
+    expect(editor.props('currentModel')).toBe('创角模型');
     editor.vm.$emit('saved');
     await flushPromises();
     expect(wrapper.getComponent({ name: 'CreateReadiness' }).props('blocked')).toBe(false);

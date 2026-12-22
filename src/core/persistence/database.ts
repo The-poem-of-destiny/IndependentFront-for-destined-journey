@@ -2410,7 +2410,7 @@ export async function trimSnapshots(
 }
 
 /** 阶梯选择要保留的 turn 快照（turnSnaps 最新在前；按"年龄"=最新turn-snap.turn 决定保留间隔） */
-function selectTieredTurnSnapshots(turnSnaps: SnapshotMeta[]): Set<string> {
+export function selectTieredTurnSnapshots(turnSnaps: SnapshotMeta[]): Set<string> {
   const keep = new Set<string>();
   if (turnSnaps.length === 0) return keep;
   const sorted = [...turnSnaps].sort((a, b) => b.turn - a.turn); // turn 降序兜底

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue';
 import { useCreateStore, type CreatePreset } from '../../stores/create-store';
+import { turnCardEnabled } from '../../lib/turn-route';
+import { parseAgeHint } from '@engine/character/character-age';
 import {
   getCreatePresets,
   saveCreatePreset,
@@ -211,7 +213,9 @@ async function handleRename(preset: CreatePresetRecord) {
 
 /** 生日显示为「M月D日」，缺省为「未设置」 */
 function formatBirthday(p: CreatePresetRecord): string {
-  const b = p.data.character?.birthday;
+  const b = turnCardEnabled
+    ? parseAgeHint(p.data.character, true).birthday
+    : p.data.character?.birthday;
   if (!b || !b.month || !b.day) return '未设置';
   return `${b.month}月${b.day}日`;
 }

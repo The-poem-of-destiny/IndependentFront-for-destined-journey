@@ -463,66 +463,7 @@ export async function confirmOutline(outline: PlotOutline): Promise<PlotOutline>
  * 将结构化章节（chapters[].keyEvents[]）转换为 PlotEvent 树
  * 章节=depth 0，keyEvent=depth 1（parentId 指向章节事件），全部 visibility='hidden'
  */
-export function outlineToEvents(
-  chapters: ParsedOutlineOutput['chapters'],
-  saveId: string,
-): PlotEvent[] {
-  const now = Date.now();
-  const events: PlotEvent[] = [];
-
-  for (let i = 0; i < chapters.length; i++) {
-    const ch = chapters[i];
-
-    const chapterEvent: PlotEvent = {
-      id: crypto.randomUUID(),
-      saveId,
-      title: ch.title,
-      description: ch.summary.slice(0, 500),
-      status: 'pending',
-      childrenIds: [],
-      order: i * 10,
-      relatedCharacterIds: [],
-      worldLineChanged: false,
-      visibility: 'hidden',
-      chapterTitle: ch.title,
-      ...(ch.npcAgendas ? { npcAgendas: ch.npcAgendas } : {}),
-      ...(ch.ifAbsent ? { ifAbsent: ch.ifAbsent } : {}),
-      depth: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    events.push(chapterEvent);
-
-    for (let j = 0; j < ch.keyEvents.length; j++) {
-      const ke = ch.keyEvents[j];
-      const keyEvent: PlotEvent = {
-        id: crypto.randomUUID(),
-        saveId,
-        title: ke.title,
-        description: ke.description.slice(0, 500),
-        status: 'pending',
-        triggerCondition: ke.triggerHint,
-        completeCondition: ke.completeHint,
-        failCondition: ke.failHint,
-        timeWindow: ke.timeWindow,
-        childrenIds: [],
-        parentId: chapterEvent.id,
-        order: j * 10,
-        relatedCharacterIds: [],
-        worldLineChanged: false,
-        visibility: 'hidden',
-        chapterTitle: ch.title,
-        depth: 1,
-        createdAt: now,
-        updatedAt: now,
-      };
-      chapterEvent.childrenIds.push(keyEvent.id);
-      events.push(keyEvent);
-    }
-  }
-
-  return events;
-}
+export { outlineToEvents } from './outline-events';
 
 // ========== 大纲更新 ==========
 

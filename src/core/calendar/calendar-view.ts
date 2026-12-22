@@ -1,6 +1,6 @@
 /**
  * 日历视图的纯计算：合并来源并应用模式与显示选择、月视图、近期列表。
- * 不读时钟、不做 I/O；「今天」与所有数据都由调用方传入。历法 12 月 × 30 日。
+ * 不读时钟、不做 I/O；「今天」与所有数据都由调用方传入。原卡按游戏内星期和公历月长推进。
  */
 import type {
   CalendarDayItem,
@@ -14,6 +14,7 @@ import { ageTurningInYear } from '../character/character-age';
 import { advanceDays, fromEpochMinutes, toEpochMinutes } from '../time/time-system';
 import { locationPathMatches } from '../content/lore-activation';
 import { userEntryItems } from './calendar-sources';
+import { cardDay, cardMonthLength } from '../time/card-date';
 
 const DAYS_PER_MONTH = 30;
 type Day = { year: number; month: number; day: number };
@@ -64,18 +65,27 @@ function dayItem(item: CalendarItem, date: Day): CalendarDayItem | null {
   return age >= 1 ? { item, age } : null;
 }
 
-/** 月视图：30 个日期格（含星期与当日项）+ 只精确到本月的项。 */
+/** 月视图：日期格（含星期与当日项）+ 只精确到本月的项。 */
 export function buildMonthView(
   year: number,
   month: number,
   items: readonly CalendarItem[],
   today?: Day | null,
+  cardWeekday?: number,
 ): CalendarMonthView {
-  const days = Array.from({ length: DAYS_PER_MONTH }, (_, index) => {
+  const length = cardWeekday === undefined ? DAYS_PER_MONTH : cardMonthLength(month, year);
+  const offset =
+    today && cardWeekday !== undefined
+      ? cardWeekday - 1 - cardDay(today.year, today.month, today.day).getUTCDay()
+      : 0;
+  const days = Array.from({ length }, (_, index) => {
     const date = { year, month, day: index + 1 };
     return {
       day: date.day,
-      weekday: fromEpochMinutes(toEpochMinutes(asGameTime(date))).weekday,
+      weekday:
+        cardWeekday === undefined
+          ? fromEpochMinutes(toEpochMinutes(asGameTime(date))).weekday
+          : ((cardDay(year, month, date.day).getUTCDay() + offset + 7) % 7) + 1,
       isToday: !!today && today.year === year && today.month === month && today.day === date.day,
       items: items.flatMap((item) => dayItem(item, date) ?? []),
     };
@@ -106,11 +116,15 @@ export function listUpcoming(
   items: readonly CalendarItem[],
   today: Day,
   days: number,
+  card = false,
 ): CalendarUpcomingItem[] {
   const result: CalendarUpcomingItem[] = [];
   const seen = new Set<string>();
   for (let offset = 0; offset < days; offset++) {
-    const { year, month, day } = advanceDays(asGameTime(today), offset);
+    const next = card ? cardDay(today.year, today.month, today.day + offset) : null;
+    const { year, month, day } = next
+      ? { year: next.getUTCFullYear(), month: next.getUTCMonth() + 1, day: next.getUTCDate() }
+      : advanceDays(asGameTime(today), offset);
     const date = { year, month, day };
     for (const item of items) {
       if (seen.has(item.key)) continue;
