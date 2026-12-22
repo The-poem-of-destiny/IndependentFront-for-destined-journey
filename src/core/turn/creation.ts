@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { CardPrompt } from './prompt/types';
-import type { WorldBook } from '../types/types';
+import type { WorldBook, WorldBookEntry } from '../types/types';
 import { filterNsfwText } from '../content/nsfw-filter';
 
 /** 只有当前内容源的核心和角色分区可以解析创建时保存的原书引用。 */
@@ -35,6 +35,17 @@ export const createdRole = z.strictObject({
 });
 export type CreatedRole = z.infer<typeof createdRole>;
 
+/** 仅覆盖当前分支确认过的资料，保留第零楼供回退和原条件重抽。 */
+export function activeRole(role: CreatedRole | undefined, meta: unknown) {
+  if (!role || !meta || typeof meta !== 'object') return role;
+  const { persona, plot } = meta as Record<string, unknown>;
+  return {
+    ...role,
+    ...(typeof persona === 'string' ? { persona } : {}),
+    ...(typeof plot === 'string' ? { plot } : {}),
+  };
+}
+
 /** 在预设编译前绑定角色。宏和模板中的分隔符使用全角形式，资料中保留原名。 */
 export function scopedCardPrompt(base: CardPrompt, role?: CreatedRole): CardPrompt {
   if (!role) return base;
@@ -45,7 +56,12 @@ export function scopedCardPrompt(base: CardPrompt, role?: CreatedRole): CardProm
 }
 
 /** 放在模板执行之后，单独计入预算，避免只靠首轮玩家消息保存角色设定。 */
-export function creationContext(role: CreatedRole, recent: string[]) {
+export function creationContext(
+  role: CreatedRole,
+  recent: string[],
+  builtIn: readonly WorldBookEntry[] = [],
+) {
+  const trusted = new Set(builtIn.map((entry) => entry.uid));
   const scan = recent.join('\n').toLowerCase();
   const local = [
     ...(role.core ? [role.core] : []),
@@ -53,7 +69,7 @@ export function creationContext(role: CreatedRole, recent: string[]) {
     ...role.characters.filter((e) =>
       [e.name, ...e.keys].some((key) => key.trim() && scan.includes(key.trim().toLowerCase())),
     ),
-  ].filter((e) => e.content);
+  ].filter((e) => e.content && !trusted.has(e.uid));
   return filterNsfwText(
     [
       role.persona,

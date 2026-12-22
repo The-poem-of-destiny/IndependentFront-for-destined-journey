@@ -1,6 +1,6 @@
 import { TIER_CONFIGS } from '@engine/character/tier-constants';
 import { normalizeItemType } from '@engine/content/field-enums';
-import { parseGameTime } from '@engine/time/time-system';
+import { floorTime } from '@engine/turn/floor-context';
 import { row, safeKey, visible } from '@engine/turn/actions/shared';
 import type { FloorData } from '@engine/turn/floor-store';
 import type { Quest } from '@engine/types/types';
@@ -34,27 +34,11 @@ function tierName(value: string) {
   return value.split('/').pop()?.trim() ?? '';
 }
 
-export function turnScene({ stat }: FloorData, filter: Filter) {
+export function turnScene({ stat, runtime }: FloorData, filter: Filter, readNews?: unknown) {
   const text = textOf(filter);
   const world = row(stat.世界);
   const clock = text(world.时间);
-  // 原卡允许单位数月、日、小时及「星期天」，沿用游戏已有的日期格式化和时段划分。
-  const date = parseGameTime(
-    clock
-      .replace('星期天', '周日')
-      .replace('星期', '周')
-      .replace(/-(\d)(?=月|日|:)/g, '-0$1'),
-  );
-  const time =
-    date &&
-    date.month >= 1 &&
-    date.month <= 12 &&
-    date.day >= 1 &&
-    date.day <= 31 &&
-    date.hour < 24 &&
-    date.minute < 60
-      ? date
-      : null;
+  const time = floorTime(clock);
   const people = entries(stat.关系列表).flatMap(({ name, item }) => {
     if (item.在场 !== true) return [];
     const tier = tierName(text(item.生命层级));
@@ -83,15 +67,14 @@ export function turnScene({ stat }: FloorData, filter: Filter) {
       },
     ]),
   );
-  // 原卡新闻是按栏目组织的快照，没有旧档的已读标志或持久化操作。
-  const news = entries(stat.新闻).flatMap(({ name, item }) =>
-    strings(item, text).map(([title, content]) => ({
-      id: JSON.stringify([name, title]),
-      category: text(name),
-      title,
-      content,
-      read: true,
-    })),
+  // 同一栏目经常复用标题，正文变动时重新提示；已读记录单独保存在本存档的标记中。
+  const news = [stat.新闻, row(runtime?.meta).pluginNews].flatMap((source, index) =>
+    entries(source).flatMap(({ name, item }) =>
+      strings(item, text).map(([title, content]) => {
+        const id = JSON.stringify(index === 0 ? [name, title] : ['plugin', name, title]);
+        return { id, category: text(name), title, content, read: row(readNews)[id] === content };
+      }),
+    ),
   );
   return {
     clock,

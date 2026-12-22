@@ -65,6 +65,7 @@ vi.mock('@engine/persistence/database', () => ({
 }));
 
 import DataSection from '../../../../src/ui/components/settings/DataSection.vue';
+import { FloorStore } from '@engine/turn/floor-store';
 import { useUIStore } from '../../../../src/ui/stores/ui-store';
 import {
   acquireSaveTabLock,
@@ -106,6 +107,28 @@ beforeEach(() => {
 });
 
 describe('DataSection —— 原卡存档', () => {
+  it('从游戏另开创角再进设置，不读取旧档经验和插画，也不给出清理入口', async ({
+    onTestFinished,
+  }) => {
+    route.turnCardEnabled = true;
+    setActivePinia(createPinia());
+    const ui = useUIStore();
+    ui.navigate('turn', '甲');
+    ui.navigate('create');
+    ui.openSettings('api');
+    ui.navigate('extensions');
+    ui.openSettings('data');
+    const branch = vi.spyOn(FloorStore.prototype, 'branch').mockResolvedValue(undefined);
+    onTestFinished(() => branch.mockRestore());
+    const wrapper = mount(DataSection, { global: { stubs: { teleport: true } } });
+    await flushPromises();
+    expect(wrapper.text()).not.toMatch(/经验档位|本存档插画|清理图片文件/);
+    expect(branch).not.toHaveBeenCalled();
+    expect(getSceneImageUsage).not.toHaveBeenCalled();
+    expect(getSaveProfile).not.toHaveBeenCalled();
+    expect(ui.turnSaveId).toBe('甲');
+    wrapper.unmount();
+  });
   it('默认展开查阅和备份，不加载旧存档数据或提供整库操作', async () => {
     route.turnCardEnabled = true;
     const w = await mountWithSave('save_1');

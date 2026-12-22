@@ -136,12 +136,12 @@ export interface TurnCreationData {
 /** 选择步骤里「玩家自制条目全局库」那一组的分组名；有条目时排在子分类最前 */
 export const CUSTOM_LIBRARY_GROUP = '我的自定义';
 
-/** 主角生日（月 1-12、日 1-30） */
+/** 主角生日不绑定出生年份，原卡可保留闰日。 */
 type Birthday = { month: number; day: number };
 
-/** 任意输入 → 合法生日或 null（与 `ensureCharacterAge` 同口径：31 日并到 30 日，其余越界丢弃） */
+/** 草稿与预设使用同一套月日规则，不合法的生日按未填写处理。 */
 function sanitizeBirthday(raw: unknown): Birthday | null {
-  return parseAgeHint({ birthday: raw }).birthday ?? null;
+  return parseAgeHint({ birthday: raw }, turnCardEnabled).birthday ?? null;
 }
 
 // ===== 原版常量 (custom_start_index.html) =====
@@ -820,7 +820,7 @@ export const useCreateStore = defineStore('create', () => {
       const { availableCharacterDefinitions } =
         await import('@engine/character/character-definitions');
       // 角色候选要看原书判断「链接到整条露骨人设条目」；列表展示用开关投影后的书
-      characterDefinitions.value = availableCharacterDefinitions(rawBooks);
+      characterDefinitions.value = availableCharacterDefinitions(rawBooks, turnCardEnabled);
       const books = filterNsfwBooks(rawBooks, nsfwEnabled());
       const linked = new Set(characterDefinitions.value.map(characterLoreEntryUid));
       migrateCharacterSelections();

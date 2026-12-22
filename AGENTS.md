@@ -162,6 +162,7 @@ docs/
 │       └── phase8_plan.md       # Agent 可见性模型 + 世界书分区 + 预设系统
 ├── reference/                   # 参考文档
 │   ├── turn-replay.md                 # 八步创角、原卡开场与主生成、楼层快照、备份与回滚
+│   ├── original-ui-on-floors.md       # 共用游戏界面各入口、楼层读写边界与逐项验收
 │   ├── direct-generation-cache.md     # 缓存直出：固定存档模式、Delta 接纳与重建、渠道策略和诊断
 │   ├── effect_script_system.md         # 词条效果 & 脚本系统架构 —— **已退役（2026-10-02，Phase 1b/1c）**：
 │   │                                   #    战斗外 JS 脚本链（`scripting/*` + Layer 2/3/4 接线）整体删除，
@@ -602,6 +603,8 @@ bash scripts/notify.sh "<Phase名称> 完成!" "<关键指标>"
 > 详细记录见 `docs/CHANGELOG.md`。架构变更同步更新下方架构图。
 
 开发与发行共用 `src/ui/components/game/GamePage.vue`。本机固定资料用 `npm run dev:card`，验证已安装的内容包用 `npm run dev:pack`。两种来源均通过 `src/core/turn/` 读写楼层，首页和游戏内共用存档管理。长档仍待单独验收。
+
+原有面板通过 `src/ui/lib/use-floor-surface.ts` 接到当前分支。功能入口和复验见[原界面逐项验收](docs/reference/original-ui-on-floors.md)。不再按资料来源或进入设置前的页面选择另一套游戏界面。玩家在新建角色过程中进入设置，只能调整默认预设与创角连接，不能改动返回游戏所需的存档上下文。
 
 正式版从 `turnPresets` 读取原卡资料和预设。预设专属实现只存于内容包声明的隔离插件，前端提供通用接口。ST 文件、助手扩展和玩家输入不能注册可执行模块。新档提供直出和缓存直出。首页不提供旧档入口。入口与校验方式见 [原卡游戏与楼层回放](docs/reference/turn-replay.md)。
 

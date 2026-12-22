@@ -2,19 +2,17 @@
 /**
  * 变量修改器（状态树协议 T11，设计 docs/planning/2026-11-22-mvu-projection-protocol-design.md §11）
  *
- * 左栏：可折叠的状态树（世界、主角、关系列表、任务列表、变量）+ 按名字或路径搜索；
- * 右栏：选中节点的编辑表单。编辑 → PlayerEditOp → 试算（将要发生的变更）→ 玩家确认 →
- * `stateEdit.commitStateEdit`（整批原子）→ 成功后回读，面板与游戏页状态面板一起刷新。
- *
- * 2026-11-25 审查 R6 拆分：本组件是壳（读快照、锁定、选中与展开、草稿、试算与提交、撤销），
- * 三块界面在 `state-editor/`：`StateEditorTree`（树导航）、`StateEditorFieldForm`（字段表单）、
- * `StateEditorPreview`（预览确认）。写入编排在 `stores/state-edit-store.ts`。
- *
- * 🔴 判定全在 `state-editor-view.ts`（只读键、控件、草稿 → op、试算清单、锁定原因），本组件只画。
- * 🔴 全程文本插值，不用 v-html（树上的名字与文本来自模型输出）。
- * 🔴 手改不告知模型（§9 #18）：这里不产、也不提示任何「修正提示」。
+ * 楼层视图按原卡变量建树，试算和提交共用同一套规则与种子。分支变化时清空草稿与试算。
+ * 树、表单、预览共用 state-editor 下的组件，仅以文本显示模型给出的字段及取值。
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import {
+  changeFloorVariables,
+  editLabel,
+  floorEditorTree,
+  previewFloorVariables,
+} from './state-editor/floor-editor';
 import { useGameStore } from '../../stores/game-store';
 import { useStateEditStore } from '../../stores/state-edit-store';
 import { useUIStore } from '../../stores/ui-store';
@@ -44,8 +42,9 @@ import StateEditorPreview from './state-editor/StateEditorPreview.vue';
 
 const emit = defineEmits<{ close: [] }>();
 
-const game = useGameStore();
-const stateEdit = useStateEditStore();
+const floor = useFloorUI();
+const game = floor ? undefined : useGameStore();
+const stateEdit = floor ? undefined : useStateEditStore();
 const ui = useUIStore();
 
 // ═══ 数据：每次打开从库里新读（§11.1） ═══
@@ -54,7 +53,11 @@ const loadState = ref<'loading' | 'ready' | 'error'>('loading');
 
 async function reload() {
   try {
-    const snap = await stateEdit.readStateEditorSnapshot();
+    if (floor) {
+      loadState.value = floor.active && nodes.value.length > 0 ? 'ready' : 'error';
+      return;
+    }
+    const snap = await stateEdit!.readStateEditorSnapshot();
     snapshot.value = snap;
     loadState.value = snap ? 'ready' : 'error';
   } catch (err) {
@@ -64,10 +67,11 @@ async function reload() {
 }
 onMounted(async () => {
   await reload();
-  applyFocus(stateEdit.consumeStateEditorFocus());
+  applyFocus(floor ? floor.target : stateEdit!.consumeStateEditorFocus());
 });
 
 const latestTurn = computed(() => {
+  if (!game) return 0;
   for (let i = game.messages.length - 1; i >= 0; i--) {
     const m = game.messages[i];
     if (m.role === 'user') return m.turn ?? 0;
@@ -76,6 +80,14 @@ const latestTurn = computed(() => {
 });
 
 const nodes = computed<EditorNode[]>(() => {
+  if (floor) {
+    if (!floor.active) return [];
+    try {
+      return floorEditorTree(floor.stat);
+    } catch {
+      return [];
+    }
+  }
   const snap = snapshot.value;
   if (!snap) return [];
   const tree = buildStateTree(
@@ -88,17 +100,21 @@ const fieldIndex = computed(() => indexEditorFields(nodes.value));
 
 // ═══ 锁定（§11.4） ═══
 const lockReason = computed(() =>
-  stateEditorLockReason({
-    isGenerating: game.isGenerating,
-    isRewriting: game.isRewriting,
-    isInCombat: game.isInCombat,
-  }),
+  floor
+    ? floor.blocked
+      ? '当前操作或生成草稿尚未处理完毕'
+      : ''
+    : stateEditorLockReason({
+        isGenerating: game!.isGenerating,
+        isRewriting: game!.isRewriting,
+        isInCombat: game!.isInCombat,
+      }),
 );
 const locked = computed(() => lockReason.value !== '');
 
 // ═══ 左栏：选中与展开（树本身在 StateEditorTree） ═══
 const selectedPath = ref('/主角');
-const expanded = ref<Set<string>>(new Set(['/主角']));
+const expanded = ref<Set<string>>(new Set(['', '/主角']));
 const fieldForm = ref<InstanceType<typeof StateEditorFieldForm> | null>(null);
 
 function toggle(path: string) {
@@ -140,12 +156,16 @@ function applyFocus(path: string | null) {
 }
 
 // 提交后选中项可能已经没了（删除 / 改名）：退到最近的祖先
-watch(nodes, (list) => {
-  if (list.length === 0 || findEditorNode(list, selectedPath.value)) return;
-  let p = selectedPath.value;
-  while (p && !findEditorNode(list, p)) p = parentPointer(p);
-  selectedPath.value = p || list[0].path;
-});
+watch(
+  nodes,
+  (list) => {
+    if (list.length === 0 || findEditorNode(list, selectedPath.value)) return;
+    let p = selectedPath.value;
+    while (p && !findEditorNode(list, p)) p = parentPointer(p);
+    selectedPath.value = p || list[0].path;
+  },
+  { immediate: true },
+);
 
 // ═══ 右栏：草稿（跨节点保留；编辑在 StateEditorFieldForm） ═══
 const drafts = ref<Record<string, FieldDraft>>({});
@@ -163,19 +183,51 @@ const dirtyCount = computed(() => {
 function discardDrafts() {
   drafts.value = {};
   tagInputs.value = {};
+  draftErrors.value = [];
 }
 
 // ═══ 试算 → 确认 → 提交（§11.2） ═══
-const pending = ref<null | { ops: PlayerEditOp[]; view: PreviewView }>(null);
+const pending = shallowRef<null | {
+  ops: PlayerEditOp[];
+  view: PreviewView;
+  saveId?: string;
+  floorId?: string;
+  seed?: number;
+}>(null);
 const draftErrors = ref<string[]>([]);
 const committing = ref(false);
 const commitReasons = ref<string[]>([]);
 
 function openPreview(ops: PlayerEditOp[]) {
+  if (floor) {
+    if (!floor.active || locked.value || pending.value || !ops.length) return;
+    const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+    commitReasons.value = [];
+    pending.value = {
+      ops,
+      seed,
+      saveId: floor.saveId,
+      floorId: floor.floorId,
+      view: previewFloorVariables(floor.active, floor.rules, ops, seed),
+    };
+    void nextTick(() =>
+      document
+        .querySelector('[data-testid="state-editor-preview-panel"]')
+        ?.scrollIntoView?.({ block: 'nearest' }),
+    );
+    return;
+  }
   const snap = snapshot.value;
   if (!snap || ops.length === 0) return;
   commitReasons.value = [];
   pending.value = { ops, view: describePreview(previewPlayerEdit(ops, snap)) };
+}
+
+function previewStructural(changes: PlayerEditOp[]) {
+  if (!floor) return openPreview(changes);
+  const { ops, errors } = collectDraftOps(fieldIndex.value, new Map(Object.entries(drafts.value)));
+  draftErrors.value = errors;
+  if (!errors.length) openPreview([...ops, ...changes]);
 }
 
 function previewDrafts() {
@@ -199,41 +251,103 @@ async function confirmCommit() {
   if (!p || !p.view.ok || committing.value || locked.value) return;
   committing.value = true;
   try {
-    const result = await stateEdit.commitStateEdit(p.ops, describeOps(p.ops));
-    if (!result.ok) {
-      commitReasons.value = result.reasons;
-      return;
+    if (floor) {
+      if (!p.floorId || floor.floorId !== p.floorId || floor.saveId !== p.saveId)
+        throw new Error('楼层已切换，请重新试算');
+      await floor.edit(editLabel, changeFloorVariables(p.floorId, p.ops), p.seed);
+      if (floor.saveId !== p.saveId || floor.floorId === p.floorId)
+        throw new Error('未能保存修改，请重新试算');
+      fieldForm.value?.cancelStructural();
+      const last = p.ops[p.ops.length - 1];
+      if (last && (last.op === 'add' || last.op === 'move')) applyFocus(last.path);
+    } else {
+      const result = await stateEdit!.commitStateEdit(p.ops, describeOps(p.ops));
+      if (!result.ok) {
+        commitReasons.value = result.reasons;
+        return;
+      }
     }
     pending.value = null;
     discardDrafts();
     await reload();
     ui.toast('修改已提交', 'success');
+  } catch (error) {
+    commitReasons.value = [error instanceof Error ? error.message : '修改失败'];
   } finally {
     committing.value = false;
   }
 }
 
 // ═══ 撤销（§11.4） ═══
-const undoState = computed(() => undoAvailability(stateEdit.stateEditUndoStack));
+const undoState = computed(() => {
+  if (!floor) return undoAvailability(stateEdit!.stateEditUndoStack);
+  const current = floor.active;
+  const valid =
+    current?.data.runtime.kind === 'local' &&
+    current.data.text === editLabel &&
+    !!current.parentId &&
+    floor.meta.editorUndo === current.parentId;
+  const reason = !valid
+    ? '当前楼层没有可撤销的变量修改'
+    : pending.value || dirtyCount.value
+      ? '请先处理未提交的修改'
+      : '';
+  return { canUndo: !reason, reason };
+});
 const undoLabel = computed(() => {
-  const stack = stateEdit.stateEditUndoStack;
+  if (floor) return editLabel;
+  const stack = stateEdit!.stateEditUndoStack;
   return stack.length > 0 ? stack[stack.length - 1].label : '';
 });
 const undoing = ref(false);
+
+if (floor) {
+  watch(
+    () => floor.target,
+    (path) => applyFocus(path),
+  );
+  watch([() => floor.saveId, () => floor.floorId], () => {
+    closePreview();
+    discardDrafts();
+    focusedField.value = null;
+    fieldForm.value?.cancelStructural();
+    void reload();
+  });
+}
 
 async function undoLast() {
   if (!undoState.value.canUndo || undoing.value || locked.value) return;
   undoing.value = true;
   try {
-    const result = await stateEdit.undoLastStateEdit();
-    if (!result.ok) {
-      ui.toast(`撤销失败：${result.reasons.join('；')}`, 'error');
-      return;
+    if (floor) {
+      const current = floor.active;
+      if (!current?.parentId) return;
+      const previous = await floor.readFloor(current.parentId);
+      if (
+        previous?.id !== current.parentId ||
+        previous.saveId !== current.saveId ||
+        floor.floorId !== current.id ||
+        floor.saveId !== current.saveId ||
+        !undoState.value.canUndo ||
+        floor.blocked
+      ) {
+        throw new Error('原楼层已不可用，请重新打开变量面板');
+      }
+      await floor.checkout(previous.id);
+      if (floor.floorId !== previous.id) return;
+    } else {
+      const result = await stateEdit!.undoLastStateEdit();
+      if (!result.ok) {
+        ui.toast(`撤销失败：${result.reasons.join('；')}`, 'error');
+        return;
+      }
     }
     discardDrafts();
     pending.value = null;
     await reload();
     ui.toast('已撤销上一次修改', 'success');
+  } catch (error) {
+    ui.toast(error instanceof Error ? error.message : '撤销失败', 'error');
   } finally {
     undoing.value = false;
   }
@@ -246,7 +360,8 @@ async function undoLast() {
     <div class="se-head">
       <div class="se-head-text">
         <h2 class="se-title">变量</h2>
-        <p class="se-subtitle">查看并手动纠正存档状态。带锁的键由代码维护，不能在这里改。</p>
+        <p v-if="floor" class="se-subtitle">编辑当前楼层的原卡变量，确认后保存到新楼层。</p>
+        <p v-else class="se-subtitle">查看并手动纠正存档状态。带锁的键由代码维护，不能在这里改。</p>
       </div>
       <button class="se-close" type="button" aria-label="关闭" @click="emit('close')">×</button>
     </div>
@@ -281,11 +396,11 @@ async function undoLast() {
           v-model:tag-inputs="tagInputs"
           :node="selected"
           :nodes="nodes"
-          :locked="locked"
+          :locked="locked || (!!floor && !!pending)"
           :focused-field="focusedField"
           :draft-errors="draftErrors"
           :dirty-count="dirtyCount"
-          @preview="openPreview"
+          @preview="previewStructural"
           @preview-drafts="previewDrafts"
           @discard="discardDrafts"
         />
@@ -318,7 +433,10 @@ async function undoLast() {
       <span class="se-foot-hint">{{
         undoState.canUndo ? `上一次：${undoLabel}` : undoState.reason
       }}</span>
-      <span class="se-foot-note">撤销只保留到本回合结束。回退本轮会连同本轮之后的手改一起丢。</span>
+      <span v-if="floor" class="se-foot-note">撤销将切回修改前的楼层，原分支仍然保留。</span>
+      <span v-else class="se-foot-note"
+        >撤销只保留到本回合结束。回退本轮会连同本轮之后的手改一起丢。</span
+      >
     </div>
   </div>
 </template>
@@ -402,6 +520,7 @@ async function undoLast() {
 }
 
 .se-detail {
+  overflow-y: auto;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -465,6 +584,11 @@ async function undoLast() {
   .se-foot {
     padding-left: var(--theme-spacing-lg);
     padding-right: var(--theme-spacing-lg);
+  }
+  .se-detail {
+    flex: none;
+    overflow: visible;
+    padding: var(--theme-spacing-md);
   }
 }
 </style>

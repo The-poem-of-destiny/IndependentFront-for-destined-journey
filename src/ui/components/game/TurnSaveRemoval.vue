@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { ref, shallowRef, watch } from 'vue';
 import { FloorStore } from '@engine/turn/floor-store';
+import { forgetFloorPlugins } from '@ui/lib/floor-plugin-saves';
+import {
+  acquireSaveTabLock,
+  isSaveLockedElsewhere,
+  SAVE_DELETE_LOCKED_MESSAGE,
+} from '@ui/lib/save-tab-lock';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
+import FloorImageExport from '../shared/FloorImageExport.vue';
+import { useUIStore } from '../../stores/ui-store';
 
 const props = defineProps<{ saveId: string; disabled: boolean }>();
 const emit = defineEmits<{ removed: [] }>();
@@ -14,9 +22,12 @@ const open = ref(false);
 const busy = ref('');
 const error = ref('');
 const downloaded = ref('');
+const packing = ref(false);
+const ui = useUIStore();
 
 function close() {
   open.value = false;
+  packing.value = false;
   preview.value = undefined;
   verified.value = undefined;
   downloaded.value = '';
@@ -41,6 +52,7 @@ async function run(label: string, action: () => Promise<void>) {
 function inspect() {
   return run('正在读取存档', async () => {
     open.value = true;
+    if (await isSaveLockedElsewhere(props.saveId)) throw new Error(SAVE_DELETE_LOCKED_MESSAGE);
     const store = new FloorStore();
     try {
       const result = await store.prepareRemoval(props.saveId);
@@ -50,6 +62,7 @@ function inspect() {
     }
   });
 }
+defineExpose({ inspect });
 
 function download() {
   const plan = preview.value;
@@ -90,13 +103,25 @@ function remove() {
   const apply = verified.value;
   if (!apply) return;
   return run('正在删除存档', async () => {
+    const saveId = props.saveId;
+    const lock = await acquireSaveTabLock(saveId);
+    if (!lock) throw new Error(SAVE_DELETE_LOCKED_MESSAGE);
     const store = new FloorStore();
     try {
+      if (!open.value || props.saveId !== saveId || props.disabled || verified.value !== apply)
+        return;
       await apply(store);
+      try {
+        await forgetFloorPlugins(saveId);
+      } catch (reason) {
+        console.warn('[save-manager] 清理插件确认失败', reason);
+        ui.toast('存档已删除，但本机插件确认记录清理失败。', 'warning');
+      }
       close();
       emit('removed');
     } finally {
       store.close();
+      lock.release();
       // 提交失败也不能沿用旧预检，尤其是另一标签页已经改变了进度时。
       preview.value = undefined;
       verified.value = undefined;
@@ -114,6 +139,17 @@ function remove() {
       <p>存档标识 {{ saveId }}</p>
       <template v-if="preview">
         <p>将永久删除本机的 {{ preview.floors }} 楼，共 {{ preview.branches }} 条分支。</p>
+        <p v-if="preview.images || preview.appearances">
+          本档的 {{ preview.images }} 条插画记录和
+          {{ preview.appearances }} 份角色外貌也将删除，JSON 备份可恢复这些记录。
+        </p>
+        <template v-if="preview.storedImages">
+          <p>
+            包括收藏在内的 {{ preview.storedImages }} 张图片文件将永久删除。JSON
+            只含配方，需要保留原图请先下载并检查 ZIP。
+          </p>
+          <FloorImageExport :save-id="saveId" :disabled="!!busy" @busy="packing = $event" />
+        </template>
         <p>
           备份包含私人剧情、原始回复和已保存的请求。请妥善保管。删除后可通过「导入备份」恢复为独立存档，继续游玩需要匹配的原卡版本。
         </p>
@@ -130,7 +166,10 @@ function remove() {
     </div>
     <template #footer>
       <AppButton :disabled="!!busy" @click="close">保留存档</AppButton>
-      <AppButton variant="danger" :disabled="disabled || !!busy || !verified" @click="remove"
+      <AppButton
+        variant="danger"
+        :disabled="disabled || !!busy || packing || !verified"
+        @click="remove"
         >确认删除</AppButton
       >
     </template>

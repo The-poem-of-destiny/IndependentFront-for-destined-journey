@@ -5,6 +5,31 @@ import { row } from '../actions/shared';
 import type { CreatedRole } from '../creation';
 import type { LoreEntry } from './types';
 
+/** 仅编辑过的目录项。缺省正文时仍由受信目录提供模板，null 表示删除或当前不可见。 */
+export type CreationOverrides = Record<
+  string,
+  {
+    order: number;
+    keys: string[];
+    secondary: string[];
+    all: boolean;
+    text?: string;
+  } | null
+>;
+
+function nativeEntry(base: LoreEntry[], entry: WorldBookEntry) {
+  // 原卡使用另一套数字 ID。仅以原目录的排序与完整有序关键词匹配，不能用玩家改过的词删除别项。
+  const matches = base.filter(
+    (candidate) =>
+      candidate.order === entry.order &&
+      candidate.keys.length === entry.key.length &&
+      candidate.keys.every((key, index) => key === entry.key[index]),
+  );
+  if (entry.key.length && matches.length === 1) return matches[0];
+  const exact = matches.filter((candidate) => candidate.content.trim() === entry.content.trim());
+  return exact.length === 1 ? exact[0] : entry.key.length && matches.length > 1 ? null : undefined;
+}
+
 // 使用父楼的世界时间，重抽时不能读设备时间。只允许日期字符进入后续宏和模板解析。
 function coreText(content: string, time: unknown) {
   const clock =
@@ -20,12 +45,14 @@ function coreText(content: string, time: unknown) {
     .replace(/\{\{roll:(1d\d+)\}\}/g, '{{roll $1}}');
 }
 
-/** 存档只选 UID。模板、触发词和排序均取自当前受信任的内置目录。 */
+/** 存档只选 UID。玩家改写的正文只在模板求值结束后按命中的编号取回。 */
 export function creationLore(
   base: LoreEntry[],
   role: CreatedRole,
   entries: readonly WorldBookEntry[],
   stat: Record<string, unknown>,
+  overrides?: CreationOverrides,
+  plainText?: Map<number, string>,
 ): LoreEntry[] {
   const enabled = new Set(role.characters.map((e) => e.uid));
   const disabled = new Set(role.disabledCharacters.map((e) => e.uid));
@@ -36,39 +63,46 @@ export function creationLore(
   for (const [index, e] of entries.entries()) {
     if (e.extra?.workshop) continue;
     const partition = uidPartition(e.uid);
-    const core = partition === 'system_core' && role.core?.uid === e.uid;
-    const hidden = !explicit && isNsfwEntry(e);
-    if (!core) {
-      if (partition !== 'character' || !e.key.some((k) => k.trim())) continue;
-      // 两套目录没有共用的数字 ID。只在排序和完整有序关键词唯一对应时关掉原卡人物。
-      const matches = base.filter(
-        (entry) =>
-          entry.order === e.order &&
-          entry.keys.length === e.key.length &&
-          entry.keys.every((key, i) => key === e.key[i]),
-      );
-      if (matches.length === 1 && (disabled.has(e.uid) || hidden)) removed.add(matches[0].id);
-      if (matches.length || !enabled.has(e.uid) || disabled.has(e.uid)) continue;
+    const core = partition === 'system_core';
+    // 人物目录的首尾标签没有关键词，不属于创角候选。
+    if (!core && (partition !== 'character' || !e.key.some((k) => k.trim()))) continue;
+    const selected = core ? role.core?.uid === e.uid : enabled.has(e.uid) && !disabled.has(e.uid);
+    const native = nativeEntry(base, e);
+    if (native === null) continue;
+    const override = overrides?.[e.uid];
+    if (!selected || (!explicit && isNsfwEntry(e)) || override === null) {
+      if (native) removed.add(native.id);
+      continue;
     }
-    if (hidden) continue;
+    if (native && !override) continue;
+    if (native) removed.add(native.id);
+    const id = native?.id ?? maxId + index + 1;
+    if (override?.text !== undefined) {
+      // 空占位保留原生二级关键词、黏性和递归触发，不把本地文本交给宏或模板。
+      if (!override.text || !plainText) continue;
+      plainText.set(id, override.text);
+    }
 
     const source = e.content.replace(/\r\n?/g, '\n');
-    const content = core ? coreText(source, row(stat.世界).时间) : source;
+    const content =
+      override?.text !== undefined
+        ? ''
+        : (native?.content ?? (core ? coreText(source, row(stat.世界).时间) : source));
     added.push({
       // 按目录位置分配，切换勾选不会使其余条目复用别人的编号。
-      id: maxId + index + 1,
-      order: e.order,
-      constant: core,
-      keys: e.key,
-      secondary: e.keysecondary,
-      all: e.selectiveLogic === 3,
-      position: e.position === 0 || e.position === 4 ? e.position : 1,
-      depth: 4,
-      sticky: 0,
-      exclude: true,
-      prevent: true,
+      id,
+      order: override?.order ?? e.order,
+      constant: core || !!native?.constant,
+      keys: override?.keys ?? e.key,
+      secondary: override?.secondary ?? e.keysecondary,
+      all: override?.all ?? e.selectiveLogic === 3,
+      position: native?.position ?? (e.position === 0 || e.position === 4 ? e.position : 1),
+      depth: native?.depth ?? 4,
+      sticky: native?.sticky ?? 0,
+      exclude: native?.exclude ?? true,
+      prevent: native?.prevent ?? true,
       // 同位置的条目会合并后再渲染。分别保持块作用域，否则多人同时命中会重复声明局部常量。
-      content: content.includes('<%') ? '<% { %>' + content + '<% } %>' : content,
+      content: !native && content.includes('<%') ? '<% { %>' + content + '<% } %>' : content,
     });
   }
   return base.filter((e) => !removed.has(e.id)).concat(added);

@@ -10,7 +10,7 @@
  *    `inferQualityFromStats`（Q-11 起是全仓唯一一份，别再内联第二张阈值表）。
  */
 
-import type { InventoryItem, ItemGenOutput, QualityLevel, Skill } from '@engine/types/types';
+import type { InventoryItem, QualityLevel, Skill } from '@engine/types/types';
 import { QUALITY_RANK } from '@engine/types/types';
 import { inferQualityFromStats } from '@engine/crafting/quality-inference';
 import { normalizeEffects } from './item-effects';
@@ -95,27 +95,4 @@ export function skillCostLabel(
   if (!cost) return '';
   const sep = opts.sep ?? '';
   return opts.typeFirst ? `${cost.type}${sep}${cost.amount}` : `${cost.amount}${sep}${cost.type}`;
-}
-
-/** 重铸时交给 AI 的技能现状：生成条目形状，另带原样的 `costText`（AI 看得到解析不了的消耗原文） */
-export type SkillRewriteEntry = ItemGenOutput['skills'][number] & { costText?: string };
-
-/**
- * 把存档里的技能转成 entity_gen `<重铸目标>` 的条目。关键字段逐项透传，让 AI 能看到这条现状；
- * `costText` 有值时一并带上（§5.7「重铸时交给 AI 的现状」）。玩家背包与 NPC 列表共用。
- */
-export function skillRewriteEntry(sk: Skill): SkillRewriteEntry {
-  const costText = sk.costText?.trim();
-  return {
-    name: sk.name,
-    description: sk.description ?? '',
-    type: sk.type === 'passive' ? 'passive' : 'active',
-    ...(sk.cost ? { cost: sk.cost } : {}),
-    ...(costText ? { costText } : {}),
-    ...(sk.cooldown !== undefined ? { cooldown: sk.cooldown } : {}),
-    ...(sk.effects ? { effects: sk.effects } : {}),
-    ...(sk.skillPower !== undefined ? { skillPower: sk.skillPower } : {}),
-    ...(sk.relevantAttribute ? { relevantAttribute: sk.relevantAttribute } : {}),
-    ...(sk.damageType ? { damageType: sk.damageType } : {}),
-  };
 }

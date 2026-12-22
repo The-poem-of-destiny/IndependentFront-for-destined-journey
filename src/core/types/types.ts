@@ -1950,7 +1950,7 @@ export interface CreatePreset {
     customGender?: string;
     age: number;
     /**
-     * 主角生日（12 个月 × 30 天历法，月 1-12、日 1-30）。可选；旧预设缺省或 null 读作「未填」，
+     * 主角生日（原卡按公历月长，允许闰日）。可选；旧预设缺省或 null 读作「未填」，
      * 建档时由 `ensureCharacterAge` 兜底为 1 月 1 日。
      */
     birthday?: { month: number; day: number } | null;

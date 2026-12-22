@@ -205,6 +205,14 @@ afterEach(() => {
 });
 
 describe('HomePage 主存档按钮', () => {
+  it('原卡索引读取失败时打开存档管理重试，不误入创建向导', async () => {
+    mocks.turnCardEnabled = true;
+    mocks.saveIndex.mockRejectedValueOnce(new Error('读取失败'));
+    const home = await mountHome();
+    await home.get('.btn-new-game').trigger('click');
+    await flushPromises();
+    expect(mocks.ui.navigate).toHaveBeenLastCalledWith('turn', '@list');
+  });
   it('原卡首页从原向导新建角色，存档管理打开楼层目录', async () => {
     mocks.turnCardEnabled = true;
     mocks.game.saves.push({ id: '旧存档', updatedAt: 300 });

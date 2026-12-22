@@ -30,6 +30,7 @@ import type {
 } from '../../../src/ui/lib/image-client';
 import {
   buildSceneImageSeams,
+  runFloorImagePrompt,
   resolveSceneWeather,
   type ImageRuntimeSettings,
   type SceneImageSeamDeps,
@@ -41,6 +42,36 @@ import {
 } from '../../../src/ui/stores/scene-image-store';
 
 const SAVE = 'save_seams';
+
+describe('楼层配图提示词', () => {
+  const request: ImagePromptRequest = {
+    intent: '院落',
+    characters: ['来客'],
+    narrative: '来客推门进院。',
+    rating: 'general',
+  };
+  it('转交当前方言、正文和取消信号并按原协议解析', async () => {
+    const ask = vi.fn().mockResolvedValue('<image_prompt>door，yard</image_prompt>');
+    const signal = new AbortController().signal;
+    const result = await runFloorImagePrompt(ask, request, signal, '方言提示');
+    expect(ask).toHaveBeenCalledWith(
+      expect.stringContaining('方言提示'),
+      expect.stringContaining(request.narrative),
+      signal,
+    );
+    expect(result).toMatchObject({ scenePrompt: 'door, yard' });
+  });
+  it('回复缺少标签或连接出错时不泄露内部资料', async () => {
+    for (const ask of [
+      vi.fn().mockResolvedValue('内部资料'),
+      vi.fn().mockRejectedValue(new Error('内部资料')),
+    ]) {
+      const result = await runFloorImagePrompt(ask, request, new AbortController().signal);
+      expect(result).toMatchObject({ ok: false, kind: 'prompt-agent', retryable: true });
+      expect(JSON.stringify(result)).not.toContain('内部资料');
+    }
+  });
+});
 
 /**
  * NAI 那一袋（图像 v2 / C8）。整袋替换很啰嗦，所以给个只改一两项的口子 ——

@@ -14,8 +14,10 @@
 import { computed, ref } from 'vue';
 import type { PlayerEditOp } from '@engine/variables/state-tree-edit';
 import AppButton from '../../shared/AppButton.vue';
+import { fieldKey, parseEditorJSON } from './floor-editor';
 import {
   addEntryOp,
+  encodePointerSegment,
   findEditorNode,
   formatEditorValue,
   initialDraft,
@@ -106,20 +108,60 @@ function resetField(field: EditorField) {
 }
 
 // ═══ 结构编辑（字典增删改名） ═══
-const structural = ref<null | { mode: 'add' | 'rename'; name: string }>(null);
+const structural = ref<null | {
+  mode: 'add' | 'rename' | 'json';
+  name: string;
+  json: string;
+  path: string;
+}>(null);
+const floor = computed(() => props.node.container !== undefined);
+const array = computed(() => Array.isArray(props.node.container));
 const structuralError = computed(() => {
   const st = structural.value;
   const node = props.node;
   if (!st) return '';
+  if (floor.value) {
+    if (st.mode !== 'rename') {
+      try {
+        parseEditorJSON(st.json);
+      } catch (error) {
+        return error instanceof Error ? error.message : '格式有误';
+      }
+    }
+    if (st.mode === 'json') return '';
+    const parent = st.mode === 'add' ? node : findEditorNode(props.nodes, parentPointer(st.path));
+    if (Array.isArray(parent?.container)) {
+      return /^(0|[1-9]\d*)$/.test(st.name) && Number(st.name) <= parent.container.length
+        ? ''
+        : '索引应在 0 和数组长度之间';
+    }
+    return parent?.container && Object.prototype.hasOwnProperty.call(parent.container, st.name)
+      ? '已有同名字段'
+      : '';
+  }
   if (st.mode === 'add') return validateEntryName(node, st.name) ?? '';
   const parent = findEditorNode(props.nodes, parentPointer(node.path));
   return parent ? (validateEntryName(parent, st.name, node.path) ?? '') : '';
 });
 function startAdd() {
-  structural.value = { mode: 'add', name: '' };
+  const node = props.node;
+  structural.value = {
+    mode: 'add',
+    name: Array.isArray(node.container) ? String(node.container.length) : '',
+    json: '""',
+    path: node.path,
+  };
 }
-function startRename() {
-  structural.value = { mode: 'rename', name: props.node.label };
+function startRename(path = props.node.path) {
+  structural.value = {
+    mode: 'rename',
+    name: floor.value ? fieldKey(path) : props.node.label,
+    json: '',
+    path,
+  };
+}
+function editJSON(path: string, value: unknown) {
+  structural.value = { mode: 'json', name: '', path, json: JSON.stringify(value, null, 2) };
 }
 function cancelStructural() {
   structural.value = null;
@@ -127,7 +169,23 @@ function cancelStructural() {
 function confirmStructural() {
   const st = structural.value;
   const node = props.node;
-  if (!st || structuralError.value) return;
+  if (!st || structuralError.value || props.locked) return;
+  if (floor.value) {
+    const path =
+      (st.mode === 'add' ? node.path : parentPointer(st.path)) +
+      '/' +
+      encodePointerSegment(st.name);
+    if (st.mode === 'rename') emit('preview', [{ op: 'move', from: st.path, path }]);
+    else
+      emit('preview', [
+        {
+          op: st.mode === 'add' ? 'add' : 'replace',
+          path: st.mode === 'add' ? path : st.path,
+          value: parseEditorJSON(st.json),
+        },
+      ]);
+    return;
+  }
   const op = st.mode === 'add' ? addEntryOp(node, st.name) : renameEntryOp(node.path, st.name);
   structural.value = null;
   emit('preview', [op]);
@@ -146,6 +204,14 @@ defineExpose({ cancelStructural });
       <code class="se-node-path">{{ node.path }}</code>
     </div>
     <div class="se-node-actions">
+      <AppButton
+        v-if="floor"
+        size="sm"
+        variant="secondary"
+        :disabled="locked"
+        @click="editJSON(node.path, node.container)"
+        >编辑 JSON</AppButton
+      >
       <AppButton
         v-if="node.canAdd"
         size="sm"
@@ -175,13 +241,23 @@ defineExpose({ cancelStructural });
   </div>
 
   <form v-if="structural" class="se-structural" @submit.prevent="confirmStructural()">
-    <label class="se-structural-label">
-      {{ structural.mode === 'add' ? '新条目名' : '新名字' }}
+    <label v-if="structural.mode !== 'json'" class="se-structural-label">
+      {{ structural.mode === 'add' ? (array ? '插入索引' : '新条目名') : '新名字' }}
       <input
         v-model="structural.name"
         type="text"
         :disabled="locked"
         :aria-invalid="structuralError !== '' || undefined"
+      />
+    </label>
+    <label v-if="floor && structural.mode !== 'rename'" class="se-structural-label se-json">
+      {{ structural.mode === 'add' ? '初始值（JSON）' : '编辑 JSON' }}
+      <textarea
+        v-model="structural.json"
+        class="se-input se-textarea"
+        rows="4"
+        :disabled="locked"
+        aria-label="JSON 值"
       />
     </label>
     <span v-if="structuralError" class="se-inline-error">{{ structuralError }}</span>
@@ -193,7 +269,12 @@ defineExpose({ cancelStructural });
         :disabled="locked || structuralError !== ''"
         >预览</AppButton
       >
-      <AppButton size="sm" variant="ghost" type="button" @click="cancelStructural()"
+      <AppButton
+        size="sm"
+        variant="ghost"
+        type="button"
+        :disabled="floor && locked"
+        @click="cancelStructural()"
         >取消</AppButton
       >
     </div>
@@ -225,6 +306,26 @@ defineExpose({ cancelStructural });
         <div class="se-field-label">
           <i v-if="field.readonly" class="fa-solid fa-lock se-lock-icon" aria-hidden="true" />
           <span>{{ field.label }}</span>
+          <button
+            v-if="floor"
+            type="button"
+            class="se-link"
+            :disabled="locked"
+            :aria-label="'编辑 JSON ' + field.label"
+            @click="editJSON(field.path, field.value)"
+          >
+            JSON
+          </button>
+          <button
+            v-if="floor && !array"
+            type="button"
+            class="se-link"
+            :disabled="locked"
+            :aria-label="'改名 ' + field.label"
+            @click="startRename(field.path)"
+          >
+            改名
+          </button>
           <button
             v-if="!field.readonly && isFieldDirty(field, draftOf(field))"
             class="se-link"
@@ -259,7 +360,7 @@ defineExpose({ cancelStructural });
           :value="textDraft(field)"
           :min="field.min"
           :max="field.max"
-          step="1"
+          :step="floor ? 'any' : '1'"
           :disabled="locked"
           :aria-label="field.label"
           @input="onInput(field, $event)"
@@ -274,7 +375,7 @@ defineExpose({ cancelStructural });
           @input="onInput(field, $event)"
         />
         <textarea
-          v-else-if="field.control === 'textarea'"
+          v-else-if="field.control === 'textarea' || field.control === 'json'"
           class="se-input se-textarea"
           rows="3"
           :value="textDraft(field)"
@@ -296,6 +397,7 @@ defineExpose({ cancelStructural });
         <label v-else-if="field.control === 'toggle'" class="se-toggle">
           <input
             type="checkbox"
+            :aria-label="field.label"
             :checked="draftOf(field) === true"
             :disabled="locked"
             @change="setDraft(field, ($event.target as HTMLInputElement).checked)"
@@ -376,7 +478,11 @@ defineExpose({ cancelStructural });
     <span class="se-dirty-count">{{
       dirtyCount > 0 ? `${dirtyCount} 项未提交的改动` : '没有未提交的改动'
     }}</span>
-    <AppButton size="sm" variant="ghost" :disabled="dirtyCount === 0" @click="emit('discard')"
+    <AppButton
+      size="sm"
+      variant="ghost"
+      :disabled="dirtyCount === 0 || (floor && locked)"
+      @click="emit('discard')"
       >放弃改动</AppButton
     >
     <AppButton
@@ -418,6 +524,8 @@ defineExpose({ cancelStructural });
 }
 
 .se-structural {
+  max-height: 50%;
+  overflow-y: auto;
   display: flex;
   align-items: flex-end;
   gap: var(--theme-spacing-sm);
@@ -428,11 +536,15 @@ defineExpose({ cancelStructural });
   border-radius: var(--theme-radius-md);
 }
 .se-structural-label {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--theme-spacing-xs);
   font-size: 0.75rem;
   color: var(--theme-text-secondary);
+}
+.se-json {
+  flex: 1 1 100%;
 }
 .se-structural-label input {
   min-height: 36px;
@@ -460,7 +572,7 @@ defineExpose({ cancelStructural });
 }
 .se-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
   gap: var(--theme-spacing-md) var(--theme-spacing-lg);
 }
 .se-field {
@@ -470,13 +582,14 @@ defineExpose({ cancelStructural });
   min-width: 0;
 }
 .se-field.is-focused {
-  margin: calc(-1 * var(--theme-spacing-xs));
   padding: var(--theme-spacing-xs);
   border-radius: var(--theme-radius-sm);
   background: color-mix(in srgb, var(--theme-primary) 8%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-primary) 35%, var(--theme-card-border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 35%, var(--theme-card-border));
 }
 .se-field-label {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: var(--theme-spacing-xs);
@@ -616,6 +729,17 @@ defineExpose({ cancelStructural });
   margin-right: auto;
   font-size: 0.75rem;
   color: var(--theme-text-muted);
+}
+
+@media (max-width: 900px), (max-height: 640px) {
+  .se-detail-scroll {
+    flex: none;
+    max-height: 50vh;
+  }
+  .se-structural {
+    flex: none;
+    max-height: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

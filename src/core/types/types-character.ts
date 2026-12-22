@@ -22,9 +22,9 @@ export interface CharacterProfile {
 export interface CharacterAgeAnchor {
   /** 开局时刻（纪元年 1 月 1 日）的周岁；开局后才出生的角色为负 */
   startAge: number;
-  /** 生日（历法 12 月 × 30 日） */
+  /** 生日。原卡按公历月长，旧角色每月 30 日。 */
   month: number; // 1-12
-  day: number; // 1-30
+  day: number; // 1-31
 }
 
 /** 作者 / 模型给的年龄线索；只在角色实例化那一刻换算成 `CharacterAgeAnchor`，此后不再读。 */

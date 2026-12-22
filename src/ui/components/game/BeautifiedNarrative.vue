@@ -10,6 +10,7 @@ import { splitSceneImageSegments } from '@engine/image/image-segments';
 import type { BeautifierRule } from '@engine/types/types';
 import type { ImageGenMode, ImageRating, SceneImageMarker } from '@engine/types/types-image';
 import { useBeautify } from '../../composables/useBeautify';
+import { useFloorUI } from '../../lib/floor-ui';
 import { beautifierHardened } from '../../lib/beautifier-hardening';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import BeautifierFrame from './BeautifierFrame.vue';
@@ -20,6 +21,8 @@ import { scanNames, type NameIndex } from '../../lib/narrative-names';
 import SceneImageSegment from './SceneImageSegment.vue';
 import TurnSeal from './TurnSeal.vue';
 import ActionPanel from './ActionPanel.vue';
+import TurnNarrative from './TurnNarrative.vue';
+import { splitTurnNarrative, type TurnSegment } from '../../lib/turn-narrative';
 import DialogueCard from './DialogueCard.vue';
 import { STAGGER_STEP_MS } from './action-panel/entrance-timing';
 import {
@@ -32,6 +35,8 @@ import {
 const props = withDefaults(
   defineProps<{
     text: string;
+    /** 楼层消息里的模型标记必须先转成纯文本或原生卡片。 */
+    floor?: boolean;
     rules?: BeautifierRule[];
     force?: boolean;
     streaming?: boolean;
@@ -114,7 +119,7 @@ const emit = defineEmits<{
   resize: [height: number];
 }>();
 
-const { getBeautifierRules, isBeautifierEnabled } = useBeautify();
+const { getBeautifierRules, isBeautifierEnabled } = useBeautify(useFloorUI());
 
 /**
  * 🔴 **分段在美化之前，且 always-on、不看美化开关**（D3 / §10.1）。
@@ -175,6 +180,7 @@ const panelsYieldToRules = computed(
 );
 
 type RenderPart =
+  | Extract<TurnSegment, { kind: 'card' }>
   | { kind: 'panel'; panel: ActionPanelData }
   | { kind: 'prose'; segments: BeautifierSegment[] }
   | { kind: 'image'; occurrence: number; marker: SceneImageMarker };
@@ -195,6 +201,20 @@ const parts = computed<RenderPart[]>(() => {
     }
     const text = trimAroundImages(segment.text);
     if (text === '') continue;
+    if (props.floor) {
+      for (const part of splitTurnNarrative(text, props.streaming)) {
+        if (part.kind === 'card') out.push(part);
+        else if (part.kind === 'action' && !yieldToRules) {
+          const panel = parseActionPanel(part.text);
+          if (panel.sections.length) out.push({ kind: 'panel', panel });
+        } else {
+          const body =
+            part.kind === 'action' ? '<action_info>' + part.text + '</action_info>' : part.text;
+          out.push({ kind: 'prose', segments: beautify(body) });
+        }
+      }
+      continue;
+    }
     if (yieldToRules) {
       out.push({ kind: 'prose', segments: beautify(text) });
       continue;
@@ -380,11 +400,11 @@ function isNativeMatch(segment: BeautifierMatchSegment): boolean {
  * div/b/span + 内联 style，不需要脚本。规则片段（用户自己装的）保持全开不变。
  */
 function scriptPolicy(segment: BeautifierMatchSegment): 'allow' | 'block' {
-  return segment.origin === 'model' ? 'block' : 'allow';
+  return props.floor || segment.origin === 'model' ? 'block' : 'allow';
 }
 
 /** 加固档是模块级开关（插件运行时按当前存档置位），两档美化帧一起跟随。 */
-const hardened = computed(() => beautifierHardened.value);
+const hardened = computed(() => props.floor || beautifierHardened.value);
 
 function paragraphs(text: string): string[] {
   // HTML 注释（<!-- ... -->）是元数据：AI 的 itemThink/taskThink 思考块、作者注释等，
@@ -402,6 +422,7 @@ function paragraphs(text: string): string[] {
 <template>
   <div class="beautified-narrative">
     <template v-for="(part, partIndex) in parts" :key="partIndex">
+      <TurnNarrative v-if="part.kind === 'card'" :card="part" />
       <!-- `<action_info>` 行动面板：once 档交给面板自己的样式入场（不叠 fx-ink-block，两段动画会互相覆盖） -->
       <ActionPanel
         v-if="part.kind === 'panel'"

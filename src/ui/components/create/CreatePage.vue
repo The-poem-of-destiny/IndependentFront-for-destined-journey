@@ -359,6 +359,7 @@ onMounted(() => {
       <TurnPresetPanel
         ref="assistant"
         :current-model="turn.connection.model"
+        :endpoint-id="ui.creationEndpointId"
         @saved="defaultsApplied"
       />
     </AppModal>

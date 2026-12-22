@@ -19,6 +19,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
+import { useFloorUI } from '../../lib/floor-ui';
 import { useImagePresetStore } from '../../stores/image-preset-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useSceneImageUrls } from '../../composables/useSceneImageUrls';
@@ -37,6 +38,7 @@ import type { SceneImageRecord } from '@engine/types/types-image';
 const game = useGameStore();
 const ui = useUIStore();
 const store = useSceneImageStore();
+const floor = useFloorUI();
 const presets = useImagePresetStore();
 // 只为了把当前方言 id 递给详情栏那句重画提醒（C14）——
 // 详情栏是纯呈现组件（不认识 store），供值的人只能是这里
@@ -136,17 +138,21 @@ function startObserver(): void {
   for (const el of cellEls.values()) observer.observe(el);
 }
 
+let disposed = false;
 onMounted(async () => {
-  const saveId = game.activeSaveId;
+  const saveId = floor?.saveId ?? game.activeSaveId;
   if (saveId && store.activeSaveId !== saveId) await store.load(saveId);
+  if (disposed) return;
   await presets.init();
   await nextTick();
+  if (disposed) return;
   startObserver();
   sweep();
   sweepTimer = setInterval(sweep, 500);
 });
 
 onUnmounted(() => {
+  disposed = true;
   observer?.disconnect();
   observer = null;
   if (sweepTimer !== null) clearInterval(sweepTimer);
@@ -331,17 +337,20 @@ function onExport(): void {
   a.click();
 }
 
-function onJump(): void {
+async function onJump(): Promise<void> {
   const r = selectedRecord.value;
   if (!r) return;
   const messageId = r.messageId;
+  if (floor) {
+    if (!(await floor.locate(messageId))) ui.toast('那条消息已经不在当前对话里了', 'warning');
+    return;
+  }
   game.closeModal();
   // 弹窗要先卸载，正文那条消息才在 DOM 里
   requestAnimationFrame(() => {
-    const escape =
-      typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape : null;
-    const selector = `[data-message-id="${escape ? escape(messageId) : messageId}"]`;
-    const el = document.querySelector(selector);
+    const el = [...document.querySelectorAll<HTMLElement>('[data-message-id]')].find(
+      (element) => element.dataset.messageId === messageId,
+    );
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     else ui.toast('那条消息已经不在当前对话里了', 'warning');
   });

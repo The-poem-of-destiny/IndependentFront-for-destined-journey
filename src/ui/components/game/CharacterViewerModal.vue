@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { useNsfwText } from '../../composables/useNsfwText';
+import { row } from '@engine/turn/actions/shared';
+import { floorCharacters } from '@ui/lib/floor-characters';
+import { useFloorUI } from '@ui/lib/floor-ui';
 import { isDirectMode } from '@engine/story/generation-mode';
 
 /**
@@ -63,6 +66,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>();
 
 const game = useGameStore();
+const floor = useFloorUI();
 const assetStore = useAssetStore();
 
 const open = computed(() => props.name !== null);
@@ -72,12 +76,18 @@ const open = computed(() => props.name !== null);
  * `game.characters`，攥着旧对象的弹窗会停在提交前那一刻的数值
  * （血量打完架还是满的，那种缺陷没人会怀疑到弹窗上）。
  */
-const char = computed<CharacterState | null>(
-  () =>
+const char = computed<CharacterState | null>(() => {
+  if (!props.name) return null;
+  if (floor) {
+    const cast = floor.active && floorCharacters(floor.active, floor.creation);
+    return cast?.characters.find((c) => c.type === 'npc' && c.name === props.name) ?? null;
+  }
+  return (
     ((isDirectMode(game.generationMode) ? game.displayCharacters : game.characters) ?? []).find(
       (c) => c.name === props.name,
-    ) ?? null,
-);
+    ) ?? null
+  );
+});
 
 // ═══ 页签 ═══
 type ViewerTab = 'profile' | 'chronicle' | 'status' | 'equipment' | 'skills' | 'bag' | 'album';
@@ -140,13 +150,18 @@ const {
 const subtitle = computed(() => (char.value ? buildSubtitleSegments(char.value) : []));
 
 // ═══ 档案页 ═══
-const affection = computed(() =>
-  buildAffectionView(props.name ? game.saveProfile?.affections?.[props.name] : 0),
-);
+const affection = computed(() => {
+  if (!floor)
+    return buildAffectionView(props.name ? game.saveProfile?.affections?.[props.name] : 0);
+  const value = props.name && row(row(floor.stat.关系列表)[props.name]).好感度;
+  return buildAffectionView(typeof value === 'number' ? value : undefined);
+});
 const profileFields = computed(() => (char.value ? buildProfileFields(char.value) : []));
 const ascensionTracks = computed(() => (char.value ? buildAscensionTracks(char.value) : []));
 const ascensionUnlocked = computed(() => hasAnyAscension(ascensionTracks.value));
-const thoughts = computed(() => (char.value ? game.getThoughts(char.value) : ''));
+const thoughts = computed(() =>
+  char.value ? nsfw(floor ? char.value.thoughts : game.getThoughts(char.value)) : '',
+);
 
 const ATTR_ROWS: { key: 'str' | 'dex' | 'con' | 'int' | 'spi'; label: string }[] = [
   { key: 'str', label: '力量' },

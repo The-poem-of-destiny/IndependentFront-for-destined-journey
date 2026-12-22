@@ -53,7 +53,15 @@ import {
   createPluginExternalLinkExtension,
   createPluginStorageExtension,
 } from '../lib/plugin-host-extensions';
-import { onPluginTurnSignal, setPluginPromptInputProvider } from '../lib/plugin-run-signals';
+import {
+  onPluginTurnSignal,
+  setPluginPromptInputProvider,
+  trackFloorPluginLoad,
+} from '../lib/plugin-run-signals';
+import type { FloorUI } from '../lib/floor-ui';
+import { floorPluginProjection, floorStoryCount } from '../lib/plugin-floor-projection';
+import { floorPluginStorage, floorPluginInputs } from '../lib/plugin-floor-storage';
+import { floorPluginCommands } from '../lib/plugin-floor-commands';
 import {
   acquirePluginSaveLock,
   type PluginSaveLockHandle,
@@ -102,6 +110,7 @@ type PluginBridge = ReturnType<typeof createPluginBridge>;
 /** 一对活着的帧（界面帧或后台帧）及其桥与宿主会话 */
 interface LiveFrame {
   pluginId: string;
+  contentHash: string;
   manifest: PluginManifest;
   /** 后台帧为 null */
   surfaceId: string | null;
@@ -196,6 +205,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   let pushTimer: ReturnType<typeof setTimeout> | null = null;
   /** 每次进出存档 +1；异步回来时对不上就作废 */
   let session = 0;
+  let floor: FloorUI | undefined;
   let surfaceSeq = 0;
   let topZ = SURFACE_Z_BASE;
 
@@ -209,11 +219,11 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   /** 宿主眼里的当前存档：运行时绑定的存档且仍是游戏页的活跃存档 */
   function currentSaveId(): string | null {
     const id = saveId.value;
-    return id !== null && game.activeSaveId === id ? id : null;
+    return id !== null && (floor ? floor.saveId : game.activeSaveId) === id ? id : null;
   }
 
   function effectiveRecords(): PluginRecord[] {
-    const id = saveId.value;
+    const id = currentSaveId();
     return id === null ? [] : plugins.effectivePluginsForSave(id);
   }
 
@@ -224,6 +234,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   function enabledIdsOfCurrent(): string[] {
     const id = saveId.value;
     if (id === null) return [];
+    if (floor) return plugins.enabledIdsOf(id);
     const save = game.saves.find((s) => s.id === id) ?? game.activeSave;
     return save?.metadata?.enabledPluginIds ?? [];
   }
@@ -234,7 +245,9 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
    */
   function shouldHarden(records: PluginRecord[] = effectiveRecords()): boolean {
     return (
-      game.activeSave?.metadata?.pluginHardened === true ||
+      (floor
+        ? floor.notes.pluginHardened === true
+        : game.activeSave?.metadata?.pluginHardened === true) ||
       enabledIdsOfCurrent().length > 0 ||
       records.length > 0
     );
@@ -242,17 +255,20 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
 
   /** 最后一个已完成的回合（D5：与管线的 N = totalTurns + 1 对齐） */
   function completedTurn(): number {
+    if (floor) return floorStoryCount(floor);
     return game.activeSave?.metadata?.totalTurns ?? 0;
   }
 
   /** 运行态守卫（§6.1、§6.2）：生成 / 润色中 `BUSY`，战斗中 `IN_COMBAT` */
   const runGuard: PluginRunGuard = () => {
+    if (floor) return floor.blocked ? 'BUSY' : 'ok';
     if (game.isGenerating || game.isRewriting) return 'BUSY';
     if (game.isInCombat) return 'IN_COMBAT';
     return 'ok';
   };
 
   function projectionInput(): PluginProjectionInput {
+    if (floor) return floorPluginProjection(floor, game.characters);
     const id = saveId.value ?? '';
     const profile = game.saveProfile ?? createDefaultSaveProfile(id);
     const input: PluginProjectionInput = {
@@ -342,6 +358,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   // ─── 提示词输入缓存（§5.8；管线同步读） ───
 
   async function refreshPromptCache(): Promise<void> {
+    if (floor) return; // 楼层笔记随视图更新，发送时同步核对权限和内容。
     const id = saveId.value;
     const mine = session;
     if (id === null) return;
@@ -368,6 +385,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
    *    收一遍：库里没有的一律丢掉（与 game-store `removeCharacter` 的整表替换同一口径）。
    */
   async function refreshAfterWrite(): Promise<void> {
+    if (floor) return;
     const id = currentSaveId();
     if (id === null) return;
     await game.refreshFromDb(id);
@@ -384,15 +402,30 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   /** 一对帧一份宿主会话；surfaceId 由桥按构造参数填进每次调用（ui.close / ui.resize 据此路由） */
   function createHostFor(record: PluginRecord): PluginHostSession {
     const { manifest } = record;
+    const bound = floor;
+    const mine = session;
+    const authorized = () =>
+      mine === session &&
+      currentSaveId() !== null &&
+      recordOf(record.id)?.contentHash === record.contentHash;
+    const storage = bound && floorPluginStorage(bound, authorized);
+    const commands =
+      bound &&
+      floorPluginCommands(
+        bound,
+        record,
+        () => projectionInput(),
+        () => authorized() && lockState.value === 'held',
+      );
     return createPluginHost({
       pluginId: record.id,
       manifest,
-      getSaveId: currentSaveId,
+      getSaveId: () => (authorized() ? currentSaveId() : null),
       getProjectionInput: projectionInput,
       guard: runGuard,
       lockState: () => lockState.value,
-      playerName: () => game.player?.name ?? '',
-      stateManagerFor: (id) => createStateManager(id),
+      playerName: () => (bound ? (bound.creation?.name ?? '主角') : (game.player?.name ?? '')),
+      stateManagerFor: (id) => commands ?? createStateManager(id),
       refreshAfterWrite,
       pushViews: () => pushViews(false),
       ui: {
@@ -405,17 +438,19 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
       },
       extensions: [
         createPluginStorageExtension({
-          getSaveBag: getPluginSaveBag,
-          writeSaveKv: writePluginSaveKv,
+          getSaveBag: storage?.getSaveBag ?? getPluginSaveBag,
+          writeSaveKv: storage?.writeSaveKv ?? writePluginSaveKv,
           kvGet: pluginKvGet,
           kvSet: pluginKvSet,
           kvRemove: pluginKvRemove,
         }),
         createPluginAiExtension({
-          enqueueNote: enqueuePluginNote,
-          setContext: setPluginContext,
+          enqueueNote: storage?.enqueueNote ?? enqueuePluginNote,
+          setContext: storage?.setContext ?? setPluginContext,
           currentTurn: completedTurn,
-          addSystemNotice: (event) => game.addSystemMessage(event),
+          addSystemNotice: (event) => {
+            if (!bound) game.addSystemMessage(event);
+          },
         }),
         createPluginExternalLinkExtension({
           showExternalLink: (pluginName, url) => {
@@ -444,6 +479,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   ): LiveFrame {
     const live: LiveFrame = {
       pluginId: record.id,
+      contentHash: record.contentHash,
       manifest: record.manifest,
       surfaceId,
       frame: null,
@@ -462,7 +498,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
         disposeFrame(live);
         return;
       }
-      if (live.disposed) return;
+      if (live.disposed || recordOf(record.id)?.contentHash !== record.contentHash) return;
       const check = plugins.selfCheck;
       const innerMode =
         check !== null && check !== 'running' ? (check.innerMode ?? undefined) : undefined;
@@ -582,7 +618,11 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
     setBeautifierHardened(shouldHarden(records));
     if (records.length > 0 || enabledIdsOfCurrent().length > 0) void ensureLock();
     syncBackground(records);
-    const effective = new Set(records.map((r) => r.id));
+    const effective = new Map(records.map((r) => [r.id, r.contentHash]));
+    for (const frame of [...frames]) {
+      if (frame.surfaceId && frame.contentHash !== effective.get(frame.pluginId))
+        closeSurface(frame.surfaceId);
+    }
     for (const surface of [...openSurfaces.value]) {
       if (!effective.has(surface.pluginId)) closeSurface(surface.surfaceId);
     }
@@ -595,18 +635,45 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
    * 进入存档（GamePage 挂载、活跃存档就绪后调用）。重复进入同一存档是空操作；
    * 换存档会先离开旧的。
    */
-  async function enterSave(id: string): Promise<void> {
-    if (saveId.value === id) return;
+  function enterSave(id: string, activeFloor?: FloorUI): Promise<void> {
+    if (saveId.value === id && activeFloor === floor) return Promise.resolve();
     if (saveId.value !== null) leaveSave();
+    floor = activeFloor;
+    if (floor) plugins.bindFloor(floor);
+    const ready = startSave(id);
+    if (floor && enabledIdsOfCurrent().length) trackFloorPluginLoad(id, ready);
+    return ready;
+  }
+
+  async function startSave(id: string): Promise<void> {
     session += 1;
     const mine = session;
     saveId.value = id;
     promptInputs = EMPTY_PROMPT_INPUTS;
-    setPluginPromptInputProvider(() => promptInputs);
+    setPluginPromptInputProvider(
+      (parent) => {
+        if (!floor) return promptInputs;
+        if (currentSaveId() !== id) return EMPTY_PROMPT_INPUTS;
+        const records = effectiveRecords();
+        const selected = parent
+          ? { view: parent, floorId: parent.floor.id, notes: parent.notes ?? {} }
+          : floor;
+        return floorPluginInputs(selected, records);
+      },
+      floor ? id : undefined,
+    );
     // 粘滞加固：存档里列了插件就立刻加固美化帧，并把缺失的 pluginHardened 补写回存档
     const listsPlugins = enabledIdsOfCurrent().length > 0;
     setBeautifierHardened(shouldHarden());
-    if (listsPlugins) void game.ensureSaveHardened(id);
+    if (listsPlugins) {
+      if (!floor) void game.ensureSaveHardened(id);
+      else if (!floor.notes.pluginHardened) {
+        await floor.annotate((notes) => {
+          notes.pluginHardened = true;
+        });
+        if (mine !== session) return;
+      }
+    }
 
     if (enabledIdsOfCurrent().length > 0) {
       void ensureLock();
@@ -622,6 +689,8 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
     stops = [
       watch(
         () =>
+          String(shouldHarden()) +
+          ':' +
           effectiveRecords()
             .map((r) => `${r.id}:${r.contentHash}`)
             .join('|'),
@@ -629,6 +698,11 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
       ),
       onPluginTurnSignal((signal) => {
         if (signal.saveId !== saveId.value) return;
+        if (signal.type === 'timeline.restored') {
+          pushViews(true);
+          pushEventAll('timeline.restored', {});
+          return;
+        }
         pushEventAll(signal.type, { turn: completedTurn() });
         if (signal.type !== 'turn.start') {
           void refreshPromptCache();
@@ -636,13 +710,13 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
         }
       }),
       watch(
-        () => game.isInCombat,
+        () => (floor ? false : game.isInCombat),
         (inCombat, was) => {
           if (inCombat !== was) pushEventAll(inCombat ? 'combat.start' : 'combat.end', {});
         },
       ),
       watch(
-        () => game.timelineRestoreSeq,
+        () => (floor ? 0 : game.timelineRestoreSeq),
         () => {
           void refreshPromptCache();
           pushViews(true);
@@ -652,11 +726,11 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
       watch(
         [
           () => game.characters,
-          () => game.saveProfile,
-          () => game.messages.length,
-          () => game.activePlotEvents,
-          () => game.isGenerating,
-          () => game.isInCombat,
+          () => (floor ? floor.active : game.saveProfile),
+          () => (floor ? floor.notes : game.messages.length),
+          () => (floor ? floor.meta : game.activePlotEvents),
+          () => (floor ? floor.blocked : game.isGenerating),
+          () => (floor ? false : game.isInCombat),
           () => completedTurn(),
         ],
         () => schedulePush(),
@@ -691,6 +765,8 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
     lockHandle = null;
     lockPending = false;
     lockState.value = 'released';
+    if (floor) plugins.bindFloor();
+    floor = undefined;
     saveId.value = null;
   }
 

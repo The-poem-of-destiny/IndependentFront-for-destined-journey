@@ -10,11 +10,39 @@ import {
   loadProfile,
   saveProfile,
   savePreset,
+  validatePresetRequest,
   resolveArchivedTurnPreset,
 } from '@ui/lib/turn-presets';
 
 vi.mock('@ui/stores/content-store', () => ({
   useContentStore: () => ({ ensurePackLeaseActive: async () => true }),
+}));
+vi.mock('@ui/stores/settings-store', () => ({
+  useSettingsStore: () => ({
+    settings: {
+      apiPool: [
+        { id: 'first', model: '未补全连接', baseUrl: '' },
+        { id: 'selected', model: '创角连接', baseUrl: 'https://selected.invalid' },
+      ],
+    },
+  }),
+}));
+vi.mock('@ui/lib/turn-rules', () => ({
+  loadReferenceRules: async () => ({
+    contentId: '测试包',
+    initial: {},
+    opening: '开场<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>',
+    prompt: { lore: [] },
+    normalize: (stat: unknown) => stat,
+    apply: (stat: unknown) => ({ stat, runtime: {}, warnings: [] }),
+  }),
+}));
+// 仅替换无关的正文组装，连接解析、预设编译和本机请求规划走实际实现。
+vi.mock('@engine/turn/prompt', () => ({
+  assemblePrompt: async () => ({
+    messages: [{ role: 'user', content: '测试' }],
+    trace: { estimatedTokens: 4 },
+  }),
 }));
 
 function library() {
@@ -56,6 +84,22 @@ function library() {
 afterEach(() => installRuntimePack(undefined, false));
 
 describe('预设库按实际内容来源分隔', () => {
+  it('无档校验使用创角所选的连接，失效选择不退回默认', async () => {
+    const { pack, preset } = library();
+    pack.turnPresets = {
+      defaultId: 'test',
+      items: [{ id: 'test', name: '测试预设', adapter: 'st', preset }],
+    };
+    installRuntimePack(pack, false);
+    const { draft } = await loadPresetEditor();
+    await expect(
+      validatePresetRequest(draft, undefined, '创角连接', undefined, 'selected'),
+    ).resolves.toContain('已核对连接协议');
+    await expect(
+      validatePresetRequest(draft, undefined, '创角连接', undefined, 'missing'),
+    ).rejects.toThrow('已失效');
+    await expect(validatePresetRequest(draft)).rejects.toThrow('请补全');
+  });
   it('普通重抽不使用别的插件版本，不能以同样途径读取保护包', async () => {
     const { pack } = library();
     const patch = { id: 'sample', version: 'old', entries: [], values: {} };

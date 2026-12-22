@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { turnCardEnabled } from '../../lib/turn-route';
+import { cardMonthLength } from '@engine/time/card-date';
 import { computed } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
 import { ATTRIBUTE_NAMES } from '@engine/content/start-catalog';
@@ -16,15 +17,18 @@ const store = useCreateStore();
 /** 三条资源条的最大值，用于统一比例尺 */
 const peakMax = computed(() => Math.max(store.hpPreview, store.mpPreview, store.spPreview, 1));
 
-/* ===== 生日（可选）：日历 12 个月 × 每月 30 天；0 表示「不设置」 ===== */
+/* ===== 生日（可选）：0 表示「不设置」；原卡按所选月份显示可用日 ===== */
 const BIRTHDAY_MONTH_OPTIONS = [
   { label: '不设置', value: 0 },
   ...Array.from({ length: 12 }, (_, i) => ({ label: `${i + 1}月`, value: i + 1 })),
 ];
-const BIRTHDAY_DAY_OPTIONS = Array.from({ length: 30 }, (_, i) => ({
-  label: `${i + 1}日`,
-  value: i + 1,
-}));
+const monthLength = (month: number) => (turnCardEnabled ? cardMonthLength(month) : 30);
+const birthdayDayOptions = computed(() =>
+  Array.from({ length: monthLength(store.birthday?.month ?? 1) }, (_, i) => ({
+    label: `${i + 1}日`,
+    value: i + 1,
+  })),
+);
 
 const birthdayMonth = computed<number>({
   get: () => store.birthday?.month ?? 0,
@@ -33,15 +37,15 @@ const birthdayMonth = computed<number>({
       store.birthday = null;
       return;
     }
-    // 从「不设置」切到某月时日默认 1；已设过则换月保留原日
-    store.birthday = { month, day: store.birthday?.day ?? 1 };
+    // 换到短月时退到该月最后一天，避免下拉留空而内部还保留无效日期。
+    store.birthday = { month, day: Math.min(store.birthday?.day ?? 1, monthLength(month)) };
   },
 });
 
 const birthdayDay = computed<number>({
   get: () => store.birthday?.day ?? 1,
   set: (day) => {
-    if (!store.birthday || day < 1 || day > 30) return;
+    if (!store.birthday || day < 1 || day > monthLength(store.birthday.month)) return;
     store.birthday = { month: store.birthday.month, day };
   },
 });
@@ -80,13 +84,16 @@ const birthdayDay = computed<number>({
           <FormSelect
             v-model="birthdayDay"
             label="日"
-            :options="BIRTHDAY_DAY_OPTIONS"
+            :options="birthdayDayOptions"
             :disabled="!store.birthday"
             class="birthday-day"
             data-test="birthday-day"
           />
         </div>
-        <p class="form-hint" data-test="birthday-hint">
+        <p v-if="turnCardEnabled" class="form-hint" data-test="birthday-hint">
+          2 月 29 日只在闰年显示。不设置生日时按 1 月 1 日计龄，日历不显示生日。
+        </p>
+        <p v-else class="form-hint" data-test="birthday-hint">
           每月 30 天；不设置则按 1 月 1 日计龄且不进日历
         </p>
         <FormSelect v-model="store.race" label="种族" :options="store.raceOptions" />

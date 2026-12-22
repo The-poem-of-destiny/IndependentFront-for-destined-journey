@@ -1,9 +1,13 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
 import SnapshotPanel from '../../../../src/ui/components/game/SnapshotPanel.vue';
 
 enableAutoUnmount(afterEach);
+beforeEach(() => {
+  setActivePinia(createPinia());
+});
 
 const getSnapshots = vi.hoisted(() => vi.fn());
 const ui = vi.hoisted(() => ({ toast: vi.fn(), navigate: vi.fn() }));

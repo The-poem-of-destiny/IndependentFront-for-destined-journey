@@ -6,11 +6,11 @@ import { flushPromises, mount } from '@vue/test-utils';
 import CommunityExtensionSettings from '../../../../src/ui/components/workshop/CommunityExtensionSettings.vue';
 
 const h = vi.hoisted(() => ({
-  game: {
-    activeSaveId: null as string | null,
-    saves: [] as any[],
-    loadSaves: vi.fn(async () => {}),
-    setSaveEnabledWorldBookEntries: vi.fn(async () => true),
+  plugins: {
+    activeFloorId: null as string | null,
+    floorSaves: [] as any[],
+    loadFloorSaves: vi.fn(async () => {}),
+    setWorkshopEntries: vi.fn(async () => true),
   },
   workshop: {
     projects: [] as any[],
@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../../../../src/ui/stores/game-store', () => ({ useGameStore: () => h.game }));
+vi.mock('../../../../src/ui/stores/plugin-store', () => ({ usePluginStore: () => h.plugins }));
 vi.mock('../../../../src/ui/stores/workshop-store', () => ({ useWorkshopStore: () => h.workshop }));
 vi.mock('../../../../src/ui/stores/worldbook-store', () => ({
   useWorldBookStore: () => h.worldbooks,
@@ -30,14 +30,12 @@ vi.mock('../../../../src/ui/stores/worldbook-store', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.game.activeSaveId = null;
-  h.game.saves = [
+  h.plugins.activeFloorId = null;
+  h.plugins.floorSaves = [
     {
-      id: 'save-1',
+      saveId: 'save-1',
       name: '旅途一',
-      slot: 0,
-      updatedAt: 200,
-      metadata: { characterName: '维拉', enabledWorldBookEntries: ['fated:system_core/core'] },
+      workshopEntries: [],
     },
   ];
   h.workshop.projects = [
@@ -55,7 +53,12 @@ beforeEach(() => {
       id: 'workshop:p1',
       partition: 'creative_workshop',
       entries: [
-        { uid: 'workshop.p1:creative_workshop/first' },
+        {
+          uid: 'workshop.p1:creative_workshop/first',
+          content: '外部资料',
+          name: '第一条',
+          key: ['测试'],
+        },
         { uid: 'workshop.p1:creative_workshop/second' },
       ],
     },
@@ -72,22 +75,27 @@ describe('CommunityExtensionSettings', () => {
     expect(wrapper.text()).toContain('启用状态按存档分别保存');
   });
 
-  it('勾选项目时只改指定存档，并保留非工坊 token', async () => {
+  it('勾选项目时只为指定存档保存该项目的文本条目', async () => {
     const wrapper = mount(CommunityExtensionSettings);
     await flushPromises();
 
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await flushPromises();
 
-    expect(h.game.setSaveEnabledWorldBookEntries).toHaveBeenCalledWith('save-1', [
-      'fated:system_core/core',
-      'workshop.p1:creative_workshop/first',
-      'workshop.p1:creative_workshop/second',
+    expect(h.plugins.setWorkshopEntries).toHaveBeenCalledWith('save-1', [
+      {
+        uid: 'workshop.p1:creative_workshop/first',
+        name: '第一条',
+        keys: ['测试'],
+        order: 0,
+        content: '外部资料',
+      },
+      { uid: 'workshop.p1:creative_workshop/second', name: '', keys: [], order: 0, content: '' },
     ]);
   });
 
   it('没有存档时显示空态而不是不可解释的禁用列表', async () => {
-    h.game.saves = [];
+    h.plugins.floorSaves = [];
     const wrapper = mount(CommunityExtensionSettings);
     await flushPromises();
     expect(wrapper.text()).toContain('尚无可配置的存档');

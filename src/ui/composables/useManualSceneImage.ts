@@ -76,8 +76,9 @@ export function useManualSceneImage(deps: ManualSceneImageDeps): ManualSceneImag
     busy.value = true;
     try {
       const result = await deps.generate({ ...input, source: 'manual' });
-      // 🔴 拿到 ok:false 不是终点（D24）。这里立起确认框，钱由玩家自己决定花不花。
-      if (!result.ok) pending.value = { input, message: result.message };
+      // 只有限额允许再次确认。切档或关闭页面取消的请求不再重发。
+      if (!result.ok && result.reason !== 'aborted')
+        pending.value = { input, message: result.message };
       return result;
     } finally {
       busy.value = false;

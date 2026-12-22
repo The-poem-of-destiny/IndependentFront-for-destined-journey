@@ -4,6 +4,10 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import WorldBookEditor from '../../../../src/ui/components/settings/WorldBookEditor.vue';
 import type { WorldBook, WorldBookEntry } from '@engine/types/types';
 import { getEntriesForAgent } from '@engine/content/worldbook-loader';
+import { ref } from 'vue';
+import { cardSettingsKey } from '@ui/components/settings/card-settings';
+import { setEngineSettingsProvider } from '@engine/runtime/engine-settings';
+import { userLore } from '@engine/turn/prompt/user-lore';
 
 const wrappers: VueWrapper[] = [];
 afterEach(() => wrappers.splice(0).forEach((wrapper) => wrapper.unmount()));
@@ -30,11 +34,124 @@ function book(patch: Partial<WorldBook> = {}): WorldBook {
     ...patch,
   };
 }
-function editor(source = book(), readonly = false) {
-  const wrapper = mount(WorldBookEditor, { props: { book: source, readonly } });
+function editor(source = book(), readonly = false, card = false) {
+  const wrapper = mount(WorldBookEditor, {
+    props: { book: source, readonly },
+    global: { provide: { [cardSettingsKey as symbol]: ref(card) } },
+  });
   wrappers.push(wrapper);
   return wrapper;
 }
+
+describe('原卡独立世界书', () => {
+  it.each(['system_core', 'character'] as const)(
+    '内置 %s 按档选择，自建同分区仍可单独启用',
+    (partition) => {
+      const builtIn = editor(book({ builtIn: true, partition }), false, true);
+      expect(builtIn.text()).toContain('创建角色时选择');
+      expect(builtIn.text()).toContain('按纯文本读取');
+      expect(builtIn.find('.batch-btn').exists()).toBe(false);
+      expect(builtIn.find('input[aria-label="启用 约定"]').exists()).toBe(false);
+      const custom = editor(book({ partition }), false, true);
+      expect(custom.find('input[aria-label="本书参与正文"]').exists()).toBe(true);
+      expect(custom.find('input[aria-label="启用 约定"]').exists()).toBe(true);
+    },
+  );
+  it.each([true, false])('正文与条目名按当前开关过滤且保留源书，开启状态 %s', (enabled) => {
+    const source = book();
+    const entry = source.entries[0];
+    entry.extra = { lore: { audiences: ['story'] } };
+    entry.name = '书名<nsfw>私密名字</nsfw>';
+    entry.content = '<nsfw>私密文本</nsfw><sfw>公开文本</sfw>';
+    const before = structuredClone(source);
+    setEngineSettingsProvider(() => ({ nsfwContent: enabled }));
+    try {
+      const lines = lore(source);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(enabled ? '私密文本' : '公开文本');
+      expect(lines[0]).not.toContain(enabled ? '公开文本' : '私密文本');
+      expect(lines[0].includes('私密名字')).toBe(enabled);
+      expect(source).toEqual(before);
+      entry.content = enabled ? '<sfw>公开</sfw>' : '<nsfw>私密</nsfw>';
+      expect(lore(source)).toEqual([]);
+    } finally {
+      setEngineSettingsProvider(undefined);
+    }
+  });
+
+  function lore(saved: WorldBook) {
+    return userLore(
+      [saved],
+      [],
+      {
+        user: '旅人',
+        character: '角色',
+        preset: '测试',
+        context: 4096,
+        sampling: {},
+        blocks: [],
+        lore: [],
+        regex: [],
+        projection: 1,
+      },
+      { recentText: '', location: '' },
+      new Set(),
+    ).lore;
+  }
+  it('整书参与正文按条保留原读取范围，关闭和重新开启均改变实际提示', async () => {
+    const source = book();
+    source.entries.push({
+      ...structuredClone(source.entries[0]),
+      uid: 'user:world_setting/second',
+      name: '佣兵',
+      content: '新的约定',
+      extra: { lore: { audiences: ['direct_cached', 'entity_gen'] } },
+    });
+    const wrapper = editor(source, false, true);
+    expect(wrapper.text()).not.toMatch(/Agent|大纲生成|直出主生成/);
+    expect(lore(source)).toHaveLength(1);
+    const toggle = wrapper.get('input[aria-label="本书参与正文"]');
+    expect((toggle.element as HTMLInputElement).indeterminate).toBe(true);
+    const saved = () => wrapper.emitted('update')!.slice(-1)[0][0] as WorldBook;
+    await toggle.setValue(true);
+    expect(lore(saved())).toHaveLength(2);
+    expect(saved().entries[1].extra?.lore?.audiences).toEqual(['direct_cached', 'entity_gen']);
+    await toggle.setValue(false);
+    expect(lore(saved())).toEqual([]);
+    expect(saved().entries.map((e) => e.extra?.lore?.audiences)).toEqual([
+      ['char_gen'],
+      ['entity_gen'],
+    ]);
+    expect(saved().entries[0].extra?.lore?.summary).toBe('保留的摘要');
+    await toggle.setValue(true);
+    expect(lore(saved())).toHaveLength(2);
+    expect(source.entries[0].extra?.lore?.audiences).toEqual(['char_gen']);
+  });
+  it.each(['story', 'direct_main', 'direct_cached'])(
+    '条目兼容 %s，编辑正文不改读取范围，取消勾选后重开不再注入',
+    async (route) => {
+      const source = book();
+      source.entries[0].extra!.lore!.audiences = [route, 'char_gen'];
+      const wrapper = editor(source, false, true);
+      await wrapper.get('button[aria-label="编辑 约定"]').trigger('click');
+      const saved = () => wrapper.emitted('update')!.slice(-1)[0][0] as WorldBook;
+      const choice = 'input[aria-label="本条参与正文"]';
+      expect((wrapper.get(choice).element as HTMLInputElement).checked).toBe(true);
+      await wrapper.get('#edit-content').setValue('更新的正文');
+      await wrapper.get('button.btn-primary').trigger('click');
+      expect(saved().entries[0].extra?.lore?.audiences).toEqual([route, 'char_gen']);
+      expect(lore(saved()).join('')).toContain('更新的正文');
+      await wrapper.get('button[aria-label="编辑 约定"]').trigger('click');
+      await wrapper.get(choice).setValue(false);
+      await wrapper.get('button.btn-primary').trigger('click');
+      expect(lore(saved())).toEqual([]);
+      expect(saved().entries[0].extra?.lore?.audiences).toEqual(['char_gen']);
+      const reopened = editor(saved(), false, true);
+      await reopened.get('button[aria-label="编辑 约定"]').trigger('click');
+      expect((reopened.get(choice).element as HTMLInputElement).checked).toBe(false);
+    },
+  );
+});
 
 describe('WorldBookEditor 读取范围权限（长期回归）', () => {
   it('直出读取范围只使用实际执行身份，所选条目能被主生成读取', async () => {

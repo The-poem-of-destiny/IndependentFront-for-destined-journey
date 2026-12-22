@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { WorldBookEntry } from '../../../src/core/types/types';
+import type { WorldBook, WorldBookEntry } from '../../../src/core/types/types';
+import { assemblePrompt } from '@engine/turn/prompt';
+import type { ReplayRules } from '@engine/turn/replay';
+import { userLore } from '@engine/turn/prompt/user-lore';
+import { setEngineSettingsProvider } from '@engine/runtime/engine-settings';
 import type { CreatedRole, CreationEntry } from '../../../src/core/turn/creation';
 import { creationLore } from '../../../src/core/turn/prompt/creation-lore';
 import { renderTemplates } from '../../../src/core/turn/prompt/templates';
@@ -48,6 +52,131 @@ const role: CreatedRole = {
 };
 
 describe('创建时选择的人物与核心', () => {
+  it('内置目录的编辑不绕过本档选择，触发时仅在模板处理完成后注入改写正文', async () => {
+    const first = { ...core, key: [], keysecondary: [], order: 100, content: '原始核心甲' };
+    const second = { ...first, uid: 'test:system_core/two', content: '原始核心乙' };
+    const source: WorldBook[] = [
+      {
+        id: 'core',
+        name: '核心',
+        builtIn: true,
+        partition: 'system_core',
+        entries: [first, second],
+      },
+      { id: 'actors', name: '人物', builtIn: true, partition: 'character', entries: [actor] },
+    ];
+    const saved = structuredClone(source);
+    saved[0].entries[0].content = '覆盖核心甲 <% throw 1 %>{{user}}<nsfw>隐秘段落</nsfw>';
+    saved[0].entries[1].enabled = true;
+    saved[0].entries[1].content = '覆盖核心乙';
+    saved[1].entries[0].content = '覆盖人物';
+    saved[1].entries[0].order = 31;
+    saved[1].entries[0].key = ['门卫'];
+    saved[1].entries[0].keysecondary = ['北城'];
+    const rules: ReplayRules = {
+      initial: {},
+      contentId: 'test',
+      plan: { version: 'test' },
+      opening: '',
+      geo: {},
+      normalize: (stat) => stat,
+      apply: (stat) => ({ stat, runtime: {}, warnings: [] }),
+      creationEntries: source.flatMap((b) => b.entries),
+      prompt: {
+        user: '玩家',
+        character: '旁白',
+        preset: '测试',
+        context: 8192,
+        sampling: { maxTokens: 300 },
+        regex: [],
+        projection: 1,
+        blocks: [
+          { id: 'worldInfoAfter', role: 'system', marker: true, depth: null, content: '' },
+          { id: 'chatHistory', role: 'system', marker: true, depth: null, content: '' },
+        ],
+        lore: [
+          native,
+          {
+            ...native,
+            id: 1,
+            order: 2,
+            constant: true,
+            position: 4,
+            depth: 1,
+            keys: [],
+            secondary: [],
+            content:
+              "<status_current_variables><% const cleanData=_.omit(getMessageVar('stat_data'),'事件'); %><%= YAML.stringify(cleanData, { blockQuote: 'literal' }) %></status_current_variables>",
+          },
+        ],
+      },
+    };
+    async function render(creation: CreatedRole, input = '北城门卫') {
+      const parent = {
+        stat: { 主角: {}, 世界: {} },
+        runtime: {},
+        text: '',
+        input: '',
+        raw: '',
+        operations: [],
+        contentId: 'test',
+        creation,
+      };
+      const extra = userLore(
+        saved,
+        source,
+        rules.prompt!,
+        { location: '', recentText: input },
+        new Set(),
+      );
+      expect(extra.lore).toEqual([]);
+      const result = await assemblePrompt(
+        rules,
+        parent,
+        [{ kind: 'opening', data: parent }],
+        input,
+        { ...extra, seed: 1 },
+      );
+      return result.messages.map((m) => m.content).join('\n');
+    }
+    setEngineSettingsProvider(() => ({ nsfwContent: false }));
+    try {
+      const selected = { ...role, core: reference(first) };
+      const text = await render(selected);
+      expect(text.match(/覆盖核心甲/g)).toHaveLength(1);
+      expect(text.match(/覆盖人物/g)).toHaveLength(1);
+      expect(text).toContain('{{user}}');
+      expect(text).not.toMatch(/原始核心|原卡人物|目录中的人物|覆盖核心乙|隐秘段落|<%/);
+      expect(await render(selected, '门卫')).not.toContain('覆盖人物');
+      expect(await render(selected, '小镇守门人')).not.toMatch(/覆盖人物|原卡人物/);
+      expect(await render({ ...role, characters: [] })).not.toMatch(
+        /原始核心|覆盖核心|覆盖人物|原卡人物/,
+      );
+      expect(await render({ ...selected, disabledCharacters: [reference(actor)] })).not.toContain(
+        '覆盖人物',
+      );
+      saved[1].entries = [];
+      expect(await render(selected)).not.toMatch(/覆盖人物|原卡人物/);
+      expect(await render({ ...role, core: reference(second) })).toContain('覆盖核心乙');
+    } finally {
+      setEngineSettingsProvider(undefined);
+    }
+  });
+
+  it('未选中的内置人物不由原卡自动启用，非人物的成对标签仍保留', () => {
+    const marker = { ...native, id: 2, constant: true, keys: [], order: 600, content: '<人物>' };
+    const wrapper = {
+      ...actor,
+      uid: 'test:character/open',
+      key: [],
+      order: 600,
+      content: '<人物>',
+    };
+    expect(
+      creationLore([native, marker], { ...role, characters: [] }, [actor, wrapper], {}),
+    ).toEqual([marker]);
+  });
+
   it('原卡已有的人物保留原始触发规则，关闭时只排除排序与完整有序关键词唯一匹配的一条', () => {
     const base = [
       native,

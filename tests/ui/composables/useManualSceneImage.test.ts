@@ -35,6 +35,19 @@ const DENIED: SceneImageGenerateResult = {
 };
 
 describe('useManualSceneImage', () => {
+  it('切档取消手动请求不会弹出再次扣费确认框', async () => {
+    const generate = vi.fn(async (): Promise<SceneImageGenerateResult> => ({
+      ok: false,
+      reason: 'aborted',
+      message: '已取消',
+    }));
+    const manual = useManualSceneImage({ generate });
+    await manual.request(baseRequest());
+    expect(manual.pending.value).toBeNull();
+    await manual.confirm();
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
   it('恒发 source:"manual"，且第一次绝不带 quotaConfirmed', async () => {
     const generate = vi.fn(
       async (_input: SceneImageGenerateInput): Promise<SceneImageGenerateResult> => ({

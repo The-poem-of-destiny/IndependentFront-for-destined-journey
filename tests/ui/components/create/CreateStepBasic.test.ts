@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { shallowMount, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import CreateStepBasic from '../../../../src/ui/components/create/CreateStepBasic.vue';
+import * as turnRoute from '@ui/lib/turn-route';
 
 let mockCreate: any;
 
@@ -17,6 +18,16 @@ vi.mock('../../../../src/ui/stores/create-store', () => ({
 beforeEach(() => {
   mockCreate = reactive({
     GENDER_OPTIONS: ['男', '女'],
+    name: '',
+    gender: '男',
+    customGender: '',
+    age: 18,
+    personality: '',
+    physics: '',
+    backstory: '',
+    extra: '',
+    money: 0,
+    destinyPoints: 0,
     raceOptions: [],
     identityOptions: [],
     flatLocationOptions: [],
@@ -189,6 +200,27 @@ describe('CreateStepBasic — 生日（可选）', () => {
     w.find('[data-test="birthday-month"] select');
   const daySelect = (w: ReturnType<typeof mountBirthday>) =>
     w.find('[data-test="birthday-day"] select');
+
+  it('原卡按月长显示日期，保留大月 31 日，换到短月时收至最后一天', async ({ onTestFinished }) => {
+    const route = vi.spyOn(turnRoute, 'turnCardEnabled', 'get').mockReturnValue(true);
+    onTestFinished(() => route.mockRestore());
+    const wrapper = mountBirthday();
+    const month = monthSelect(wrapper);
+    const day = daySelect(wrapper);
+    expect(wrapper.get('[data-test="birthday-hint"]').text()).toContain('闰年');
+    await month.setValue('1');
+    await day.setValue('31');
+    expect(mockCreate.birthday).toEqual({ month: 1, day: 31 });
+    await month.setValue('4');
+    expect(day.findAll('option')).toHaveLength(30);
+    expect(mockCreate.birthday).toEqual({ month: 4, day: 30 });
+    await month.setValue('2');
+    expect(day.findAll('option')).toHaveLength(29);
+    expect(mockCreate.birthday).toEqual({ month: 2, day: 29 });
+    await month.setValue('12');
+    expect(day.findAll('option')).toHaveLength(31);
+    expect(mockCreate.birthday).toEqual({ month: 12, day: 29 });
+  });
 
   it('未设置时月份显示「不设置」，日下拉禁用且有 30 个选项，并显示说明', () => {
     const wrapper = mountBirthday();

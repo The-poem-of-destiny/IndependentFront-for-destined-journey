@@ -3,7 +3,8 @@ import { EQUIP_SLOTS } from '../../content/field-enums';
 import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import type { FloorData } from '../floor-store';
 import type { ReplayRules } from '../replay';
-import { applyPatches } from '../patch';
+import { applyPatches, normalizeVariables } from '../patch';
+import { checkFloorValues } from '../floor-backup';
 import { changesBetween } from '../changes';
 import { attackPlan } from './combat';
 import { discardPlan, equipPlan, linkPlan, unequipPlan, usePlan } from './inventory';
@@ -160,6 +161,7 @@ export function applyLocalAction(
     ...current.runtime,
     messageId: parent.runtime.messageId,
     kind: 'local',
+    localAction: parsed.data.kind,
     conversions: result.conversions ?? [],
     automation: changesBetween(result.stat, current.stat),
     changes: changesBetween(parent.stat, current.stat),
@@ -175,8 +177,23 @@ export function applyLocalAction(
     ],
     warnings: [...result.warnings, ...current.warnings],
   };
+  clearReply(runtime);
+  return {
+    stat: current.stat,
+    runtime,
+    text,
+    operations,
+    input: '',
+    raw: '',
+    contentId: parent.contentId,
+  };
+}
+
+function clearReply(runtime: Row) {
   for (const field of [
     'request',
+    'eventState',
+    'selection',
     'metrics',
     'sources',
     'prepared',
@@ -188,11 +205,57 @@ export function applyLocalAction(
     'report',
   ])
     delete runtime[field];
+}
+
+export type EditDraft = { stat: Row; meta: Row };
+
+/** 玩家编辑从事务读出的完整副本开始，复用原卡的格式转换和本地自动化。 */
+export function applyFloorEdit(
+  rules: ReplayRules,
+  parent: FloorData,
+  label: string,
+  change: (draft: EditDraft) => void,
+  seed: number,
+): FloorData | undefined {
+  if (rules.contentId !== parent.contentId) throw new Error('内容版本已变化');
+  const previous = row(parent.runtime.meta);
+  const draft = structuredClone({ stat: parent.stat, meta: previous });
+  change(draft);
+  checkFloorValues(draft);
+  // Vue 表单可赋入响应式字段，写入数据库前脱离视图，按 JSON 值固定候选。
+  const { stat, meta } = JSON.parse(JSON.stringify(draft)) as EditDraft;
+  const updated = !deepEqualVars(parent.stat, stat);
+  if (!updated && deepEqualVars(previous, meta)) return;
+  const normalized = updated ? normalizeVariables(stat, rules.normalize) : stat;
+  const next = updated
+    ? rules.apply(
+        structuredClone(normalized),
+        structuredClone(parent.stat),
+        structuredClone(parent.runtime),
+        seed,
+        true,
+      )
+    : { stat: normalized, runtime: {}, warnings: [] };
+  delete next.stat.$internal;
+  const runtime: Row = {
+    ...structuredClone(parent.runtime),
+    ...next.runtime,
+    kind: 'local',
+    localAction: 'edit',
+    meta,
+    conversions: [],
+    automation: changesBetween(normalized, next.stat),
+    changes: changesBetween(parent.stat, next.stat),
+    seed,
+    localActions: pending(parent),
+    warnings: next.warnings,
+  };
+  clearReply(runtime);
   return {
-    stat: current.stat,
+    stat: next.stat,
     runtime,
-    text,
-    operations,
+    text: label,
+    operations: [],
     input: '',
     raw: '',
     contentId: parent.contentId,

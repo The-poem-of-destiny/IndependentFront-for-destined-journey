@@ -1,0 +1,113 @@
+import { getActivePackPayload } from '@engine/content/pack-runtime';
+import { filterNsfwText } from '@engine/content/nsfw-filter';
+import { floorMemories, floorPlot } from '@engine/turn/floor-context';
+import { projectPlotThreadSurface } from '@engine/plot/plot-threads';
+import { floorThreads } from '@engine/turn/floor-plot-threads';
+import { userLore } from '@engine/turn/prompt/user-lore';
+import { row } from '@engine/turn/actions/shared';
+import type { CardPrompt } from '@engine/turn/prompt/types';
+import type { TurnClient } from '@engine/turn/session';
+import { useSettingsStore } from '../stores/settings-store';
+import { useWorldBookStore } from '../stores/worldbook-store';
+import { readPluginInputs } from './plugin-run-signals';
+import { memoryLine, recallFloorMemories, recallSettings } from './floor-recall';
+import { floorEventOffers } from './floor-events';
+import { turnScene } from './turn-overview';
+
+const plain = (value: unknown) => filterNsfwText(JSON.stringify(value)).replace(/</g, '\\u003c');
+
+/** 在选定父楼后读取，预览和同条件重抽不额外调用向量服务。 */
+export function floorSupplements(
+  card: CardPrompt,
+  preview = false,
+): NonNullable<TurnClient['supplements']> {
+  const settings = useSettingsStore().settings;
+  const books = useWorldBookStore();
+  return async (parent, input, signal, replay) => {
+    const floor = parent.floor;
+    const meta = row(floor.data.runtime.meta);
+    const creation = parent.history[0]?.data.creation;
+    const scene = turnScene(floor.data, filterNsfwText);
+    const recentText = [
+      ...parent.history
+        .filter((entry) => entry.kind === 'story')
+        .slice(-2)
+        .flatMap((entry) => [
+          entry.data.input,
+          String(row(parent.notes?.rewrites)[entry.id] ?? entry.data.text),
+        ]),
+      input,
+    ].join('\n');
+    const selected = new Set(creation?.extraEntries.map((e) => e.uid));
+    for (const entry of [creation?.core, ...(creation?.characters ?? [])])
+      if (entry?.content !== undefined) selected.add(entry.uid);
+    const extra = userLore(
+      books.books,
+      getActivePackPayload()?.worldBooks ?? [],
+      card,
+      { location: scene.location, gameTime: scene.time ?? undefined, recentText },
+      selected,
+    );
+    const records = floorMemories(meta, floor.saveId);
+    const recall = recallSettings();
+    const previous = replay ? replay.selection : undefined;
+    const byId = new Map(records.map((record) => [record.id, record]));
+    const chosen = previous
+      ? previous.memoryIds.flatMap((id) => byId.get(id) ?? [])
+      : await recallFloorMemories(
+          records,
+          input,
+          preview || replay ? { count: recall.count, candidates: recall.candidates } : recall,
+          signal,
+        );
+    const matches = chosen.map(memoryLine).filter(Boolean);
+    signal.throwIfAborted();
+    const events: string[] = [];
+    if (Array.isArray(meta.plotEvents)) {
+      const plot = floorPlot(meta, floor.saveId, creation, floor.data.stat);
+      events.push(
+        plain({
+          剧情进度: plot.events.map(({ title, status }) => ({ 标题: title, 状态: status })),
+        }),
+      );
+    }
+    const ongoing = projectPlotThreadSurface(floorThreads(meta, floor.data.stat));
+    if (ongoing.length) events.push(plain({ 已揭示的主线进展: ongoing }));
+    const random =
+      !card.discussion && (replay ? replay.eventState : settings.randomEventsEnabled !== false)
+        ? floorEventOffers(
+            floor,
+            settings.randomEventsFrequency ?? 1,
+            replay ? replay.eventState : undefined,
+          )
+        : undefined;
+    if (random?.offer.length) events.push(plain({ 候选事件: random.offer }));
+    // 重抽仍需原插件处于启用状态，按已发送的队列读取，不挪用下回合的新告知。
+    const source = previous
+      ? {
+          ...parent,
+          notes: {
+            ...parent.notes,
+            pluginNotes: previous.pluginNotes.map((note) => ({ ...note, floorId: floor.id })),
+          },
+        }
+      : parent;
+    const {
+      notes,
+      contexts,
+      selected: pluginNotes = [],
+    } = card.discussion
+      ? { notes: [], contexts: [], selected: [] }
+      : readPluginInputs(floor.saveId, source);
+    return {
+      ...extra,
+      ...(matches.length ? { memories: [plain({ 记忆: matches })] } : {}),
+      ...(random ? { eventState: { day: random.day, flags: random.flags } } : {}),
+      events,
+      plugins: { notes, contexts },
+      ...(!card.discussion && !preview
+        ? { selection: { memoryIds: chosen.map((m) => m.id), pluginNotes } }
+        : {}),
+    };
+  };
+}

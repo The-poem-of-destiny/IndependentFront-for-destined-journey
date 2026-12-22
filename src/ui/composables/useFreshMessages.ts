@@ -27,6 +27,8 @@ export interface FreshMessagesOptions {
   messages: () => readonly ChatMessage[] | undefined;
   isGenerating: () => boolean;
   streamingText: () => string | undefined;
+  /** 楼层会话每次刷新都换数组。仅同存档的本次生成可以交接草稿，切档/检出分支按历史处理。 */
+  floorSaveId?: () => string | undefined;
 }
 
 export interface FreshMessages {
@@ -41,11 +43,17 @@ export function useFreshMessages(options: FreshMessagesOptions): FreshMessages {
   let currentArray: readonly ChatMessage[] | undefined;
   let streamedThisGeneration = false;
   let mounted = false;
+  let saveId: string | undefined;
 
   function rebaseline(list: readonly ChatMessage[] | undefined): void {
+    saveId = options.floorSaveId?.();
     currentArray = list;
     known = new Set((list ?? []).map((message) => message.id));
     if (fresh.value.size > 0) fresh.value = new Map();
+  }
+
+  function sameFloorSession(): boolean {
+    return !!saveId && saveId === options.floorSaveId?.();
   }
 
   /** 把数组里还没见过的消息登记为新鲜；流式欠账由第一条 assistant 领走 */
@@ -66,7 +74,10 @@ export function useFreshMessages(options: FreshMessagesOptions): FreshMessages {
     if (generating !== wasGenerating && mounted) {
       // 换代前先把同一拍里推进来的消息按旧账登记（push 与 isGenerating 翻转可能同拍到达）
       const list = options.messages();
-      if (list === currentArray) collect(list);
+      if (list === currentArray || (wasGenerating && sameFloorSession())) {
+        currentArray = list;
+        collect(list);
+      }
       streamedThisGeneration = false;
     }
     if (generating && text) streamedThisGeneration = true;
@@ -80,6 +91,15 @@ export function useFreshMessages(options: FreshMessagesOptions): FreshMessages {
     ([list]) => {
       if (!mounted) return;
       if (list !== currentArray) {
+        if (
+          sameFloorSession() &&
+          (options.isGenerating() ||
+            list?.[list.length - 1]?.id === currentArray?.[currentArray.length - 1]?.id)
+        ) {
+          currentArray = list;
+          collect(list);
+          return;
+        }
         rebaseline(list);
         return;
       }

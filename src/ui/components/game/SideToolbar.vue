@@ -5,7 +5,7 @@ import { useAudioStore } from '../../stores/audio-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { usePluginContributions } from '../../composables/usePluginContributions';
 
-const props = defineProps<{ turn?: boolean; busy?: boolean; blocked?: boolean }>();
+defineProps<{ busy?: boolean; blocked?: boolean }>();
 const game = useGameStore();
 const audio = useAudioStore();
 const settings = useSettingsStore().settings;
@@ -31,24 +31,14 @@ const allTools = [
   { id: 'gallery', label: '图鉴', icon: 'fa-solid fa-images' },
   { id: 'preset', label: '预设', icon: 'fa-solid fa-sliders' },
   { id: 'audio', label: '音乐', icon: 'fa-solid fa-music' },
-  { id: 'debug', label: '调试', icon: 'fa-solid fa-bug' },
-];
-// 原卡沿用工具栏与弹窗入口，操作只落到当前分支支持的功能。
-const cardTools = [
-  ...allTools.filter(({ id }) => ['items', 'characters', 'map'].includes(id)),
   { id: 'actions', label: '行动', icon: 'fa-solid fa-hand-sparkles' },
   { id: 'journal', label: '讨论', icon: 'fa-solid fa-comments' },
   { id: 'branches', label: '分支', icon: 'fa-solid fa-code-branch' },
-  { id: 'records', label: '记录', icon: 'fa-solid fa-book-open' },
-  ...allTools.filter(({ id }) => ['preset', 'audio'].includes(id)),
+  { id: 'records', label: '记录', icon: 'fa-solid fa-clipboard-list' },
+  { id: 'debug', label: '调试', icon: 'fa-solid fa-bug' },
 ];
-// 原始请求等诊断明细只在玩家明确开启开发者模式后出现。
 const tools = computed(() =>
-  props.turn
-    ? cardTools
-    : settings.developerMode
-      ? allTools
-      : allTools.filter((tool) => tool.id !== 'debug'),
+  settings.developerMode ? allTools : allTools.filter((tool) => tool.id !== 'debug'),
 );
 
 /**
@@ -71,7 +61,7 @@ function handleClick(id: string) {
       :key="tool.id"
       class="tool-btn"
       :data-tool="tool.id"
-      :disabled="turn && ((tool.id === 'journal' && blocked) || (tool.id === 'preset' && busy))"
+      :disabled="(tool.id === 'journal' && blocked) || (tool.id === 'preset' && busy)"
       :title="tool.label"
       :aria-label="tool.label"
       @click="handleClick(tool.id)"
@@ -80,7 +70,7 @@ function handleClick(id: string) {
       <span v-show="!game.sidebarCollapsed" class="tool-label">{{ tool.label }}</span>
     </button>
     <button
-      v-for="entry in turn ? [] : pluginButtons"
+      v-for="entry in pluginButtons"
       :key="entry.key"
       class="tool-btn plugin-tool"
       :data-plugin-tool="entry.key"
@@ -142,6 +132,20 @@ function handleClick(id: string) {
 .side-toolbar.collapsed .tool-btn {
   padding: 8px 2px;
   margin: 0 2px;
+}
+/* 首屏优先放下全部常规工具。极矮窗口和额外的插件按钮仍由工具栏独立滚动。 */
+@media (min-width: 900px) and (max-height: 1040px) {
+  .side-toolbar {
+    padding-block: var(--theme-spacing-sm);
+    gap: 2px;
+  }
+  .side-toolbar:not(.collapsed) .tool-btn {
+    flex-shrink: 0;
+    gap: 2px;
+    --rail-button-padding: clamp(1px, 2.4dvh - 18px, 7px);
+    padding-block: var(--rail-button-padding);
+    line-height: 1.2;
+  }
 }
 .tool-btn:disabled {
   opacity: 0.5;

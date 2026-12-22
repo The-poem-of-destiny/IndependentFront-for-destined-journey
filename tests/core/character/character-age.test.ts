@@ -34,6 +34,28 @@ const definition = (hint: Partial<CharacterDefinition>): CharacterDefinition => 
 });
 
 describe('角色年龄：开局年龄 + 生日为真源', () => {
+  it('原卡定义、月日文本和年龄投影按公历校验，生日当天才满岁', () => {
+    const [actor] = readCharacterDefinitions(
+      [definition({ age: 19, birthday: { month: 1, day: 31 } })],
+      true,
+    );
+    expect(actor.birthday).toEqual({ month: 1, day: 31 });
+    const subject = { definition: actor, ageAnchor: { startAge: 19, month: 1, day: 31 } };
+    expect(formatCharacterAge(subject, at(START, 1, 30), true)).toBe('19岁（生日1月31日）');
+    expect(formatCharacterAge(subject, at(START, 1, 31), true)).toBe('20岁（生日1月31日）');
+    expect(parseAgeHint({ birthday: '02-29' }, true)).toEqual({ birthday: { month: 2, day: 29 } });
+    expect(parseAgeHint({ birthday: '12月31日' }, true)).toEqual({
+      birthday: { month: 12, day: 31 },
+    });
+    expect(parseAgeHint({ age: 22, birthday: '2月30日' }, true)).toEqual({ age: 22 });
+    expect(parseAgeHint({ birthday: { month: 4, day: 31 } }, true)).toEqual({});
+    expect(parseAgeHint({ birthday: { month: 4, day: 21.4 } }, true)).toEqual({});
+    expect(parseAgeHint({ birthday: { month: '4xx', day: 20 } }, true)).toEqual({});
+    expect(formatCharacterAge({ definition: actor }, at(START, 1, 1), true)).toBe('生日1月31日');
+    expect(
+      formatCharacterAge({ ageAnchor: { startAge: 19, month: 1, day: 1 } }, at(START, 1, 1), true),
+    ).toBe('19岁');
+  });
   it('年龄随游戏时间增长：生日当天加一岁，前一天不加', () => {
     const anchor = { startAge: 30, month: 3, day: 15 };
     expect(ageAt(anchor, at(START, 1, 1))).toBe(30);

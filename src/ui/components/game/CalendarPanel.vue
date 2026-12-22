@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { useNsfwEnabled } from '../../composables/useNsfwText';
+import { useNsfwEnabled, useNsfwText } from '../../composables/useNsfwText';
+import { useFloorUI } from '../../lib/floor-ui';
+import { floorCharacters } from '../../lib/floor-characters';
+import { turnScene } from '../../lib/turn-overview';
 import { filterNsfwBooks } from '@engine/content/nsfw-filter';
 /**
  * 日历（`game.activeModal === 'calendar'`）。按存档隔离、完全本地：这里的任何内容都不进提示词。
@@ -7,13 +10,13 @@ import { filterNsfwBooks } from '@engine/content/nsfw-filter';
  * 本组件只负责把引擎算好的结果画出来 + 收集玩家输入：
  *   · 来源与视图计算在 `@engine/calendar/*`（沉浸模式下自动来源根本不参与计算）
  *   · 展示层措辞与草稿转换在 `calendar-panel.ts`
- *   · 读写经 `stores/calendar-store.ts`，真源是 Dexie `saveCalendars`
+ *   · 楼层存档使用随档备份的日历笔记，跨分支保留
  */
 import { computed, ref, watch } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useWorldBookStore } from '../../stores/worldbook-store';
-import { useCalendarStore } from '../../stores/calendar-store';
+import { floorCalendar, useCalendarStore } from '../../stores/calendar-store';
 import AppButton from '../shared/AppButton.vue';
 import { defaultSaveCalendar, type CalendarHiddenTarget } from '@engine/calendar/calendar-store';
 import { deriveBirthdayItems, deriveFestivalItems } from '@engine/calendar/calendar-sources';
@@ -44,17 +47,21 @@ import {
 const nsfwAllowed = useNsfwEnabled();
 
 const game = useGameStore();
+const floor = useFloorUI();
+const filter = useNsfwText();
+const scene = computed(() => floor?.active && turnScene(floor.active.data, filter));
+const clock = computed(() => (floor ? scene.value?.time : game.gameTime));
 const ui = useUIStore();
 const worldbooks = useWorldBookStore();
-const store = useCalendarStore();
+const store = floor ? floorCalendar(floor) : useCalendarStore();
 
 const UPCOMING_DAYS = 30;
 /** 月格里每天最多直接列出的项数，其余折成「+N」 */
 const CELL_ITEM_LIMIT = 2;
 
-const saveId = computed(() => game.activeSaveId);
+const saveId = computed(() => (floor ? floor.saveId : game.activeSaveId));
 const today = computed(() => {
-  const t = game.gameTime;
+  const t = clock.value;
   return t ? { year: t.year, month: t.month, day: t.day } : null;
 });
 /** 本存档的日历行是否已经读到。没读到之前不知道是哪种模式，一律不显示任何自动来源。 */
@@ -77,7 +84,12 @@ watch(saveId, reload, { immediate: true });
 /** 本存档启用的世界书条目上的关键日期。沉浸模式下不计算（界面本身也不该透露它们存在）。 */
 const festivalSource = computed<CalendarItem[]>(() => {
   if (immersive.value) return [];
-  const enabled = game.activeSave?.metadata?.enabledWorldBookEntries ?? [];
+  const enabled = floor
+    ? [
+        ...(floor.creation?.core ? [floor.creation.core.uid] : []),
+        ...(floor.creation?.characters.map((entry) => entry.uid) ?? []),
+      ]
+    : (game.activeSave?.metadata?.enabledWorldBookEntries ?? []);
   return deriveFestivalItems(
     collectLoreKeyDates(
       // 露骨内容开关关闭时，整条标记的条目上的节庆也不显示
@@ -85,15 +97,20 @@ const festivalSource = computed<CalendarItem[]>(() => {
     ),
   );
 });
-const birthdaySource = computed<CalendarItem[]>(() =>
-  immersive.value ? [] : deriveBirthdayItems(game.characters),
-);
+const birthdaySource = computed<CalendarItem[]>(() => {
+  if (immersive.value) return [];
+  if (!floor) return deriveBirthdayItems(game.characters);
+  if (!floor.active) return [];
+  return deriveBirthdayItems(floorCharacters(floor.active, floor.creation).characters, true);
+});
 const items = computed(() =>
   buildCalendarItems({
     calendar: calendar.value,
     festivals: festivalSource.value,
     birthdays: birthdaySource.value,
-    locationPath: splitLocationSegments(game.player?.location ?? ''),
+    locationPath: splitLocationSegments(
+      (floor ? scene.value?.location : game.player?.location) ?? '',
+    ),
   }),
 );
 
@@ -103,7 +120,13 @@ const viewMonth = ref(today.value?.month ?? 1);
 const selectedDay = ref<number | null>(today.value?.day ?? null);
 
 const monthView = computed(() =>
-  buildMonthView(viewYear.value, viewMonth.value, items.value, today.value),
+  buildMonthView(
+    viewYear.value,
+    viewMonth.value,
+    items.value,
+    today.value,
+    floor ? clock.value?.weekday : undefined,
+  ),
 );
 /** 7 列网格里 1 日之前要空出的格数（weekday 1=周日） */
 const leadingBlanks = computed(() => (monthView.value.days[0]?.weekday ?? 1) - 1);
@@ -111,11 +134,11 @@ const selectedCell = computed(() =>
   selectedDay.value === null ? null : (monthView.value.days[selectedDay.value - 1] ?? null),
 );
 const upcoming = computed(() =>
-  today.value ? listUpcoming(items.value, today.value, UPCOMING_DAYS) : [],
+  today.value ? listUpcoming(items.value, today.value, UPCOMING_DAYS, !!floor) : [],
 );
 const undated = computed(() => listUndatedItems(items.value, viewYear.value));
 const monthTitle = computed(
-  () => `${game.gameTime?.era ?? ''}${viewYear.value}年 · ${viewMonth.value}月`,
+  () => `${clock.value?.era ?? ''}${viewYear.value}年 · ${viewMonth.value}月`,
 );
 const isViewingToday = computed(
   () =>
@@ -172,7 +195,7 @@ function setMode(mode: CalendarMode) {
 // 玩家条目的编辑
 const draft = ref<EntryDraft | null>(null);
 const draftEntry = computed(() =>
-  draft.value ? entryFromDraft(draft.value, () => crypto.randomUUID()) : null,
+  draft.value ? entryFromDraft(draft.value, () => crypto.randomUUID(), !!floor) : null,
 );
 function startAdd() {
   const base = today.value ?? { year: viewYear.value, month: viewMonth.value, day: 1 };
@@ -384,7 +407,7 @@ function toggleLocalOnly() {
                 class="cal-input num"
                 type="number"
                 min="1"
-                max="30"
+                :max="floor ? 31 : 30"
                 aria-label="开始日"
               />
               <span>日</span>
@@ -411,7 +434,7 @@ function toggleLocalOnly() {
                 class="cal-input num"
                 type="number"
                 min="1"
-                max="30"
+                :max="floor ? 31 : 30"
                 aria-label="结束日"
               />
               <span>日</span>
@@ -430,7 +453,7 @@ function toggleLocalOnly() {
               aria-label="年份"
             />
           </div>
-          <p class="cal-hint">每月固定 30 天。</p>
+          <p v-if="!floor" class="cal-hint">每月固定 30 天。</p>
           <div class="cal-actions">
             <AppButton variant="ghost" size="sm" @click="draft = null">取消</AppButton>
             <AppButton

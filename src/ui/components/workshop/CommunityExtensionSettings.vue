@@ -2,12 +2,12 @@
 /**
  * 已安装社区扩展的启用设置 —— 扩展管理页独占的控制面。
  *
- * 启用状态仍按存档保存到 metadata.enabledWorldBookEntries；本组件只把“项目”展开成
- * 工坊条目的全局 UID，不新增全局开关或第二份状态。
+ * 按存档保存选中的工坊资料，和角色创建时的额外资料使用同一条文本通道。
  */
 import { computed, onMounted, ref } from 'vue';
-import type { SaveSlot, WorldBook } from '@engine/types/types';
-import { useGameStore } from '../../stores/game-store';
+import type { WorldBook } from '@engine/types/types';
+import { WORKSHOP_PARTITION } from '@engine/workshop/workshop-types';
+import { usePluginStore } from '../../stores/plugin-store';
 import { useWorkshopStore } from '../../stores/workshop-store';
 import { useWorldBookStore } from '../../stores/worldbook-store';
 import {
@@ -18,7 +18,7 @@ import {
 import WorkshopEnableList from '../shared/WorkshopEnableList.vue';
 import { WORKSHOP_LOCKED } from './workshop-lock';
 
-const game = useGameStore();
+const plugins = usePluginStore();
 const workshop = useWorkshopStore();
 const worldbooks = useWorldBookStore();
 
@@ -27,15 +27,15 @@ const loading = ref(true);
 const saving = ref(false);
 const errorMsg = ref('');
 
-const savesByRecent = computed(() => [...game.saves].sort((a, b) => b.updatedAt - a.updatedAt));
-const selectedSave = computed<SaveSlot | null>(
-  () => game.saves.find((save) => save.id === selectedSaveId.value) ?? null,
+const savesByRecent = computed(() => plugins.floorSaves);
+const selectedSave = computed(
+  () => savesByRecent.value.find((save) => save.saveId === selectedSaveId.value) ?? null,
 );
 const options = computed(() =>
   buildWorkshopEnableOptions(workshop.projects, worldbooks.books as unknown as WorldBook[]),
 );
 const tokens = computed<string[]>(
-  () => selectedSave.value?.metadata?.enabledWorldBookEntries ?? ([] as string[]),
+  () => selectedSave.value?.workshopEntries.map((entry) => entry.uid) ?? [],
 );
 const selectedIds = computed(() => selectedWorkshopProjectIds(options.value, tokens.value));
 /** 空态（W-02）：工坊锁定时不把人引向那张进不去的卡片 */
@@ -44,17 +44,22 @@ const emptyText = WORKSHOP_LOCKED
   : '尚未安装社区扩展 —— 可进入创意工坊浏览并安装';
 
 function chooseDefaultSave() {
-  if (selectedSaveId.value && game.saves.some((save) => save.id === selectedSaveId.value)) return;
+  if (selectedSave.value) return;
   selectedSaveId.value =
-    game.activeSaveId && game.saves.some((save) => save.id === game.activeSaveId)
-      ? game.activeSaveId
-      : (savesByRecent.value[0]?.id ?? '');
+    plugins.activeFloorId &&
+    savesByRecent.value.some((save) => save.saveId === plugins.activeFloorId)
+      ? plugins.activeFloorId
+      : (savesByRecent.value[0]?.saveId ?? '');
 }
 
 async function load() {
   loading.value = true;
   errorMsg.value = '';
-  const outcomes = await Promise.allSettled([game.loadSaves(), workshop.init(), worldbooks.init()]);
+  const outcomes = await Promise.allSettled([
+    plugins.loadFloorSaves(),
+    workshop.init(),
+    worldbooks.init(),
+  ]);
   chooseDefaultSave();
   if (outcomes.some((outcome) => outcome.status === 'rejected')) {
     errorMsg.value = '部分扩展状态读取失败，请稍后重试';
@@ -71,12 +76,27 @@ async function onToggle(projectId: string) {
 
   saving.value = true;
   errorMsg.value = '';
-  const ok = await game.setSaveEnabledWorldBookEntries(
-    saveId,
-    applyWorkshopSelection(tokens.value, options.value, next),
-  );
-  saving.value = false;
-  if (!ok) errorMsg.value = '保存失败，改动未写入存档';
+  try {
+    const enabled = new Set(applyWorkshopSelection(tokens.value, options.value, next));
+    const entries = worldbooks.books
+      .filter((book) => book.partition === WORKSHOP_PARTITION)
+      .flatMap((book) =>
+        book.entries
+          .filter((entry) => enabled.has(entry.uid))
+          .map((entry) => ({
+            uid: entry.uid,
+            name: entry.name ?? '',
+            keys: [...(entry.key ?? [])],
+            order: entry.order ?? 0,
+            content: entry.content ?? '',
+          })),
+      );
+    await plugins.setWorkshopEntries(saveId, entries);
+  } catch {
+    errorMsg.value = '保存失败，改动未写入存档';
+  } finally {
+    saving.value = false;
+  }
 }
 
 onMounted(load);
@@ -93,8 +113,8 @@ onMounted(load);
       <label v-if="savesByRecent.length > 0" class="save-picker">
         <span>配置存档</span>
         <select v-model="selectedSaveId" :disabled="saving" aria-label="配置存档">
-          <option v-for="save in savesByRecent" :key="save.id" :value="save.id">
-            {{ save.name || save.metadata.characterName || `存档 ${save.slot + 1}` }}
+          <option v-for="save in savesByRecent" :key="save.saveId" :value="save.saveId">
+            {{ save.name || `存档 ${save.saveId}` }}
           </option>
         </select>
       </label>

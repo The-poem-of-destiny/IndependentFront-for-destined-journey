@@ -17,7 +17,12 @@
  * `setSaveEnabledPlugins`（它整行写回内存里的存档，绕开会被下一次整行写覆盖）。
  */
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
+import { annotatePluginSave, listPluginSaves } from '../lib/floor-plugin-saves';
+import type { FloorUI } from '../lib/floor-ui';
+import { row } from '@engine/turn/actions/shared';
+import type { FloorNotes } from '@engine/turn/floor-store';
+import type { CreationEntry } from '@engine/turn/creation';
 import {
   deletePluginInstall,
   getPluginFiles,
@@ -540,7 +545,67 @@ export const usePluginStore = defineStore('plugin', () => {
 
   // ─── 按存档启用 ───
 
+  const floorSaves = shallowRef<Awaited<ReturnType<typeof listPluginSaves>>>([]);
+  const floor = shallowRef<FloorUI>();
+  const managed = ref(false);
+  const activeFloorId = computed(() => floor.value?.saveId ?? '');
+
+  function bindFloor(next?: FloorUI) {
+    floor.value = next;
+    if (next) managed.value = true;
+  }
+  async function loadFloorSaves() {
+    managed.value = true;
+    floorSaves.value = await listPluginSaves();
+  }
+  function hasFloor(saveId: string) {
+    return (
+      activeFloorId.value === saveId || floorSaves.value.some((save) => save.saveId === saveId)
+    );
+  }
+  function readEnabled(notes: FloorNotes): string[] {
+    return Array.isArray(notes.enabledPluginIds)
+      ? [...new Set(notes.enabledPluginIds.filter((id): id is string => typeof id === 'string'))]
+      : [];
+  }
+  async function editNotes(saveId: string, change: (notes: FloorNotes) => void) {
+    if (floor.value && floor.value.saveId === saveId) await floor.value.annotate(change);
+    else await annotatePluginSave(saveId, change);
+    if (floorSaves.value.length) await loadFloorSaves();
+  }
+  async function clearFloorData(saveId: string, id: string) {
+    await editNotes(saveId, (notes) => {
+      delete row(notes.pluginData)[id];
+      if (Array.isArray(notes.pluginNotes))
+        notes.pluginNotes = notes.pluginNotes.filter((n) => row(n).pluginId !== id);
+      if (Array.isArray(notes.pluginNotices))
+        notes.pluginNotices = notes.pluginNotices.filter((n) => row(n).pluginId !== id);
+    });
+  }
+  async function setWorkshopEntries(saveId: string, entries: CreationEntry[]) {
+    await editNotes(saveId, (notes) => {
+      notes.workshopEntries = entries;
+    });
+  }
+  async function toggleFloorPlugin(saveId: string, id: string, enabled: boolean) {
+    try {
+      await editNotes(saveId, (notes) => {
+        const ids = new Set(readEnabled(notes));
+        if (ids.size || enabled) notes.pluginHardened = true;
+        if (enabled) ids.add(id);
+        else ids.delete(id);
+        notes.enabledPluginIds = [...ids];
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   function enabledIdsOf(saveId: string): string[] {
+    if (managed.value) {
+      if (floor.value?.saveId === saveId) return readEnabled(floor.value.notes);
+      return floorSaves.value.find((save) => save.saveId === saveId)?.enabledPluginIds ?? [];
+    }
     const save = useGameStore().saves.find((s) => s.id === saveId);
     return save?.metadata?.enabledPluginIds ?? [];
   }
@@ -559,8 +624,9 @@ export const usePluginStore = defineStore('plugin', () => {
     }
     const record = recordById.value.get(id);
     if (!record) return fail('NOT_FOUND', '这个插件没有安装');
-    const game = useGameStore();
-    if (!game.saves.some((s) => s.id === saveId)) return fail('NO_SAVE', '找不到这个存档');
+    const game = managed.value ? undefined : useGameStore();
+    if (!(game ? game.saves.some((s) => s.id === saveId) : hasFloor(saveId)))
+      return fail('NO_SAVE', '找不到这个存档');
 
     const consent: PluginConsent = {
       version: record.manifest.version,
@@ -573,9 +639,12 @@ export const usePluginStore = defineStore('plugin', () => {
     }
     const ids = enabledIdsOf(saveId);
     // 已在启用轴里（导入 / 手改的存档）也要补齐粘滞加固：这类存档可能缺 pluginHardened（决策 8）
-    const ok = ids.includes(id)
-      ? await game.ensureSaveHardened(saveId)
-      : await game.setSaveEnabledPlugins(saveId, [...ids, id]);
+    const ok = !game
+      ? await toggleFloorPlugin(saveId, id, true)
+      : ids.includes(id)
+        ? await game.ensureSaveHardened(saveId)
+        : await game.setSaveEnabledPlugins(saveId, [...ids, id]);
+    if (!ok && !game) await setPluginSaveConsent(id, saveId, record.saveConsents[saveId] ?? null);
     await reloadRecords();
     // 游玩中途启用的插件要等自检通过才生效：踢一脚但不等它（不拖住确认的落库）
     void ensureSelfCheck();
@@ -584,15 +653,18 @@ export const usePluginStore = defineStore('plugin', () => {
 
   /** 为某存档停用插件：撤销本机确认，并从启用轴里拿掉 */
   async function disableForSave(saveId: string, id: string): Promise<PluginStoreResult> {
-    const game = useGameStore();
-    if (!game.saves.some((s) => s.id === saveId)) return fail('NO_SAVE', '找不到这个存档');
+    const game = managed.value ? undefined : useGameStore();
+    if (!(game ? game.saves.some((s) => s.id === saveId) : hasFloor(saveId)))
+      return fail('NO_SAVE', '找不到这个存档');
     const ids = enabledIdsOf(saveId);
-    const ok = ids.includes(id)
-      ? await game.setSaveEnabledPlugins(
-          saveId,
-          ids.filter((x) => x !== id),
-        )
-      : true;
+    const ok = !game
+      ? await toggleFloorPlugin(saveId, id, false)
+      : ids.includes(id)
+        ? await game.setSaveEnabledPlugins(
+            saveId,
+            ids.filter((x) => x !== id),
+          )
+        : true;
     if (recordById.value.has(id)) await setPluginSaveConsent(id, saveId, null);
     await reloadRecords();
     return ok ? { ok: true } : fail('FAILED', '写入存档的插件启用设置失败');
@@ -673,6 +745,13 @@ export const usePluginStore = defineStore('plugin', () => {
     refresh,
     install,
     uninstall,
+    bindFloor,
+    floorSaves,
+    activeFloorId,
+    loadFloorSaves,
+    clearFloorData,
+    setWorkshopEntries,
+    enabledIdsOf,
     enableForSave,
     disableForSave,
     isEffectivelyEnabled,

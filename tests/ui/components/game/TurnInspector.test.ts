@@ -50,21 +50,10 @@ function fixture(): FloorData {
   };
 }
 
-function open(panel: '角色' | '记录') {
-  setActivePinia(createPinia());
-  return mount(TurnInspector, { props: { panel, floor: fixture() } });
+function open(panel: '记录') {
+  const pinia = setActivePinia(createPinia());
+  return mount(TurnInspector, { props: { panel, floor: fixture() }, global: { plugins: [pinia] } });
 }
-
-it('资源按原卡合计，不补未知；同时显示持有礼物的人、在场和契约', () => {
-  const wrapper = open('角色');
-  const text = wrapper.text();
-  expect(text).toContain('0 / 13');
-  expect(text).toContain('2 / —');
-  expect(text).toContain('在场 · 未契约');
-  expect(wrapper.get('.person').text()).toContain('银戒指 × 1');
-  expect(text).not.toContain('隐藏');
-  wrapper.unmount();
-});
 
 it('公开变化列出赠礼两端，隐藏条目和调试原文不进入页面', () => {
   const wrapper = open('记录');

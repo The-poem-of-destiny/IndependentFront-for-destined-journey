@@ -297,7 +297,7 @@ async function handleWorldBookUpdate(updated: WorldBook) {
       <div class="section-head">
         <div>
           <h3>世界书管理</h3>
-          <p class="section-desc">管理世界书条目，为 Agent 提供世界观上下文。</p>
+          <p class="section-desc">管理世界书条目和参与正文生成的资料。</p>
         </div>
         <div class="worldbook-toolbar">
           <label

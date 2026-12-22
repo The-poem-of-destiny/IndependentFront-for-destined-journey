@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { FloorData } from '@engine/turn/floor-store';
+import { row } from '@engine/turn/actions/shared';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import { useUIStore } from '../../stores/ui-store';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { turnScene } from '../../lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
@@ -18,8 +21,12 @@ import CharacterViewerModal from './CharacterViewerModal.vue';
 const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean }>();
 const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
+const floor = useFloorUI();
+const ui = floor && useUIStore();
 const filter = useNsfwText();
-const scene = computed(() => props.turnFloor && turnScene(props.turnFloor, filter));
+const scene = computed(
+  () => props.turnFloor && turnScene(props.turnFloor, filter, floor?.notes.newsRead),
+);
 const clock = computed(() => (scene.value ? scene.value.time : game.gameTime));
 
 // ═══ 时间 ═══
@@ -116,8 +123,9 @@ const questSections = computed(() => {
 
 const questTotal = computed(() => questSections.value.reduce((n, s) => n + s.entries.length, 0));
 
-function openQuests() {
-  game.showModal('quests');
+function openPanel(id: 'quests' | 'calendar' | 'characters') {
+  if (scene.value) return emit('toolClick', id);
+  game.showModal(id);
 }
 
 /** 任务就地展开详情（对齐右栏持有物条目的交互） */
@@ -188,7 +196,19 @@ const expandedNewsId = ref<string | null>(null);
 async function toggleNews(id: string) {
   const opening = expandedNewsId.value !== id;
   expandedNewsId.value = opening ? id : null;
-  if (!opening || scene.value) return;
+  if (!opening) return;
+  if (scene.value) {
+    const item = scene.value.news.find((entry) => entry.id === id);
+    if (!floor || !item || item.read) return;
+    try {
+      await floor.annotate((notes) => {
+        notes.newsRead = { ...row(notes.newsRead), [id]: item.content };
+      });
+    } catch {
+      ui?.toast('新闻已读标记保存失败，请重试', 'error');
+    }
+    return;
+  }
 
   const profile = game.saveProfile;
   if (!profile) return;
@@ -201,11 +221,6 @@ async function toggleNews(id: string) {
   } catch (err) {
     console.error('[ScenePanel] 新闻已读标记持久化失败:', err);
   }
-}
-
-function openCharList() {
-  if (scene.value) return emit('toolClick', 'characters');
-  game.showModal('characters');
 }
 
 /**
@@ -229,13 +244,12 @@ const viewingName = ref<string | null>(null);
       <!-- 时间 —— 无标题：纪元年 + 月日周合并一行，时段/时刻置于其下 -->
       <div class="scene-section scene-datetime">
         <template v-if="timeInfo">
-          <div v-if="scene" class="scene-date-line">{{ timeInfo.era }} {{ timeInfo.date }}</div>
           <button
-            v-else
             class="scene-date-line scene-date-btn"
             title="打开日历"
             aria-label="打开日历"
-            @click="game.showModal('calendar')"
+            :disabled="turnBusy"
+            @click="openPanel('calendar')"
           >
             {{ timeInfo.era }} {{ timeInfo.date }}
           </button>
@@ -286,11 +300,11 @@ const viewingName = ref<string | null>(null);
         <div class="scene-section-title scene-pane-title">
           <span>任务 ({{ questTotal }})</span>
           <button
-            v-if="!scene"
+            :disabled="turnBusy"
             class="scene-title-action"
             title="打开任务面板"
             aria-label="打开任务面板"
-            @click="openQuests"
+            @click="openPanel('quests')"
           >
             ›
           </button>
@@ -356,7 +370,7 @@ const viewingName = ref<string | null>(null);
             title="查看完整角色列表"
             :disabled="turnBusy"
             aria-label="查看完整角色列表"
-            @click="openCharList"
+            @click="openPanel('characters')"
           >
             ›
           </button>
@@ -373,7 +387,7 @@ const viewingName = ref<string | null>(null);
             :class="{ hovered: thoughtPop.key.value === char.id }"
             :aria-describedby="thoughtPop.key.value === char.id ? 'npc-thought-pop' : undefined"
             :disabled="turnBusy"
-            @click="scene ? openCharList() : (viewingName = char.name)"
+            @click="viewingName = scene ? char.id : char.name"
             @mouseenter="thoughtPop.onEnter($event, char.id)"
             @mouseleave="thoughtPop.hide"
             @focus="thoughtPop.onFocus($event, char.id)"
@@ -473,7 +487,11 @@ const viewingName = ref<string | null>(null);
   </div>
 
   <!-- ═══ 角色查看器 —— 点在场角色开（自己 Teleport 到 body，见 AppModal） ═══ -->
-  <CharacterViewerModal v-if="!scene" :name="viewingName" @close="viewingName = null" />
+  <CharacterViewerModal
+    v-if="!scene || viewingName"
+    :name="viewingName"
+    @close="viewingName = null"
+  />
 
   <!-- ═══ 心声气泡（Teleport 出滚动容器，否则会被 overflow 裁掉） ═══ -->
   <Teleport to="body">

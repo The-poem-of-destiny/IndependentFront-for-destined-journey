@@ -3821,6 +3821,28 @@ function asPreset(data: ReturnType<ReturnType<typeof useCreateStore>['getCurrent
 }
 
 describe('主角生日 birthday', () => {
+  it('原卡草稿和预设保留 31 日与闰日，非法月日不写进开场或角色', ({ onTestFinished }) => {
+    const route = vi.spyOn(turnRoute, 'turnCardEnabled', 'get').mockReturnValue(true);
+    onTestFinished(() => route.mockRestore());
+    const store = makeStore();
+    store.name = '旅人';
+    store.birthday = { month: 1, day: 31 };
+    store.autoSaveDraft();
+    const loaded = makeStore();
+    expect(loaded.birthday).toEqual({ month: 1, day: 31 });
+    expect(loaded.buildOpeningPrompt()).toContain('1月31日');
+    expect(loaded.buildCharacterState('s').customFields.birthday).toEqual({ month: 1, day: 31 });
+    const preset = store.getCurrentPresetData();
+    preset.character.birthday = { month: 2, day: 29 };
+    loaded.applyPresetData(asPreset(preset), 'persona');
+    expect(loaded.birthday).toEqual({ month: 2, day: 29 });
+    expect(loaded.buildOpeningPrompt()).toContain('2月29日');
+    preset.character.birthday = { month: 2, day: 30 };
+    loaded.applyPresetData(asPreset(preset));
+    expect(loaded.birthday).toBeNull();
+    expect(loaded.buildOpeningPrompt()).not.toContain('生日');
+    expect(loaded.buildCharacterState('s').customFields).not.toHaveProperty('birthday');
+  });
   it('默认为 null', () => {
     const store = makeStore();
     expect(store.birthday).toBeNull();

@@ -223,7 +223,7 @@ const turnHelp = [
         </span>
       </button>
       <button
-        v-for="entry in turn ? [] : pluginItems"
+        v-for="entry in pluginItems"
         :key="entry.key"
         class="menu-item"
         :data-plugin-menu="entry.key"

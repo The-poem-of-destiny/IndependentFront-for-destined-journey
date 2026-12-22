@@ -3,6 +3,7 @@
  * 日历项的计算在引擎 `@engine/calendar/*`；这里只管「怎么说、怎么分组」。
  */
 import type { CalendarItem, CalendarUserEntry } from '@engine/types/types-calendar';
+import { cardMonthLength } from '@engine/time/card-date';
 
 export const KIND_LABELS: Record<CalendarItem['kind'], string> = {
   festival: '节庆',
@@ -122,18 +123,29 @@ const inRange = (value: unknown, min: number, max: number) =>
 /**
  * 草稿 → 可落库的条目；不合法返回 null（保存按钮据此禁用）。
  * 数字框的 min / max 拦不住手打的值，清空后的值也不是数字，所以这里逐项校验：
- * 标题非空、月 1–12、日 1–30、指定年份时必须是整数。
+ * 标题非空、日期在该月范围内、指定年份时必须是整数。
  */
 export function entryFromDraft(
   draft: EntryDraft,
   newId: () => string,
+  card = false,
 ): Omit<CalendarUserEntry, 'createdAt'> | null {
   const title = draft.title.trim();
   if (!title) return null;
-  if (!inRange(draft.startMonth, 1, 12) || !inRange(draft.startDay, 1, 30)) return null;
-  if (draft.multiDay && (!inRange(draft.endMonth, 1, 12) || !inRange(draft.endDay, 1, 30)))
-    return null;
   if (!draft.yearly && !Number.isInteger(draft.year)) return null;
+  const year = draft.yearly ? undefined : draft.year;
+  const endYear = year !== undefined && draft.endMonth < draft.startMonth ? year + 1 : year;
+  if (
+    !inRange(draft.startMonth, 1, 12) ||
+    !inRange(draft.startDay, 1, card ? cardMonthLength(draft.startMonth, year) : 30)
+  )
+    return null;
+  if (
+    draft.multiDay &&
+    (!inRange(draft.endMonth, 1, 12) ||
+      !inRange(draft.endDay, 1, card ? cardMonthLength(draft.endMonth, endYear) : 30))
+  )
+    return null;
   const note = draft.note.trim();
   return {
     id: draft.id ?? newId(),

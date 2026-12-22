@@ -29,9 +29,15 @@ vi.mock('@ui/stores/settings-store', () => ({
   useSettingsStore: () => ({
     settings: {
       apiPool: [
-        { kind: 'embedding', id: 'e', name: '向量源' },
+        {
+          kind: 'embedding',
+          id: 'e',
+          name: '向量源',
+          baseUrl: 'https://embedding.test',
+          apiKey: 'e',
+        },
         state.source,
-        { kind: 'reranker', id: 'r', name: '重排源' },
+        { kind: 'reranker', id: 'r', name: '重排源', baseUrl: 'https://rerank.test', apiKey: 'r' },
       ],
     },
     apiRpmPolicies: [],
@@ -60,8 +66,9 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-async function setup() {
+async function setup(retrieval = false) {
   const wrapper = mount(ApiSection, {
+    props: { retrieval },
     global: {
       provide: { [cardSettingsKey]: ref(true) },
       stubs: {
@@ -83,6 +90,20 @@ async function setup() {
 }
 
 describe('原卡对话连接', () => {
+  it('记忆设置复用连接编辑器，只允许添加检索源', async () => {
+    const { wrapper, click } = await setup(true);
+    expect(wrapper.text()).toContain('向量源');
+    expect(wrapper.text()).toContain('重排源');
+    expect(wrapper.text()).not.toContain('本地对话');
+    await click('添加 API');
+    const kind = wrapper.get<HTMLSelectElement>('select');
+    expect(kind.element.value).toBe('embedding');
+    expect(kind.text()).not.toContain('LLM');
+    await kind.setValue('reranker');
+    expect(wrapper.findAll('select')[1].text()).toContain('Rerank');
+    expect(wrapper.get('.api-form').text()).not.toMatch(/默认采样|对话模型|世界书/);
+  });
+
   it('按用途过滤列表和限流设置，隐藏旧版操作，编辑时保留旧档的隐藏参数', async () => {
     const { wrapper, click } = await setup();
     expect(wrapper.findAll('.api-card-body')).toHaveLength(1);

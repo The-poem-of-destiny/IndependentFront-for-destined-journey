@@ -4,8 +4,8 @@ import imageSource from '@ui/components/settings/image/ImageConnectionCard.vue?r
 import seamsSource from '@ui/lib/scene-image-seams.ts?raw';
 
 describe('图像连接与通用 API 源分离', () => {
-  it('通用 API 页只提供 LLM、Embedding 与 Reranker', () => {
-    expect(apiSource).toContain('<option value="llm">');
+  it('连接表单不提供图像源，记忆检索不提供 LLM', () => {
+    expect(apiSource).toContain('<option v-if="!retrieval" value="llm">');
     expect(apiSource).toContain('<option value="embedding">');
     expect(apiSource).toContain('<option value="reranker">');
     expect(apiSource).not.toContain('<option value="image">');

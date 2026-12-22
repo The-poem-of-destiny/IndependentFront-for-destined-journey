@@ -112,6 +112,7 @@ export function useTurnCreation() {
     if (defaults && defaults.name !== presetName.value)
       throw new Error('默认预设已更改，请重新检查。');
     const floor = createStartingFloor(rules, data, endpoint.id);
+    floor.runtime.createdAt = Date.now();
     const floors = new FloorStore();
     try {
       await floors.start(saveId, floor);

@@ -53,6 +53,7 @@ function build(
     stat,
     runtime: {
       ...after.runtime,
+      ...(parent?.runtime.meta ? { meta: structuredClone(parent.runtime.meta) } : {}),
       ...(parent?.runtime.generationMode ? { generationMode: parent.runtime.generationMode } : {}),
       kind: parent ? 'story' : 'opening',
       choices: result.choices ?? [],

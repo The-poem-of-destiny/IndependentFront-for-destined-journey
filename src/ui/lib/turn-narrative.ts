@@ -1,3 +1,4 @@
+import { scanSceneImages } from '@engine/story/marker-protocol';
 import { splitActionInfo } from './action-panel';
 
 const labels = new Map([
@@ -21,6 +22,9 @@ const hidden = new Set([
   'think',
   'thinking',
   'analysis',
+  'reasoning',
+  'analyze',
+  'direct_updates',
 ]);
 const hiddenTag = (name: string) =>
   hidden.has(name) || /^[a-z][\w-]{0,63}_(?:thinking|after_format)$/i.test(name);
@@ -70,9 +74,24 @@ function tagEnd(text: string, from: number): number {
   return -1;
 }
 
+/** 先在整楼上去掉隐藏片段，再做分节和配图。否则跨段的思考块会在下节重新露出。 */
+export function turnNarrativeMarkup(source: string, streaming = false): string {
+  return project(source, streaming, true)[0]?.text ?? '';
+}
+
 /** 只读投影。无 DOM、外链或样式解释器，消息原文和历史输入不受影响。 */
 export function splitTurnNarrative(source: string, streaming = false): TurnSegment[] {
+  return project(source, streaming, false);
+}
+
+function project(
+  source: string,
+  streaming: boolean,
+  markup: boolean,
+  fixed?: [number, number][],
+): TurnSegment[] {
   const result: TurnSegment[] = [];
+  let open: { name: string; start: number } | undefined;
   let card = '';
   let buffer = '';
   const flush = () => {
@@ -110,6 +129,7 @@ export function splitTurnNarrative(source: string, streaming = false): TurnSegme
       break;
     }
     cursor = tags.lastIndex = end + 1;
+    const start = buffer.length;
     if (hiddenTag(name)) {
       if (!close && source[end - 1] !== '/') {
         // 名称只可能来自上面的固定白名单。未闭合时不展示内部内容。
@@ -117,6 +137,11 @@ export function splitTurnNarrative(source: string, streaming = false): TurnSegme
         stop.lastIndex = cursor;
         cursor = tags.lastIndex = stop.exec(source) ? stop.lastIndex : source.length;
       }
+    } else if (markup && (name === 'beat' || name === 'scene_image')) {
+      // 只由专用解析器读取登场人物和配图属性，不交给 DOM。
+      buffer += source.slice(token.index, cursor);
+    } else if (markup && labels.has(name)) {
+      if (source[end - 1] !== '/') buffer += close ? '</' + name + '>' : '<' + name + '>';
     } else if (labels.has(name)) {
       if (!close || card === name) {
         flush();
@@ -129,9 +154,22 @@ export function splitTurnNarrative(source: string, streaming = false): TurnSegme
     } else if (close && (name === 'th' || name === 'td' || name === 'span')) {
       buffer += ' ';
     }
+    // 润色在投影后的字符串中定位。保留原面板和分节，不把它们当作故事正文改写。
+    if (fixed && buffer.length > start) {
+      if (name === 'beat') fixed.push([start, buffer.length]);
+      else if (labels.has(name) || name === 'action_info') {
+        if (!close && !open) open = { name, start };
+        else if (close && open?.name === name) {
+          fixed.push([open.start, buffer.length]);
+          open = undefined;
+        }
+      }
+    }
   }
   buffer += source.slice(cursor);
+  if (open) fixed?.push([open.start, buffer.length]);
   if (streaming) buffer = buffer.replace(/<(?:!-{0,2}|\/?)$/, '');
+  if (markup) return [{ kind: 'story', text: buffer }];
   flush();
   return result;
 }
@@ -140,4 +178,27 @@ export function turnNarrativeText(text: string): string {
   return splitTurnNarrative(text)
     .map((part) => part.text)
     .join('\n');
+}
+
+/** 与正文显示共用隐藏块、插画及卡片解析规则。重组只替换文字，原来的换行和锚点留在原位。 */
+export function rewriteParts(source: string) {
+  const fixed: [number, number][] = [];
+  const markup = project(source, false, true, fixed)[0]?.text ?? '';
+  for (const marker of scanSceneImages(markup))
+    fixed.push([marker.position, marker.position + marker.rawContent.length]);
+  fixed.sort(([a], [b]) => a - b);
+  const slots: { start: number; end: number; text: string }[] = [];
+  let cursor = 0;
+  for (const [start, end] of [...fixed, [markup.length, markup.length]]) {
+    const prose = markup.slice(cursor, start);
+    const text = readable(prose);
+    if (text)
+      slots.push({
+        start: start - prose.trimStart().length,
+        end: cursor + prose.trimEnd().length,
+        text,
+      });
+    cursor = Math.max(cursor, end);
+  }
+  return { markup, slots };
 }

@@ -302,6 +302,8 @@ export function createPluginHost(deps: PluginHostDeps): PluginHostSession {
       return fail('INVALID', `回填文本不能超过 ${FILL_INPUT_MAX_CHARS} 字`);
     }
     if (deps.getSaveId() === null) return fail('NO_SAVE', '当前没有存档');
+    const guard = deps.guard();
+    if (guard !== 'ok') return fail(guard, guardMessage(guard));
     // 只填不发：发送永远由玩家自己按
     ui.fillInput(text);
     return { ok: true };
