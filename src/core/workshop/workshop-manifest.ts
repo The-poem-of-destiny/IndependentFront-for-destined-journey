@@ -275,6 +275,7 @@ function parseSourceEntry(raw: unknown, index: number): WorkshopSourceEntry {
 
   // 预览形状有 `enabled`；载荷形状只有 `disable`。两者都没有 → 默认启用。
   const rawEnabled = pick(raw, 'enabled');
+  const constant = pick(raw, 'constant');
   const enabled =
     typeof rawEnabled === 'boolean' ? rawEnabled : !readBoolean(raw, ['disable'], false);
 
@@ -283,6 +284,7 @@ function parseSourceEntry(raw: unknown, index: number): WorkshopSourceEntry {
     name,
     content: readString(raw, ['content'], ''),
     enabled,
+    ...(typeof constant === 'boolean' ? { constant } : {}),
     key: readStringArray(raw, ['key', 'keys']),
     keysecondary: readStringArray(raw, ['keysecondary']),
     selectiveLogic: clampSelectiveLogic(readNumber(raw, ['selectiveLogic'], 0)),

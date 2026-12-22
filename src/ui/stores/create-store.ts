@@ -96,8 +96,10 @@ import type { WorldBook, WorldBookEntry } from '@engine/types/types';
 import {
   applyWorkshopSelection,
   buildWorkshopEnableOptions,
+  workshopReference,
   type WorkshopEnableOption,
 } from '../lib/workshop-enable';
+import { useBeautifierStore } from './beautifier-store';
 import { creationStepDisabled, MISSING_FIELDS_PREFIX } from '../lib/create-options';
 
 // ===== 类型 =====
@@ -739,16 +741,15 @@ export const useCreateStore = defineStore('create', () => {
 
   // ── P1-5: 第三条轴 —— 启用的工坊项目（项目级多选，D10/D12）──────────
   //
-  // 刻意**不**挤命定核心那个单选槽: 一个工坊项目是 N 条条目，塞不进单个 uid 的
-  // `selectedSystemCoreEntryUid`。这里存项目 id，落库时才展开成
-  // 工坊条目的全局 UID —— 与 system_core / character 同一套机制。
+  // 工坊核心与内置核心互斥，附加项目可多选。楼层存档保留项目引用，
+  // 非楼层存档的条目选择仍展开为工坊条目的全局 UID。
 
   /** 已装工坊项目（含各自条目 uid），由 {@link loadWorldBookEntries} 填充 */
   const workshopOptions = ref<WorkshopEnableOption[]>([]);
 
   /** 勾选的工坊项目 id（**不含**被选作命定核心的那个，见下） */
   const enabledWorkshopProjectIds = ref<Set<string>>(new Set());
-  /** 关联角色和工坊的正文不在候选列表里，按本次加载的过滤结果查找。 */
+  /** 关联角色的正文不在候选列表里，按本次加载的过滤结果查找。 */
   const creationEntries = new Map<string, WorldBookEntry>();
 
   /**
@@ -843,11 +844,12 @@ export const useCreateStore = defineStore('create', () => {
       // P1-5: 工坊项目走自己的项目级列表（未安装的不出现）
       const ws = useWorkshopStore();
       await ws.init();
-      workshopOptions.value = buildWorkshopEnableOptions(ws.projects, books);
+      workshopOptions.value = buildWorkshopEnableOptions(
+        ws.projects,
+        books,
+        useBeautifierStore().userRules,
+      );
       creationEntries.clear();
-      for (const option of workshopOptions.value) {
-        for (const uid of option.entryUids) linked.add(uid);
-      }
       for (const book of books) {
         for (const entry of book.entries) {
           if (linked.has(entry.uid)) creationEntries.set(entry.uid, entry);
@@ -2465,31 +2467,15 @@ export const useCreateStore = defineStore('create', () => {
       (enabled ? characters : disabledCharacters).push(reference(entry, enabled));
     }
 
-    function workshopEntries(option: WorkshopEnableOption) {
-      return option.entryUids.flatMap((uid) => {
-        const entry = creationEntries.get(uid);
-        return entry ? [reference(entry)] : [];
-      });
-    }
     const extraEntries = workshopExtraOptions.value
       .filter((option) => enabledWorkshopProjectIds.value.has(option.projectId))
-      .flatMap(workshopEntries);
+      .map(workshopReference);
     const workshopCore = selectedWorkshopCore.value;
     let core: TurnCreationEntry | undefined;
     if (selectedSystemCoreEntry.value) {
       core = reference(selectedSystemCoreEntry.value);
     } else if (workshopCore) {
-      const parts = workshopEntries(workshopCore);
-      core = {
-        uid: workshopCore.projectId,
-        name: workshopCore.name,
-        keys: [],
-        order: parts[0]?.order ?? 0,
-        content: parts
-          .map((part) => part.content)
-          .filter(Boolean)
-          .join('\n\n'),
-      };
+      core = workshopReference(workshopCore);
     }
 
     const outline =

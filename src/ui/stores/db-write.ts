@@ -10,6 +10,28 @@
  * 「忘了 detach」因此是新增写路径时最容易踩的坑，今天只靠每个 store 自己记得。
  */
 
+import Dexie, { type Transaction } from 'dexie';
+
+const pending = new WeakMap<Transaction, Array<() => void>>();
+
+/** 单次写入已提交，立即更新视图。组合写入等最外层事务成功，再按原顺序发布。 */
+export function afterCommit(publish: () => void): void {
+  let tx = Dexie.currentTransaction;
+  if (!tx) return publish();
+  while (tx.parent) tx = tx.parent;
+  // Dexie 的 complete 监听按注册逆序执行，每个事务只注册一次。
+  const queued = pending.get(tx);
+  if (queued) {
+    queued.push(publish);
+    return;
+  }
+  const actions = [publish];
+  pending.set(tx, actions);
+  tx.on('complete', () => {
+    for (const action of actions) action();
+  });
+}
+
 /**
  * 深拷贝，切断 Vue Proxy —— 否则 structured clone 抛 `DataCloneError`。
  *

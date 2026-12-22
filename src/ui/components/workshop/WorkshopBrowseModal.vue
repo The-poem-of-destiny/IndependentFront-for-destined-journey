@@ -118,7 +118,8 @@ const projects = ref<WorkshopProjectMeta[]>([]);
 const socials = ref<Record<string, WorkshopSocialMeta>>({});
 /** 项目 id → 作者身份 + 审核状态（Phase 4）。与 socials 同源同纪律：不落库 */
 const listings = ref<Record<string, WorkshopListingMeta>>({});
-const total = ref(0);
+const total = ref<number | null>(null);
+const hasMore = ref<boolean>();
 const droppedCount = ref(0);
 const loading = ref(false);
 /**
@@ -141,15 +142,22 @@ const loadedOnce = ref(false);
 let inflight: AbortController | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * 「还能再加载」= 已经拉到过东西，且上游报的总数比手上的多（对齐上游
- * `shouldShowProjectLoadMore`）。用 total 而不是「上一页拉满了 pageSize」判断 ——
- * 后者在总数恰好是 pageSize 整数倍时会多出一次拉到空页的请求。
- */
-const remaining = computed(() => Math.max(0, total.value - projects.value.length));
-const canLoadMore = computed(
-  () => isServerScope.value && projects.value.length > 0 && remaining.value > 0,
+// 新接口直接报告是否还有下一页，筛选时通常不知道总数。旧接口仍可按总数翻页。
+const remaining = computed(() =>
+  total.value === null ? null : Math.max(0, total.value - projects.value.length),
 );
+const canLoadMore = computed(
+  () =>
+    isServerScope.value &&
+    (hasMore.value ?? (projects.value.length > 0 && (remaining.value ?? 0) > 0)),
+);
+const countText = computed(() => {
+  if (!isServerScope.value) return `${displayProjects.value.length} 个项目`;
+  if (!loadedOnce.value) return '';
+  return total.value === null
+    ? `已加载 ${projects.value.length} 个项目`
+    : `已加载 ${projects.value.length} / ${total.value} 个项目`;
+});
 
 /**
  * 标签筛选条 —— **恒定**四个基础标签，不从当前页现采（见 `WORKSHOP_BASE_TAGS`）。
@@ -189,6 +197,10 @@ const installedById = computed(() => {
 function abortInflight(): void {
   inflight?.abort();
   inflight = null;
+  loading.value = false;
+  loadingMore.value = false;
+  if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = null;
 }
 
 /**
@@ -201,11 +213,16 @@ function abortInflight(): void {
  */
 async function load(force = false, append = false): Promise<void> {
   abortInflight();
+  // 订阅状态来自已加载的项目，切到本地视图时保留它们。
+  if (scope.value === 'library') {
+    loadedOnce.value = true;
+    return;
+  }
   const Ctor = (globalThis as { AbortController?: typeof AbortController }).AbortController;
   const ctrl = typeof Ctor === 'function' ? new Ctor() : null;
   inflight = ctrl;
 
-  const targetPage = append ? page.value + 1 : page.value;
+  const targetPage = append ? page.value + 1 : 0;
   if (append) loadingMore.value = true;
   else loading.value = true;
   failure.value = null;
@@ -221,11 +238,7 @@ async function load(force = false, append = false): Promise<void> {
         },
         { signal: ctrl?.signal, force },
       )
-    : // 「我的项目」不吃任何筛选参数（上游一次全量返回）；「订阅与已装」压根不发请求，
-      // 由 displayProjects 从已加载结果派生 —— 这里给它一个空页占位即可
-      scope.value === 'mine'
-      ? await listMyProjects({ signal: ctrl?.signal })
-      : ({ ok: true, fromCache: false, data: emptyPage() } as const);
+    : await listMyProjects({ signal: ctrl?.signal });
 
   // 已被后来者掐掉 → 这份结果属于上一个查询，一个字都不许写进屏幕状态
   if (inflight !== ctrl) return;
@@ -248,8 +261,9 @@ async function load(force = false, append = false): Promise<void> {
      * 两次请求之间有人更新了项目，同一条就会同时出现在第 1 页尾和第 2 页头 ——
      * 不去重的话 Vue 会拿到重复 key，整片网格的复用逻辑当场错乱。
      */
-    const seen = new Set(projects.value.map((p) => p.id));
-    projects.value = [...projects.value, ...res.data.projects.filter((p) => !seen.has(p.id))];
+    const seen = new Map(projects.value.map((p) => [p.id, p]));
+    for (const p of res.data.projects) if (!seen.has(p.id)) seen.set(p.id, p);
+    projects.value = [...seen.values()];
     socials.value = { ...socials.value, ...res.data.socials };
     listings.value = { ...listings.value, ...res.data.listings };
     droppedCount.value += res.data.droppedCount;
@@ -263,10 +277,11 @@ async function load(force = false, append = false): Promise<void> {
     renderSeq.value += 1;
   }
   total.value = res.data.total;
+  hasMore.value = res.data.hasMore;
   /*
    * ★ **只有服务端分页的视图才准回写 pageSize**（2026-08-01 真机回归）。
    *
-   * `listMyProjects` / 「订阅与已装」都是不分页的，它们回执里的 `pageSize` 只是
+   * `listMyProjects` 不分页，回执里的 `pageSize` 只是
    * 「这一把拿到了几条」。无条件采纳的后果是：名下只有 1 个项目的作者点一次
    * 「我的项目」，`pageSize` 就被钉成 1；切回「全部」之后每页只剩一个项目，
    * 「加载更多」也一次只加载一个 —— 而且这个坏状态会一直粘着，因为再也没有
@@ -278,42 +293,16 @@ async function load(force = false, append = false): Promise<void> {
   loadedOnce.value = true;
 }
 
-/** 「订阅与已装」视图不发请求时用的空页占位 */
-function emptyPage(): {
-  total: number;
-  page: number;
-  pageSize: number;
-  projects: WorkshopProjectMeta[];
-  droppedCount: number;
-  socials: Record<string, WorkshopSocialMeta>;
-  listings: Record<string, WorkshopListingMeta>;
-} {
-  return {
-    total: 0,
-    page: 0,
-    pageSize: pageSize.value,
-    projects: [],
-    droppedCount: 0,
-    socials: {},
-    listings: {},
-  };
-}
-
-/**
- * 切视图。三件事都不能省:
- * - **清空结果**再拉。不清的话，从「我的项目」切回「全部」的那一瞬间，屏幕上还挂着
- *   自己那几个未过审的项目，而计数已经变成了全站的 —— 一个自相矛盾的中间态。
- * - `library` **不发请求**，直接用手上已有的（它是纯派生视图）。
- * - 回第 0 页。
- */
-function selectScope(next: BrowseScope): void {
-  if (scope.value === next) return;
-  scope.value = next;
+/** 切换查询时清掉旧页，避免筛选失败后把新查询的第二页拼到旧列表上。 */
+function reloadFromFirstPage(): void {
   page.value = 0;
-  projects.value = [];
-  socials.value = {};
-  listings.value = {};
-  total.value = 0;
+  if (scope.value !== 'library') {
+    projects.value = [];
+    socials.value = {};
+    listings.value = {};
+  }
+  total.value = null;
+  hasMore.value = undefined;
   droppedCount.value = 0;
   failure.value = null;
   loadedOnce.value = false;
@@ -428,22 +417,17 @@ const displayProjects = computed<WorkshopProjectMeta[]>(() => {
   return source.filter(matchesLocalFilters);
 });
 
-/** 用户按「取消」：掐掉请求并退出忙碌态，屏幕保留上一次的结果 */
-function cancelLoad(): void {
-  abortInflight();
-  loading.value = false;
-}
-
-function reloadFromFirstPage(): void {
-  page.value = 0;
-  void load().then(() => nextTick(scrollResultsToTop));
+function selectScope(next: BrowseScope): void {
+  if (scope.value === next) return;
+  scope.value = next;
+  reloadFromFirstPage();
 }
 
 // 搜索词防抖 350ms —— 每敲一个字发一次请求既浪费上游也让结果闪烁。
 // 本地视图里筛选不过网，`displayProjects` 会自己重算，一发请求都不必发。
 watch(search, () => {
   if (!isServerScope.value) return;
-  if (debounceTimer) clearTimeout(debounceTimer);
+  abortInflight();
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     reloadFromFirstPage();
@@ -489,7 +473,7 @@ function scrollResultsToTop(): void {
 
 /** 追加下一页（对齐上游 `loadMoreProjects`） */
 function loadMore(): void {
-  if (loading.value || loadingMore.value || !canLoadMore.value) return;
+  if (debounceTimer || loading.value || loadingMore.value || !canLoadMore.value) return;
   void load(false, true);
 }
 
@@ -502,15 +486,11 @@ watch(
       void load();
     } else {
       abortInflight();
-      loading.value = false;
     }
   },
 );
 
-onBeforeUnmount(() => {
-  abortInflight();
-  if (debounceTimer) clearTimeout(debounceTimer);
-});
+onBeforeUnmount(abortInflight);
 
 // ═══ 失败文案 ═══
 
@@ -555,7 +535,7 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
             {{ opt.label }}
           </option>
         </select>
-        <AppButton v-if="loading" variant="secondary" size="sm" @click="cancelLoad">
+        <AppButton v-if="loading" variant="secondary" size="sm" @click="abortInflight">
           取消
         </AppButton>
         <!-- 「刷新」是用户表达「我要最新的」的唯一入口 → 唯一一处传 force。
@@ -593,9 +573,7 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
               ? '正在加载更多项目…'
               : failure
                 ? failureText
-                : isServerScope
-                  ? `已加载 ${projects.length} 个，共 ${total} 个项目。`
-                  : `${displayProjects.length} 个项目。`
+                : countText
         }}
       </p>
 
@@ -666,7 +644,15 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
             :disabled="loading || loadingMore"
             @click="loadMore"
           >
-            {{ loadingMore ? '加载中…' : failure ? '重试' : `加载更多（剩余 ${remaining} 个）` }}
+            {{
+              loadingMore
+                ? '加载中…'
+                : failure
+                  ? '重试'
+                  : remaining
+                    ? `加载更多（剩余 ${remaining} 个）`
+                    : '加载更多'
+            }}
           </AppButton>
         </div>
 
@@ -683,13 +669,7 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
 
     <template #footer>
       <div class="wk-pager">
-        <span class="wk-pager-info">
-          <template v-if="!isServerScope">{{ displayProjects.length }} 个项目</template>
-          <template v-else-if="loadedOnce">
-            已加载 {{ projects.length }} / {{ total }} 个项目
-          </template>
-          <template v-else>共 {{ total }} 个项目</template>
-        </span>
+        <span class="wk-pager-info">{{ countText }}</span>
       </div>
     </template>
   </AppModal>
@@ -732,6 +712,7 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
 }
 .wk-search {
   flex: 1;
+  min-width: 0;
   min-height: 36px;
   padding: var(--theme-spacing-sm) var(--theme-spacing-md);
   background: var(--theme-content-bg);
@@ -767,6 +748,7 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
 /* ── 视图切换条 ── */
 .wk-scopebar {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--theme-spacing-xs);
 }
 .wk-scopechip {
@@ -841,7 +823,7 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
 }
 .wk-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr));
   gap: var(--theme-spacing-md);
 }
 
@@ -1043,6 +1025,18 @@ const failureText = computed(() => (failure.value ? describeFailure(failure.valu
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .wk-toolbar {
+    flex-wrap: wrap;
+  }
+  .wk-search {
+    flex-basis: 100%;
+  }
+  .wk-sort {
+    flex: 1;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

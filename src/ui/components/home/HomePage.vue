@@ -2,7 +2,6 @@
 import { ref, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
-import { useWorkshopStore } from '../../stores/workshop-store';
 import { useContentStore } from '../../stores/content-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useApiSourceStore } from '../../stores/api-source-store';
@@ -14,7 +13,6 @@ import {
 import HomeOnboarding from './HomeOnboarding.vue';
 import { VERSION } from '@engine/index';
 import { FloorStore } from '@engine/turn/floor-store';
-import { hasExtensionWork } from '../workshop/workshop-lock';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import AboutSection from '../settings/AboutSection.vue';
@@ -27,7 +25,6 @@ import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
 
 const game = useGameStore();
 const ui = useUIStore();
-const workshop = useWorkshopStore();
 const backdropReady = ref(false);
 const backdrop = ref<InstanceType<typeof AstralDriftBackdrop> | null>(null);
 
@@ -63,28 +60,6 @@ function onActionClick(event: Event) {
   if (!actionButtonOf(event)) return;
   backdrop.value?.pulse?.();
 }
-
-/**
- * 扩展管理入口（H-02，2026-11-14）：只在扩展管理页上**有事可做**时显示 ——
- * 工坊已解锁，或至少装过一个社区扩展（可启用 / 卸载）。判定在 `workshop-lock.ts`
- * 的 `hasExtensionWork`，与扩展管理页读同一个锁定常量。工坊 store 还没读完时先不显示，
- * 免得按钮闪一下又消失；按钮列是 flex + gap，整颗不渲染不会留下空隙。
- * 设置页与游戏菜单里的入口不受这里影响。
- *
- * 这个开关从来不是安全边界：入口不显示时，已安装项目照样能在游戏页启用 ——
- * 它只挡首页那一个按钮。
- *
- * 当前执行边界：**用户装过的**正则 replacement 在 opaque `sandbox="allow-scripts"` iframe
- * 中运行，可加载远程资源并调用网络 API，但拿不到父页面 DOM、Dexie、应用存储或 API Key；
- * 每个富命中独占一个 frame，未命中正文留在宿主原生文本面。模型输出合成的
- * `<item_info>` / `<task_info>` 卡片走收紧的一档：nonce-only `script-src` +
- * `connect-src 'none'`，不注入共享 `regexStorage`。世界书 EJS 由 QuickJS 隔离并
- * fail-closed。网络开启意味着规则仍可发送该命中的 replacement/capture，
- * 详见 `docs/reviews/2026-08-02-workshop-regex-compatibility.md`。
- */
-const showExtensionEntry = computed(() =>
-  hasExtensionWork({ ready: workshop.ready, installedCount: workshop.projects.length }),
-);
 
 const savesLoaded = ref(false);
 const turnSaves = ref<{ id: string; updatedAt: number }[]>([]);
@@ -158,11 +133,6 @@ const DevQuickTestRow = import.meta.env.DEV
 onMounted(async () => {
   await nextTick();
   document.body.classList.add('home-entered');
-  // 读取已装社区扩展（决定「扩展管理」按钮显隐）。与 App.vue 启动链共用同一个 Promise；
-  // 失败时按钮保持隐藏，不拦首页其余部分。
-  workshop.init().catch(() => {
-    /* 失败原因记在 workshop.initError，扩展管理页会显示 */
-  });
   // 引导面板的两份前置数据：两个调用都幂等（与启动链共用同一个 Promise）。
   // 内容态读失败按「已读完、未装包」处理；API 源读失败则保持未知，面板不出现。
   apiSources.initialize().catch(() => undefined);
@@ -343,9 +313,7 @@ async function startOrContinue() {
           >
             <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>存 档 管 理
           </AppButton>
-          <!-- 入口显隐：见 script 里的 showExtensionEntry（H-02） -->
           <AppButton
-            v-if="showExtensionEntry"
             variant="secondary"
             size="lg"
             block

@@ -3,18 +3,18 @@
  *
  * 设计: docs/planning/2026-07-31-creative-workshop-compat-design.md D10/D12
  *
- * 工坊条目与其它条目**一视同仁**: 启用信息就是存档 `metadata.enabledWorldBookEntries`
- * 里的全局命名空间 UID。本模块不引入第二套启用存储。
- * 不给工坊分区加缺省反转，也不改变 `filterBooksByEnabledEntries`。
- *
- * 存在的理由只有一个: UI 粒度是**项目**，存储粒度是**条目**（D12）。把「项目 ↔ 一组
- * uid 串」这层展开/回读做成纯函数，捏人页（建档前）与每存档面板（建档后）就能共用
- * 同一套语义 —— 两处各写一遍必然在「取消勾选要删哪些串」上分叉。
+ * 楼层存档使用项目引用，运行时再从本机安装目录读取世界书和美化规则。
+ * 旧楼层档按完整条目 UID 集合识别，非楼层存档仍使用 metadata.enabledWorldBookEntries。
  *
  * 纯度约束: 无 I/O、无 Dexie、无 Vue、无浏览器全局。
  */
-import type { WorkshopProject, WorldBook } from '@engine/types/types';
-import { WORKSHOP_PARTITION, workshopBookId } from '@engine/workshop/workshop-types';
+import type { BeautifierRule, WorkshopProject, WorldBook } from '@engine/types/types';
+import type { CreationEntry } from '@engine/turn/creation';
+import {
+  WORKSHOP_PARTITION,
+  workshopBookId,
+  workshopRuleId,
+} from '@engine/workshop/workshop-types';
 
 import { uidPartition } from '@engine/content/worldbook-uid';
 
@@ -33,6 +33,8 @@ export interface WorkshopEnableOption {
   tags: string[];
   /** 该项目全部条目的 uid（升序、去重）。空数组 = 项目装着但没有世界书条目（可能只带正则） */
   entryUids: string[];
+  /** 纯美化项目也可在楼层存档中启用。 */
+  hasRules?: boolean;
 }
 
 /**
@@ -46,6 +48,7 @@ export interface WorkshopEnableOption {
 export function buildWorkshopEnableOptions(
   projects: readonly WorkshopProject[],
   books: readonly WorldBook[],
+  rules: readonly BeautifierRule[] = [],
 ): WorkshopEnableOption[] {
   const bookById = new Map<string, WorldBook>();
   for (const book of books) {
@@ -69,9 +72,30 @@ export function buildWorkshopEnableOptions(
       version: project.installedVersion || project.version || '',
       tags: Array.isArray(project.tags) ? [...project.tags] : [],
       entryUids: [...uids].sort((a, b) => a.localeCompare(b)),
+      hasRules: rules.some((rule) => rule.id.startsWith(workshopRuleId(project.id, ''))),
     });
   }
   return options;
+}
+
+/** 楼层档只留项目引用，避免写入过期正文，也能引用只有美化规则的项目。 */
+export function workshopReference(option: WorkshopEnableOption): CreationEntry {
+  return { uid: workshopBookId(option.projectId), name: option.name, keys: [], order: 0 };
+}
+
+/** 新档按书引用读取。旧楼层档仍按完整的条目 UID 集合识别，残缺选择需重新勾选。 */
+export function floorWorkshopProjectIds(
+  options: readonly WorkshopEnableOption[],
+  save: { workshopEntries: readonly Pick<CreationEntry, 'uid'>[] },
+): string[] {
+  const ids = new Set(save.workshopEntries.map((entry) => entry.uid));
+  return options
+    .filter(
+      (o) =>
+        ids.has(workshopBookId(o.projectId)) ||
+        (o.entryUids.length > 0 && o.entryUids.every((uid) => ids.has(uid))),
+    )
+    .map((o) => o.projectId);
 }
 
 /** 一个项目展开成的存档 token（D12: 勾一个项目 = 写入其**全部**条目） */

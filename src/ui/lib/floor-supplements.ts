@@ -4,11 +4,15 @@ import { floorMemories, floorPlot } from '@engine/turn/floor-context';
 import { projectPlotThreadSurface } from '@engine/plot/plot-threads';
 import { floorThreads } from '@engine/turn/floor-plot-threads';
 import { userLore } from '@engine/turn/prompt/user-lore';
+import { floorWorkshopSelection, workshopCoreUid } from '@engine/turn/creation';
+import { workshopBookId } from '@engine/workshop/workshop-types';
 import { row } from '@engine/turn/actions/shared';
 import type { CardPrompt } from '@engine/turn/prompt/types';
 import type { TurnClient } from '@engine/turn/session';
 import { useSettingsStore } from '../stores/settings-store';
 import { useWorldBookStore } from '../stores/worldbook-store';
+import { useWorkshopStore } from '../stores/workshop-store';
+import { buildWorkshopEnableOptions, floorWorkshopProjectIds } from './workshop-enable';
 import { readPluginInputs } from './plugin-run-signals';
 import { memoryLine, recallFloorMemories, recallSettings } from './floor-recall';
 import { floorEventOffers } from './floor-events';
@@ -23,6 +27,7 @@ export function floorSupplements(
 ): NonNullable<TurnClient['supplements']> {
   const settings = useSettingsStore().settings;
   const books = useWorldBookStore();
+  const workshop = useWorkshopStore();
   return async (parent, input, signal, replay) => {
     const floor = parent.floor;
     const meta = row(floor.data.runtime.meta);
@@ -41,12 +46,26 @@ export function floorSupplements(
     const selected = new Set(creation?.extraEntries.map((e) => e.uid));
     for (const entry of [creation?.core, ...(creation?.characters ?? [])])
       if (entry?.content !== undefined) selected.add(entry.uid);
+    const workshopEntries = floorWorkshopSelection(creation, parent.notes);
+    const workshopBooks = new Set<string>();
+    if (workshopEntries.length) {
+      await workshop.init();
+      const options = buildWorkshopEnableOptions(workshop.projects, books.books);
+      for (const id of floorWorkshopProjectIds(options, { workshopEntries }))
+        workshopBooks.add(workshopBookId(id));
+    }
+    const coreUid = creation?.core && workshopCoreUid(creation.core);
+    const workshopCoreName =
+      coreUid && workshopBooks.has(coreUid)
+        ? workshop.projects.find((project) => workshopBookId(project.id) === coreUid)?.name
+        : undefined;
     const extra = userLore(
       books.books,
       getActivePackPayload()?.worldBooks ?? [],
       card,
       { location: scene.location, gameTime: scene.time ?? undefined, recentText },
       selected,
+      workshopBooks,
     );
     const records = floorMemories(meta, floor.saveId);
     const recall = recallSettings();
@@ -101,6 +120,7 @@ export function floorSupplements(
       : readPluginInputs(floor.saveId, source);
     return {
       ...extra,
+      ...(workshopCoreName ? { workshopCoreName } : {}),
       ...(matches.length ? { memories: [plain({ 记忆: matches })] } : {}),
       ...(random ? { eventState: { day: random.day, flags: random.flags } } : {}),
       events,

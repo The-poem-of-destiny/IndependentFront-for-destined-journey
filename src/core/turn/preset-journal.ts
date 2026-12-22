@@ -4,7 +4,7 @@ import type { TurnClient, TurnView } from './session';
 import type { CardPrompt, PromptPlugin, PromptTrace } from './prompt/types';
 import { selectLore } from './prompt/world';
 import { creationLore } from './prompt/creation-lore';
-import { activeRole, scopedCardPrompt } from './creation';
+import { activeRole, scopedCardPrompt, withoutWorkshopSnapshots } from './creation';
 import { createMacros } from './prompt/macros';
 import { applyNsfwMode } from '../content/nsfw-filter';
 import { runPresetPlugin } from './preset-plugin';
@@ -266,12 +266,15 @@ export async function summarizeBranch(
     const base =
       retry && retry.floorId !== view.floor.id ? await store.branch(saveId, retry.floorId) : view;
     if (!base) throw new Error('总结所在楼层已不存在，请重新读取');
-    const creation = activeRole(history[0]?.data.creation, base.floor.data.runtime.meta);
+    const extra = await client.supplements?.(base, query.data.backgroundQuery, signal, {});
+    signal.throwIfAborted();
+    const creation = withoutWorkshopSnapshots(
+      activeRole(history[0]?.data.creation, base.floor.data.runtime.meta),
+      extra?.workshopCoreName,
+    );
     // 只查静态资料。人物开关与正文一致，不能按当前时间替过去的核心展开日期宏。
     const scoped = scopedCardPrompt(card, creation);
     const overrides = new Map<number, string>();
-    const extra = await client.supplements?.(base, query.data.backgroundQuery, signal, {});
-    signal.throwIfAborted();
     const ignored = new Set(extra?.excludedLore);
     const lore = creation
       ? creationLore(

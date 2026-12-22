@@ -1,5 +1,4 @@
 import { FloorStore, type FloorNotes } from '@engine/turn/floor-store';
-import { createdRole } from '@engine/turn/creation';
 
 /** 本机确认从不随存档导出。删档后清理本机标记，避免重新导入同一备份时复用。 */
 export async function forgetFloorPlugins(saveId: string) {
@@ -17,7 +16,7 @@ export async function listPluginSaves() {
         name,
         enabledPluginIds: enabledPluginIds ?? [],
         pluginHardened: !!pluginHardened,
-        workshopEntries: createdRole.shape.extraEntries.safeParse(workshopEntries).data ?? [],
+        workshopEntries: (workshopEntries ?? []).map(({ uid }) => ({ uid })),
       }),
     );
   } finally {

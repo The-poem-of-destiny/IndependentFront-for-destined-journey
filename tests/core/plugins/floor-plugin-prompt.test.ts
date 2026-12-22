@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { renderFloorPluginPrompt, withWorkshopEntries } from '@engine/plugins/floor-plugin-prompt';
+import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
+import { renderFloorPluginPrompt } from '@engine/plugins/floor-plugin-prompt';
 import { PLUGIN_LIMITS } from '@engine/plugins/plugin-surface';
 
 describe('楼层普通插件资料', () => {
@@ -16,13 +17,21 @@ describe('楼层普通插件资料', () => {
       disabledCharacters: [],
       extraEntries: [custom, old],
     };
-    expect(withWorkshopEntries(role, undefined)).toBe(role);
-    expect(withWorkshopEntries(role, [{}])).toBe(role);
-    expect(withWorkshopEntries(role, [next, entry('user:extra/other')])?.extraEntries).toEqual([
-      custom,
-      next,
+    expect(floorWorkshopSelection(role, undefined)).toEqual([old]);
+    expect(floorWorkshopSelection(role, { workshopEntries: [custom] })).toEqual([]);
+    expect(floorWorkshopSelection(role, { workshopEntries: [{}] })).toEqual([]);
+    expect(floorWorkshopSelection(role, { workshopEntries: [next] })).toEqual([next]);
+    expect(floorWorkshopSelection(role, { workshopEntries: [] })).toEqual([]);
+    const uuid = 'd4f44dec-5e9a-4c3b-87a7-aa0b70eaeeff';
+    const legacy = { ...role, core: entry(uuid) };
+    expect(floorWorkshopSelection(legacy, { workshopEntries: [] }).map((e) => e.uid)).toEqual([
+      'workshop:' + uuid,
     ]);
-    expect(withWorkshopEntries(role, [])?.extraEntries).toEqual([custom]);
+    expect(
+      floorWorkshopSelection(legacy, { workshopEntries: [], workshopEntriesVersion: 2 }),
+    ).toEqual([]);
+    expect(withoutWorkshopSnapshots(legacy)?.core).toBeUndefined();
+    expect(withoutWorkshopSnapshots(role)?.extraEntries).toEqual([custom]);
     expect(role.extraEntries).toEqual([custom, old]);
   });
   it('常驻和当轮说明有归属、限长且不会引入标签或宏', () => {

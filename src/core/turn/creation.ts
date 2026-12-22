@@ -3,6 +3,12 @@ import type { CardPrompt } from './prompt/types';
 import type { WorldBook, WorldBookEntry } from '../types/types';
 import { filterNsfwText } from '../content/nsfw-filter';
 import { LOCAL_COMBAT_ENABLED } from './actions/combat';
+import {
+  WORKSHOP_BOOK_ID_PREFIX,
+  WORKSHOP_PARTITION,
+  workshopBookId,
+} from '../workshop/workshop-types';
+import { uidPartition } from '../content/worldbook-uid';
 
 /** 只有当前内容源的核心和角色分区可以解析创建时保存的原书引用。 */
 export function creationEntries(books: readonly WorldBook[] = []) {
@@ -16,7 +22,7 @@ const entry = z.strictObject({
   name: z.string(),
   keys: z.array(z.string()),
   order: z.number(),
-  // 包内条目仅保存引用。工坊或玩家提供的文本始终按资料读取。
+  // 包内条目和工坊项目仅保存引用。旧档可能仍含工坊正文。
   content: z.string().optional(),
 });
 
@@ -35,6 +41,61 @@ export const createdRole = z.strictObject({
   extraEntries: z.array(entry),
 });
 export type CreatedRole = z.infer<typeof createdRole>;
+
+/** 早期楼层档把工坊命定核心的项目 UUID 和拼接正文直接写在 core 上。 */
+export function workshopCoreUid(core: CreationEntry) {
+  if (core.uid.startsWith(WORKSHOP_BOOK_ID_PREFIX)) return core.uid;
+  if (core.content !== undefined && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(core.uid))
+    return workshopBookId(core.uid);
+}
+
+function isWorkshopEntry({ uid }: CreationEntry) {
+  return uid.startsWith(WORKSHOP_BOOK_ID_PREFIX) || uidPartition(uid) === WORKSHOP_PARTITION;
+}
+
+/** 旧版笔记只覆盖附加项。新版的完整项目选择可以显式停用建档时的工坊核心。 */
+export function floorWorkshopSelection(
+  creation: CreatedRole | undefined,
+  notes?: Record<string, unknown>,
+) {
+  const override = notes?.workshopEntries;
+  const entries = (
+    override === undefined
+      ? (creation?.extraEntries ?? [])
+      : (createdRole.shape.extraEntries.safeParse(override).data ?? [])
+  ).filter(isWorkshopEntry);
+  const core = creation?.core;
+  const uid = core && workshopCoreUid(core);
+  if (!core || !uid) return entries;
+  if (override !== undefined && (notes?.workshopEntriesVersion === 2 || core.uid === uid))
+    return entries;
+  return [...entries, { uid, name: core.name, order: 0, keys: [] }];
+}
+
+/** 旧楼层档可能带着已卸载的工坊正文。新请求只从当前安装目录读取工坊资料。 */
+export function withoutWorkshopSnapshots(role: CreatedRole | undefined, workshopCoreName?: string) {
+  if (!role) return;
+  const isWorkshopCore = role.core && workshopCoreUid(role.core);
+  let persona = role.persona;
+  if (isWorkshopCore && role.core && role.core.name !== workshopCoreName) {
+    // 只替换创角自动记录且仍指向原项目的字段，保留玩家自行填写的人设。
+    try {
+      const profile = JSON.parse(persona);
+      if (profile?.玩家角色 && profile.命定核心 === role.core.name) {
+        profile.命定核心 = workshopCoreName;
+        persona = JSON.stringify(profile);
+      }
+    } catch {
+      // 兼容纯文本人设。
+    }
+  }
+  return {
+    ...role,
+    persona,
+    core: isWorkshopCore ? undefined : role.core,
+    extraEntries: role.extraEntries.filter((entry) => !isWorkshopEntry(entry)),
+  };
+}
 
 /** 仅覆盖当前分支确认过的资料，保留第零楼供回退和原条件重抽。 */
 export function activeRole(role: CreatedRole | undefined, meta: unknown) {

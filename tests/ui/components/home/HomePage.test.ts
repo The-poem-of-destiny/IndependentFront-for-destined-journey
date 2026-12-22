@@ -6,15 +6,9 @@ import { defineComponent, h } from 'vue';
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils';
 import HomePage from '../../../../src/ui/components/home/HomePage.vue';
 import HomeOnboarding from '../../../../src/ui/components/home/HomeOnboarding.vue';
-import { useWorkshopStore } from '../../../../src/ui/stores/workshop-store';
 import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
 import { useContentStore } from '../../../../src/ui/stores/content-store';
 import { useApiSourceStore } from '../../../../src/ui/stores/api-source-store';
-
-/** 取被替身的工坊 store（响应式），按替身形状读写 */
-function workshopMock(): { ready: boolean; projects: Array<{ id: string }> } {
-  return useWorkshopStore() as unknown as { ready: boolean; projects: Array<{ id: string }> };
-}
 
 /** 取被替身的设置 / 内容 / API 源 store（响应式） */
 function settingsMock(): { apiPool: unknown[]; onboardingDismissed: boolean } {
@@ -32,6 +26,7 @@ function apiSourcesMock(): { initialized: boolean } {
 
 const mocks = vi.hoisted(() => ({
   turnCardEnabled: false,
+  turnSource: 'pack' as 'pack' | 'pinned',
   saveIndex: vi.fn<() => Promise<{ id: string; updatedAt: number }[]>>(),
   game: {
     saves: [] as Array<{
@@ -72,11 +67,6 @@ const mocks = vi.hoisted(() => ({
     initialized: true,
     initialize: vi.fn<() => Promise<void>>(),
   },
-  workshop: {
-    ready: true,
-    projects: [{ id: 'p1' }] as Array<{ id: string }>,
-    init: vi.fn<() => Promise<void>>(),
-  },
   database: {
     getSave: vi.fn(),
     getCharacters: vi.fn(),
@@ -98,17 +88,12 @@ vi.mock('../../../../src/ui/lib/turn-route', () => ({
     return mocks.turnCardEnabled;
   },
   get turnSource() {
-    return mocks.turnCardEnabled ? 'pack' : undefined;
+    return mocks.turnCardEnabled ? mocks.turnSource : undefined;
   },
   TURN_LIST: '@list',
 }));
 vi.mock('../../../../src/ui/stores/game-store', () => ({ useGameStore: () => mocks.game }));
 vi.mock('../../../../src/ui/stores/ui-store', () => ({ useUIStore: () => mocks.ui }));
-vi.mock('../../../../src/ui/stores/workshop-store', async () => {
-  const { reactive } = await import('vue');
-  const store = reactive(mocks.workshop);
-  return { useWorkshopStore: () => store };
-});
 vi.mock('../../../../src/ui/stores/settings-store', async () => {
   const { reactive } = await import('vue');
   const store = reactive(mocks.settings);
@@ -170,6 +155,7 @@ async function mountHome() {
 
 beforeEach(() => {
   mocks.turnCardEnabled = false;
+  mocks.turnSource = 'pack';
   mocks.saveIndex.mockReset().mockResolvedValue([]);
   mocks.game.saves.length = 0;
   mocks.game.loadSaves.mockReset().mockResolvedValue();
@@ -177,10 +163,6 @@ beforeEach(() => {
   mocks.ui.openSettings.mockReset();
   mocks.ui.openSaveManager.mockReset();
   mocks.ui.toast.mockReset();
-  const workshop = workshopMock();
-  workshop.ready = true;
-  workshop.projects = [{ id: 'p1' }];
-  mocks.workshop.init.mockReset().mockResolvedValue();
   mocks.database.getSave.mockReset().mockResolvedValue(undefined);
   mocks.database.getCharacters.mockReset().mockResolvedValue([]);
   mocks.database.getSaveProfile.mockReset().mockResolvedValue(undefined);
@@ -338,58 +320,14 @@ describe('HomePage 背景联动', () => {
 });
 
 describe('HomePage 扩展管理入口', () => {
-  it('装过社区扩展时显示“扩展管理”并进入扩展管理页', async () => {
+  it.each(['pack', 'pinned'] as const)('%s 来源无需先安装项目即可进入扩展管理', async (source) => {
+    mocks.turnCardEnabled = true;
+    mocks.turnSource = source;
     const home = await mountHome();
     const button = home.get('.btn-extensions');
-
-    expect(mocks.workshop.init).toHaveBeenCalled();
     expect(button.text().replace(/\s/g, '')).toBe('扩展管理');
     await button.trigger('click');
-
     expect(mocks.ui.navigate).toHaveBeenCalledWith('extensions');
-  });
-
-  it('工坊锁定且没有安装任何社区扩展时隐藏入口，其余按钮依次紧接', async () => {
-    workshopMock().projects = [];
-    const home = await mountHome();
-
-    expect(home.find('.btn-extensions').exists()).toBe(false);
-    const labels = home
-      .get('.btn-column')
-      .findAll('button')
-      .map((button) => button.text().replace(/\s/g, ''));
-    expect(labels).toEqual(['✦新建存档', '存档管理', '设置', '关于', '退出']);
-  });
-
-  it('已安装项目还没读完时先不显示，读完且有项目后再出现（不闪烁）', async () => {
-    const workshop = workshopMock();
-    workshop.ready = false;
-    workshop.projects = [];
-    let resolveInit: () => void = () => {};
-    mocks.workshop.init.mockReturnValue(
-      new Promise<void>((resolve) => {
-        resolveInit = resolve;
-      }),
-    );
-    const home = await mountHome();
-    expect(home.find('.btn-extensions').exists()).toBe(false);
-
-    workshop.projects = [{ id: 'p1' }];
-    workshop.ready = true;
-    resolveInit();
-    await flushPromises();
-    expect(home.find('.btn-extensions').exists()).toBe(true);
-  });
-
-  it('读取已安装项目失败时保持隐藏，不影响首页其余部分', async () => {
-    const workshop = workshopMock();
-    workshop.ready = false;
-    workshop.projects = [];
-    mocks.workshop.init.mockRejectedValue(new Error('读库失败'));
-    const home = await mountHome();
-
-    expect(home.find('.btn-extensions').exists()).toBe(false);
-    expect(home.find('.btn-settings').exists()).toBe(true);
   });
 });
 

@@ -290,6 +290,7 @@ export interface WorkshopSourceEntry {
   name: string;
   content: string;
   enabled: boolean;
+  constant?: boolean;
   key: string[];
   keysecondary: string[];
   selectiveLogic: 0 | 1 | 2 | 3;
@@ -339,6 +340,8 @@ export interface WorkshopInstallInput extends WorkshopPayload {
 
 /** 本项目当前已装条目；UID 由项目 ID 与条目名确定性生成，不使用全局游标。 */
 export interface InstallRegistry {
+  /** 只有美化规则的已装项目也需要更新确认。 */
+  installed?: boolean;
   /** 本项目当前已装的条目（更新时按名匹配用）；首装省略或传空数组 */
   existingEntries?: WorldBookEntry[];
 }

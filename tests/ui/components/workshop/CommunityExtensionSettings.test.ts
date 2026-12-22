@@ -6,6 +6,8 @@ import { flushPromises, mount } from '@vue/test-utils';
 import CommunityExtensionSettings from '../../../../src/ui/components/workshop/CommunityExtensionSettings.vue';
 
 const h = vi.hoisted(() => ({
+  ui: { turnSaveId: null as string | null },
+  beautifier: { userRules: [] as any[] },
   plugins: {
     activeFloorId: null as string | null,
     floorSaves: [] as any[],
@@ -22,6 +24,10 @@ const h = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('../../../../src/ui/stores/ui-store', () => ({ useUIStore: () => h.ui }));
+vi.mock('../../../../src/ui/stores/beautifier-store', () => ({
+  useBeautifierStore: () => h.beautifier,
+}));
 vi.mock('../../../../src/ui/stores/plugin-store', () => ({ usePluginStore: () => h.plugins }));
 vi.mock('../../../../src/ui/stores/workshop-store', () => ({ useWorkshopStore: () => h.workshop }));
 vi.mock('../../../../src/ui/stores/worldbook-store', () => ({
@@ -31,6 +37,8 @@ vi.mock('../../../../src/ui/stores/worldbook-store', () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   h.plugins.activeFloorId = null;
+  h.ui.turnSaveId = null;
+  h.beautifier.userRules = [];
   h.plugins.floorSaves = [
     {
       saveId: 'save-1',
@@ -75,7 +83,43 @@ describe('CommunityExtensionSettings', () => {
     expect(wrapper.text()).toContain('启用状态按存档分别保存');
   });
 
-  it('勾选项目时只为指定存档保存该项目的文本条目', async () => {
+  it('游戏中进入优先配置当前档，首页进入默认选最近的档', async () => {
+    h.plugins.floorSaves.push({ saveId: 'save-2', name: '旅途二', workshopEntries: [] });
+    const home = mount(CommunityExtensionSettings);
+    await flushPromises();
+    expect(home.get('select').element.value).toBe('save-2');
+    home.unmount();
+    h.ui.turnSaveId = 'save-1';
+    const game = mount(CommunityExtensionSettings);
+    await flushPromises();
+    expect(game.get('select').element.value).toBe('save-1');
+  });
+
+  it('读取失败时不展示过期的存档选择，重试成功后再允许勾选', async () => {
+    h.plugins.loadFloorSaves.mockRejectedValueOnce(new Error('读取失败'));
+    const wrapper = mount(CommunityExtensionSettings);
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toContain('读取存档失败');
+    expect(wrapper.find('select').exists()).toBe(false);
+    expect(wrapper.find('input').exists()).toBe(false);
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('select').element.value).toBe('save-1');
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+  });
+
+  it('已启用的纯美化项目可独立关闭', async () => {
+    h.worldbooks.books = [];
+    h.beautifier.userRules = [{ id: 'workshop-rule:p1:r' }];
+    h.plugins.floorSaves[0].workshopEntries = [{ uid: 'workshop:p1' }];
+    const wrapper = mount(CommunityExtensionSettings);
+    await flushPromises();
+    expect(wrapper.text()).toContain('仅美化规则');
+    await wrapper.get('input[type="checkbox"]').setValue(false);
+    expect(h.plugins.setWorkshopEntries).toHaveBeenCalledWith('save-1', []);
+  });
+
+  it('勾选项目时只为指定存档保存项目引用，不复制世界书正文', async () => {
     const wrapper = mount(CommunityExtensionSettings);
     await flushPromises();
 
@@ -84,13 +128,11 @@ describe('CommunityExtensionSettings', () => {
 
     expect(h.plugins.setWorkshopEntries).toHaveBeenCalledWith('save-1', [
       {
-        uid: 'workshop.p1:creative_workshop/first',
-        name: '第一条',
-        keys: ['测试'],
+        uid: 'workshop:p1',
+        name: '社区扩展一',
+        keys: [],
         order: 0,
-        content: '外部资料',
       },
-      { uid: 'workshop.p1:creative_workshop/second', name: '', keys: [], order: 0, content: '' },
     ]);
   });
 
@@ -102,21 +144,21 @@ describe('CommunityExtensionSettings', () => {
     expect(wrapper.find('select').exists()).toBe(false);
   });
 
-  it('没装社区扩展时的空态不把人引向锁定的创意工坊（W-02）', async () => {
+  it('没装社区扩展时指引进入工坊', async () => {
     h.workshop.projects = [];
     const wrapper = mount(CommunityExtensionSettings);
     await flushPromises();
     expect(wrapper.text()).toContain('尚未安装社区扩展');
-    expect(wrapper.text()).toContain('创意工坊暂未开放');
-    expect(wrapper.text()).not.toContain('可进入创意工坊');
+    expect(wrapper.text()).toContain('可进入创意工坊');
   });
 
   it('启用说明如实描述勾选与不勾选的效果，不再提已删除的 Agent 世界书可见性（W-02）', async () => {
     const wrapper = mount(CommunityExtensionSettings);
     await flushPromises();
     const note = wrapper.get('.wk-note').text();
-    expect(note).toContain('勾选：该扩展的世界书条目和美化规则在本存档生效');
-    expect(note).toContain('未勾选的扩展就完全不参与');
+    expect(note).toContain('按条目开关和关键词');
+    expect(note).toContain('未勾选的扩展不参与');
+    expect(note).toContain('不运行项目脚本');
     expect(note).not.toContain('可见性');
     expect(note).not.toContain('Agent');
   });

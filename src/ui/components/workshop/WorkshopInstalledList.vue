@@ -5,8 +5,7 @@
  * ★ **`droppedNotes` 是本组件的重点，不是脚注。**
  *
  * 安装从来不是无损的：AI-output placement 与消息深度已经接线；`promptOnly`、user-only
- * placement、`trimStrings` 与提示词侧改写仍会丢失。隔离 iframe 允许远程资源与网络 API，
- * 但 parent/宿主 API 与持久 storage 仍会降级；
+ * placement、`trimStrings` 与提示词侧改写仍会丢失。楼层正文禁用脚本，静态资源仍可能联网加载。
  * 载荷缺失时条目取自详情预览……每一条都写进了 `WorkshopProject.droppedNotes`。
  *
  * **丢弃必须 loud**（D16 原话）: 折叠态就把数字摆在行上，一次点击即可看全文。
@@ -37,6 +36,8 @@ import {
 
 const props = defineProps<{
   projects: WorkshopProject[];
+  /** 未配置社区源时仅保留本地维护。 */
+  offline?: boolean;
   /** 正在处理中的项目 id（安装/更新/卸载/查更新），用于禁用该行按钮 */
   busyId?: string;
   /**
@@ -123,7 +124,8 @@ function stateText(p: WorkshopProject): string {
       <li v-for="p in projects" :key="p.id" class="wk-row">
         <div class="wk-row-main">
           <div class="wk-row-head">
-            <button type="button" class="wk-row-name" @click="emit('detail', p.id)">
+            <span v-if="offline" class="wk-row-name">{{ p.name }}</span>
+            <button v-else type="button" class="wk-row-name" @click="emit('detail', p.id)">
               {{ p.name }}
             </button>
             <span class="wk-state" :class="`state-${p.installState}`">{{ stateText(p) }}</span>
@@ -194,7 +196,7 @@ function stateText(p: WorkshopProject): string {
 
         <div class="wk-row-actions">
           <AppButton
-            v-if="p.installState === 'update_available'"
+            v-if="!offline && p.installState === 'update_available'"
             variant="primary"
             size="sm"
             :disabled="busyId === p.id"
@@ -204,7 +206,7 @@ function stateText(p: WorkshopProject): string {
             {{ busyId === p.id && busyAction === 'update' ? '更新中…' : '更新' }}
           </AppButton>
           <AppButton
-            v-else
+            v-else-if="!offline"
             variant="secondary"
             size="sm"
             :disabled="busyId === p.id"
@@ -274,7 +276,10 @@ function stateText(p: WorkshopProject): string {
   text-align: left;
   transition: color var(--theme-transition-fast);
 }
-.wk-row-name:hover {
+span.wk-row-name {
+  cursor: default;
+}
+button.wk-row-name:hover {
   color: var(--theme-primary);
 }
 

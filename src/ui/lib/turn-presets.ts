@@ -413,12 +413,27 @@ async function inspectPreset(
       patch,
       client?.model ?? model,
     );
+    const input = '观察周围的环境。';
+    let supplements;
+    if (view) {
+      const { floorSupplements } = await import('./floor-supplements');
+      supplements = await floorSupplements(prompt, true)(
+        view,
+        input,
+        new AbortController().signal,
+        false,
+      );
+    }
     const result = await assemblePrompt(
       { ...rules, contentId: parent.contentId, prompt },
       parent,
       history,
-      '观察周围的环境。',
-      { seed: 1, context: Math.min(prompt.context, client?.context ?? prompt.context) },
+      input,
+      {
+        ...supplements,
+        seed: 1,
+        context: Math.min(prompt.context, client?.context ?? prompt.context),
+      },
     );
     const wire = await client?.transport.plan?.({
       model: client.model,

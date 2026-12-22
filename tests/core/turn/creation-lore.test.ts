@@ -4,7 +4,11 @@ import { assemblePrompt } from '@engine/turn/prompt';
 import type { ReplayRules } from '@engine/turn/replay';
 import { userLore } from '@engine/turn/prompt/user-lore';
 import { setEngineSettingsProvider } from '@engine/runtime/engine-settings';
-import type { CreatedRole, CreationEntry } from '../../../src/core/turn/creation';
+import {
+  withoutWorkshopSnapshots,
+  type CreatedRole,
+  type CreationEntry,
+} from '../../../src/core/turn/creation';
 import { creationLore } from '../../../src/core/turn/prompt/creation-lore';
 import { renderTemplates } from '../../../src/core/turn/prompt/templates';
 import type { LoreEntry } from '../../../src/core/turn/prompt/types';
@@ -52,6 +56,27 @@ const role: CreatedRole = {
 };
 
 describe('创建时选择的人物与核心', () => {
+  it('工坊核心名称只跟随本档已启用的安装版本，不改原始或手写人设', () => {
+    const player = { 姓名: '旅人', 背景: '玩家后来编辑的背景' };
+    const persona = JSON.stringify({ 玩家角色: player, 命定核心: '旧核心' });
+    const current = {
+      ...role,
+      persona,
+      core: { uid: 'workshop:p1', name: '旧核心', order: 1, keys: [] },
+    };
+    expect(JSON.parse(withoutWorkshopSnapshots(current)!.persona)).toEqual({ 玩家角色: player });
+    expect(JSON.parse(withoutWorkshopSnapshots(current, '新核心')!.persona)).toEqual({
+      玩家角色: player,
+      命定核心: '新核心',
+    });
+    expect(withoutWorkshopSnapshots(current, '旧核心')!.persona).toBe(persona);
+    for (const text of ['保留旧核心', JSON.stringify({ 玩家角色: player, 命定核心: '自订内容' })]) {
+      expect(withoutWorkshopSnapshots({ ...current, persona: text })!.persona).toBe(text);
+    }
+    expect(current.persona).toBe(persona);
+    expect(current.core.name).toBe('旧核心');
+  });
+
   it('内置目录的编辑不绕过本档选择，触发时仅在模板处理完成后注入改写正文', async () => {
     const first = { ...core, key: [], keysecondary: [], order: 100, content: '原始核心甲' };
     const second = { ...first, uid: 'test:system_core/two', content: '原始核心乙' };
