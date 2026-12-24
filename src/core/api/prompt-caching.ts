@@ -34,8 +34,16 @@ export function applyPromptCaching(
   if (input.cachePolicy === 'anthropic') {
     if (input.protocol !== 'anthropic-messages')
       throw new Error('Claude 缓存策略需要 Claude Messages 协议');
+    if (retainedEnd !== undefined && retainedEnd < 0) return;
     const system = input.messages.filter((m) => m.role === 'system' && m.content);
-    const breakpoints = new Set<number>([system.length - 1]);
+    // 原卡可能把静态指令和动态状态合并到同一块。留存范围是断点上界，
+    // 最后一块 system 也必须在该范围内。空 system 不占供应商的块下标。
+    const systemEnd =
+      retainedEnd === undefined
+        ? system.length - 1
+        : input.messages.slice(0, retainedEnd + 1).filter((m) => m.role === 'system' && m.content)
+            .length - 1;
+    const breakpoints = new Set<number>([systemEnd]);
     if (input.cacheStaticSystemCount === undefined) {
       breakpoints.add(0);
     } else {
@@ -49,7 +57,7 @@ export function applyPromptCaching(
     body.system = system.map((m, i) => ({
       type: 'text',
       text: m.content,
-      ...(breakpoints.has(i) ? { cache_control: { type: 'ephemeral' } } : {}),
+      ...(i <= systemEnd && breakpoints.has(i) ? { cache_control: { type: 'ephemeral' } } : {}),
     })) as JsonObject[];
     if (retainedEnd === undefined) {
       body.cache_control = { type: 'ephemeral' };
@@ -75,13 +83,15 @@ export function applyPromptCaching(
     if (input.protocol !== 'openai-chat')
       throw new Error('OpenAI 缓存策略需要 Chat Completions 协议');
     body.prompt_cache_key = input.cacheKey ?? 'direct-cache-v1';
+    if (retainedEnd !== undefined && retainedEnd < 0) return;
     const messages = body.messages as JsonObject[];
     const lastSystem = input.messages.findIndex((m) => m.role !== 'system') - 1;
     // 下标按输入消息算，前提是请求体与输入消息一一对应；条数对不上时退回「最后一条消息」
     const aligned = messages.length === input.messages.length;
     const tail = retainedEnd !== undefined && aligned ? retainedEnd : messages.length - 1;
     for (const i of new Set([0, lastSystem, tail])) {
-      if (i >= 0 && messages[i]) messages[i].prompt_cache_breakpoint = { mode: 'explicit' };
+      if (i >= 0 && i <= tail && messages[i])
+        messages[i].prompt_cache_breakpoint = { mode: 'explicit' };
     }
   }
 }

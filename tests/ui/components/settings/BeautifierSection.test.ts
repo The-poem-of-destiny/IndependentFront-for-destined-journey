@@ -106,6 +106,15 @@ vi.mock('../../../../src/ui/stores/settings-store', () => ({
 import BeautifierSection from '../../../../src/ui/components/settings/BeautifierSection.vue';
 import { useBeautifierStore } from '../../../../src/ui/stores/beautifier-store';
 import { loadPresetRules } from '@engine/story/beautifier';
+import { useUIStore } from '@ui/stores/ui-store';
+
+const readCreation = vi.hoisted(() => vi.fn());
+vi.mock('@engine/turn/floor-store', () => ({
+  FloorStore: class {
+    creation = readCreation;
+    close() {}
+  },
+}));
 
 describe('BeautifierSection 预设规则加载', () => {
   beforeEach(() => {
@@ -128,7 +137,35 @@ describe('BeautifierSection 预设规则加载', () => {
     wrapper.unmount();
   });
 
-  it('设置页展示与 store 同源（同数组引用，无第二份副本）', async () => {
+  it('楼层存档按创建时选中的核心显示自动管理，切档不沿用上一档的锁定状态', async () => {
+    const uid = 'fated:system_core/sample';
+    const ui = useUIStore();
+    const preset = packRules[2]!;
+    preset.autoEnable = { worldBookEntryUids: [uid] };
+    readCreation.mockImplementation(async (id: string) => ({
+      core: { uid: id === 'first' ? uid : 'fated:system_core/other' },
+      characters: [],
+      extraEntries: [],
+    }));
+    try {
+      for (const id of ['first', 'second']) {
+        ui.turnSaveId = id;
+        const wrapper = mount(BeautifierSection);
+        await flushPromises();
+        await vi.waitFor(() => expect(wrapper.find('.loading-placeholder').exists()).toBe(false));
+        expect(readCreation).toHaveBeenCalledWith(id);
+        expect(wrapper.findAll('.rule-locked .rule-name').map((el) => el.text())).toEqual(
+          id === 'first' ? [preset.name] : [],
+        );
+        expect(useBeautifierStore().presetRules[2]?.locked).toBe(false);
+        wrapper.unmount();
+      }
+    } finally {
+      delete preset.autoEnable;
+    }
+  });
+
+  it('设置页展示与 store 同源，展开后所有预设只展示一次', async () => {
     const wrapper = mount(BeautifierSection, { attachTo: document.body });
     await flushPromises();
     await nextTick();

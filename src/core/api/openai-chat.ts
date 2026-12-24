@@ -10,6 +10,12 @@ function cacheReadTokens(usage: JsonObject): number | undefined {
   return finiteNumber(details.cached_tokens);
 }
 
+function reasoningTokens(usage: JsonObject): number | undefined {
+  const details = usage.completion_tokens_details;
+  if (details && typeof details === 'object' && !Array.isArray(details))
+    return finiteNumber(details.reasoning_tokens);
+}
+
 export function buildOpenAiBody(input: LlmBuildInput): JsonObject {
   const body: JsonObject = {
     model: input.model,
@@ -46,6 +52,8 @@ export function buildOpenAiBody(input: LlmBuildInput): JsonObject {
     user_id: input.userId,
   };
   if (input.stop !== undefined) body.stop = input.stop;
+  if (input.topK !== undefined) body.top_k = input.topK;
+  if (input.reasoningEffort) body.reasoning_effort = input.reasoningEffort;
   if (input.stream) body.stream_options = { include_usage: true };
   if (input.tools?.length) {
     body.tools = input.tools as never;
@@ -94,6 +102,7 @@ export function parseOpenAiResponse(input: unknown): NormalizedLlmResponse {
       cacheHit: unwrapped.cache_hit === true,
       cacheReadTokens: cacheReadTokens(usage),
       cacheMissTokens: finiteNumber(usage.prompt_cache_miss_tokens),
+      reasoningTokens: reasoningTokens(usage),
     },
     nativeAssistant: {
       protocol: 'openai-chat',
@@ -122,6 +131,7 @@ export class OpenAiStreamAccumulator implements LlmStreamAccumulator {
       totalTokens: finiteNumber(usage.total_tokens) ?? this.usage.totalTokens,
       cacheReadTokens: cacheReadTokens(usage) ?? this.usage.cacheReadTokens,
       cacheMissTokens: finiteNumber(usage.prompt_cache_miss_tokens) ?? this.usage.cacheMissTokens,
+      reasoningTokens: reasoningTokens(usage) ?? this.usage.reasoningTokens,
     };
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
     if (!choice || typeof choice !== 'object') return out;

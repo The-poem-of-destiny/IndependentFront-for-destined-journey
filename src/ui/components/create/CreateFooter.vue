@@ -118,4 +118,28 @@ defineEmits<{
 .btn-icon {
   margin-right: 4px;
 }
+@media (max-width: 640px) {
+  .create-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--theme-spacing-xs) var(--theme-spacing-sm);
+    padding-bottom: max(var(--theme-spacing-sm), env(safe-area-inset-bottom, 0px));
+    gap: var(--theme-spacing-xs);
+  }
+  .footer-left {
+    justify-content: space-between;
+  }
+  .footer-right {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--theme-spacing-xs);
+  }
+  .blocked-hint {
+    text-align: center;
+  }
+  .footer-nav {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
 </style>

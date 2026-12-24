@@ -169,6 +169,7 @@ export function serializeSettingsForLocalStorage(settings: Record<string, unknow
   const copy = detach(settings);
   // 双角色战斗会话已成为唯一模式，旧试运行开关不再持久化。
   delete copy.combatAgentSplitEnabled;
+  delete copy.stagedNarrative;
   if (copy[API_KEYS_MIGRATED_FLAG]) {
     delete copy.apiPool;
   } else if (Array.isArray(copy.apiPool)) {
@@ -328,13 +329,13 @@ function getDefaults(): UiSettings {
     // 闸门唯一写入点见 lib/fx-gate.ts。
     visualEffects: true,
 
-    // 正文演出（交互式推进）。默认开；旧设置缺这个键时由下方 `{ ...defaults, ...saved }` 补默认。
-    stagedNarrative: true,
     stagedControlsCollapsed: false,
 
     // 开发者模式 —— 默认关闭。只控制诊断入口与原始技术细节；玩家可见的回合活动账本
     // 始终保留游戏语言，不随这个开关消失或变成控制台。
     developerMode: false,
+    // 插件「跟随文件夹自动重载」—— 默认关闭（插件计划 Q9）；只在开发者模式下露出开关
+    pluginDevAutoReload: false,
     // Story 上下文与记忆新模式（实验）—— 默认关闭；仅开发者模式不会连带开启它
     storyContextV2Enabled: false,
     // 完整运行日志（引擎日志器）—— 默认关闭；开了才落盘，粒度默认全部
@@ -357,6 +358,8 @@ function getDefaults(): UiSettings {
       character_update: false,
       item_update: false,
       quest_update: false,
+      // 插件给玩家看的通知条（插件设计 §5.8）：插件作者显式要求可见才会产生，默认显示
+      plugin_note: true,
     },
 
     // 音频系统（全局环境属性，不属于存档状态 — 设计 §4.1）
@@ -475,6 +478,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const merged = { ...defaults, ...saved };
   // 旧版本可能在 localStorage 留有试运行开关；新方案无条件启用，加载时主动清掉幽灵键。
   delete (merged as Record<string, unknown>).combatAgentSplitEnabled;
+  // 正文演出跟随本轮实际使用的 beat 条目，旧的全局偏好不再参与显示。
+  delete (merged as Record<string, unknown>).stagedNarrative;
 
   // Q-18：老用户那 12 张 per-Agent map → `agents`。
   //

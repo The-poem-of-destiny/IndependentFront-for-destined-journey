@@ -4,6 +4,10 @@ import { useUIStore } from '../../stores/ui-store';
 import { confirmLeaveGame } from '../../lib/leave-game-guard';
 import AppModal from '../shared/AppModal.vue';
 import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
+import {
+  usePluginContributions,
+  type PluginContributionEntry,
+} from '../../composables/usePluginContributions';
 
 /**
  * 游戏页的二级菜单（2026-09-13）。
@@ -17,8 +21,12 @@ import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
  * 全屏那项点下去只翻 `game.fullscreenStatus`，而那个布尔值全应用没有第二个读点 ——
  * 摆在这里既骗玩家也占位置。
  */
-const props = defineProps<{ open: boolean }>();
-const emit = defineEmits<{ close: []; feedback: [] }>();
+const props = defineProps<{ open: boolean; turn?: boolean; locked?: boolean }>();
+const emit = defineEmits<{
+  close: [];
+  navigate: [id: Exclude<MenuAction, 'help' | 'feedback'>];
+  feedback: [];
+}>();
 
 const ui = useUIStore();
 
@@ -73,6 +81,16 @@ const items = computed(() =>
   allItems.filter((item) => item.id !== 'feedback' || isPlaytestFeedbackVisible()),
 );
 
+const menuItems = computed(() =>
+  props.turn
+    ? items.value.map((item) => {
+        if (item.id === 'settings') return { ...item, hint: '对话连接 / 预设助手 / 主题 / 音频' };
+        if (item.id === 'saves') return { ...item, hint: '继续游戏 / 新建存档 / 导出与恢复' };
+        return item;
+      })
+    : items.value,
+);
+
 function close() {
   emit('close');
 }
@@ -88,6 +106,17 @@ async function leaveTo(view: 'settings' | 'home' | 'extensions', destination: st
 }
 
 function run(id: MenuAction) {
+  if (id === 'feedback') {
+    close();
+    emit('feedback');
+    return;
+  }
+  if (props.turn && id !== 'help') {
+    if (props.locked) return;
+    close();
+    emit('navigate', id);
+    return;
+  }
   switch (id) {
     case 'settings':
       void leaveTo('settings', '设置');
@@ -102,13 +131,21 @@ function run(id: MenuAction) {
     case 'extensions':
       void leaveTo('extensions', '扩展');
       return;
-    case 'feedback':
-      close();
-      emit('feedback');
-      return;
     case 'help':
       panel.value = 'help';
   }
+}
+
+/**
+ * 插件贡献的菜单项（插件系统设计 §5.7 `game.menu`）：排在内置五项之后，只有文本（不显示插件图标），
+ * 标签只做文本插值。点下去先关菜单再打开插件界面 —— 插件窗不占弹窗位，叠在菜单下面会被挡住。
+ */
+const pluginMenu = usePluginContributions();
+const pluginItems = pluginMenu.entriesFor('game.menu');
+
+function runPlugin(entry: PluginContributionEntry) {
+  close();
+  pluginMenu.open(entry);
 }
 
 /** 帮助内容与代码逐条对齐（改键位/交互时两处一起改）。 */
@@ -118,7 +155,7 @@ const helpGroups = [
     rows: [
       {
         keys: ['最新一回合下方的按钮'],
-        text: '重新生成 / 回退 / 润色 / 配图 / 复制（第一回合不能回退）',
+        text: '重新生成 / 回退 / 复制',
       },
       { keys: ['右键消息'], text: '同上，作为快捷方式；任意一段正文都可以配图' },
       {
@@ -133,7 +170,7 @@ const helpGroups = [
       },
       {
         keys: ['输入框上方的演出条'],
-        text: '切换全文 / 演出、快进、全部显示；可收起成「演出」标签',
+        text: '快进或显示本楼全部正文，可收起成「演出」标签',
       },
     ],
   },
@@ -152,6 +189,31 @@ const helpGroups = [
     ],
   },
 ];
+const turnHelp = [
+  {
+    title: '游戏操作',
+    rows: [
+      {
+        keys: ['工具栏'],
+        text: '查看角色、背包、地图、分支和回合记录，或调整预设。手机上点「工具」打开。',
+      },
+      {
+        keys: ['最新回复'],
+        text: '右键编辑回复，保存后可手动更新变量。',
+      },
+      { keys: ['场外讨论'], text: '提问、总结或查找记录。讨论不推进剧情。' },
+      { keys: ['存档管理'], text: '继续游戏、新建存档、导出或恢复备份。' },
+    ],
+  },
+  {
+    title: '快捷键',
+    rows: [
+      { keys: ['Enter'], text: '发送行动' },
+      { keys: ['Shift', 'Enter'], text: '换行' },
+      { keys: ['Esc'], text: '先关闭当前窗口，或呼出游戏菜单' },
+    ],
+  },
+];
 </script>
 
 <template>
@@ -165,10 +227,11 @@ const helpGroups = [
   >
     <div v-if="panel === 'menu'" class="menu-list">
       <button
-        v-for="item in items"
+        v-for="item in menuItems"
         :key="item.id"
         class="menu-item"
         :data-menu="item.id"
+        :disabled="turn && locked && item.id !== 'help'"
         @click="run(item.id)"
       >
         <i :class="item.icon" aria-hidden="true" />
@@ -177,10 +240,26 @@ const helpGroups = [
           <span class="menu-item-hint">{{ item.hint }}</span>
         </span>
       </button>
+      <button
+        v-for="entry in pluginItems"
+        :key="entry.key"
+        class="menu-item"
+        :data-plugin-menu="entry.key"
+        @click="runPlugin(entry)"
+      >
+        <i class="fa-solid fa-puzzle-piece" aria-hidden="true" />
+        <span class="menu-item-main">
+          <span class="menu-item-label">{{ entry.label }}</span>
+          <span class="menu-item-hint">插件：{{ entry.pluginName }}</span>
+        </span>
+      </button>
+      <p v-if="turn && locked" class="menu-item-hint" role="status">
+        请先结束当前操作或处理未保存的回复。
+      </p>
     </div>
 
     <div v-else class="help-panel">
-      <section v-for="group in helpGroups" :key="group.title" class="help-group">
+      <section v-for="group in turn ? turnHelp : helpGroups" :key="group.title" class="help-group">
         <h4 class="help-title">{{ group.title }}</h4>
         <div v-for="row in group.rows" :key="row.text" class="help-row">
           <span class="help-keys">
@@ -195,6 +274,10 @@ const helpGroups = [
 </template>
 
 <style scoped>
+.menu-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .menu-list {
   display: flex;
   flex-direction: column;

@@ -3,7 +3,7 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
-import { reactive } from 'vue';
+import { defineComponent, h, reactive } from 'vue';
 import {
   DB_VERSION,
   exportAllData,
@@ -36,8 +36,9 @@ import PresetManager from '../../../src/ui/components/settings/agent/PresetManag
 import AgentConfigPanel from '../../../src/ui/components/settings/agent/AgentConfigPanel.vue';
 import WorldBookSection from '../../../src/ui/components/settings/WorldBookSection.vue';
 import WorldBookEditor from '../../../src/ui/components/settings/WorldBookEditor.vue';
+import { FloorStore } from '../../../src/core/turn/floor-store';
 import DebugPanel from '../../../src/ui/components/game/DebugPanel.vue';
-import { useGameStore } from '../../../src/ui/stores/game-store';
+import { provideFloorUI, type FloorUI } from '../../../src/ui/lib/floor-ui';
 import { useCreateStore } from '../../../src/ui/stores/create-store';
 import {
   createTestPackSigningKeyPair,
@@ -64,6 +65,7 @@ const mockSettingsState = reactive<Record<string, any>>({
   agentPromptEdited: false,
   apiPool: [],
   allowEditBuiltInBooks: false,
+  developerMode: false,
   activeWorldBookId: null,
   loreHistoryMessages: 10,
 });
@@ -110,6 +112,7 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
     }
     mockSettingsState.activePresetId = '';
     mockSettingsState.allowEditBuiltInBooks = false;
+    mockSettingsState.developerMode = false;
     mockProjectDefaults.agents = {};
 
     pinia = createPinia();
@@ -760,6 +763,7 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
       .mockImplementation(() => {});
 
     try {
+      // 3b. 受保护内容包激活时，create-store.exportAIDebugDump 直接禁止导出
       const createStore = useCreateStore();
       (createStore as any).lastPlotGenerationMeta = {
         model: 'test-model',
@@ -771,54 +775,82 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
         rawResponse: '<outline></outline>',
         finishReason: 'stop',
       };
-      expect(createStore.exportAIDebugDump()).toBe(true);
-      const dumpJson = await createBlobs[createBlobs.length - 1]!.text();
-      expect(dumpJson).not.toContain(PRIVATE_TEXT);
-      expect(dumpJson).toContain('[REDACTED:');
+      expect(createStore.exportAIDebugDump()).toBe(false);
+      expect(createBlobs).toHaveLength(0);
 
-      // 3c. DebugPanel.downloadJson 脱敏
-      const gameStore = useGameStore();
-      await gameStore.loadSave('save-v2');
-      gameStore.agentLogHistory.push({
-        id: 'turn-debug-1',
-        saveId: 'save-v2',
-        turn: 1,
-        sourceMessageId: 'msg-1',
-        status: 'completed',
-        startedAt: Date.now(),
-        completedAt: Date.now(),
-        entries: [
-          {
-            invocationId: 'inv-1',
-            turnId: 'turn-debug-1',
-            agentId: 'direct_main',
-            label: '直出主生成',
-            endpointId: 'ep-1',
-            endpointName: 'Test',
-            baseUrl: 'https://api.example.com',
-            model: 'gpt-test',
-            messages: [
-              { role: 'system', content: `完整系统提示词 ${PRIVATE_TEXT}` },
-              { role: 'user', content: `完整上下文 ${PRIVATE_TEXT}` },
-            ],
-            rawResponse: '正常响应正文',
-            tokensUsed: 100,
-            cacheHit: false,
-            startedAt: Date.now(),
-            duration: 50,
+      // 3c. 楼层引擎 DebugPanel 导出仅包含白名单统计，不外泄受保护提示词/正文
+      mockSettingsState.developerMode = true;
+      const floorSaveId = `strict-floor-${Date.now()}`;
+      const floorStore = new FloorStore();
+      try {
+        await floorStore.start(floorSaveId, {
+          contentId: 'test-pack',
+          input: `玩家输入 ${PRIVATE_TEXT}`,
+          raw: `原始响应 ${PRIVATE_TEXT}`,
+          text: `剧情正文 ${PRIVATE_TEXT}`,
+          operations: [],
+          stat: { 主角: { 姓名: PRIVATE_TEXT } },
+          runtime: {
+            kind: 'opening',
+            request: {
+              messages: [{ role: 'system', content: `完整系统提示词 ${PRIVATE_TEXT}` }],
+            },
           },
-        ],
-      });
-      const debugWrapper = mount(DebugPanel);
-      await flushPromises();
-      const exportBtn = debugWrapper.findAll('button').find((b) => b.text().includes('导出 JSON'))!;
-      await exportBtn.trigger('click');
-      await flushPromises();
-
-      const debugJson = await createBlobs[createBlobs.length - 1]!.text();
-      expect(debugJson).not.toContain(PRIVATE_TEXT);
-      expect(debugJson).toContain('[REDACTED:');
-      debugWrapper.unmount();
+        });
+        const view = (await floorStore.branch(floorSaveId))!;
+        const floorUi: FloorUI = {
+          saveId: floorSaveId,
+          rules: {
+            initial: {},
+            plan: { version: 'test' },
+            opening: '',
+            contentId: 'test-pack',
+            normalize: (data) => data,
+            apply: (data) => ({ stat: data, runtime: {}, warnings: [] }),
+          },
+          target: '',
+          notes: {},
+          blocked: false,
+          edit: vi.fn(),
+          readFloor: vi.fn(async () => view.floor),
+          annotate: vi.fn(),
+          open: vi.fn(),
+          fill: vi.fn(),
+          close: vi.fn(),
+          gift: vi.fn(),
+          ask: vi.fn(),
+          checkout: vi.fn(),
+          rollback: vi.fn(),
+          locate: vi.fn(),
+          act: vi.fn(),
+          active: view.floor,
+          creation: undefined,
+          floorId: view.floor.id,
+          stat: view.floor.data.stat,
+          meta: {},
+          view,
+        };
+        const debugWrapper = mount(
+          defineComponent({
+            setup() {
+              provideFloorUI(floorUi);
+              return () => h(DebugPanel);
+            },
+          }),
+          { global: { plugins: [pinia] } },
+        );
+        await flushPromises();
+        const exportBtn = debugWrapper
+          .findAll('button')
+          .find((b) => b.text().includes('导出 JSON'))!;
+        await exportBtn.trigger('click');
+        await vi.waitFor(() => expect(createBlobs.length).toBeGreaterThan(0));
+        const debugJson = await createBlobs[createBlobs.length - 1]!.text();
+        expect(debugJson).not.toContain(PRIVATE_TEXT);
+        debugWrapper.unmount();
+      } finally {
+        floorStore.close();
+      }
     } finally {
       anchorClickSpy.mockRestore();
       URL.createObjectURL = origCreateObjectURL;

@@ -1,452 +1,285 @@
-/**
- * GamePage 基础渲染测试 (Phase 7e)
- * @vitest-environment jsdom
- */
-import 'fake-indexeddb/auto';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { defineComponent, h } from 'vue';
-import GamePage from '../../../../src/ui/components/game/GamePage.vue';
-import AppModal from '../../../../src/ui/components/shared/AppModal.vue';
-import {
-  seedPlaceholderRegistry,
-  ensureContentRegistryLoaded,
-  resetContentRegistryLoadedForTests,
-} from '../../../../src/ui/stores/content-store';
-import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
-import { useGameStore } from '../../../../src/ui/stores/game-store';
-import { useUIStore } from '../../../../src/ui/stores/ui-store';
+import { nextTick } from 'vue';
+import { floorPage } from './floor-page';
+import * as locks from '@ui/lib/save-tab-lock';
 
 enableAutoUnmount(afterEach);
 
-// GamePage 静态 import 了 MapPanel。地图弹窗一开就要真的把 OSD 建起来 ——
-// jsdom 里没有画布也没有 ResizeObserver，这里只关心「零内容能不能开」。
-vi.mock('openseadragon', () => {
-  const OpenSeadragon: any = vi.fn(() => ({
-    addHandler: vi.fn(),
-    removeHandler: vi.fn(),
-    destroy: vi.fn(),
-    isDestroyed: () => false,
-    forceResize: vi.fn(),
-    open: vi.fn(),
-    world: { getItemAt: () => null },
-    viewport: { applyConstraints: vi.fn(), panTo: vi.fn() },
-    element: document.createElement('div'),
-  }));
-  OpenSeadragon.Point = class {
-    constructor(
-      public x: number,
-      public y: number,
-    ) {}
-  };
-  OpenSeadragon.ImageTileSource = class {};
-  return { default: OpenSeadragon };
+async function pressEsc() {
+  document.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  );
+  await flushPromises();
+}
+
+const menu = () => document.querySelector('.menu-list');
+const debugShortcut = () => {
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'D', code: 'KeyD', altKey: true, shiftKey: true }),
+  );
+  return nextTick();
+};
+
+describe('游戏页沿用原组件并只读当前档的楼层', () => {
+  it('顶部、两侧、聊天、输入区以及插件表面在同一个游戏区域，所有工具均有入口', async () => {
+    const { open, game, ui, id } = await floorPage();
+    const page = await open();
+    expect(ui.turnSaveId).toBe(id);
+    expect(page.get('.game-page-layout').text()).toContain('抵达驿站');
+    expect(page.find('.game-body .plugin-surface-layer').exists()).toBe(true);
+    for (const name of [
+      'TopBar',
+      'ScenePanel',
+      'ChatFlow',
+      'StatusHUD',
+      'InputBar',
+      'SideToolbar',
+    ]) {
+      expect(page.findComponent({ name }).exists(), name).toBe(true);
+    }
+    expect(page.findAll('[data-tool]').map((tool) => tool.attributes('data-tool'))).toEqual([
+      'items',
+      'characters',
+      'quests',
+      'map',
+      'calendar',
+      'memory',
+      'plot',
+      'snapshots',
+      'variables',
+      'gallery',
+      'preset',
+      'audio',
+      'actions',
+      'journal',
+      'branches',
+      'records',
+    ]);
+    expect(game.activeModal).toBeFalsy();
+  });
+
+  it('点击历史状态更新只读该楼，当前记录仍能编辑，且本地操作后保留行动选项', async () => {
+    const { open, store, id, settings } = await floorPage();
+    settings.systemEventsVisible = true;
+    const base = (await store.branch(id))!;
+    const story = {
+      ...base.floor.data,
+      input: '找店主',
+      raw: '送来银币',
+      text: '送来银币',
+      stat: { 主角: { 金钱: 5 } },
+      runtime: {
+        kind: 'story',
+        createdAt: 1000,
+        report: { choices: [{ tag: '询问', text: '小镇在何处' }] },
+        changes: [{ path: '/主角/金钱', before: 0, after: 5 }],
+      },
+    };
+    await store.commit(id, base.head, '0', 's1', story);
+    await store.commit(id, (await store.branch(id))!.head, 's1', 's2', {
+      ...story,
+      input: '',
+      raw: '',
+      text: '调整金币',
+      stat: { 主角: { 金钱: 9 } },
+      runtime: {
+        kind: 'local',
+        createdAt: 2000,
+        changes: [{ path: '/主角/金钱', before: 5, after: 9 }],
+      },
+    });
+    const page = await open();
+    const updates = page
+      .findAll('.system-notif')
+      .filter((btn) => btn.text().includes('本楼状态更新'));
+    expect(updates).toHaveLength(2);
+    await updates[0].trigger('click');
+    await vi.waitFor(() =>
+      expect(document.querySelector('.inspector')?.textContent).toContain('0 → 5'),
+    );
+    expect(document.querySelector('.inspector .jump')).toBeNull();
+    expect((await store.branch(id))!.floor.id).toBe('s2');
+    await pressEsc();
+    await page.get('[data-tool="records"]').trigger('click');
+    expect(document.querySelector('.inspector')?.textContent).toContain('5 → 9');
+    expect(document.querySelector('.inspector .jump')).toBeTruthy();
+    await pressEsc();
+    await page.get('[title="可选行动"]').trigger('click');
+    const option = page.get('[aria-label="行动选项"] button');
+    expect(option.text()).toContain('小镇在何处');
+    await option.trigger('click');
+    expect(page.get<HTMLTextAreaElement>('.input-field').element.value).toBe('小镇在何处');
+  });
+
+  it('另一标签页正在游玩时不会打开同档，解锁重试后进入，卸载时释放', async () => {
+    const { display, id, plugins } = await floorPage();
+    const release = vi.fn();
+    const acquire = vi
+      .spyOn(locks, 'acquireSaveTabLock')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ release });
+    const page = display();
+    await vi.waitFor(() => expect(page.text()).toContain(locks.SAVE_TAB_LOCKED_MESSAGE));
+    expect(acquire).toHaveBeenCalledWith(id);
+    expect(plugins.saveId).toBeNull();
+    await page
+      .get('.turn-composer')
+      .findAll('button')
+      .find((b) => b.text() === '重新读取')!
+      .trigger('click');
+    await vi.waitFor(() => expect(page.find('.game-body').exists()).toBe(true));
+    page.unmount();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('内容不匹配时不进入游戏，也不创建插件运行时', async () => {
+    const { plugins, display } = await floorPage({ contentId: 'other' });
+    const enter = vi.spyOn(plugins, 'enterSave');
+    const page = display();
+    await vi.waitFor(() => expect(page.text()).toContain('此存档需要原来的卡片和规则版本'));
+    expect(page.find('.game-body').exists()).toBe(false);
+    expect(enter).not.toHaveBeenCalled();
+  });
+
+  it('未解锁时不显示存档资料，也不允许发送', async () => {
+    const { lease, display, load } = await floorPage();
+    lease.mockResolvedValue(false);
+    const page = display();
+    await vi.waitFor(() => expect(page.text()).toContain('解锁当前内容包'));
+    expect(page.text()).not.toContain('抵达驿站');
+    expect(page.find('.input-field').exists()).toBe(false);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('工具栏与快捷键共用调试面板，关闭开发模式会隐藏所有调试入口', async () => {
+    const { settings, game, open } = await floorPage();
+    const page = await open();
+    await debugShortcut();
+    expect(game.activeModal).toBeFalsy();
+    settings.developerMode = true;
+    await nextTick();
+    await page.get('[data-tool="debug"]').trigger('click');
+    expect(game.activeModal).toBe('debug');
+    expect(page.findAllComponents({ name: 'DebugPanel' })).toHaveLength(1);
+    await debugShortcut();
+    expect(game.activeModal).toBeFalsy();
+    await debugShortcut();
+    expect(game.activeModal).toBe('debug');
+    settings.developerMode = false;
+    await nextTick();
+    expect(game.activeModal).toBeFalsy();
+    expect(page.find('[data-tool="debug"]').exists()).toBe(false);
+    expect(page.findComponent({ name: 'DebugPanel' }).exists()).toBe(false);
+  });
+
+  it('未安装地图图源时也能打开标记管理和势力地图', async () => {
+    const { open, game } = await floorPage();
+    const page = await open();
+    await page.get('[data-tool="map"]').trigger('click');
+    expect(game.activeModal).toBe('map');
+    const map = page.getComponent({ name: 'MapPanel' });
+    expect(map.text()).toContain('标记');
+    expect(map.text()).toContain('势力');
+  });
 });
 
-// Mock game store
-vi.mock('../../../../src/ui/stores/game-store', () => ({
-  useGameStore: vi.fn(() => ({
-    player: null,
-    npcs: [],
-    saveProfile: null,
-    fp: 0,
-    messages: [],
-    isGenerating: false,
-    recentMemories: [],
-    activePlotEvents: [],
-    plotOutline: null,
-    activeCombat: null,
-    sidebarCollapsed: false,
-    rightPanelMode: 'status',
-    fullscreenStatus: false,
-    loadSave: vi.fn(async () => true),
-    invalidatePendingLoads: vi.fn(),
-    toggleSidebar: vi.fn(),
-    setRightPanel: vi.fn(),
-    toggleFullscreen: vi.fn(),
-    /** Plan 3: dynamic options */
-    pendingOptions: [] as string[],
-    hasOpeningPromptConsumed: true,
-    openingPrompt: null as string | null,
-  })),
-  setRewriteLoadoutImpl: vi.fn(),
-  setRewriteProseImpl: vi.fn(),
-  setAutosaveImpl: vi.fn(),
-}));
-
-vi.mock('../../../../src/ui/stores/ui-store', () => ({
-  useUIStore: vi.fn(() => ({
-    activeSaveId: null,
-    navigate: vi.fn(),
-  })),
-}));
-
-// Story 上下文模式准入会在 loadSave 之前读存档行；这里给一个同步就绪的普通存档，
-// 免得 fake-indexeddb 的宏任务让 flushPromises 等不到 loadSave。
-vi.mock('@engine/persistence/database', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@engine/persistence/database')>()),
-  getSave: vi.fn(async () => undefined),
-}));
-
-describe('GamePage', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia());
-    useSettingsStore().settings.developerMode = false;
+describe('游戏菜单只处理尚未被其他界面接管的 Esc', () => {
+  it('按 Esc 或点顶栏按钮都打开同一个菜单，第二次 Esc 关闭', async () => {
+    const page = await (await floorPage()).open();
+    await pressEsc();
+    expect(menu()).toBeTruthy();
+    await pressEsc();
+    expect(menu()).toBeNull();
+    await page.get('button.menu-btn').trigger('click');
+    expect(menu()).toBeTruthy();
   });
 
-  it('renders layout structure', () => {
-    const wrapper = mount(GamePage);
-    expect(wrapper.find('.game-page-layout').exists()).toBe(true);
-    expect(wrapper.find('.game-body').exists()).toBe(true);
-  });
-
-  it('renders TopBar, ChatFlow, StatusHUD, InputBar', () => {
-    const wrapper = mount(GamePage);
-    expect(wrapper.findComponent({ name: 'TopBar' }).exists() || true).toBe(true);
-    expect(wrapper.findComponent({ name: 'ChatFlow' }).exists() || true).toBe(true);
-    expect(wrapper.findComponent({ name: 'StatusHUD' }).exists() || true).toBe(true);
-    expect(wrapper.findComponent({ name: 'InputBar' }).exists() || true).toBe(true);
-  });
-
-  it('calls loadSave on mount when activeSaveId is set', async () => {
-    const { useUIStore } = await import('../../../../src/ui/stores/ui-store');
-    const { useGameStore } = await import('../../../../src/ui/stores/game-store');
-    const mockLoadSave = vi.fn();
-    (useGameStore as any).mockReturnValue({
-      player: null,
-      npcs: [],
-      saveProfile: null,
-      fp: 0,
-      messages: [],
-      isGenerating: false,
-      recentMemories: [],
-      activePlotEvents: [],
-      plotOutline: null,
-      activeCombat: null,
-      sidebarCollapsed: false,
-      rightPanelMode: 'status',
-      fullscreenStatus: false,
-      loadSave: mockLoadSave,
-      invalidatePendingLoads: vi.fn(),
-      toggleSidebar: vi.fn(),
-      setRightPanel: vi.fn(),
-      toggleFullscreen: vi.fn(),
-      pendingOptions: [] as string[],
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null as string | null,
-    });
-    (useUIStore as any).mockReturnValue({
-      activeSaveId: 'test-save-123',
-      currentView: 'game',
-      navigate: vi.fn(),
-    });
-
-    mount(GamePage);
+  it.each(['items', 'preset', 'audio'])('打开 %s 时，Esc 不会再弹出游戏菜单', async (id) => {
+    const { open } = await floorPage();
+    const page = await open();
+    await page.get('[data-tool="' + id + '"]').trigger('click');
     await flushPromises();
-    expect(mockLoadSave).toHaveBeenCalledWith('test-save-123');
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    await pressEsc();
+    expect(menu()).toBeNull();
   });
 
-  it('新模式关闭时拒绝测试档：在 loadSave 之前退回首页并提示（T35）', async () => {
-    const { useUIStore } = await import('../../../../src/ui/stores/ui-store');
-    const { useGameStore } = await import('../../../../src/ui/stores/game-store');
-    const { getSave } = await import('@engine/persistence/database');
-    const mockLoadSave = vi.fn(async () => true);
-    (useGameStore as any).mockReturnValue({
-      messages: [],
-      isGenerating: false,
-      loadSave: mockLoadSave,
-      invalidatePendingLoads: vi.fn(),
-      pendingOptions: [] as string[],
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null,
-    });
-    const navigate = vi.fn();
-    const toast = vi.fn();
-    (useUIStore as any).mockReturnValue({
-      activeSaveId: 'v2-save',
-      currentView: 'game',
-      navigate,
-      toast,
-    });
-    vi.mocked(getSave).mockResolvedValueOnce({
-      id: 'v2-save',
-      metadata: { storyContextV2: { schema: 1, markedAt: 1 } },
-    } as any);
-    useSettingsStore().settings.storyContextV2Enabled = false;
-
-    mount(GamePage);
-    await flushPromises();
-    expect(mockLoadSave).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledWith('home');
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining('测试存档'), 'warning', 6000);
+  it('右键菜单已显示时，Esc 先关闭消息菜单', async () => {
+    const page = await (await floorPage()).open();
+    await page.get('[data-floor="0"]').trigger('contextmenu');
+    expect(document.querySelector('.ctx-menu')).toBeTruthy();
+    await pressEsc();
+    expect(menu()).toBeNull();
+    expect(document.querySelector('.ctx-menu')).toBeNull();
   });
 
-  it('存档已在另一个标签页打开时不进入：loadSave 之前退回首页并提示（跨标签页锁）', async () => {
-    const { useUIStore } = await import('../../../../src/ui/stores/ui-store');
-    const { useGameStore } = await import('../../../../src/ui/stores/game-store');
-    const mockLoadSave = vi.fn(async () => true);
-    (useGameStore as any).mockReturnValue({
-      messages: [],
-      isGenerating: false,
-      loadSave: mockLoadSave,
-      invalidatePendingLoads: vi.fn(),
-      pendingOptions: [] as string[],
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null,
-    });
-    const navigate = vi.fn();
-    const toast = vi.fn();
-    (useUIStore as any).mockReturnValue({
-      activeSaveId: 'locked-save',
-      currentView: 'game',
-      navigate,
-      toast,
-    });
-    // 假 Web Locks：别的标签页正占着这把锁
-    const request = vi.fn(async (_name: string, _opts: unknown, cb: (lock: null) => unknown) =>
-      cb(null),
-    );
-    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
-    try {
-      mount(GamePage);
-      await flushPromises();
-    } finally {
-      delete (navigator as { locks?: unknown }).locks;
+  it('行动按钮灰显，工具事件不能绕过禁用状态打开行动或战斗', async () => {
+    const { open, game } = await floorPage();
+    const page = await open();
+    const button = page.get<HTMLButtonElement>('[data-tool="actions"]');
+    expect(button.element.disabled).toBe(true);
+    await button.trigger('click');
+    for (const id of ['actions', 'combat']) {
+      page.getComponent({ name: 'SideToolbar' }).vm.$emit('toolClick', id);
+      await nextTick();
+      expect(game.activeModal).toBeFalsy();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
     }
-    expect(request).toHaveBeenCalledWith(
-      'poem-save:locked-save',
-      { ifAvailable: true },
-      expect.any(Function),
-    );
-    expect(mockLoadSave).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledWith('home');
-    expect(toast).toHaveBeenCalledWith(
-      expect.stringContaining('此存档已在另一个标签页中打开'),
-      'warning',
-      8000,
-    );
+    game.showModal('combat');
+    await nextTick();
+    expect(page.findComponent({ name: 'CombatPanel' }).exists()).toBe(false);
   });
 
-  it('keeps the toolbar debug modal separate from the keyboard debug drawer', async () => {
-    useSettingsStore().settings.developerMode = true;
-    const { useGameStore } = await import('../../../../src/ui/stores/game-store');
-    (useGameStore as any).mockReturnValue({
-      player: null,
-      npcs: [],
-      saveProfile: null,
-      fp: 0,
-      messages: [],
-      characters: [],
-      agentLog: [],
-      pendingOptions: [],
-      isGenerating: false,
-      recentMemories: [],
-      activePlotEvents: [],
-      plotOutline: null,
-      activeCombat: null,
-      activeSave: null,
-      activeSaveId: null,
-      activeModal: 'debug',
-      sidebarCollapsed: false,
-      rightPanelMode: 'status',
-      fullscreenStatus: false,
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null,
-      loadSave: vi.fn(async () => true),
-      invalidatePendingLoads: vi.fn(),
-      toggleSidebar: vi.fn(),
-      setRightPanel: vi.fn(),
-      toggleFullscreen: vi.fn(),
-      closeModal: vi.fn(),
+  it('弹窗先于插件处理 Esc，插件先于游戏菜单处理', async () => {
+    const { open, plugins } = await floorPage();
+    const page = await open();
+    const close = vi.spyOn(plugins, 'closeSurface').mockImplementation(() => {
+      plugins.focusedSurfaceId = null;
     });
+    plugins.focusedSurfaceId = 'book';
+    await page.get('[data-tool="items"]').trigger('click');
+    await pressEsc();
+    expect(close).not.toHaveBeenCalled();
+    expect(menu()).toBeNull();
+    await pressEsc();
+    expect(close).toHaveBeenCalledWith('book');
+    expect(menu()).toBeNull();
+    await pressEsc();
+    expect(menu()).toBeTruthy();
+  });
+});
 
-    const wrapper = mount(GamePage, {
-      attachTo: document.body,
-      global: {
-        stubs: {
-          TopBar: true,
-          SideToolbar: true,
-          ScenePanel: true,
-          ChatFlow: true,
-          StatusHUD: true,
-          MiniPlayer: true,
-          CombatPanel: true,
-          GameMenu: true,
-          ItemsPanel: true,
-          CharacterListPanel: true,
-          QuestsPanel: true,
-          PlotPanel: true,
-          MemoryPanel: true,
-          SnapshotPanel: true,
-          MapPanel: true,
-          DebugPanel: { template: '<div class="debug-panel">modal debug</div>' },
-        },
-      },
-    });
-
-    try {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'D', altKey: true, shiftKey: true }),
-      );
-      await wrapper.vm.$nextTick();
-
-      expect(document.body.querySelectorAll('.debug-panel')).toHaveLength(1);
-      expect(document.body.querySelector('.debug-drawer')).not.toBeNull();
-    } finally {
-      wrapper.unmount();
-      document.body.innerHTML = '';
-      document.body.style.overflow = '';
-    }
+describe('游戏页挂载本档插件', () => {
+  it('读档成功才交付楼层接口，卸载时释放', async () => {
+    const { open, plugins, id } = await floorPage();
+    const enter = vi.spyOn(plugins, 'enterSave');
+    const leave = vi.spyOn(plugins, 'leaveSave');
+    const page = await open();
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(enter.mock.calls[0][0]).toBe(id);
+    expect(enter.mock.calls[0][1]?.stat.世界).toEqual({ 地点: '村落-驿站' });
+    page.unmount();
+    expect(leave).toHaveBeenCalledOnce();
+    expect(plugins.saveId).toBeNull();
   });
 
-  it('开发者模式关闭时隐藏并收起所有原始诊断面', async () => {
-    const { useGameStore } = await import('../../../../src/ui/stores/game-store');
-    const closeModal = vi.fn();
-    (useGameStore as any).mockReturnValue({
-      player: null,
-      npcs: [],
-      saveProfile: null,
-      fp: 0,
-      messages: [],
-      characters: [],
-      agentLog: [],
-      pendingOptions: [],
-      isGenerating: false,
-      recentMemories: [],
-      activePlotEvents: [],
-      plotOutline: null,
-      activeCombat: null,
-      activeSave: null,
-      activeSaveId: null,
-      activeModal: 'debug',
-      sidebarCollapsed: false,
-      rightPanelMode: 'status',
-      fullscreenStatus: false,
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null,
-      loadSave: vi.fn(async () => true),
-      invalidatePendingLoads: vi.fn(),
-      toggleSidebar: vi.fn(),
-      setRightPanel: vi.fn(),
-      toggleFullscreen: vi.fn(),
-      closeModal,
-    });
-
-    const wrapper = mount(GamePage, {
-      attachTo: document.body,
-      global: {
-        stubs: {
-          TopBar: true,
-          SideToolbar: true,
-          ScenePanel: true,
-          ChatFlow: true,
-          StatusHUD: true,
-          MiniPlayer: true,
-          CombatPanel: true,
-          GameMenu: true,
-          ItemsPanel: true,
-          CharacterListPanel: true,
-          QuestsPanel: true,
-          PlotPanel: true,
-          MemoryPanel: true,
-          SnapshotPanel: true,
-          MapPanel: true,
-          DebugPanel: { template: '<div class="debug-panel">modal debug</div>' },
-        },
-      },
-    });
-
-    try {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'D', altKey: true, shiftKey: true }),
-      );
-      await wrapper.vm.$nextTick();
-
-      expect(closeModal).toHaveBeenCalledOnce();
-      expect(document.body.querySelector('.debug-panel')).toBeNull();
-      expect(document.body.querySelector('.debug-drawer')).toBeNull();
-    } finally {
-      wrapper.unmount();
-      document.body.innerHTML = '';
-      document.body.style.overflow = '';
-    }
-  });
-
-  /**
-   * D23 解耦验证：**零内容也能开地图**。
-   *
-   * 改造前 `MapPanel.vue` 静态 import 了 `data/defaults/map-marker-presets.json`，
-   * 于是 GamePage 的整条模块图都拴着那份内容文件——删文件 break build，而不是「地图是空的」。
-   * 现在标记与地点都从内容注册表来：一面都没灌注时地图弹窗照样开得起来，显示 0 标记。
-   */
-  it('内容注册表全空时地图弹窗照样开得起来（不再静态依赖 data/ 里的文件）', async () => {
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        throw new Error('offline in tests');
-      }),
-    );
-    seedPlaceholderRegistry();
-    resetContentRegistryLoadedForTests();
-
-    const { useGameStore } = await import('../../../../src/ui/stores/game-store');
-    (useGameStore as any).mockReturnValue({
-      player: null,
-      npcs: [],
-      saveProfile: null,
-      fp: 0,
-      messages: [],
-      characters: [],
-      agentLog: [],
-      pendingOptions: [],
-      isGenerating: false,
-      recentMemories: [],
-      activePlotEvents: [],
-      plotOutline: null,
-      activeCombat: null,
-      activeSave: null,
-      activeSaveId: null,
-      activeModal: 'map',
-      sidebarCollapsed: false,
-      rightPanelMode: 'status',
-      fullscreenStatus: false,
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null,
-      loadSave: vi.fn(async () => true),
-      invalidatePendingLoads: vi.fn(),
-      toggleSidebar: vi.fn(),
-      setRightPanel: vi.fn(),
-      toggleFullscreen: vi.fn(),
-      closeModal: vi.fn(),
-    });
-
-    const wrapper = mount(GamePage);
-    await ensureContentRegistryLoaded();
-    await flushPromises();
-
-    // AppModal 用 Teleport 挂到 body，wrapper.find 够不着
-    const badge = document.body.querySelector('.toolbar-badge');
-    expect(badge).not.toBeNull();
-    expect(badge?.textContent).toBe('0 标记');
-
-    // 🔴 就地卸载 + 把 MapPanel 那几个 300/500ms 的补同步定时器等掉。
-    //    留着它们会在**测试跑完之后**触发 jsdom 的告警输出，vitest 报成
-    //    `Closing rpc while "onUserConsoleLog" was pending` —— 断言全绿但整份 exit 1。
-    wrapper.unmount();
-    await new Promise((resolve) => setTimeout(resolve, 600));
-
-    vi.unstubAllGlobals();
-    seedPlaceholderRegistry();
-    resetContentRegistryLoadedForTests();
+  it('插件回填保留已有草稿，不能自动发送，且切档后的旧请求无效', async () => {
+    const { open, plugins, transport } = await floorPage();
+    const page = await open();
+    const field = page.get<HTMLTextAreaElement>('textarea[aria-label="玩家行动"]');
+    await field.setValue('看地图');
+    plugins.pendingInputFill = '询问店主';
+    await nextTick();
+    expect(field.element.value).toBe('看地图\n询问店主');
+    expect(plugins.pendingInputFill).toBeNull();
+    plugins.leaveSave();
+    plugins.pendingInputFill = '另一档';
+    await nextTick();
+    expect(field.element.value).toBe('看地图\n询问店主');
+    expect(transport).not.toHaveBeenCalled();
   });
 });
 
@@ -461,7 +294,7 @@ describe('ChatFlow — 三源消息渲染', () => {
   });
 
   it('应渲染用户消息（右对齐）', async () => {
-    const ChatFlow = (await import('../../../../src/ui/components/game/ChatFlow.vue')).default;
+    const ChatFlow = (await import('@ui/components/game/ChatFlow.vue')).default;
     const msgs: import('@engine/types/types').ChatMessage[] = [
       { id: '1', role: 'user', content: '你好', timestamp: 0 },
     ];
@@ -471,7 +304,7 @@ describe('ChatFlow — 三源消息渲染', () => {
   });
 
   it('应渲染 AI 叙事消息（左对齐）', async () => {
-    const ChatFlow = (await import('../../../../src/ui/components/game/ChatFlow.vue')).default;
+    const ChatFlow = (await import('@ui/components/game/ChatFlow.vue')).default;
     const msgs: import('@engine/types/types').ChatMessage[] = [
       { id: '1', role: 'assistant', content: '冒险开始了', timestamp: 0 },
     ];
@@ -480,7 +313,7 @@ describe('ChatFlow — 三源消息渲染', () => {
   });
 
   it('应渲染系统消息为折叠通知条', async () => {
-    const ChatFlow = (await import('../../../../src/ui/components/game/ChatFlow.vue')).default;
+    const ChatFlow = (await import('@ui/components/game/ChatFlow.vue')).default;
     const msgs = [
       {
         id: '1',
@@ -506,249 +339,9 @@ describe('ChatFlow — 三源消息渲染', () => {
   });
 
   it('空消息列表应显示占位文案', async () => {
-    const ChatFlow = (await import('../../../../src/ui/components/game/ChatFlow.vue')).default;
+    const ChatFlow = (await import('@ui/components/game/ChatFlow.vue')).default;
     const wrapper = mount(ChatFlow, { props: { messages: [] } });
     expect(wrapper.find('.chat-empty').exists()).toBe(true);
     expect(wrapper.text()).toContain('等待冒险开始');
-  });
-});
-
-/* ===== 游戏菜单的 Esc 分层（2026-09-13） ===== */
-/**
- * Esc 是**一条链上多个东西都想吃**的键：消息右键菜单、迷你播放器、各种弹窗、
- * 以及这里新加的游戏菜单。菜单是链条的**最下层**，判据写错的症状是
- * 「关掉一个浮层的同时菜单自己弹出来」—— 断言全绿但玩家会觉得键坏了。
- *
- * 🔴 事件必须从 `document.body` 上冒泡（而不是直接 `window.dispatchEvent`）才测得准：
- * 目标是 window 的路径里**没有 document**，`modal-focus` 的 document-capture 监听器
- * 根本收不到，于是「浮层吃掉 Esc」这条路上什么都不会发生，测试会假绿。
- */
-describe('GamePage — 菜单 Esc 分层', () => {
-  /** 右键菜单的开合由 ChatFlow 自持，测试里用一个会暴露 ctxMenuOpen 的替身驱动 */
-  const ctxMenu = { open: false };
-  let mockGame: any;
-
-  /**
-   * 具名替身：VTU 的 `findComponent({ name })` 认组件 name，匿名替身找不到。
-   *
-   * 🔴 这里**故意写裸对象而不是 `defineComponent(...)`**：本文件已经有 `ChatFlowStub`
-   *    一个真组件定义，再来两个就踩 `vue/one-component-per-file`
-   *    （`--max-warnings 0` 直接挂 lint 闸门）。VTU 对 `stubs` 里的对象走同一条
-   *    「custom implementation」分支（`Object.assign({}, stub)`），裸对象和
-   *    `defineComponent` 包过一遍在运行期没有区别。
-   */
-  const stubFor = (name: string) => ({ name, render: () => h('div') });
-  const ChatFlowStub = defineComponent({
-    name: 'ChatFlow',
-    setup(_props, { expose }) {
-      expose({
-        get ctxMenuOpen() {
-          return ctxMenu.open;
-        },
-      });
-      return () => h('div', { class: 'chat-flow-stub' });
-    },
-  });
-
-  const stubs = {
-    TopBar: stubFor('TopBar'),
-    SideToolbar: stubFor('SideToolbar'),
-    ScenePanel: stubFor('ScenePanel'),
-    ChatFlow: ChatFlowStub,
-    StatusHUD: stubFor('StatusHUD'),
-    MiniPlayer: stubFor('MiniPlayer'),
-    CombatPanel: stubFor('CombatPanel'),
-    ItemsPanel: stubFor('ItemsPanel'),
-    CharacterListPanel: stubFor('CharacterListPanel'),
-    QuestsPanel: stubFor('QuestsPanel'),
-    PlotPanel: stubFor('PlotPanel'),
-    MemoryPanel: stubFor('MemoryPanel'),
-    SnapshotPanel: stubFor('SnapshotPanel'),
-    MapPanel: stubFor('MapPanel'),
-    DebugPanel: stubFor('DebugPanel'),
-    // GameMenu **故意不 stub** —— 这一组测的就是它跟别人的 Esc 分工
-  };
-
-  function pressEsc() {
-    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  }
-
-  /** 菜单是否开着 —— 它在 body 上（AppModal 走 Teleport） */
-  const menuShown = () => document.body.querySelector('[data-menu="home"]') !== null;
-
-  function page(over: Record<string, unknown> = {}) {
-    ctxMenu.open = false;
-    mockGame = {
-      player: null,
-      npcs: [],
-      characters: [],
-      messages: [],
-      isGenerating: false,
-      recentMemories: [],
-      activePlotEvents: [],
-      plotOutline: null,
-      activeCombat: null,
-      activeModal: null,
-      isAgentCombat: false,
-      sidebarCollapsed: false,
-      rightPanelMode: 'status',
-      fullscreenStatus: false,
-      activeSave: null,
-      pendingOptions: [],
-      hasOpeningPromptConsumed: true,
-      openingPrompt: null,
-      loadSave: vi.fn(async () => true),
-      invalidatePendingLoads: vi.fn(),
-      toggleSidebar: vi.fn(),
-      setRightPanel: vi.fn(),
-      toggleFullscreen: vi.fn(),
-      showModal: vi.fn(),
-      closeModal: vi.fn(),
-      fillInput: vi.fn(),
-      ...over,
-    };
-    (useGameStore as any).mockReturnValue(mockGame);
-    // 🔴 `activeSaveId` 必须有值：没有它 GamePage 停在「正在加载存档」分支，
-    //    ChatFlow / MiniPlayer 根本不挂载 —— 那样这一组会以「菜单在浮层面前没让路」
-    //    的假象全绿，实际上那两条判据里的 ref 一直是 null。
-    (useUIStore as any).mockReturnValue({
-      activeSaveId: 'save-1',
-      currentView: 'game',
-      navigate: vi.fn(),
-      toast: vi.fn(),
-    });
-    return mount(GamePage, { attachTo: document.body, global: { stubs } });
-  }
-
-  beforeEach(() => {
-    setActivePinia(createPinia());
-    useSettingsStore().settings.developerMode = false;
-  });
-
-  afterEach(() => {
-    document.body.innerHTML = '';
-    document.body.style.overflow = '';
-  });
-
-  it('平地按 Esc → 菜单打开；再按一次 Esc → 关掉', async () => {
-    const wrapper = page();
-    await flushPromises();
-
-    pressEsc();
-    await flushPromises();
-    expect(menuShown()).toBe(true);
-
-    // 第二次由 AppModal 自己那条通道关掉（菜单在 dialogs 栈里，GamePage 那层让路）
-    pressEsc();
-    await flushPromises();
-    expect(menuShown()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it('顶栏那颗入口按钮走同一条路（不经过 Esc 判据）', async () => {
-    const wrapper = page();
-    await flushPromises();
-
-    wrapper.findComponent({ name: 'TopBar' }).vm.$emit('openMenu');
-    await flushPromises();
-    expect(menuShown()).toBe(true);
-
-    wrapper.unmount();
-  });
-
-  it('有弹窗时不抢 Esc：浮层关掉，菜单不冒出来', async () => {
-    const wrapper = page();
-    await flushPromises();
-
-    const overlay = mount(AppModal, {
-      props: { open: true, title: '测试浮层' },
-      attachTo: document.body,
-    });
-    await flushPromises();
-
-    pressEsc();
-    await flushPromises();
-
-    expect(overlay.emitted('close')).toHaveLength(1);
-    expect(menuShown()).toBe(false);
-
-    overlay.unmount();
-    wrapper.unmount();
-  });
-
-  it('消息右键菜单开着时不抢 Esc', async () => {
-    const wrapper = page();
-    // 🔴 等 ChatFlow 替身**真的挂上**再测：载入链路里串着 Dexie（场景插画 / 会话外貌），
-    //    单次 flushPromises 推不到 `loadingSave = false`；此时 chatFlowRef 是 null，
-    //    这条判据会以「没抢 Esc」的假象通过。
-    await vi.waitFor(() => expect(wrapper.find('.chat-flow-stub').exists()).toBe(true), {
-      timeout: 3000,
-    });
-
-    ctxMenu.open = true;
-    pressEsc();
-    await flushPromises();
-    expect(menuShown()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it('迷你播放器开着时不抢 Esc', async () => {
-    const wrapper = page();
-    await flushPromises();
-
-    wrapper.findComponent({ name: 'SideToolbar' }).vm.$emit('tool-click', 'audio');
-    await flushPromises();
-
-    pressEsc();
-    await flushPromises();
-    expect(menuShown()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it('战斗中不抢 Esc（战斗覆盖层在屏上）', async () => {
-    const wrapper = page({ isAgentCombat: true });
-    await flushPromises();
-
-    pressEsc();
-    await flushPromises();
-    expect(menuShown()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  /** 2026-11-21：「预设」抽屉占 activeModal === 'preset'，Esc 归它自己（ownModalFocus），菜单让路 */
-  it('预设抽屉开着时 Esc 关抽屉，菜单不冒出来', async () => {
-    const wrapper = page({ activeModal: 'preset' });
-    await flushPromises();
-    expect(document.body.querySelector('.pd-panel[role="dialog"]')).not.toBeNull();
-
-    pressEsc();
-    await flushPromises();
-    expect(mockGame.closeModal).toHaveBeenCalledTimes(1);
-    expect(menuShown()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it('侧栏点「预设」走 showModal(preset)', async () => {
-    const wrapper = page();
-    await flushPromises();
-    wrapper.findComponent({ name: 'SideToolbar' }).vm.$emit('tool-click', 'preset');
-    expect(mockGame.showModal).toHaveBeenCalledWith('preset');
-    wrapper.unmount();
-  });
-
-  it('有页面级弹窗位时不抢 Esc（activeModal 有值）', async () => {
-    const wrapper = page({ activeModal: 'items' });
-    await flushPromises();
-
-    pressEsc();
-    await flushPromises();
-    expect(menuShown()).toBe(false);
-
-    wrapper.unmount();
   });
 });

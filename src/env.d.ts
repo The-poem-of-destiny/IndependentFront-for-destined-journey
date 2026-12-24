@@ -12,6 +12,8 @@
  * 裸 `tsc` / 未经打包的宿主里它不存在，读之前一律先 `typeof` 判。
  */
 declare const __ENGINE_VERSION__: string | undefined;
+/** 只指定规则来源，两个来源共用同一游戏界面。 */
+declare const __TURN_SOURCE__: 'pack' | 'pinned';
 
 declare module '*.vue' {
   import type { DefineComponent } from 'vue';

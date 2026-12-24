@@ -261,15 +261,16 @@ export type UiSettings = {
   onboardingDismissed: boolean;
   /** 界面特效（光泽、粒子、视差等装饰层）；任一减动效来源为真时不生效，见 lib/fx-gate.ts */
   visualEffects: boolean;
-  /**
-   * 正文演出（交互式推进，2026-11-19）：直出模式的新消息按 `<beat/>` 逐节放出，玩家推进下一节。
-   * 关掉 = 整段显示，DOM 与引入前一致。纯前端开关，不进提示词、不动缓存前缀。
-   */
-  stagedNarrative: boolean;
   /** 演出控制条（输入框上方）是否收起；只藏按钮，推进照常。默认展开 */
   stagedControlsCollapsed: boolean;
   /** 解锁调试入口与原始 Agent 诊断；默认关闭，不影响玩家可见的语义活动账本 */
   developerMode: boolean;
+  /**
+   * 插件「跟随文件夹自动重载」（插件设计 §3.3，开发者用）；默认关闭。
+   * 开着时本地文件夹里的插件更新在重新扫描时直接装上，但 `network` 变了仍要确认。
+   * plugin-store 只认 `=== true`；开关放在扩展管理页插件管理的开发者区。
+   */
+  pluginDevAutoReload: boolean;
   /**
    * 「Story 上下文与记忆新模式」实验开关；默认关闭，**独立于** developerMode。
    * 开启：只能使用带 `metadata.storyContextV2` 标记的测试档；关闭：只能使用普通存档。

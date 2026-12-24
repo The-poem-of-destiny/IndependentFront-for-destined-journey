@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
+import type { FloorData } from '@engine/turn/floor-store';
+import { row as record } from '@engine/turn/actions/shared';
+import { getPersona } from '../../lib/floor-characters';
+import { useFloorUI } from '../../lib/floor-ui';
+import { turnHero, turnHoldings } from '../../lib/turn-overview';
+import { useNsfwText } from '../../composables/useNsfwText';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useHoverPopup } from '../../composables/useHoverPopup';
+import { useAssetImage } from '../../composables/useAssetImage';
 import { usePlayerPortrait } from '../../composables/usePlayerPortrait';
 import { useTweenedNumber } from '../../composables/useTweenedNumber';
 import { normalizeItemType } from '@engine/content/field-enums';
@@ -17,7 +24,6 @@ import AvatarPanel from '../shared/AvatarPanel.vue';
 import CharacterPortrait from '../shared/CharacterPortrait.vue';
 import PortraitSettingsDialog from '../shared/PortraitSettingsDialog.vue';
 import AppTabs from '../shared/AppTabs.vue';
-import AppButton from '../shared/AppButton.vue';
 import BuffChip from '../shared/BuffChip.vue';
 import PlayerPersonaEditorModal from './PlayerPersonaEditorModal.vue';
 // 裁剪台是 shared/ 的东西（它只认「一份源字节 + 一个名字」，跟设置页零耦合；
@@ -26,26 +32,55 @@ import PlayerPersonaEditorModal from './PlayerPersonaEditorModal.vue';
 // 部分成功口径再实现一遍。
 import AssetCropEditor from '../shared/AssetCropEditor.vue';
 
+const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean; turnUser?: string }>();
+const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
+const floor = useFloorUI();
 const ui = useUIStore();
 
-const player = computed(() => game.player);
+const filter = useNsfwText();
+const hero = computed(() => props.turnFloor && turnHero(props.turnFloor, filter, props.turnUser));
+const legacy = computed(() => (props.turnFloor ? undefined : game.player));
+const player = computed(() => hero.value ?? legacy.value);
+
+function openItems() {
+  if (props.turnFloor) emit('toolClick', 'items');
+  else game.showModal('items');
+}
 
 // ═══ 数值滚动（动效 v1，2026-11-16）══════════════════════════
 // 钱袋 / 命运点变化时显示值滚到新数，滚动期间按涨跌短暂着色；只改显示（见 useTweenedNumber）
 const { display: moneyShown, trend: moneyTrend } = useTweenedNumber(() => player.value?.money);
-const { display: fpShown, trend: fpTrend } = useTweenedNumber(() => game.fp);
+const { display: fpShown, trend: fpTrend } = useTweenedNumber(() =>
+  hero.value ? hero.value.fp : game.fp,
+);
 
 // ═══ 玩家叙事人设编辑 ════════════════════════════════════════
 const personaOpen = ref(false);
 const personaSaving = ref(false);
 const personaError = ref('');
-const playerPersona = computed<PlayerPersonaDraft>(() => ({
-  personality: player.value?.personality ?? '',
-  appearance: player.value?.appearance ?? '',
-  background: player.value?.background ?? '',
-}));
+const roleProfile = computed(() =>
+  getPersona(
+    typeof floor?.meta.persona === 'string' ? floor.meta.persona : floor?.creation?.persona,
+  ),
+);
+const role = computed(() => record(roleProfile.value.玩家角色));
+const personaFields = { personality: '性格', appearance: '外貌', background: '背景' } as const;
+const playerPersona = computed<PlayerPersonaDraft>(() => {
+  function field(key: keyof PlayerPersonaDraft) {
+    if (!props.turnFloor) return legacy.value?.[key] ?? '';
+    const text = role.value[personaFields[key]];
+    return typeof text === 'string' ? filter(text) : '';
+  }
+  return {
+    personality: field('personality'),
+    appearance: field('appearance'),
+    background: field('background'),
+  };
+});
 const personaBlockedReason = computed(() => {
+  if (props.turnFloor)
+    return !floor || floor.blocked || props.turnBusy ? '当前回合结束后可编辑人设' : '';
   if (game.isGenerating) return '当前回合生成中，结束后可编辑人设';
   if (game.isInCombat) return '战斗结束后可编辑人设';
   return '';
@@ -64,18 +99,30 @@ function closePersonaEditor() {
 }
 
 async function savePersona(draft: PlayerPersonaDraft) {
-  if (personaSaving.value) return;
+  if (personaBlockedReason.value || personaSaving.value) return;
   personaSaving.value = true;
   personaError.value = '';
   try {
-    const result = await game.updatePlayerPersona(draft);
-    if (!result.ok) {
-      personaError.value = result.error;
-      ui.toast(result.error, 'error');
-      return;
+    if (floor) {
+      // 仅替换编辑过的三个叙事字段，保留建档时的身份、生日和难度等资料。
+      const playerRole = { ...role.value };
+      for (const key of Object.keys(personaFields) as (keyof PlayerPersonaDraft)[]) {
+        const value = draft[key].replace(/\r\n?/g, '\n').trim();
+        if (value !== playerPersona.value[key].trim()) playerRole[personaFields[key]] = value;
+      }
+      const persona = JSON.stringify({ ...roleProfile.value, 玩家角色: playerRole });
+      await floor.edit('编辑人设', ({ meta }) => {
+        meta.persona = persona;
+      });
+    } else {
+      const result = await game.updatePlayerPersona(draft);
+      if (!result.ok) throw new Error(result.error);
     }
     personaOpen.value = false;
-    ui.toast('人设已更新，将从下一次行动起生效', 'success');
+    ui.toast('人设已更新', 'success');
+  } catch (error) {
+    personaError.value = error instanceof Error ? error.message : '人设保存失败，请重试';
+    ui.toast(personaError.value, 'error');
   } finally {
     personaSaving.value = false;
   }
@@ -83,23 +130,14 @@ async function savePersona(draft: PlayerPersonaDraft) {
 
 // ═══ 玩家画像 ═══════════════════════════════════════════════
 //
-// 整段（读哪条链 / 点了去哪 / mp4 落哪一格 / 裁剪台开关 / 每种结局说什么）已经
-// 搬进 `composables/usePlayerPortrait.ts` 与 `game/portrait-messages.ts`（Q-25）。
-// 那 260 行是与「状态总览显示什么」不相干的第二个变更理由: 改一个受理 MIME 与
-// 改一行属性布局本不该动同一个文件，而同级那份 897 行测试全部只服务于它。
-//
-// 🔴 **按模板现有的名字解构** —— 模板一个字都没改，于是那 897 行挂载测试原样
-//    成为这次搬迁"行为等价"的证据。等真机走查过了再谈把它们瘦成纯函数测试；
-//    在证明搬对了之前就删回归网，等于把唯一的证据先烧掉。
 const {
   url: portraitUrl,
   isVideo: portraitIsVideo,
   row: portraitRow,
   hasLargePortrait,
-  actionLabel: portraitActionLabel,
   accept: PORTRAIT_ACCEPT,
   inputRef: portraitInput,
-  activate: onPortraitActivate,
+  openDialog: openPortraitDialog,
   pick: pickPortrait,
   onFile: onPortraitFile,
   dialogOpen: portraitDialogOpen,
@@ -110,6 +148,12 @@ const {
   closeCrop,
   onCropSaved,
 } = usePlayerPortrait(() => player.value?.name);
+
+// 同时有立绘和头像时，档案分别展示两张素材。关窗后释放头像引用。
+const { url: avatarUrl, isVideo: avatarIsVideo } = useAssetImage(
+  () => (personaOpen.value && hasLargePortrait.value ? player.value?.name : undefined),
+  '头像',
+);
 
 // ═══ 折叠状态 ═══
 const daoOpen = ref(true);
@@ -125,7 +169,24 @@ const popBuff = computed(
 
 // ═══ 身份元信息 —— 顶部一行（取代原「玩家概要」标题 + 整个「个人信息」区块） ═══
 const identityFields = computed(() => {
-  const p = player.value;
+  const h = hero.value;
+  if (h) {
+    const identity = role.value.身份;
+    const rank = record(props.turnFloor?.stat.主角).冒险者等级;
+    return [
+      { label: '种族', value: h.race || '—', cls: '' },
+      {
+        label: '身份',
+        value:
+          Array.isArray(identity) && typeof identity[0] === 'string' ? filter(identity[0]) : '—',
+        cls: '',
+      },
+      { label: '职业', value: h.occupation.join('、') || '—', cls: '' },
+      { label: '生命层级', value: h.tierName || '—', cls: 'tier-text' },
+      { label: '冒险者等级', value: typeof rank === 'string' ? filter(rank) : '—', cls: '' },
+    ];
+  }
+  const p = legacy.value;
   if (!p) return [];
   return [
     { label: '种族', value: p.race || '—', cls: '' },
@@ -157,14 +218,15 @@ const ATTR_LABELS: Record<string, string> = {
 // 🔴 查不到层级配置（越界层级 / 脏数据）时**不禁用**：上限未知就拦死，等于把玩家
 //    已经到手的点数扣在手里，且引擎那侧对同一情况也是放行的。
 const freeAttrPoints = computed(() => player.value?.freeAttrPoints ?? 0);
-const attributeCap = computed(() => getTierConfig(player.value?.tier ?? 0)?.attributeCap);
+const attributeCap = computed(() => getTierConfig(legacy.value?.tier ?? 0)?.attributeCap);
 
 /**
  * 🆕 经验条上限 = 当前等级对应的累计门槛（经验系统改造 v1，2026-08-24）。
  * current = 累计经验 `totalExp`，max = `getRequiredXpForLevel(level)`（Lv1=120, Lv2=360, …）。
  * 满级（Lv25 返回 'MAX'）→ null，模板整条隐藏并显示「已满级」。
  */
-const expMax = computed<number | null>(() => {
+const expMax = computed(() => {
+  if (hero.value) return hero.value.expMax;
   const lv = player.value?.level ?? 1;
   const required = getRequiredXpForLevel(lv);
   return typeof required === 'number' ? required : null;
@@ -190,11 +252,27 @@ const attrEntries = computed(() =>
 
 /** 点「+」→ 花 1 点。失败原因由引擎给（点数不足 / 到顶 / 落库失败），本层只负责播报 */
 async function addAttrPoint(attr: string) {
-  if (allocating.value) return;
+  if (allocating.value || props.turnBusy || floor?.blocked) return;
   allocating.value = true;
   try {
+    if (props.turnFloor) {
+      const label = ATTR_LABELS[attr];
+      if (!floor || !label) return;
+      await floor.edit('分配属性点：' + label, ({ stat }) => {
+        const player = record(stat.主角);
+        const attrs = record(player.属性);
+        const value = attrs[label];
+        if (typeof player.属性点 !== 'number' || player.属性点 < 1 || typeof value !== 'number')
+          throw new Error('当前没有可分配的属性点或属性值未同步');
+        attrs[label] = value + 1;
+        player.属性点 -= 1;
+      });
+      return;
+    }
     const result = await game.allocateAttrPoint(attr as AllocatableAttr);
     if (!result.ok) ui.toast(result.error ?? '属性点分配失败', 'error');
+  } catch (error) {
+    ui.toast(error instanceof Error ? error.message : '属性点分配失败', 'error');
   } finally {
     allocating.value = false;
   }
@@ -213,7 +291,7 @@ const EQUIP_ICONS: Record<string, string> = {
   饰品: 'fa-regular fa-gem',
 };
 const equipmentList = computed(() =>
-  (player.value?.inventory ?? [])
+  (legacy.value?.inventory ?? [])
     .filter((i) => i.equippedSlot)
     .map((e) => ({
       ...e,
@@ -234,7 +312,7 @@ const holdTabs: { key: HoldTab; label: string }[] = [
 ];
 
 /** 未穿戴的物品（穿戴中的归「装备」页签，规范 §3：装备是物品的状态而非独立实体） */
-const unequipped = computed(() => (player.value?.inventory ?? []).filter((i) => !i.equippedSlot));
+const unequipped = computed(() => (legacy.value?.inventory ?? []).filter((i) => !i.equippedSlot));
 const consumableList = computed(() =>
   unequipped.value.filter((i) => normalizeItemType(i.type ?? '') === '消耗品'),
 );
@@ -242,7 +320,7 @@ const consumableList = computed(() =>
 const bagList = computed(() =>
   unequipped.value.filter((i) => normalizeItemType(i.type ?? '') !== '消耗品'),
 );
-const skillList = computed(() => player.value?.skills ?? []);
+const skillList = computed(() => legacy.value?.skills ?? []);
 
 /** 统一行模型 —— 四个页签共用一套渲染，避免四份几乎一样的模板 */
 interface HoldRow {
@@ -265,6 +343,20 @@ function statsMeta(stats?: Record<string, number>): { label: string; value: stri
 }
 
 const holdRows = computed<HoldRow[]>(() => {
+  if (props.turnFloor) {
+    const tab = holdTab.value;
+    return turnHoldings(props.turnFloor, tab, filter).map((item) => ({
+      ...item,
+      icon:
+        tab === 'equipment'
+          ? EQUIP_ICONS[item.tag] || 'fa-solid fa-circle'
+          : tab === 'consumable'
+            ? 'fa-solid fa-flask'
+            : tab === 'skills'
+              ? 'fa-solid fa-wand-sparkles'
+              : 'fa-solid fa-cube',
+    }));
+  }
   switch (holdTab.value) {
     case 'equipment':
       return equipmentList.value.map((e) => ({
@@ -349,13 +441,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   <div v-if="player" class="status-overview">
     <!-- ═══════ 玩家概要 —— 身份一行 + 方形画像 ═══════ -->
     <div class="section">
-      <!-- 身份一行的**两种落位**（同一份数据，两处 DOM）:
-           · 有大画像 → 盖在画框顶端（见 .player-summary 里那一份）；
-           · 只有头像 / 没有素材 → 留在这里自己一行。11.25rem 的小方框上盖一条
-             通栏的字会把画像整个吞掉，所以小框形态**不**overlay。
-           不合并成一份的原因是**放哪里决定了点击能不能生效**: 盖在画上的那份必须
-           是画像槽的后代，冒泡到槽才有"点哪都开设置窗"；而这一份必须在槽外面，
-           否则一行身份文字会变成"点了会弹文件框"的按钮内容。 -->
+      <!-- 大图时身份条置于画像上方，小图时单独占一行。 -->
       <div v-if="!hasLargePortrait" class="section-header">
         <div class="identity-line" :title="identityTitle">
           <template v-for="(f, i) in identityFields" :key="f.label"
@@ -365,18 +451,15 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
         </div>
       </div>
       <div class="player-summary">
-        <!-- 画像上不画任何东西: 整块可点，去处由 `onPortraitActivate` 按"有没有
-             东西可调"决定（有大画像 → 设置弹窗；否则直接开文件框）。 -->
-        <div
+        <button
+          type="button"
           class="portrait-slot"
           :class="{ large: hasLargePortrait }"
-          role="button"
-          tabindex="0"
-          :title="portraitActionLabel"
-          :aria-label="portraitActionLabel"
-          @click="onPortraitActivate"
-          @keydown.enter.prevent="onPortraitActivate"
-          @keydown.space.prevent="onPortraitActivate"
+          :disabled="Boolean(personaBlockedReason)"
+          :title="personaBlockedReason || '编辑人设'"
+          :aria-label="`编辑人设 · ${player.name || '主角'}`"
+          aria-haspopup="dialog"
+          @click="openPersonaEditor"
         >
           <!-- 立绘 / 立绘bg → 顶对齐的大画像；只有头像 → 保持 1:1 小方框。
                两种形态都被同一个可点的槽包着，入口对两者一视同仁。 -->
@@ -389,7 +472,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
           />
           <AvatarPanel
             v-else
-            :name="player.name"
+            :name="player.name || '主角'"
             size="xl"
             shape="square"
             :src="portraitUrl ?? undefined"
@@ -405,7 +488,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               >
             </div>
           </div>
-        </div>
+        </button>
         <input
           ref="portraitInput"
           class="portrait-file"
@@ -413,17 +496,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
           :accept="PORTRAIT_ACCEPT"
           @change="onPortraitFile"
         />
-        <div class="summary-name">{{ player.name }}</div>
-        <AppButton
-          class="persona-edit-button"
-          variant="ghost"
-          size="sm"
-          :disabled="Boolean(personaBlockedReason)"
-          :title="personaBlockedReason || '编辑影响后续叙事的玩家人设'"
-          @click="openPersonaEditor"
-        >
-          编辑人设
-        </AppButton>
+        <div class="summary-name">{{ player.name || '主角' }}</div>
       </div>
     </div>
 
@@ -444,12 +517,13 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
                玩家去花的，藏在折叠里等于没通知）。它是**内容不是控件**：真正的分配
                入口是下面每一维的「+」。 -->
           <span v-if="freeAttrPoints > 0" class="attr-free">自由点 {{ freeAttrPoints }}</span>
-          <span class="attr-level">Lv.{{ player.level }}</span>
+          <span class="attr-level">Lv.{{ player.level ?? '—' }}</span>
           <i class="fa-solid" :class="daoOpen ? 'fa-chevron-up' : 'fa-chevron-down'" />
         </div>
         <Transition name="collapse">
           <div v-if="daoOpen" class="section-body">
             <ResourceBar
+              v-if="player.hp != null && player.maxHp != null"
               label="HP"
               :current="player.hp"
               :max="player.maxHp"
@@ -458,6 +532,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               :show-values="true"
             />
             <ResourceBar
+              v-if="player.mp != null && player.maxMp != null"
               label="MP"
               :current="player.mp"
               :max="player.maxMp"
@@ -466,6 +541,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               :show-values="true"
             />
             <ResourceBar
+              v-if="player.sp != null && player.maxSp != null"
               label="SP"
               :current="player.sp"
               :max="player.maxSp"
@@ -478,7 +554,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
              current = 累计经验 totalExp，max = 当前等级对应的累计门槛 getRequiredXpForLevel(level)
              （Lv1=120, Lv2=360, …；totalExp 永不清空，攒过门槛即升级）。满级（Lv25）→ 隐藏整条。 -->
             <ResourceBar
-              v-if="expMax !== null"
+              v-if="expMax != null && player.totalExp != null"
               label="EXP"
               :current="player.totalExp"
               :max="expMax"
@@ -486,7 +562,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               :height="20"
               :show-values="true"
             />
-            <div v-else class="exp-max">EXP 已满级（Lv.25 登神）</div>
+            <div v-else-if="expMax === null" class="exp-max">EXP 已满级（Lv.25 登神）</div>
 
             <!-- 五维属性保持单行 -->
             <!-- 有自由点时每格底下长出一个通栏的「+」: 加的是**高度**不是宽度，
@@ -501,12 +577,17 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
                 :title="freeAttrPoints > 0 && attr.atCap ? attr.plusTitle : undefined"
               >
                 <span class="kv-label">{{ attr.label }}</span>
-                <span class="kv-value">{{ attr.value }}</span>
+                <span class="kv-value">{{ attr.value ?? '—' }}</span>
                 <button
                   v-if="freeAttrPoints > 0"
                   class="attr-plus"
                   type="button"
-                  :disabled="attr.atCap || allocating"
+                  :disabled="
+                    attr.atCap ||
+                    allocating ||
+                    turnBusy ||
+                    (turnFloor && (!floor || floor.blocked || attr.value == null))
+                  "
                   :title="attr.plusTitle"
                   :aria-label="attr.plusTitle"
                   @click="addAttrPoint(attr.key)"
@@ -536,9 +617,11 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               @blur="buffPop.hide"
             >
               <BuffChip :name="fx.name" :type="buffType(fx.category)" :stacks="fx.stacks" />
-              <span v-if="statusChipDuration(fx) !== null" class="buff-time">{{
-                statusChipDuration(fx)
-              }}</span>
+              <span
+                v-if="(!turnFloor || fx.durationText) && statusChipDuration(fx) !== null"
+                class="buff-time"
+                >{{ statusChipDuration(fx) }}</span
+              >
             </button>
           </div>
         </div>
@@ -563,10 +646,10 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
             <!-- 钱袋 / 命运点常驻标题行 —— 在 Transition 之外，折叠时依然可见 -->
             <span class="hold-meta">
               <span class="hold-money" :class="moneyTrend && `is-${moneyTrend}`"
-                ><i class="fa-solid fa-coins" />{{ moneyShown }} G</span
+                ><i class="fa-solid fa-coins" />{{ moneyShown ?? '—' }} G</span
               >
               <span class="hold-fp" :class="fpTrend && `is-${fpTrend}`"
-                ><i class="fa-solid fa-star" />{{ fpShown }} FP</span
+                ><i class="fa-solid fa-star" />{{ fpShown ?? '—' }} FP</span
               >
             </span>
             <i class="fa-solid" :class="inventoryOpen ? 'fa-chevron-up' : 'fa-chevron-down'" />
@@ -578,7 +661,8 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
             class="hold-open-action"
             title="打开物品面板"
             aria-label="打开物品面板"
-            @click="game.showModal('items')"
+            :disabled="turnBusy"
+            @click="openItems"
           >
             <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true" />
           </button>
@@ -645,8 +729,9 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
               class="item-footer"
               role="button"
               tabindex="0"
-              @click="game.showModal('items')"
-              @keydown.enter="game.showModal('items')"
+              :aria-disabled="turnBusy"
+              @click="!turnBusy && openItems()"
+              @keydown.enter="!turnBusy && openItems()"
             >
               查看全部 · 另有 {{ holdOverflow }} 项
               <i class="fa-solid fa-chevron-right" />
@@ -688,21 +773,64 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
         <div class="bd-name">{{ popBuff.name }}</div>
         <div class="bd-desc">{{ popBuff.description }}</div>
         <div class="bd-meta">
-          <span>层数: {{ popBuff.stacks }}</span>
-          <span>剩余: {{ statusDurationLabel(popBuff) }}</span>
-          <span>来源: {{ popBuff.source }}</span>
+          <span>层数: {{ popBuff.stacks ?? '—' }}</span>
+          <span
+            >剩余:
+            {{ turnFloor && !popBuff.durationText ? '—' : statusDurationLabel(popBuff) }}</span
+          >
+          <span>来源: {{ popBuff.source || '—' }}</span>
         </div>
       </div>
     </Transition>
   </Teleport>
 
-  <!-- ═══ 画像设置 —— 取景滑块 + 更换图片 ═══
-       `&& !cropOpen`: 裁剪台开着时本窗先收起来（而不是叠成两层弹窗）。两个
-       AppModal 各自在 document 上听 Escape，同时开着按一下 Esc 会把两层一起关掉
-       —— 与 AssetCharacterDrawer 同一个解法，不另发明第二套。收起来不丢状态:
-       `portraitDialogOpen` 还是 true，裁剪台一关本窗原样回来，用户接着调新图的取景。
-       「更换图片」不在弹窗里自己实现，只把意图发回来走**同一条** `pickPortrait`
-       → `onPortraitFile` 路径（图片进裁剪台 / mp4 直通头像），两处各写一遍必漂。 -->
+  <!-- 人设草稿在取景、裁剪期间保留，子窗由 AppModal 管理焦点与关闭顺序。 -->
+  <PlayerPersonaEditorModal
+    :open="personaOpen"
+    :name="player?.name ?? ''"
+    :identity="
+      identityFields
+        .filter((f) => f.value !== '—')
+        .map((f) => f.value)
+        .join(' · ')
+    "
+    :persona="playerPersona"
+    :saving="personaSaving"
+    :error="personaError"
+    :has-portrait="hasLargePortrait"
+    @close="closePersonaEditor"
+    @save="savePersona"
+    @upload="pickPortrait"
+    @frame="openPortraitDialog"
+  >
+    <template #portrait>
+      <CharacterPortrait
+        v-if="hasLargePortrait"
+        :name="player?.name || '主角'"
+        :src="portraitUrl"
+        :video="portraitIsVideo"
+        :framing="portraitRow?.framing ?? null"
+      />
+      <AvatarPanel
+        v-else
+        :name="player?.name || '主角'"
+        size="xl"
+        shape="square"
+        :src="portraitUrl ?? undefined"
+        :video="portraitIsVideo"
+      />
+    </template>
+    <template #avatar>
+      <AvatarPanel
+        v-if="avatarUrl"
+        :name="player?.name || '主角'"
+        size="sm"
+        :src="avatarUrl"
+        :video="avatarIsVideo"
+      />
+    </template>
+  </PlayerPersonaEditorModal>
+
   <PortraitSettingsDialog
     v-if="player"
     :open="portraitDialogOpen && !cropOpen"
@@ -725,15 +853,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
     :name="cropName"
     @close="closeCrop"
     @saved="onCropSaved"
-  />
-
-  <PlayerPersonaEditorModal
-    :open="personaOpen"
-    :persona="playerPersona"
-    :saving="personaSaving"
-    :error="personaError"
-    @close="closePersonaEditor"
-    @save="savePersona"
   />
 </template>
 
@@ -871,6 +990,12 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
 /* 画像槽 —— 与原 AvatarPanel 同一个盒子（width:100% + max-width 11.25rem），
    只是多了个定位上下文与可点击的观感，尺寸/形状/间距一律不动 */
 .portrait-slot {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
   position: relative;
   width: 100%;
   max-width: 11.25rem;
@@ -887,7 +1012,10 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   outline-offset: 2px;
 }
 /* 画像上不放任何家具，"可点"只由指针形状与一圈极淡的染边表达 */
-.portrait-slot:hover {
+.portrait-slot:disabled {
+  cursor: not-allowed;
+}
+.portrait-slot:hover:not(:disabled) {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-primary) 35%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -895,7 +1023,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
     transition: none;
   }
 }
-/* 真正的文件选择框藏起来，点击由画像槽转发 */
+/* 人设页和取景窗共用文件选择框。 */
 .portrait-file {
   display: none;
 }
@@ -905,10 +1033,6 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
   font-size: 1.0625rem;
   font-weight: 700;
   color: var(--theme-text-primary);
-}
-
-.persona-edit-button {
-  min-height: 36px;
 }
 
 /* ═══ KV 行 ═══ */

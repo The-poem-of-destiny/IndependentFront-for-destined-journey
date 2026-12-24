@@ -9,6 +9,7 @@ const global = {
   stubs: {
     CommunityExtensionSettings: { template: '<div data-testid="community-settings" />' },
     InstalledExtensionList: { template: '<div data-testid="installed-list" />' },
+    PluginManagerSection: { template: '<div data-testid="plugin-manager" />' },
   },
 };
 
@@ -37,30 +38,25 @@ beforeEach(() => {
 });
 
 describe('ExtensionManagementPage', () => {
-  it('为未实现的原版扩展显示明确占位，不渲染假开关', () => {
+  it('原版扩展占位卡已换成插件管理一节', () => {
     const wrapper = mount(ExtensionManagementPage, { global });
 
     expect(wrapper.get('h2').text()).toBe('扩展管理');
-    expect(wrapper.text()).toContain('原版扩展');
-    expect(wrapper.text()).toContain('功能尚未实现');
-    expect(wrapper.get('.extension-card-placeholder button').attributes('disabled')).toBeDefined();
+    expect(wrapper.text()).toContain('插件管理');
+    expect(wrapper.find('[data-testid="plugin-manager"]').exists()).toBe(true);
+    expect(wrapper.find('.extension-card-placeholder').exists()).toBe(false);
   });
 
-  it('用蒙版封锁创意工坊入口，展示已安装数量但不允许进入', async () => {
+  it.each([0, 2])('已安装 %i 项时可以从扩展管理进入创意工坊', async (count) => {
+    h.workshop.projects = h.workshop.projects.slice(0, count);
     const wrapper = mount(ExtensionManagementPage, { global });
-
-    expect(wrapper.text()).toContain('已安装 2 项');
-    expect(wrapper.get('[data-testid="workshop-entry"]').attributes('aria-disabled')).toBe('true');
-    expect(wrapper.get('[data-testid="workshop-entry-mask"]').text()).toContain('创意工坊暂未开放');
-
-    const enter = wrapper
-      .findAll('button')
-      .find((button) => button.text().includes('进入创意工坊'));
-    expect(enter).toBeTruthy();
-    expect(enter!.attributes('disabled')).toBeDefined();
-    await enter!.trigger('click');
-
-    expect(h.ui.navigate).not.toHaveBeenCalled();
+    const card = wrapper.get('[data-testid="workshop-entry"]');
+    expect(card.text()).toContain(`已安装 ${count} 项`);
+    expect(card.text()).not.toContain('暂未开放');
+    const enter = card.get('button');
+    expect(enter.text()).toContain('进入创意工坊');
+    await enter.trigger('click');
+    expect(h.ui.navigate).toHaveBeenCalledWith('workshop');
   });
 
   it('返回动作交给多层页面历史', async () => {

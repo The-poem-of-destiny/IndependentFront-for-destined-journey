@@ -1,5 +1,11 @@
 <script setup lang="ts">
+import { cardCharacter } from '@ui/lib/turn-character-card';
+import type { EntranceSelection } from '@ui/lib/turn-entrance';
+import { useTurnPortrait } from '@ui/lib/turn-visual-profile';
 import { useNsfwText } from '../../composables/useNsfwText';
+import { row } from '@engine/turn/actions/shared';
+import { floorCharacters } from '@ui/lib/floor-characters';
+import { useFloorUI } from '@ui/lib/floor-ui';
 import { isDirectMode } from '@engine/story/generation-mode';
 
 /**
@@ -58,11 +64,13 @@ const VIEWER_PORTRAIT_CHAIN: readonly AssetType[] = ['立绘bg', '立绘'];
 const props = defineProps<{
   /** 要看谁；`null` = 弹窗关着（本组件不另存一份 open 状态，避免两处真源） */
   name: string | null;
+  entrance?: EntranceSelection;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
 
 const game = useGameStore();
+const floor = useFloorUI();
 const assetStore = useAssetStore();
 
 const open = computed(() => props.name !== null);
@@ -72,12 +80,24 @@ const open = computed(() => props.name !== null);
  * `game.characters`，攥着旧对象的弹窗会停在提交前那一刻的数值
  * （血量打完架还是满的，那种缺陷没人会怀疑到弹窗上）。
  */
-const char = computed<CharacterState | null>(
-  () =>
+const rosterCharacter = computed<CharacterState | null>(() => {
+  if (!props.name) return null;
+  if (floor) {
+    const cast = floor.active && floorCharacters(floor.active, floor.creation);
+    return cast?.characters.find((c) => c.type === 'npc' && c.name === props.name) ?? null;
+  }
+  return (
     ((isDirectMode(game.generationMode) ? game.displayCharacters : game.characters) ?? []).find(
       (c) => c.name === props.name,
-    ) ?? null,
+    ) ?? null
+  );
+});
+
+// 原卡允许不写入关系列表就先登场。详情以该楼卡片为准，不能修改存档里的角色。
+const char = computed(() =>
+  props.entrance ? cardCharacter(props.entrance.card) : rosterCharacter.value,
 );
+const snapshotOnly = computed(() => props.entrance?.card);
 
 // ═══ 页签 ═══
 type ViewerTab = 'profile' | 'chronicle' | 'status' | 'equipment' | 'skills' | 'bag' | 'album';
@@ -90,7 +110,7 @@ const TABS: { key: ViewerTab; label: string }[] = [
   { key: 'bag', label: '背包' },
   { key: 'album', label: '相册' },
 ];
-const activeTab = ref<ViewerTab>('profile');
+const activeTab = ref<ViewerTab>(props.entrance?.tab ?? 'profile');
 
 /** 展开态 —— 登神条目 / 状态效果 / 相册放大格，都按名字或 id 记单选 */
 const openAscension = ref<string | null>(null);
@@ -122,8 +142,8 @@ watch(activeTab, () => {
 // 解构而不是留着整个对象: 模板里只有**顶层** ref 会自动解包，
 // `portrait.url` 那种写法会把 Ref 对象本身插进 `src`
 const {
-  url: portraitUrl,
-  isVideo: portraitIsVideo,
+  url: localUrl,
+  isVideo: localIsVideo,
   row: portraitRow,
 } = useAssetImage(
   () => props.name,
@@ -137,16 +157,38 @@ const {
   },
 );
 
+const failedLocal = ref<string | null>(null);
+const preferredUrl = computed(() => (localUrl.value === failedLocal.value ? null : localUrl.value));
+const remote = useTurnPortrait(
+  () => props.entrance?.profile,
+  () => props.name ?? '',
+  () => !preferredUrl.value && (!portraitRow.value || !!localUrl.value),
+);
+const portraitUrl = computed(() => preferredUrl.value ?? remote.url.value);
+const portraitIsVideo = computed(() =>
+  preferredUrl.value ? localIsVideo.value : remote.isVideo.value,
+);
+function onPortraitError(event: Event) {
+  if (!props.entrance || (event.target as HTMLImageElement)?.src !== portraitUrl.value) return;
+  if (preferredUrl.value) failedLocal.value = preferredUrl.value;
+  else remote.retry();
+}
+
 const subtitle = computed(() => (char.value ? buildSubtitleSegments(char.value) : []));
 
 // ═══ 档案页 ═══
-const affection = computed(() =>
-  buildAffectionView(props.name ? game.saveProfile?.affections?.[props.name] : 0),
-);
+const affection = computed(() => {
+  if (!floor)
+    return buildAffectionView(props.name ? game.saveProfile?.affections?.[props.name] : 0);
+  const value = props.name && row(row(floor.stat.关系列表)[props.name]).好感度;
+  return buildAffectionView(typeof value === 'number' ? value : undefined);
+});
 const profileFields = computed(() => (char.value ? buildProfileFields(char.value) : []));
 const ascensionTracks = computed(() => (char.value ? buildAscensionTracks(char.value) : []));
 const ascensionUnlocked = computed(() => hasAnyAscension(ascensionTracks.value));
-const thoughts = computed(() => (char.value ? game.getThoughts(char.value) : ''));
+const thoughts = computed(() =>
+  char.value ? nsfw(floor ? char.value.thoughts : game.getThoughts(char.value)) : '',
+);
 
 const ATTR_ROWS: { key: 'str' | 'dex' | 'con' | 'int' | 'spi'; label: string }[] = [
   { key: 'str', label: '力量' },
@@ -221,14 +263,14 @@ function toggleTile(tile: AlbumTile) {
 
 <template>
   <AppModal :open="open" size="full" bare @update:open="emit('close')">
-    <div v-if="char" class="viewer">
+    <div v-if="char" class="viewer" :class="{ 'viewer-entrance': !!entrance }">
       <!-- ═══════ 左: 画像（立绘bg → 立绘，没有第三档） ═══════ -->
-      <div class="viewer-portrait">
+      <div class="viewer-portrait" @error.capture="onPortraitError">
         <CharacterPortrait
           :name="char.name"
           :src="portraitUrl"
           :video="portraitIsVideo"
-          :framing="portraitRow?.framing ?? null"
+          :framing="preferredUrl ? portraitRow?.framing : null"
           fill
         >
           <!-- 兜底: 一个巨大的首字母。刻意不是「暂无立绘」四个字 ——
@@ -273,7 +315,7 @@ function toggleTile(tile: AlbumTile) {
           <!-- ─────── 档案 ─────── -->
           <template v-if="activeTab === 'profile'">
             <!-- 好感度: 中线为 0，正向右生长、负向左生长（同场景栏那一条的口径） -->
-            <div class="aff-block">
+            <div v-if="!snapshotOnly" class="aff-block">
               <div class="aff-head">
                 <span class="aff-title">好感度</span>
                 <span class="aff-value" :class="{ neg: affection.negative }">
@@ -312,7 +354,10 @@ function toggleTile(tile: AlbumTile) {
               <div class="attr-grid">
                 <div v-for="a in ATTR_ROWS" :key="a.key" class="attr-cell">
                   <span class="attr-name">{{ a.label }}</span>
-                  <span class="attr-num">{{ char.attributes?.[a.key] ?? '—' }}</span>
+                  <span class="attr-num">{{
+                    (snapshotOnly ? snapshotOnly.attributes[a.key] : char.attributes?.[a.key]) ??
+                    '—'
+                  }}</span>
                 </div>
               </div>
               <div v-if="char.freeAttrPoints" class="attr-free">
@@ -393,12 +438,25 @@ function toggleTile(tile: AlbumTile) {
             v-else-if="activeTab === 'chronicle'"
             :key="char.id"
             :character="char"
+            :before-index="entrance?.chronicleEnd"
           />
           <template v-else-if="activeTab === 'status'">
             <section class="vw-sec">
               <h3 class="vw-sec-title">资源</h3>
-              <div class="res-stack">
+              <div
+                v-if="
+                  snapshotOnly &&
+                  snapshotOnly.hp == null &&
+                  snapshotOnly.mp == null &&
+                  snapshotOnly.sp == null
+                "
+                class="empty-tab"
+              >
+                未记录资源
+              </div>
+              <div v-else class="res-stack">
                 <ResourceBar
+                  v-if="!snapshotOnly || snapshotOnly.hp != null"
                   label="HP"
                   :current="char.hp"
                   :max="char.maxHp"
@@ -407,6 +465,7 @@ function toggleTile(tile: AlbumTile) {
                   :show-values="true"
                 />
                 <ResourceBar
+                  v-if="!snapshotOnly || snapshotOnly.mp != null"
                   label="MP"
                   :current="char.mp"
                   :max="char.maxMp"
@@ -415,6 +474,7 @@ function toggleTile(tile: AlbumTile) {
                   :show-values="true"
                 />
                 <ResourceBar
+                  v-if="!snapshotOnly || snapshotOnly.sp != null"
                   label="SP"
                   :current="char.sp"
                   :max="char.maxSp"
@@ -475,7 +535,7 @@ function toggleTile(tile: AlbumTile) {
 
           <!-- ─────── 背包 ─────── -->
           <template v-else-if="activeTab === 'bag'">
-            <div class="purse">
+            <div v-if="!snapshotOnly || snapshotOnly.money != null" class="purse">
               <span class="purse-label">随身钱财</span>
               <span class="purse-value">{{ char.money ?? 0 }} G</span>
             </div>
@@ -487,7 +547,14 @@ function toggleTile(tile: AlbumTile) {
 
           <!-- ─────── 相册 ─────── -->
           <template v-else>
-            <div v-if="!albumCount" class="empty-tab">此人尚无留影…</div>
+            <div
+              v-if="!albumCount && entrance && portraitUrl"
+              class="album-portrait"
+              @error.capture="onPortraitError"
+            >
+              <CharacterPortrait :name="char.name" :src="portraitUrl" :video="portraitIsVideo" />
+            </div>
+            <div v-else-if="!albumCount" class="empty-tab">此人尚无留影…</div>
             <section v-for="group in albumGroups" :key="group.type" class="vw-sec">
               <h3 class="vw-sec-title">{{ group.type }}</h3>
               <div class="album-grid">
@@ -558,6 +625,10 @@ function toggleTile(tile: AlbumTile) {
  * （`CharacterPortrait` 的 `.portrait-frame`，`fill` 档只撤掉边框/圆角/阴影、保留底）
  * 已经铺满本栏，这里再铺一层是重复，且会盖掉主题给 `.modal-content` 的处理。
  */
+.album-portrait {
+  width: min(100%, 25rem);
+  margin-inline: auto;
+}
 .viewer-portrait {
   flex: 0 0 42%;
   min-width: 0;
@@ -1169,6 +1240,14 @@ function toggleTile(tile: AlbumTile) {
 @media (max-width: 900px) {
   .viewer {
     flex-direction: column;
+  }
+  .viewer-entrance .viewer-body :deep(.tab-item) {
+    padding-inline: 2px;
+    font-size: clamp(11px, 3.2vw, 14px);
+    min-width: 0;
+  }
+  .viewer-entrance .viewer-portrait {
+    flex-basis: 27%;
   }
   .viewer-portrait {
     flex: 0 0 34%;

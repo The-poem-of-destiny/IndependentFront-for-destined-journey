@@ -15,6 +15,11 @@ import { bindProxyForwardPolicy } from './routes/proxy';
 import { PROXY_AUTH_HEADER, type ProxyAuthVerifier } from './security/proxy-auth';
 import type { ProxyRateLimiter } from './security/rate-limiter';
 import type { SsrfLookupFn } from './security/ssrf-guard';
+import { createCanaryRecorder, createPluginRoutes, isPluginCanaryPath } from './routes/plugins';
+import { createCanaryStore } from './plugin-canary';
+import type { CanaryStore } from './plugin-canary';
+import { resolvePluginsDir } from './plugin-dir';
+import type { ResolvePluginsDirResult } from './plugin-dir';
 
 export const OPAQUE_ORIGIN_ERROR = 'opaque sandbox origins cannot access application APIs';
 export const PUBLIC_PROXY_DISABLED_ERROR = 'public proxy forwarding is disabled';
@@ -55,12 +60,27 @@ export interface BffAppOptions {
   proxyUpstreamTimeoutMs?: number;
   /** 测试注入用自定义 DNS 解析函数（仅公网模式生效）。 */
   ssrfLookup?: SsrfLookupFn;
+  /**
+   * 插件目录（`resolvePluginsDir(process.env, 仓库根)` 的结果，`POEM_PLUGINS_DIR` 覆盖）。
+   * 缺省 = 按当前进程的环境变量与工作目录现解析一次。`ok: false` 时插件路由回
+   * `enabled: false`（见 `routes/plugins.ts`）。公网模式强制禁用服务器本地插件目录。
+   */
+  pluginsDir?: ResolvePluginsDirResult;
+  /**
+   * 金丝雀存储（设计文档 §4.8）。vite 要把同一份交给 WebSocket `upgrade` 处理器，
+   * 所以由调用方传入；缺省新建一份。
+   */
+  canaryStore?: CanaryStore;
 }
 
 interface BffRouteEntry {
   readonly prefix: string;
   readonly isProxy?: boolean;
-  readonly create: (options: { contentDir: string | null }) => Hono;
+  readonly create: (options: {
+    contentDir: string | null;
+    pluginsDir: ResolvePluginsDirResult;
+    canaryStore: CanaryStore;
+  }) => Hono;
 }
 
 /**
@@ -89,6 +109,10 @@ const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
     prefix: '/api/defaults',
     create: ({ contentDir }) =>
       createContentWriteRoutes({ contentDir, subDir: 'defaults', fallbackName: 'agent-config' }),
+  },
+  {
+    prefix: '/api/plugins',
+    create: ({ pluginsDir, canaryStore }) => createPluginRoutes({ pluginsDir, canaryStore }),
   },
 ];
 
@@ -184,8 +208,17 @@ function wrapBodyWithRelease(res: Response, release: () => void): Response {
  */
 export function buildHonoApp(options: BffAppOptions = {}): Hono {
   const publicDeployMode = options.publicDeployMode === true;
-  // 公网模式强制锁定写回路由，绝不允许修改服务器磁盘内容
+  // 公网模式强制锁定写回路由与本地插件目录，绝不允许读取或修改服务器磁盘内容
   const contentDir = publicDeployMode ? null : (options.contentDir ?? null);
+  const pluginsDir: ResolvePluginsDirResult = publicDeployMode
+    ? {
+        ok: false,
+        dir: '',
+        reason: 'public-deploy',
+        message: '公网模式已禁用服务器本地插件目录',
+      }
+    : (options.pluginsDir ?? resolvePluginsDir(process.env, process.cwd()));
+  const canaryStore = options.canaryStore ?? createCanaryStore();
   // 公网默认关闭兜底转发，必须显式启用
   const proxyEnabled = options.proxyEnabled ?? !publicDeployMode;
   const corsAllowedOrigins =
@@ -193,15 +226,21 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
 
   const app = new Hono();
 
+  // 🔴 金丝雀记录器必须是第一个中间件（插件设计 §4.8）：探针帧发来的请求带
+  //    `Origin: null`，要先记下命中，再交给下面的守卫与路由。
+  app.use('*', createCanaryRecorder(canaryStore));
+
   // Sandboxed srcdoc frames intentionally send `Origin: null`. They may use
   // the public network, but must not turn the app's credential-forwarding BFF
   // into a local-network proxy.
+  // 两条金丝雀路由例外：它们只回 204 / 302 到 loopback 金丝雀，不碰任何凭据或文件。
   app.use('*', async (c, next) => {
     const origin = c.req.header('Origin');
-    if (isOpaqueSandboxOrigin(origin)) {
+    const isCanary = isPluginCanaryPath(c.req.path);
+    if (isOpaqueSandboxOrigin(origin) && !isCanary) {
       return c.json({ error: OPAQUE_ORIGIN_ERROR }, 403);
     }
-    if (publicDeployMode && origin) {
+    if (publicDeployMode && origin && !isCanary) {
       const reqOrigin = resolveRequestOrigin(c.req.url, c.req.raw.headers);
       if (!isOriginAllowed(origin, corsAllowedOrigins, reqOrigin, publicDeployMode)) {
         return c.json(
@@ -324,7 +363,7 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
   }
 
   for (const entry of BFF_ROUTE_TABLE) {
-    app.route(entry.prefix, entry.create({ contentDir }));
+    app.route(entry.prefix, entry.create({ contentDir, pluginsDir, canaryStore }));
   }
 
   return app;

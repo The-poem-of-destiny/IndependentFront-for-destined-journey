@@ -1,5 +1,5 @@
 /**
- * 实机测试数据的 Dexie 读写口（v31 `playtestEvents` / `playtestReports`）。
+ * 实机测试数据的 Dexie 读写口（v37 `playtestEvents` / `playtestReports`）。
  *
  * 🔴 设备本地数据：不进 FullBackup / 单存档导出、删存档**不**级联（事件只挂 saveKey 摘要，不是外键）。
  * 🔴 写入**不进** `withSaveWriteLock`：采集绝不能和存档提交抢锁，丢一条指标好过拖慢一回合。

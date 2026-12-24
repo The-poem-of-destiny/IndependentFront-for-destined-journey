@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useCreateStore } from '../../stores/create-store';
+import { CREATION_PLOT_ENABLED } from '../../lib/create-options';
 import { useAssetImage } from '../../composables/useAssetImage';
 import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
 import { ATTRIBUTE_NAMES } from '@engine/content/start-catalog';
@@ -31,6 +32,9 @@ const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
       }}。创建后不可更改。
     </p>
 
+    <p v-if="store.interactiveProgression !== undefined">
+      互动式推进：{{ store.interactiveProgression ? '开启' : '关闭' }}
+    </p>
     <div class="confirm-card">
       <!-- 头像 + 基本信息 -->
       <div class="hero-row">
@@ -101,7 +105,9 @@ const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
             store.selectedBackground?.name || (store.customBackgroundText ? '自定义背景' : '无')
           }}</span
         >
-        <span>大纲: {{ store.plotOutline ? '已生成' : '未生成' }}</span>
+        <span v-if="CREATION_PLOT_ENABLED"
+          >大纲: {{ store.plotOutline ? '已生成' : '未生成' }}</span
+        >
       </div>
 
       <!-- 已选物品摘要 -->
@@ -174,6 +180,8 @@ const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
 }
 .hero-info {
   display: flex;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: 3px;
 }

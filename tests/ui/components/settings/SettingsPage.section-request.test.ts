@@ -22,15 +22,51 @@ function stub(name: string, anchor?: string) {
       { class: `stub-${name}` },
       anchor ? [h('div', { class: 'stub-pack-card', 'data-settings-anchor': anchor })] : [],
     );
-  return { default: defineComponent({ name, render }) };
+  return {
+    default: defineComponent({
+      name,
+      props: name === 'TurnPresetPanel' ? ['saveId', 'currentModel', 'endpointId', 'turn'] : [],
+      methods: name === 'TurnPresetPanel' ? { canClose: async () => true } : {},
+      render,
+    }),
+  };
 }
 
+const context = vi.hoisted(() => ({
+  card: false,
+  pack: false,
+  legacy: false,
+}));
+vi.mock('@ui/lib/turn-route', () => ({
+  get turnCardEnabled() {
+    return context.card;
+  },
+  TURN_LIST: '@list',
+}));
+vi.mock('@engine/content/pack-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@engine/content/pack-runtime')>()),
+  getActivePackPayload: () => (context.pack ? { turnPresets: {} } : undefined),
+}));
 vi.mock('@ui/stores/game-store', () => ({
-  useGameStore: () => ({ clearActive: vi.fn(), saves: [] }),
+  useGameStore: () => ({
+    clearActive: vi.fn(),
+    saves: [],
+    activeSave: context.legacy ? { metadata: { generationMode: 'agent' } } : undefined,
+    generationMode: 'agent',
+  }),
 }));
 vi.mock('@ui/stores/settings-store', () => ({
   useSettingsStore: () => ({
-    settings: { apiPool: [], activeAgent: null },
+    settings: {
+      apiPool: context.card
+        ? [
+            { id: 'default', model: '默认模型' },
+            { id: 'old', model: '游戏模型' },
+            { id: 'new', model: '创角模型' },
+          ]
+        : [],
+      activeAgent: null,
+    },
     projectAgentDefaults: null,
   }),
 }));
@@ -52,6 +88,7 @@ vi.mock('@ui/components/settings/AudioSection.vue', () => stub('AudioSection'));
 vi.mock('@ui/components/settings/AssetSection.vue', () => stub('AssetSection'));
 vi.mock('@ui/components/settings/image/ImageSection.vue', () => stub('ImageSection'));
 vi.mock('@ui/components/settings/DataSection.vue', () => stub('DataSection'));
+vi.mock('@ui/components/settings/TurnPresetPanel.vue', () => stub('TurnPresetPanel'));
 vi.mock('@ui/components/settings/ContentPackSection.vue', () =>
   stub('ContentPackSection', 'content-pack'),
 );
@@ -68,6 +105,7 @@ const scrolled: { el: Element; opts: unknown }[] = [];
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  context.card = context.pack = context.legacy = false;
   scrolled.length = 0;
   // jsdom 没有 scrollIntoView；录下被滚到的元素与参数
   Element.prototype.scrollIntoView = function (this: Element, opts?: unknown) {
@@ -117,8 +155,132 @@ describe('SettingsPage 分区跳转请求', () => {
     ui.openSettings('agent');
     await nextTick();
 
-    expect(activeLabel(wrapper)).toBe('Agent 配置');
+    expect(activeLabel(wrapper)).toBe('生成配置');
     expect(wrapper.find('.sub-nav').exists()).toBe(true);
+  });
+
+  it('原卡保留世界书、剧情与记忆，旧生成配置快捷入口转向预设助手', async () => {
+    context.card = true;
+    const ui = useUIStore();
+    ui.openSettings('agent');
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+    expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true);
+    expect(wrapper.find('.sub-nav').exists()).toBe(false);
+    const labels = wrapper.findAll('.main-nav .nav-label').map((el) => el.text());
+    expect(labels).toContain('内容包');
+    expect(labels).not.toContain('生成配置');
+    for (const name of ['世界书', '剧情系统', '记忆 & 缓存']) {
+      expect(labels).toContain(name);
+    }
+    ui.openSettings('worldbook');
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('世界书');
+  });
+
+  it('没有本机原卡时仍能在首页管理内容包提供的原卡预设', async () => {
+    context.pack = true;
+    useUIStore().openSettings('turn-preset');
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+    expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true);
+  });
+
+  it('游戏另开创角后从 API 页面进入预设助手，只传创角连接，返回游戏仍保留原行动', async () => {
+    context.card = context.legacy = true;
+    const ui = useUIStore();
+    ui.navigate('turn', '甲');
+    ui.turnEndpointId = 'old';
+    ui.turnComposer = {
+      saveId: '甲',
+      headId: '楼层',
+      revision: 2,
+      contentId: '包',
+      generationMode: 'direct',
+      pendingDraft: false,
+      revise: true,
+      input: '旧行动',
+    };
+    ui.navigate('create');
+    ui.creationEndpointId = 'new';
+    ui.openSettings('api');
+    const wrapper = mount(SettingsPage);
+    await wrapper
+      .findAll('.main-nav button')
+      .find((button) => button.text() === '预设助手')!
+      .trigger('click');
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+    const editor = wrapper.getComponent({ name: 'TurnPresetPanel' });
+    expect(editor.props()).toMatchObject({
+      saveId: undefined,
+      turn: undefined,
+      currentModel: '创角模型',
+      endpointId: 'new',
+    });
+    expect(wrapper.find('.sub-nav').exists()).toBe(false);
+    expect(wrapper.findAll('.main-nav .nav-label').map((el) => el.text())).not.toContain(
+      '生成配置',
+    );
+    ui.creationEndpointId = 'missing';
+    await nextTick();
+    expect(editor.props('currentModel')).toBeUndefined();
+    expect(editor.props('endpointId')).toBe('missing');
+    wrapper.unmount();
+    ui.back();
+    expect(ui.currentView).toBe('create');
+    ui.back();
+    expect(ui.currentView).toBe('turn');
+    expect(ui.turnSaveId).toBe('甲');
+    expect(ui.turnComposer?.input).toBe('旧行动');
+    ui.openSettings('turn-preset');
+    const resumed = mount(SettingsPage);
+    expect(resumed.getComponent({ name: 'TurnPresetPanel' }).props()).toMatchObject({
+      saveId: '甲',
+      currentModel: '游戏模型',
+      endpointId: 'old',
+      turn: {
+        action: '旧行动',
+        mode: 'rebuild',
+        expected: { headId: '楼层', revision: 2 },
+        endpointId: 'old',
+      },
+    });
+    resumed.unmount();
+  });
+
+  it.each(['home', 'list'] as const)('从 %s 打开设置，不带入上次创角或游戏模型', (origin) => {
+    context.card = true;
+    const ui = useUIStore();
+    ui.creationEndpointId = 'new';
+    if (origin === 'list') ui.navigate('turn', '@list');
+    ui.turnEndpointId = 'old';
+    ui.openSettings('turn-preset');
+    const wrapper = mount(SettingsPage);
+    expect(wrapper.getComponent({ name: 'TurnPresetPanel' }).props()).toMatchObject({
+      saveId: undefined,
+      turn: undefined,
+      currentModel: '默认模型',
+      endpointId: '',
+    });
+    wrapper.unmount();
+  });
+
+  it.each([false, true])('扩展管理只作为独立跳转入口出现（原卡模式 %s）', async (card) => {
+    context.card = card;
+    const ui = useUIStore();
+    ui.openSettings();
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    const entries = wrapper.findAll('.main-nav .nav-item').filter((el) => el.text() === '扩展管理');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.classes()).toContain('nav-external');
+    await entries[0]!.trigger('click');
+    await flushPromises();
+    expect(ui.currentView).toBe('extensions');
+    wrapper.unmount();
   });
 
   it('设置页左侧导航不再包含「关于」入口（UIL-01：关于已收归首页原位弹窗）', async () => {

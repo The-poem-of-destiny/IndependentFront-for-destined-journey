@@ -8,13 +8,18 @@ import BeautifiedNarrative from '../../../../src/ui/components/game/BeautifiedNa
 import { useFxEnabled } from '../../../../src/ui/lib/fx-gate';
 import { buildNameIndex } from '../../../../src/ui/lib/narrative-names';
 import { ASSET_STUB } from './action-panel/fixtures';
+import { setBeautifierHardened } from '../../../../src/ui/lib/beautifier-hardening';
+import { floorProse, floorStory } from '@ui/lib/turn-chat';
+import { splitStageSections } from '@ui/lib/stage-playback';
+import { resolveStoryStage } from '@engine/story/story-beats';
 
 const state = vi.hoisted(() => ({
   enabled: true,
   rules: [] as BeautifierRule[],
 }));
 
-vi.mock('../../../../src/ui/composables/useBeautify', () => ({
+vi.mock('../../../../src/ui/composables/useBeautify', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/ui/composables/useBeautify')>()),
   useBeautify: () => ({
     getBeautifierRules: () => state.rules,
     isBeautifierEnabled: () => state.enabled,
@@ -51,7 +56,7 @@ function mountNarrative(text: string, extra: Record<string, unknown> = {}) {
       stubs: {
         BeautifierFrame: {
           name: 'BeautifierFrame',
-          props: ['markup', 'ruleName', 'forwardContextMenu', 'scripts'],
+          props: ['markup', 'ruleName', 'forwardContextMenu', 'scripts', 'hardened'],
           template:
             '<div class="frame-stub" :data-rule="ruleName" :data-scripts="scripts">{{ markup }}</div>',
         },
@@ -84,6 +89,7 @@ describe('BeautifiedNarrative', () => {
     // 带 messageId 的用法会去问 scene-image-store「这条消息有没有 message-end 的图」；
     // 空库即可（`byMessage` 只过滤内存投影，不碰 Dexie）。
     setActivePinia(createPinia());
+    setBeautifierHardened(false);
   });
 
   it('renders unmatched model HTML as text without a parent-DOM sanitizer', () => {
@@ -106,6 +112,94 @@ describe('BeautifiedNarrative', () => {
     expect(frames[1].props('scripts')).toBe('block');
     // 卡片 markup 不做消毒，拦截交给帧内 CSP。
     expect(frames[1].props('markup')).toContain('<script>leak()</script>');
+  });
+
+  it('两档美化帧都跟随模块级加固开关', async () => {
+    state.rules = [rule()];
+    const wrapper = mountNarrative('<card>rule owned</card>\n\n<item_info>model</item_info>');
+    const hardenedProps = () =>
+      wrapper
+        .findAllComponents({ name: 'BeautifierFrame' })
+        .map((frame) => frame.props('hardened'));
+
+    expect(hardenedProps()).toEqual([false, false]);
+    setBeautifierHardened(true);
+    await wrapper.vm.$nextTick();
+    expect(hardenedProps()).toEqual([true, true]);
+  });
+
+  it('楼层只美化可见正文，原生卡片和美化帧均不能执行模型脚本', () => {
+    state.rules = [rule({ pattern: '(可见文字)' })];
+    const wrapper = mountNarrative(
+      '可见文字<think>隐藏</think><item_info>花灯<script>执行()</script></item_info>',
+      { floor: true },
+    );
+    const frames = wrapper.findAllComponents({ name: 'BeautifierFrame' });
+    expect(frames).toHaveLength(1);
+    expect(frames[0].props()).toMatchObject({ scripts: 'block', hardened: true });
+    expect(wrapper.get('.sheet').text()).toContain('花灯');
+    expect(wrapper.text()).not.toMatch(/隐藏|执行/);
+  });
+
+  it('整楼与逐节展示都在去除核心标签前匹配规则，复制只取可见文字', () => {
+    state.rules = [
+      rule({
+        pattern: '<Voice name="([^"]+)" mood="([^"]+)">「([\\s\\S]*?)」<\\/Voice>',
+        replacement: '<b>$1 ($2)</b>$3',
+      }),
+    ];
+    const story = floorStory(
+      '序幕<beat/>前文<Voice name="旅伴" mood="微笑">「早安<think>隐藏</think>」</Voice>' +
+        '<Voice>未命中</Voice><item_info>书</item_info>后文',
+    );
+    expect(floorProse(story.content)).toBe('序幕\n\n前文「早安」未命中\n书\n后文');
+    for (const text of [story.content, story.content.slice(story.breaks[0])]) {
+      const wrapper = mountNarrative(text, { floor: true });
+      const frame = wrapper.getComponent({ name: 'BeautifierFrame' });
+      expect(frame.props()).toMatchObject({
+        markup: '<b>旅伴 (微笑)</b>早安',
+        scripts: 'block',
+        hardened: true,
+      });
+      expect(wrapper.get('.sheet .card-text').text()).toBe('书');
+      expect(wrapper.text()).toContain('未命中');
+      expect(wrapper.text()).not.toMatch(/隐藏|Voice|name=/);
+    }
+  });
+
+  it('台词内空行不拆卡，先执行的词语规则不能截断表情属性', () => {
+    state.rules = [
+      rule({ id: 'word', order: 0, pattern: '微笑', replacement: '误命中' }),
+      rule({
+        pattern: '<voice name=".*?" mood=".*?">([\\s\\S]*?)</voice>',
+        replacement: '<b>$1</b>',
+      }),
+    ];
+    const story = floorStory('序幕\n\n<voice name="旅人" mood="微笑">一行\n\n二行</voice>');
+    const { breaks } = resolveStoryStage(story.content, story);
+    const sections = splitStageSections({ ...story, breaks, closed: true });
+    expect(sections).toHaveLength(2);
+    const wrapper = mountNarrative(sections[1].text, { floor: true });
+    expect(wrapper.text()).toBe('<b>一行\n\n二行</b>');
+  });
+
+  it('只在脚本里使用正文的模板回退到可读文本', () => {
+    state.rules = [rule({ replacement: '<div>外壳</div><script>render("$1")</script>' })];
+    const story = floorStory('<card><skill>技能描述</skill></card>');
+    const wrapper = mountNarrative(story.content, { floor: true });
+    expect(wrapper.find('.frame-stub').exists()).toBe(false);
+    expect(wrapper.text()).toBe('技能描述');
+  });
+
+  it('流式、美化关闭和规则不匹配时不泄漏标签，不把转义文字重新解释为标记', () => {
+    state.rules = [rule()];
+    const story = floorStory('<card>字面量 &lt;card&gt; &amp; 字符</card><other>余文</other>');
+    for (const extra of [{ streaming: true }, { rules: [rule({ enabled: false })] }, {}]) {
+      state.enabled = Object.keys(extra).length > 0;
+      const wrapper = mountNarrative(story.content, { floor: true, ...extra });
+      expect(wrapper.find('.frame-stub').exists()).toBe(false);
+      expect(wrapper.text()).toBe('字面量 <card> & 字符余文');
+    }
   });
 
   it('keeps unmatched narrative native while isolating each rich match', () => {
@@ -211,6 +305,16 @@ describe('BeautifiedNarrative', () => {
 
     expect(wrapper.find('.scene-image-stub').exists()).toBe(false);
     expect(wrapper.text()).toContain('正文');
+  });
+
+  it('楼层配图只收到可见文字，不携带美化标签和属性', () => {
+    const story = floorStory('<voice name="未展示">你好</voice><scene_image>图意</scene_image>');
+    const wrapper = mountNarrative(story.content, {
+      floor: true,
+      messageId: 'm1',
+      imageMode: 'manual',
+    });
+    expect(wrapper.getComponent({ name: 'SceneImageSegment' }).props('narrative')).toBe('你好');
   });
 
   it('anchors each marker to its own occurrence number', () => {

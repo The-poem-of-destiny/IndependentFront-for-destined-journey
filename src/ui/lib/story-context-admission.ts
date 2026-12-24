@@ -19,7 +19,7 @@ export function storyContextRejectionMessage(reason: StoryContextRejection): str
 
 /** 正文窗口 N 非法（新模式只接受正整数，N=0 也不行） */
 export function storyContextWindowInvalidMessage(configured: unknown): string {
-  return `新模式的正文窗口必须是正整数（当前为 ${String(configured)}）。请在 设置 → Agent 配置 → 正文 的「历史层数」里填一个大于 0 的整数，本回合未发送。`;
+  return `新模式的正文窗口必须是正整数（当前为 ${String(configured)}）。请在设置 → 生成配置中调整本存档使用的「历史层数」，本回合未发送。`;
 }
 
 /** 换窗批大小 K 不是正整数：和 N 一样明确报错、本回合不发送 */

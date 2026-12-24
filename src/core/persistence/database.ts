@@ -74,6 +74,7 @@ import {
   sanitizeSaveFixedLore,
 } from '../content/pack-policy-runtime';
 import type { ImageApiConnection } from '../types/types-api';
+import type { PluginFileRecord, PluginKvRecord, PluginRecord } from '../types/types-plugin';
 import { hashWorldBook } from '../content/content-source';
 import { applyExpFloor } from '../character/exp-table';
 // type-only：Dexie 表行形状复用 assembler 的快照类型（运行时不构成依赖边）
@@ -261,8 +262,9 @@ const DB_NAME = 'SillyTavernWebDB';
  * 升版时这两处一起改。
  */
 // v30 = 战斗沙盒 combatSandboxes（本分支），在 master 的 v29 之后顺延。
-// v36 = 实机测试数据 playtestEvents / playtestReports（设备本地），在 master 的 v35 之后顺延。
-export const DB_VERSION = 36;
+// v36 = 插件系统 plugins / pluginFiles / pluginKv（master PR #189）。
+// v37 = 实机测试数据 playtestEvents / playtestReports（设备本地），在 master 的 v36 之后顺延。
+export const DB_VERSION = 37;
 
 // ═══════════════════════════════════════════════════════════
 // Schema 声明（Q-26）
@@ -458,8 +460,17 @@ class AppDatabase extends Dexie {
    * `migrateLegacyContentPacks` 会清。
    */
   engineLogs!: Table<EngineLogEntry, number>;
+  /**
+   * v36 插件系统（设计 §3.5）：
+   * - `plugins` / `pluginFiles`：安装记录与包文件字节，设备本地、**不进 FullBackup**（Q6）、卸载即删
+   * - `pluginKv`：插件的全局数据，跨存档、**进 FullBackup**，每插件 1MB
+   * 读写入口在 `persistence/plugin-storage.ts`。
+   */
+  plugins!: Table<PluginRecord>;
+  pluginFiles!: Table<PluginFileRecord>;
+  pluginKv!: Table<PluginKvRecord>;
 
-  // v36 (实机测试): 自动指标与玩家反馈（设计 docs/planning/2026-11-11-playtest-feedback-design.md）。
+  // v37 (实机测试): 自动指标与玩家反馈（设计 docs/planning/2026-11-11-playtest-feedback-design.md）。
   //   **设备本地数据**：不进 FullBackup / 单存档导出，删存档不级联（只挂 saveKey 摘要，不是外键）。
   //   读写口唯一在 `persistence/playtest-records.ts`；`uploadedAt = 0` 表示待上传。
   playtestEvents!: Table<PlaytestEventRecord>;
@@ -913,12 +924,19 @@ class AppDatabase extends Dexie {
     this.version(34).stores({ engineLogs: '++seq, [saveId+layer]' });
     // 自制开局条目全局库：只加表。主键是条目 id（`custom_<category>_<uuid8>`）
     this.version(35).stores({ createCustomItems: 'id, category, updatedAt' });
+    // 插件系统：只加三张表，不改既有数据。
+    this.version(36).stores({
+      plugins: 'id',
+      pluginFiles: '[pluginId+path], pluginId',
+      pluginKv: '[pluginId+key], pluginId',
+    });
 
     /**
-     * v36 (实机测试数据收集): 只加两张设备本地表，不动任何既有表。
+     * v37 (实机测试数据收集): 只加两张设备本地表，不动任何既有表。
      * 不进 FullBackup / 单存档导出、删存档不级联 —— 与 apiEndpoints 同属「这台设备的」数据。
+     * 编号说明：原分支为 v36，与 master PR #189 的插件三张表撞号，合入时保留 v36 给插件、顺延至 v37。
      */
-    this.version(36).stores({
+    this.version(37).stores({
       playtestEvents: 'id, at, kind, uploadedAt',
       playtestReports: 'id, at, uploadedAt',
     });
@@ -968,6 +986,11 @@ export interface FullBackup {
   characterChronicle?: import('../types/types-character').CharacterChronicleEntry[];
   /** v33 起；旧备份缺席 = 保留本机仍有对应存档的日历行 */
   saveCalendars?: import('../types/types-calendar').SaveCalendar[];
+  /**
+   * v36 插件全局数据；旧备份缺席 = 保留本机的行。
+   * 🔴 `plugins` / `pluginFiles` 刻意不在备份里（Q6）：包字节进备份 = 每份日常备份都夹带可执行的第三方代码。
+   */
+  pluginKv?: PluginKvRecord[];
   version: number;
   exportedAt: number;
   lorebooks: Lorebook[];
@@ -1068,6 +1091,7 @@ export async function exportAllData(): Promise<FullBackup> {
     storyTurnSummaries,
     storyArchives,
     storyArchiveRetries,
+    pluginKv,
   ] = await Promise.all([
     db.characterChronicle.toArray(),
     db.saveCalendars.toArray(),
@@ -1095,6 +1119,7 @@ export async function exportAllData(): Promise<FullBackup> {
     db.storyTurnSummaries.toArray(),
     db.storyArchives.toArray(),
     db.storyArchiveRetries.toArray(),
+    db.pluginKv.toArray(),
   ]);
   const filterOfficialBlocks = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
   const exportedPresets = filterOfficialBlocks
@@ -1136,6 +1161,7 @@ export async function exportAllData(): Promise<FullBackup> {
     storyTurnSummaries,
     storyArchives,
     storyArchiveRetries,
+    pluginKv,
   };
 }
 
@@ -1204,6 +1230,7 @@ function validateBackupOrThrow(backup: any): asserts backup is FullBackup {
     'storyTurnSummaries',
     'storyArchives',
     'storyArchiveRetries',
+    'pluginKv',
   ];
   for (const f of arrayFields) {
     const v = backup[f];
@@ -1483,6 +1510,13 @@ async function doImportAllData(
       (id) => !saveIds.has(id),
     );
     if (orphans.length > 0) await db.saveCalendars.bulkDelete(orphans);
+  });
+  // v36 插件全局数据：字段缺席（旧备份）保留本机的行，给了就整表替换。插件安装记录与包文件不受导入影响。
+  await db.transaction('rw', db.pluginKv, async () => {
+    if (backup.pluginKv !== undefined) {
+      await db.pluginKv.clear();
+      if (Array.isArray(backup.pluginKv)) await db.pluginKv.bulkPut(backup.pluginKv);
+    }
   });
   await db.transaction('rw', db.characterAppearances, async () => {
     if (backup.characterAppearances !== undefined) {
@@ -2435,7 +2469,7 @@ export async function trimSnapshots(
 }
 
 /** 阶梯选择要保留的 turn 快照（turnSnaps 最新在前；按"年龄"=最新turn-snap.turn 决定保留间隔） */
-function selectTieredTurnSnapshots(turnSnaps: SnapshotMeta[]): Set<string> {
+export function selectTieredTurnSnapshots(turnSnaps: SnapshotMeta[]): Set<string> {
   const keep = new Set<string>();
   if (turnSnaps.length === 0) return keep;
   const sorted = [...turnSnaps].sort((a, b) => b.turn - a.turn); // turn 降序兜底

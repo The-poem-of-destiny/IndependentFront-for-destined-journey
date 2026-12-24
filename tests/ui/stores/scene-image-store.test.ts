@@ -9,8 +9,9 @@
  * - 限额拒绝时，侧链一次都没被调用（D32：闸门在最前面，两处花钱）
  * - 取消 `queued` 项**不产生任何网络调用**（D36：排队取消不花钱）
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
+import * as persistence from '@engine/persistence/database';
 import {
   clearAllData,
   deleteSaveSlot,
@@ -139,6 +140,87 @@ afterEach(async () => {
 });
 
 // ═══ 落库与查询 ═══
+
+describe('切档使所有尚未发出的插画失效', () => {
+  it.each(['准入读库', '排队落库', '出队读库', '生成状态落库'])(
+    '%s 期间切档不借用新档的连接',
+    async (stage) => {
+      const store = useSceneImageStore();
+      await store.load(SAVE);
+      const started = deferred<void>();
+      const resume = deferred<void>();
+      async function pause() {
+        started.resolve();
+        await resume.promise;
+      }
+      // 真实读写完成后，暂缓把结果交回队列，精确停在各个异步间隙。
+      const { getSceneImages, getSceneImage, saveSceneImage } = persistence;
+      const gate =
+        stage === '准入读库'
+          ? vi.spyOn(persistence, 'getSceneImages').mockImplementationOnce(async (id) => {
+              const result = await getSceneImages(id);
+              await pause();
+              return result;
+            })
+          : stage === '出队读库'
+            ? vi.spyOn(persistence, 'getSceneImage').mockImplementationOnce(async (id) => {
+                const result = await getSceneImage(id);
+                await pause();
+                return result;
+              })
+            : vi.spyOn(persistence, 'saveSceneImage').mockImplementation(async (record, blob) => {
+                const result = await saveSceneImage(record, blob);
+                if (
+                  record.saveId === SAVE &&
+                  record.status === (stage === '排队落库' ? 'queued' : 'generating')
+                )
+                  await pause();
+                return result;
+              });
+      onTestFinished(() => {
+        resume.resolve();
+        gate.mockRestore();
+      });
+      const oldAgent = vi.fn(stubPromptAgent());
+      const agent = vi.fn(stubPromptAgent());
+      const send = vi.fn(async () => okSend());
+      store.setSeams({ runPromptAgent: oldAgent, send });
+      const old = store.generate(baseInput());
+      await started.promise;
+      await store.load('另一档');
+      store.setSeams({ runPromptAgent: agent, send });
+      resume.resolve();
+      const result = await old;
+      if (stage === '准入读库' || stage === '排队落库')
+        expect(result).toMatchObject({ ok: false, reason: 'aborted' });
+      await store.whenIdle();
+      expect(oldAgent).not.toHaveBeenCalled();
+      expect(agent).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(await getSceneImages(SAVE)).toEqual([]);
+      expect(store.records).toEqual([]);
+      await store.generate(baseInput({ saveId: '另一档' }));
+      await store.whenIdle();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(store.records[0]).toMatchObject({ saveId: '另一档', status: 'done' });
+    },
+  );
+
+  it('离开后立即重开同一存档，排队等待准入的旧请求也不可复活', async () => {
+    const store = useSceneImageStore();
+    await store.load(SAVE);
+    const agent = vi.fn(stubPromptAgent());
+    store.setSeams({ runPromptAgent: agent, send: async () => okSend() });
+    const waiting = [store.generate(baseInput()), store.generate(baseInput({ occurrence: 1 }))];
+    store.abortAll();
+    await store.load(SAVE);
+    for (const result of await Promise.all(waiting))
+      expect(result).toMatchObject({ ok: false, reason: 'aborted' });
+    await store.whenIdle();
+    expect(agent).not.toHaveBeenCalled();
+    expect(await persistence.getSceneImages(SAVE)).toEqual([]);
+  });
+});
 
 describe('落库与索引查询', () => {
   it('按 [saveId+messageId] 取一条消息上的记录，不串到别的存档/消息', async () => {

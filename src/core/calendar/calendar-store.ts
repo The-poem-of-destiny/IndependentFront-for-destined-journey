@@ -6,6 +6,7 @@
  * - 写入一律进本存档写队列，锁内重读后只改要改的那部分（纪律同 `persistFocusQuest`）。
  */
 import { getDatabase } from '../persistence/database';
+import { cardMonthLength } from '../time/card-date';
 import { withSaveWriteLock } from '../state/state-write-queue';
 import type {
   CalendarAutoKind,
@@ -39,19 +40,26 @@ const textList = (value: unknown): string[] =>
     ? [...new Set(value.filter((v): v is string => typeof v === 'string' && v !== ''))]
     : [];
 
-function coerceMonthDay(value: unknown): CalendarMonthDay | null {
-  return isObject(value) && isInt(value.month, 1, 12) && isInt(value.day, 1, 30)
+function coerceMonthDay(value: unknown, card: boolean, year?: number): CalendarMonthDay | null {
+  return isObject(value) &&
+    isInt(value.month, 1, 12) &&
+    isInt(value.day, 1, card ? cardMonthLength(value.month, year) : 30)
     ? { month: value.month, day: value.day }
     : null;
 }
 
 /** 玩家条目的容错读取；标题为空或日期不合法的返回 null。 */
-function coerceCalendarUserEntry(value: unknown): CalendarUserEntry | null {
+function coerceCalendarUserEntry(value: unknown, card: boolean): CalendarUserEntry | null {
   if (!isObject(value) || typeof value.id !== 'string' || !value.id) return null;
   const title = typeof value.title === 'string' ? value.title.trim() : '';
-  const start = coerceMonthDay(value.start);
+  const year = typeof value.year === 'number' ? value.year : undefined;
+  const start = coerceMonthDay(value.start, card, year);
   if (!title || !start) return null;
-  const end = value.end === undefined ? undefined : coerceMonthDay(value.end);
+  const endYear =
+    year !== undefined && isObject(value.end) && Number(value.end.month) < start.month
+      ? year + 1
+      : year;
+  const end = value.end === undefined ? undefined : coerceMonthDay(value.end, card, endYear);
   if (end === null) return null;
   // 给了年份却不是整数：整条判无效。悄悄丢掉会把「仅某一年」变成「每年重复」
   if (value.year !== undefined && !Number.isInteger(value.year)) return null;
@@ -68,13 +76,13 @@ function coerceCalendarUserEntry(value: unknown): CalendarUserEntry | null {
 }
 
 /** 库里读出来的行不直接信任（可能来自旧备份或手改）：认不出的部分回落默认值，永不抛。 */
-export function coerceSaveCalendar(saveId: string, value: unknown): SaveCalendar {
+export function coerceSaveCalendar(saveId: string, value: unknown, card = false): SaveCalendar {
   const base = defaultSaveCalendar(saveId);
   if (!isObject(value)) return base;
   const ids = new Set<string>();
   const entries: CalendarUserEntry[] = [];
   for (const raw of Array.isArray(value.entries) ? value.entries : []) {
-    const entry = coerceCalendarUserEntry(raw);
+    const entry = coerceCalendarUserEntry(raw, card);
     if (!entry || ids.has(entry.id)) continue;
     ids.add(entry.id);
     entries.push(entry);
@@ -122,13 +130,21 @@ export function persistCalendarEntry(
   saveId: string,
   entry: Omit<CalendarUserEntry, 'createdAt'> & { createdAt?: number },
 ): Promise<SaveCalendar> {
-  const next = coerceCalendarUserEntry({ ...entry, createdAt: entry.createdAt ?? Date.now() });
+  return mutate(
+    saveId,
+    calendarEntryChange({ ...entry, createdAt: entry.createdAt ?? Date.now() }),
+  );
+}
+
+/** 对当前写入事务里的日历副本操作；编辑时保留最初的创建时间。 */
+export function calendarEntryChange(entry: CalendarUserEntry, card = false) {
+  const next = coerceCalendarUserEntry(entry, card);
   if (!next) throw new Error('invalid calendar entry');
-  return mutate(saveId, (calendar) => {
+  return (calendar: SaveCalendar) => {
     const index = calendar.entries.findIndex((e) => e.id === next.id);
     if (index < 0) calendar.entries.push(next);
     else calendar.entries[index] = { ...next, createdAt: calendar.entries[index].createdAt };
-  });
+  };
 }
 
 export function removeCalendarEntry(saveId: string, entryId: string): Promise<SaveCalendar> {
@@ -156,17 +172,24 @@ export function persistCalendarHidden(
   target: CalendarHiddenTarget,
   hidden: boolean,
 ): Promise<SaveCalendar> {
-  return mutate(saveId, (calendar) => {
-    if ('kind' in target) {
-      if (!AUTO_KINDS.includes(target.kind)) return;
-      calendar.hiddenKinds = withMember(calendar.hiddenKinds, target.kind, hidden);
-    } else if ('region' in target) {
-      if (target.region)
-        calendar.hiddenRegions = withMember(calendar.hiddenRegions, target.region, hidden);
-    } else if (target.key) {
-      calendar.hiddenKeys = withMember(calendar.hiddenKeys, target.key, hidden);
-    }
-  });
+  return mutate(saveId, (calendar) => setCalendarHidden(calendar, target, hidden));
+}
+
+/** 只修改指定类别、地区或条目，保留其它可见性选择。 */
+export function setCalendarHidden(
+  calendar: SaveCalendar,
+  target: CalendarHiddenTarget,
+  hidden: boolean,
+) {
+  if ('kind' in target) {
+    if (!AUTO_KINDS.includes(target.kind)) return;
+    calendar.hiddenKinds = withMember(calendar.hiddenKinds, target.kind, hidden);
+  } else if ('region' in target) {
+    if (target.region)
+      calendar.hiddenRegions = withMember(calendar.hiddenRegions, target.region, hidden);
+  } else if (target.key) {
+    calendar.hiddenKeys = withMember(calendar.hiddenKeys, target.key, hidden);
+  }
 }
 
 export function persistCalendarLocalRegionOnly(

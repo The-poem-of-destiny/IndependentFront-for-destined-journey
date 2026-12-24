@@ -134,6 +134,31 @@ describe('direct provider cache policy', () => {
         m.content.filter((b) => b.cache_control).map((b) => b.text),
       );
 
+    it('未保留的动态系统消息不能成为断点，零前缀只保留 OpenAI 路由键', () => {
+      for (const count of [0, 1]) {
+        const claude = claudeBody(count);
+        expect(marked(claude)).toEqual([]);
+        if (count === 0) expect(JSON.stringify(claude)).not.toContain('cache_control');
+        else
+          expect((claude.system as Block[]).map((block) => !!block.cache_control)).toEqual([
+            true,
+            false,
+          ]);
+        const { body } = buildLlmRequest({
+          ...base,
+          cachePolicy: 'openai',
+          messages: conversation,
+          cacheRetainedMessageCount: count,
+        });
+        expect(body.prompt_cache_key).toBeDefined();
+        expect(
+          (body.messages as { prompt_cache_breakpoint?: unknown }[]).map(
+            (m) => !!m.prompt_cache_breakpoint,
+          ),
+        ).toEqual([count === 1, false, false, false, false, false]);
+      }
+    });
+
     it('Claude：断点落在留存块上，尾部块没有断点，也没有顶层自动断点', () => {
       const body = claudeBody(5);
       const messages = body.messages as { role: string; content: Block[] }[];

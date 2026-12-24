@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { creationStepDisabled } from '../../lib/create-options';
+
 defineProps<{
   current: number;
   total?: number;
@@ -39,15 +41,15 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八'];
         class="step-dot"
         :class="{
           active: i === current,
-          done: i < current,
+          done: i < current && !creationStepDisabled(i),
         }"
         :aria-current="i === current ? 'step' : undefined"
         :aria-label="`第 ${i + 1} 步：${label}`"
-        :disabled="disabled"
+        :disabled="disabled || creationStepDisabled(i)"
         @click="emit('select', i)"
       >
         <span class="step-num">
-          <span v-if="i < current" class="step-check">✓</span>
+          <span v-if="i < current && !creationStepDisabled(i)" class="step-check">✓</span>
           <span v-else class="step-cn">{{ CN_NUM[i] }}</span>
         </span>
         <span class="step-label">{{ label }}</span>
@@ -196,6 +198,35 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八'];
 }
 .done .step-label {
   color: var(--theme-text-secondary);
+}
+
+/* 窄屏把当前步骤名移到返回按钮同一行，八个步骤都保留可点击的编号。 */
+@media (max-width: 900px) {
+  .create-steps {
+    position: relative;
+    padding: 2.5rem var(--theme-spacing-xs) var(--theme-spacing-xs);
+    flex-shrink: 0;
+  }
+  .step-dot {
+    min-width: 0;
+    flex: 1;
+    max-width: 64px;
+    padding-inline: 0;
+  }
+  .step-connector {
+    width: clamp(0px, (100vw - 320px) / 8, 24px);
+  }
+  .step-label {
+    display: none;
+  }
+  .active .step-label {
+    display: block;
+    position: absolute;
+    top: 0.75rem;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 0.92rem;
+  }
 }
 
 /* 减动效：全局规则（themes/variables.css）把过渡与一次性动画压成瞬时 —— 光环停在透明终态、

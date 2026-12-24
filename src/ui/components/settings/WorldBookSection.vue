@@ -354,7 +354,7 @@ async function handleWorldBookUpdate(updated: WorldBook) {
         <div>
           <h3>世界书管理</h3>
           <p class="section-desc">
-            管理世界观上下文。「内容包世界书」与「自定义世界书」分块独立存储，互不覆盖。
+            管理世界书条目和参与正文生成的资料。「内容包世界书」与「自定义世界书」分块独立存储，互不覆盖。
           </p>
         </div>
       </div>

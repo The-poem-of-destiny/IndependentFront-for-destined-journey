@@ -392,8 +392,10 @@ export function resolveEditorFocus(nodes: readonly EditorNode[], path: string): 
     if (node) break;
     p = parentPointer(p);
   }
+  node ??= nodes.find((candidate) => candidate.path === '');
   if (!node) return null;
   const expand: string[] = [];
+  if (nodes.some((candidate) => candidate.path === '')) expand.push('');
   for (let q = node.path; q; q = parentPointer(q)) expand.unshift(q);
   const field = node.fields.find((f) => f.path === path);
   return { nodePath: node.path, expand, ...(field ? { fieldPath: field.path } : {}) };

@@ -15,10 +15,36 @@ import { useGameStore } from '../stores/game-store';
 import { useBeautifierStore } from '../stores/beautifier-store';
 import { useWorkshopStore } from '../stores/workshop-store';
 import { useWorldBookStore } from '../stores/worldbook-store';
-import { buildWorkshopEnableOptions, selectedWorkshopProjectIds } from '../lib/workshop-enable';
+import {
+  buildWorkshopEnableOptions,
+  floorWorkshopProjectIds,
+  selectedWorkshopProjectIds,
+} from '../lib/workshop-enable';
 import { workshopBookId } from '@engine/workshop/workshop-types';
+import type { FloorUI } from '../lib/floor-ui';
+import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
 
-export function useBeautify() {
+/** 楼层禁止脚本。若正文只供脚本读取，分节和展示都保留原文，以免只剩空壳。 */
+export function floorRenderableRules(rules: BeautifierRule[]): BeautifierRule[] {
+  const capture = /\$(?:[1-9&]|<)/;
+  return rules.filter(
+    ({ replacement }) =>
+      !/<script\b/i.test(replacement) ||
+      !capture.test(replacement) ||
+      capture.test(replacement.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')),
+  );
+}
+
+/** 游戏与设置共用第零楼的内置条目选择。工坊项目另按当前笔记处理。 */
+export function floorBeautifierEntries(creation: FloorUI['creation']): string[] {
+  const role = withoutWorkshopSnapshots(creation);
+  if (!role) return [];
+  return [...(role.core ? [role.core] : []), ...role.characters, ...role.extraEntries].map(
+    (entry) => entry.uid,
+  );
+}
+
+export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
   const settings = useSettingsStore();
   const s = settings.settings;
   const game = useGameStore();
@@ -39,18 +65,26 @@ export function useBeautify() {
     const preset = beautifier.presetRules;
     const user = beautifier.userRules;
 
-    const enabledEntries: string[] =
-      (game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? [];
+    const enabledEntries: string[] = floor
+      ? floorBeautifierEntries(floor.creation)
+      : ((game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? []);
     const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(enabledEntries);
 
-    // Workshop rule bindings use `workshop:<projectId>`, while the save stores
-    // namespaced entry UIDs. Resolve that project-level seam here so an
-    // installed rule only runs in saves where its whole project is enabled.
+    // 楼层档与扩展管理、生成共用同一份项目选择。旧版存档仍按完整条目集合匹配。
     const workshopOptions = buildWorkshopEnableOptions(workshop.projects, worldbooks.books);
-    const activeWorkshopProjectIds = selectedWorkshopProjectIds(workshopOptions, enabledEntries);
+    const activeWorkshopProjectIds = floor
+      ? floorWorkshopProjectIds(workshopOptions, {
+          workshopEntries: floorWorkshopSelection(floor.creation, floor.notes),
+        })
+      : selectedWorkshopProjectIds(workshopOptions, enabledEntries);
     for (const projectId of activeWorkshopProjectIds) {
       activeWorldBookIds.add(workshopBookId(projectId));
     }
+    if (floor)
+      for (const option of workshopOptions) {
+        if (activeWorkshopProjectIds.includes(option.projectId))
+          for (const uid of option.entryUids) activeEntryUids.add(uid);
+      }
 
     // 美化绑定启用的世界书（worldBookIds / worldBookEntryUids 二维），
     // 不按角色名 —— 角色是否在场不影响规则激活。

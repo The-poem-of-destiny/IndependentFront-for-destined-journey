@@ -12,12 +12,16 @@
 
 ## Story v2 / 内容路由速览
 
+- 2026-12-21 原卡模式从首页和存档管理进入同一个 `CreatePage.vue`。准备页用 `lib/use-turn-creation.ts` 检查当前包、连接和默认预设。`create-store.ts` 校验八步结果，`lib/turn-creation.ts` 建立第 0 楼，`lib/use-turn-game.ts` 消费本次确认的一次性开场请求。下述旧存档管线只供旧入口使用。
+
 - 直出：准备页（`CreateReadiness.vue`，状态由 `CreatePage.vue` 持有）明确选择存档模式，`create-store.ts` 必填校验并持久化；`game-store.ts` 从存档解析模式与战斗投影，`lib/game-pipeline.ts` 独立直出分支复用原有记忆。`lib/direct-settings.ts` 初始化独立模型配置，设置页不提供档内模式切换。📌 2026-11-17：新增全局设置 `directStructuredCombat`（`UiSettings`，默认 false，经引擎 `runtime/engine-settings.ts` 注入缝读取）。「Agent 配置 → 直出主生成」与「直出主生成（缓存优化）」两页各有一张「战斗」卡，开关「结构化战斗」置灰不可点，提示「暂未开放」，功能锁定为关。关闭时 `lib/game-pipeline.ts` 的 `acceptDirectTurn` 跳过 `buildDirectCombat`（📌 2026-11-25 审查 R2：按 `draft.structuredCombat`，生成时口径，不在接纳时重读开关），`isInCombat` 恒为 false，正文战斗期间随机事件与人设编辑锁不再拦截。契约见 [直出模式 · 正文战斗](../../docs/reference/direct-generation.md#正文战斗2026-11-17)。📌 2026-11-22（`fix/direct-tail-and-opening`，未真机验证）：`lib/game-pipeline.ts` 的 `buildContext` 在直出模式（`isDirectMode`）、`metadata.openingPromptConsumed === true` 且过滤后的历史里已有被接纳的 assistant 正文时不再供 `openingPrompt`（首轮中断、开局回合从未被接纳的档仍供原文），旧直出档不再每轮随 `direct_state` 重发开局提示词；Agent 模式照旧供值（`{{SKILL_STATE}}` 要读）。见 [直出模式 · 尾部格式提醒与开局提示词不再重发](../../docs/reference/direct-generation.md#尾部格式提醒与开局提示词不再重发2026-11-22)。
 - 📌 2026-11-21 直出坏项丢弃继续（`fix/ai-output-format-contracts`）：`lib/game-pipeline.ts` 提交叙事更新改用 `buildDirectPatches` 返回的过滤后 `characterUpdates`；建补丁期的连锁丢弃由 `recordDirectBuildNotes`（📌 2026-11-25 更正：原写 `recordDirectBuildDropped`，该名在代码里不存在；它同时记纠正 `direct.output_normalized`）记 warn `direct.output_dropped` 并追加到本回合 `direct_main` 调试记录的 `outputWarnings`。核心提交成功后只弹一次不阻塞的 warning 提示：缺 `direct_updates` 区块（`updatesMissing`）优先，否则合计解析与建补丁两处的丢弃数。`DebugPanel.vue` 在「结束原因」之后列出「已忽略 N 项」（`data-testid="output-warnings"`）。契约见 [直出模式 · 坏项丢弃继续](../../docs/reference/direct-generation.md#坏项丢弃继续2026-11-21)。
 - 📌 2026-11-19 逐节演出（交互式推进）：全局设置 `stagedNarrative`（默认 true，「设置 → 消息显示 → 正文演出」）。纯状态机 `lib/stage-playback.ts`（字符偏移游标，流式中只放出完整节，断点缺席按段落临时切）与 `lib/stage-entrance.ts`（`resolveEntrances`：开楼名册里的名字不演，不拿本楼新建名单过滤）。登场规则是**演过就不再撤回**：卡片一旦播出就按当时的名字（含别名）钉进这条消息的账本，名册回读、接纳状态、是否在生成都不再撤掉它，位置按当前节重新定位、换位时静态显示；还没演的只在所在节是新放出的时候演；进度簿 `composables/useStagedPlayback.ts`（只演本次会话新到的直出正文，草稿进度交接给正式消息不回退不重放，`holdOptions` 让 `InputBar` 暂扣选项）。组件 `game/StagedNarrative.vue`（每节一个 `BeautifiedNarrative`）、`game/CharacterEntrance.vue`（立牌链，无素材只浮现名字题签，`mask-position` 动画是 `docs/design.md` §6.4 登记的例外）、`game/combat/CombatBeatCard.vue`（`combat-view.ts` 的 `parseCombatBeat`）。🔴 与 `ActionPanel` 的分工：`<action_info>` 默认一律交给 `ActionPanel`；只有面板里有 `|行动者|` 行（直出正文战斗逐拍契约）时由 `CombatBeatCard` 接管 —— 认行复用 `lib/action-panel.ts` 的 `parseActionPanel`，`parseCombatBeat` 只吃它摊平后的格，别再写第二个面板解析器。📌 2026-11-23（未真机验证）：上一句「CombatBeatCard 分工」已作废 —— `CombatBeatCard.vue` 与 `parseCombatBeat` 已删，`<action_info>` 一律交给 `ActionPanel`，有 `|行动者|` 行的面板由它按 `view.kind = exchange` 画成交锋；ChatFlow 的 `STAGE_YIELD_SELECTOR` 去掉了 `.combat-beat`（`.action-panel-card` 仍在）。`BeautifiedNarrative` 不再给面板叠 `fx-ink-block`，改传 `entrance`（`reveal === 'once' && onceActive`，闸门关 / 历史消息不播）让面板播当前样式自己的入场。认行仍只有 `parseActionPanel` 一个入口，别再写第二个面板解析器。🔴 `BeautifiedNarrative` 的 `imageSlice` 属性：插画 occurrence 按整条消息计数，每节要加上前面各节的图数，生图侧取整条正文，消息末尾图带只挂末节；缺省时行为不变。`lib/game-pipeline.ts` 的 `StoryChunkCallback` 第三参 `stage` 只在直出主笔给出，`GamePage` 同帧提交 `streamingStage`。键盘与点击在 `ChatFlow.vue`：Space / Enter 推进、按住 Ctrl 快进（单独按住约 300ms 才进入，期间按别的键或滚轮即取消，单按一下不推进）、End 全部显示、左键点正文推进，让路清单 `STAGE_YIELD_SELECTOR` 加右键菜单 / `hasOpenDialog()` / `activeModal` / `isInCombat` / 选字 / 输入法。小条「全文」直接把 `stagedNarrative` 设为 false（关闭时 DOM 与引入前一致）。📌 2026-11-20：小条不再挂在 `StagedNarrative` 末尾，改为 `game/StageControls.vue`，由 ChatFlow 挂在 `InputBar` 正上方（`.stage-dock` 高度 0、内层绝对定位，出现 / 收起都不挤动布局；`.chat-messages` 底部留 56px 免得盖住最后一条消息的操作条）；可收起成「演出」标签，状态存 `UiSettings.stagedControlsCollapsed`（默认 false）。设计见 [交互式推进设计](../../docs/planning/2026-11-19-interactive-progression-design.md)。
 - 📌 2026-11-22 实验性变量协议（状态树，分支 `experimental-variables`，**未经真实模型与真机游玩验证**）：全局设置 `stateProtocol: 'legacy' | 'tree'`（`stores/settings-types.ts` + `settings-store.ts` 两处声明，经 `main.ts` 接到引擎设置缝；「设置 → 开发者 → 实验性变量协议（状态树）」开关，`DeveloperSection.vue`，缺省 legacy）。`lib/game-pipeline.ts` 接纳直出时把存档档案交给 `buildDirectPatches`、用返回的 `deltaTime`，tree 下把更新记录写到本楼 assistant 消息 `stateUpdates`，并在拍回合快照前清掉更早楼层记录里的前值 / 后值；`stateWriteStats` 补全后进调试记录。新组件 `game/StateEditorPanel.vue`（变量修改器，`activeModal === 'variables'`）与 `game/StateUpdateBlock.vue`（每楼更新块），各配纯函数 `state-editor-view.ts` / `state-update-view.ts`；`lib/status-view.ts` 是状态时长显示的唯一真源（`durationText` 优先）。`stores/game-store.ts` 新增：`readStateEditorSnapshot`、`commitStateEdit`、`undoLastStateEdit`（撤销栈 `stateEditUndoStack` 只在内存、存引擎撤销凭据，换回合清空，`clearStateEditUndo`；📌 2026-11-25 审查 R4 改）、`openStateEditorAt` / `stateEditorFocusPath` / `consumeStateEditorFocus`、`planStateUpdateRevision`、`commitStateUpdateRevision`；写入全走引擎 `StateManager.commitPlayerEdit`。🔴 已知限制：从修改器撤销一次更新块修订只还原状态、不还原该楼记录，之后再修订该行会按现值报冲突。📌 2026-11-25 此条已作废（审查 R4，`refactor/state-edit-snapshot-undo`）：修改器撤销改为内核快照整体还原（`StateManager.undoPlayerEdit`，指纹不符即拒绝）；更新块修订的状态提交与该楼记录写回在同一事务（`commitPlayerEdit` 的 `record` 参数），撤销时该楼记录一并还原，之后再修订该行不报冲突。📌 2026-11-25（审查 R6，`refactor/state-editor-split`）：`readStateEditorSnapshot` / `commitStateEdit` / `undoLastStateEdit` / `stateEditUndoStack` / `clearStateEditUndo` / `openStateEditorAt` / `stateEditorFocusPath` / `consumeStateEditorFocus` / `planStateUpdateRevision` / `commitStateUpdateRevision` 已从 `game-store` 搬到 `stores/state-edit-store.ts`（`useStateEditStore`），名字不变（上文「`stores/game-store.ts` 新增」按此读）。`game-store` 只留 `sessionEpoch` 世代号，切存档 / 时间线恢复时新 store 同步清空撤销栈与定位路径；提交在途时世代变了，旧撤销凭据不压进新会话。「最新一楼」只认 `state-update-view.ts` 的 `latestUpdateFloorId`。设计见 [状态树投影协议设计](../../docs/planning/2026-11-22-mvu-projection-protocol-design.md)。
 - 📌 2026-11-20 露骨内容开关：全局设置 `nsfwContent`（默认 false，「设置 → 内容包 → 露骨内容」）。游戏界面显示内容包文本经 `composables/useNsfwText.ts`；🔴 世界书编辑器与 Agent / 预设提示词编辑器是「直接查看原文」，**不许**过滤（`WorldBookEditor` 只加 NSFW 徽章）。建档页的 `summary()` 必须先过滤再剥 HTML 标签。插画分级上限读 `effectiveMaxRating(imageMaxRating, nsfwContent)`，别直接读 `imageMaxRating`。`game-pipeline.loadActiveWorldBooks` 与 `create-store` 两处世界书加载经 `filterNsfwBooks`。设计见 [露骨内容开关](../../docs/planning/2026-11-20-explicit-content-switch-design.md)。
-- 缓存直出：建档第三项 `direct_cached`，配置页单列缓存主生成的连接、参数、预设与渠道策略；运行时仍是 `direct_main`。`DebugPanel` 区分缓存读取、写入、普通输入与总输入，缺字段保持未知。详见 [缓存直出](../../docs/reference/direct-generation-cache.md)。
+- 2026-12-21 起，本机固定资料和发行内容包共用 `GamePage.vue`、`ChatFlow.vue`、`InputBar.vue`、场景和状态面板。`__TURN_SOURCE__` 只指明资料来源。经 `lib/use-turn-game.ts` 从楼层快照读写，新档开放 `direct` 和 `direct_cached`。`TurnPresetPanel.vue` 区分本机默认和本档覆盖。
+- 2026-12-22 起，原面板用 `lib/floor-ui.ts` 与 `lib/use-floor-surface.ts` 读取当前分支。按[原界面逐项验收](../../docs/reference/original-ui-on-floors.md)检查用户入口、保存和回退。首页和创角设置编辑默认预设，游戏设置编辑当前档。来源与入口都不改变对话 API 表单，采样、流式和工具参数归预设。
+- 旧版缓存直出为 `direct_cached`，配置页单列缓存主生成的连接、参数、预设与渠道策略，运行时仍是 `direct_main`。`DebugPanel` 区分缓存读取、写入、普通输入与总输入，缺字段保持未知。详见 [缓存直出](../../docs/reference/direct-generation-cache.md)。
 
 - 原生角色：`stores/content-store.ts` 载入 `characters` 分节；`create-store.ts` 选择并冻结作者定义；`lib/game-pipeline.ts` 暂存主叙事更新，在回合接纳后经 `StateManager` 提交。`CharacterViewerModal.vue` 内嵌 `CharacterChronicleTab.vue`，支持重要筛选、搜索、排序和来源详情；协议与边界见 [角色系统](../../docs/reference/character-system.md)。
 
@@ -178,6 +182,11 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   ├── useActionPanelStyle.ts       ← 🆕 [2026-11-23] 行动面板样式读写（`settings.actionPanelStyle`）：`style` 经
 │   │                                   `lib/action-panel-styles.ts` 的 `resolveActionPanelStyle` 归一（缺键 / 坏值回落对决条），
 │   │                                   `setStyle` 写回设置袋。设置页下拉框与面板齿轮菜单共用这一份
+│   ├── usePluginContributions.ts    ← 🆕 [插件 v1 / 2026-11-15] 游戏页各贡献点的入口列表：`entriesFor(...slots)` 只列
+│   │                                   当前存档本机生效插件的贡献（标签纯文本插值，图标是 `plugin-icon` 重编码的 PNG data URL），
+│   │                                   `open` / `close` / `surfaceOf` / `mountFrameFor` 转给 `plugin-runtime-store`。
+│   │                                   SideToolbar（`game.toolbar` + `game.overlay`）、GameMenu（`game.menu`）、
+│   │                                   ItemsPanel（`panel.items.footer`）三处共用
 │   └── useAutosave.ts               ← 🆕 [自动存档 2026-10-05] 游戏页监活表（消息/角色/档案/事件）
 │                                       改动，静默 5s（节流）后调 `game.runAutosave()` 把当前状态
 │                                       覆写进「本轮 turn 快照」—— 手动润色/重铸不再因回档丢失。
@@ -237,13 +246,19 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   ├── image-crop.ts                ← [素材] 从源图切真字节（解码与画布两处注入缝）
 │   ├── crop-rects.ts                ← [素材] 裁剪框几何（纯函数，源图像素坐标系）
 │   ├── beautifier-frame.ts          ← [工坊正则] opaque iframe 文档/CSP/同步 storage 镜像与消息协议
+│   │                                   📌 2026-11-15（插件 v1，设计 §11）：+`hardened` 选项 —— CSP 去掉 `http:` 与 `ws:`、
+│   │                                   外面套一层 `frame-cage` 牢笼帧（relay 模式，消息协议与 `event.source` 校验不变）。
+│   │                                   🔴 不加固时产物与以前**逐字节一致**（测试钉住）；开关读 `beautifier-hardening.ts`
+│   ├── beautifier-hardening.ts      ← 🆕 [插件 v1] 美化帧加固的模块级开关：只读 ref `beautifierHardened` +
+│   │                                   `setBeautifierHardened`。由 `plugin-runtime-store` 按当前存档的粘性
+│   │                                   `metadata.pluginHardened`（或列了插件）置位；BeautifiedNarrative / BeautifierFrame 读它
 │   ├── beautifier-storage.ts        ← [Dexie v16] regexStorage hydrate / 有序 mutation / 跨 frame 广播 / 配额
 │   ├── workshop-client.ts           ← [工坊] 唯一网络接触点（判别联合永不抛穿 + 超时 + 取消）
 │   │                                   P4: +listMyProjects / 投稿写侧（create/update/visibility/delete/上传三口）
 │   │                                   / 审核面（pending/review/admins/logs/set-admin）
 │   ├── workshop-cover.ts            ← [工坊 P4] 封面候选链（wsrv.nl 代理 → 原图；组件按序试）
 │   ├── workshop-upstream-error.ts   ← [工坊 P4] Cloudflare 平台错误（1027 额度/1102 资源/429）优先于业务错误
-│   ├── workshop-enable.ts           ← [工坊] 启用展开纯函数（项目 → `creative_workshop:<uid>` 集合）
+│   ├── workshop-enable.ts           ← [工坊] 楼层档按 `workshop:<项目 id>` 引用，兼容旧条目 UID 集合
 │   ├── image-client.ts              ← [图像 v1] 文生图上游的**唯一网络接触点**（照 workshop-client.ts：
 │   │                                   判别联合永不抛穿 + 超时 + 取消）
 │   │                                   🔴 成功路径**只准 arrayBuffer()，永远不许 json()/text()**：
@@ -464,7 +479,38 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   `statusLines` / `settledDeltas`），样式组件里别再抄副本
 │   ├── preset-catalog.ts            ← 🆕 [2026-11-25 / 审查 R7] `buildUiPresetCatalog`（GamePipeline 与 usePresets 共用的目录工厂）
 │   │                                   + `registerFactoryPresetIds`（出厂登记）
-│   └── quality-colors.ts / test-fixtures.ts / toSystemEvent.ts
+│   ├── ── 插件系统 v1（2026-11-15，ADR-36 暂定；设计 docs/planning/2026-11-15-plugin-system-design.md）──
+│   │                                   🔴 `tests/plugin-isolation-gate.test.ts` 扫 `plugin-*.ts` 与插件 store：不得 import
+│   │                                      设置 / API 源 / Discord / 工坊社交模块，`fetch` 只许出现在登记的文件里且次数一致；
+│   │                                      任何新的 URL 汇点（`:src` / `setAttribute('src')` 等）必须登记进 `tests/ui-url-sink-gate.test.ts`
+│   ├── frame-cage.ts                ← 牢笼帧文档生成器（`buildCageDocument`）：内层帧运行时创建、不写 sandbox（继承外层）；
+│   │                                   两种连接：`port-handoff`（插件帧，宿主把 MessagePort 交给牢笼、牢笼在内层首次 boot 时转交）
+│   │                                   与 `relay`（美化帧，双向转发 window 消息）。内层第二次 `load` = 导航 → 拆掉内层并报 `cage-violation`
+│   ├── plugin-frame.ts              ← 插件帧：`PLUGIN_FRAME_SANDBOX = 'allow-scripts allow-forms allow-pointer-lock'`、
+│   │                                   `buildPluginFrameDocument`、`mountPluginFrame`（挂在 shadow tree 里）、帧内引导脚本与装载器
+│   │                                   （DOMParser 取节点、按序重建 `<script>`、包内文件建帧内 `blob:` URL，不用 document.write）、
+│   │                                   帧内全局 `host`；主题只下发 `--theme-*`（`filterPluginThemeValues`）
+│   ├── plugin-bridge.ts             ← 端口协议：校验 `req` 形状、每插件 60 条/秒（超了 `QUOTA`）、单条 256KB、按 manifest 能力
+│   │                                   放行（未声明 `DENIED`）；`subscribe` / `on` 在桥内处理，其余交给宿主 `invoke`。
+│   │                                   新方法名必须加进桥的方法表，否则 `INVALID`
+│   ├── plugin-host.ts               ← 每个界面一份宿主会话：写入门槛依次 `NO_SAVE` → 没拿到存档锁 `BUSY` → 运行态守卫；
+│   │                                   `commit` = 翻译 → `StateManager.commitPluginCommand` → 锁外 `amendCurrentTurnSnapshot` →
+│   │                                   回读刷新 → 推视图，整段包在 `trackPluginWrite` 里
+│   ├── plugin-host-extensions.ts    ← P2 方法：存储两档、`ai.note` / `ai.context.set`（可见告知另落一条 `plugin_note` 系统事件）、
+│   │                                   `ui.openExternal`（只弹复制链接窗，宿主不打开）
+│   ├── plugin-selfcheck.ts          ← 启动自检 CAGE + S0–S7（`runPluginSelfCheck`，永不抛）。`PICKER_VERIFIED_ENGINES` 发布为空；📌 2026-11-15 起 S7 自动判定（主探针帧 `probePickers` + 管线孪生帧对照，比拒绝原文是否相同），判不出才回退到这张表；
+│   │                                   `browserBlocksLocal` 规则与核心 / 可选对照通道见设计 §4.8 短注。
+│   │                                   🔴 探针容器放屏幕外，**不能** `display:none`（否则 CSS / 字体请求不发）
+│   ├── plugin-save-lock.ts          ← 按存档的 Web Locks（`acquirePluginSaveLock`，永不抛；held / waiting / unsupported /
+│   │                                   released，只有 held 能写）。没有 `navigator.locks`（如局域网 IP 的 HTTP）= 插件写入全禁
+│   ├── plugin-run-signals.ts        ← 管线与插件之间的模块级缝：`trackPluginWrite` / `whenPluginWritesSettled`（发送前等在途写入）、
+│   │                                   回合信号 `turn.start` / `turn.end` / `turn.failed`、提示输入提供者。
+│   │                                   🔴 `game-pipeline.ts` 只经这里与插件打交道，不 import 插件 store
+│   ├── plugin-icon.ts               ← 贡献点图标：只收 PNG / JPEG / WebP / GIF（按文件头），解码、缩到 256 像素内、重编码成 PNG data URL；
+│   │                                   不收 SVG。宿主 origin 下不为插件字节建别的 blob URL（设计 §4.4 规则二）
+│   ├── plugin-client.ts             ← `/api/plugins` 的客户端：列目录、取文件并核对 sha256（判别联合，不抛）
+│   ├── plugin-risk-messages.ts      ← 安装 / 按存档启用两种风险确认的文案（纯函数，两个弹窗共用，模板里不另写）
+│   └── quality-colors.ts
 │
 ├── themes/                          ← 🔴 主题 CSS **住在这里，不在 lib/**：
 │                                       variables.css + 10 主题
@@ -537,6 +583,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                      选择键不动。读库 / 计划 / 写库同一个 presets 读写事务，写前再判受保护内容
 │   │                                      与运行时修订号，变了不写。来源以 provider 列表（presets.json / pack.presets）
 │   │                                      优先于内嵌版（与装包同源）；引擎内置直出预设 id 不播种
+│   │                                   📌 2026-11-15（插件 v1）：+`pluginDevAutoReload`（默认 `false`；开发者模式下「跟随插件
+│   │                                      文件夹自动重载」，联网域名变了仍要重新确认；开发者模式关着时不生效）
 │   ├── settings-types.ts            ← [Q-18] ★`UiSettings`（**type 不是 interface** —— 整份袋子
 │   │                                   要传进 5 处 `Record<string, unknown>` 参数，interface 没有
 │   │                                   隐式索引签名会当场编译不过；也**不能**加显式索引签名，
@@ -676,6 +724,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                      且不能只给一种粒度：`resetOne(name)` 与整档重置并存（某个角色
 │   │                                      被写歪，别的角色的正确变化不该跟着丢）
 │   ├── db-write.ts                  ← [Q-16] 落库前切断 Vue Proxy 的**唯一实现**（`detach`）。
+│   │                                   `afterCommit` 在最外层事务提交后依写入顺序同步工坊、世界书和美化规则视图。
 │   │                                   这条不变式由 Dexie 的 structured clone 强制、而**类型系统完全
 │   │                                   看不见**：`db.worldBooks.put(reactiveBook)` 类型合法，只在运行时
 │   │                                   炸 `DataCloneError`。此前八处各写各的名字、全仓 30+ 次裸
@@ -752,8 +801,18 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   🔴 name 保**原始字符串**、`===` 匹配：不 trim / 不折大小写 / 不 NFKC
 │   │                                      （铁律 1）。角色名真源在别处，这边偷偷改名只会让预设查不中；
 │   │                                      改名走 rename()（删旧建新），原地 upsert 会留下孤儿记录
-│   ├── workshop-store.ts            ← [工坊 P1] 执行器：拿 planInstall 的计划落 DB，不含转换逻辑
-│   └── workshop-social-store.ts     ← [工坊 P3] 社交状态（Bearer JWT 弹窗+轮询登录 / JWT 本地解码 /
+│   ├── workshop-store.ts            ← [工坊 P1] 安装、更新、卸载共用三表事务。查更新保留已装项目的分类与名称
+│   ├── plugin-store.ts              ← 🆕 [插件 v1 / 2026-11-15] 注册表与生命周期：本地目录列表（`plugin-client`）、安装计划、
+│   │                                   安装 / 更新 / 卸载、按存档启用 / 停用（确认只记本机 `saveConsents`）、本机生效判定
+│   │                                   （存档启用清单 ∩ 本机确认且 networkHash 一致 ∩ 自检通过）、自检状态（`ensureSelfCheck` /
+│   │                                   重跑）、`forgetSave`（删档时清本机确认）、图标缓存。读 `settings.pluginDevAutoReload`
+│   │                                   （只在开发者模式下生效）。🔴 启用写存档元数据必须走 `game.setSaveEnabledPlugins`
+│   │                                   （`patchSaveMetadataFor` 会拿内存里的整行覆盖）
+│   ├── plugin-runtime-store.ts      ← 🆕 [插件 v1] 当前存档的运行时：`enterSave` / `leaveSave`（GamePage 调）、存档锁与重试、打开的界面
+│   │                                   （`openSurfaces` / 焦点 / z 序）、后台页面（≤8 个，屏幕外）、事件派发（save.* / turn.* /
+│   │                                   combat.* / timeline.restored / state.changed）、外链弹窗、`pendingInputFill`、美化帧加固置位。
+│   │                                   ⚠️ 已知缺口：主题实时切换不推给已开的帧；`save.leave` 可能到不了帧（见 known-issue）
+│   └── workshop-social-store.ts     ← [工坊 P3] 社交状态（登录凭据按社区源隔离 / 弹窗与轮询登录 / JWT 本地解码 /
 │                                       toggle 乐观→校正→回滚 + 800ms 节流；纯内存展示层，零 Dexie，D22/D23）
 │
 ├── components/
@@ -808,9 +867,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   ├── HomePage.vue             ← 游戏标题画面；DOM 操作列与 WebGL 背景分层，背景未就绪时保留 CSS 兜底
 │   │   │                               📌 2026-11-14：在 `.btn-column` 上事件委托驱动背景联动
 │   │   │                               （悬停 / 聚焦主操作 1、其余 0.55、离开 0；点击触发脉冲，不延迟原有点击）
-│   │   │                               📌 2026-11-14（H-02）：「扩展管理」按钮**有条件显示** —— 只在工坊解锁或
-│   │   │                               已装社区扩展时出现（`workshop/workshop-lock.ts` 的 `hasExtensionWork`），
-│   │   │                               工坊 store 读完前不显示；设置页左栏与游戏菜单的入口照旧
+│   │   │                               「扩展管理」常驻，入口与设置页、游戏菜单共用
 │   │   │                               📌 2026-11-25（审查 R8，`chore/ui-cleanup-batch`）：快速测试住 `home/DevQuickTestRow.vue`，
 │   │   │                               以字面量 `import.meta.env.DEV` 门控异步引入，生产不打包
 │   │   │                               📌 2026-11-27：接线 `home/HomeOnboarding.vue`（放在 `.btn-column` 之外，免触发背景脉冲）；
@@ -860,6 +917,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                                  值。塞进那张表 = 多一个点了只出现空白右栏的选项
 │   │   │                               📌 2026-11-14：Agent 子导航角标改为 `describeAgentBinding` 四态（S-08）；
 │   │   │                               换 Agent / 换分区 / 页头返回 / 「扩展管理」前过 `agent/prompt-dirty-guard.ts`（S-15）
+│   │   ├── TurnPresetPanel.vue       ← 原卡设置与游戏内共用的助手，lib/turn-presets.ts 管理本机差异与方案
+│   │   ├── TurnPresetOptions.vue / TurnPresetNotes.vue / TurnPresetEditor.vue ← 日常设置、历史、权重、附加设定与结构编辑
+│   │   ├── TurnArchivePanel.vue      ← 原卡批量备份、预检恢复和只读入口
 │   │   ├── agent/                    ← [Q-25] Agent 分区（照 settings/audio/ 的样子）
 │   │   │   ├── AgentSection.vue      ← 分区壳：**单根** section.section.centered + 页头，
 │   │   │   │                            其余全交给 AgentConfigPanel
@@ -948,6 +1008,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │   │                              原 `stage` 字段已删；有活跃存档时本存档会用到的行标「本存档使用」。
 │   │   │   │                              漂移闸门：tests/ui/components/settings/agent/agent-list.groups.test.ts
 │   │   │   ├── placeholder-catalog.ts← 23 项占位符 + 按 Agent 过滤（DAG 偏序 + 侧链归属）
+│   │   │   │                            📌 2026-11-15：上面的计数已过时（不再维护）；新增 `PLUGIN_NOTES` / `PLUGIN_CONTEXT`
+│   │   │   │                              （分类「插件」），只给 story 与 direct_main
 │   │   │   ├── agent-defaults.ts     ← buildAgentDefaultEntry（纯装配；patch 副作用留调用方）
 │   │   │   │                            📌 2026-11-14（S-00）：`model` 恒写 `''` —— 本机池 id 换台机器必然悬空
 │   │   │   ├── prompt-dirty-guard.ts ← 🆕 [2026-11-14 / S-15] 提示词草稿「未保存」的**模块级**标志 +
@@ -1141,7 +1203,17 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │       测试位于 tests/ui/components/create/ ← AttributeEditor / PointsBar / SelectableCard / CreateSteps /
 │   │                                   CreateStepDestinyCore / CreateStepConfirm.assets
 │   ├── game/
-│   │   ├── GamePage.vue             ← 游戏页主布局（三栏 + **10 个页面级弹窗**；持有 --rail-w）
+│   │   ├── TurnDialogs.vue / TurnComposer.vue / TurnBranches.vue ← 复用游戏页与通用弹窗，提供建档、行动、草稿与分支操作
+│   │   │   lib/use-turn-controls.ts 连接菜单、输入和弹窗。lib/use-turn-game.ts 负责读写、取消与草稿恢复
+│   │   │   lib/turn-chat.ts 和 lib/turn-overview.ts 从当前分支提取聊天、场景与角色显示字段
+│   │   ├── TurnNarrative.vue / TurnArchiveReader.vue / TurnSaveRemoval.vue ← 正文面板、只读分支和备份核对后删除
+│   │   │   lib/turn-rules.ts 读取本机或包内原卡，lib/turn-preset-source.ts 校验当前包和授权
+│   │   ├── TurnChoices.vue / TurnJournal.vue ← 通用行动选项、按分支管理讨论和总结
+│   │   ├── TurnActions.vue / TurnInspector.vue  ← 资产、角色管理、战斗入口与楼层记录
+│   │   │   lib/use-floor-surface.ts 为原面板、图库、插件和回合记录提供同一个 FloorUI
+│   │   ├── TurnReplay.vue           ← 单独的离线样本回放页
+│   │   ├── GamePage.vue             ← 共用游戏页，宽屏三栏，窄屏用故事、场景、状态、工具切换同一组组件
+│   │   │                               原卡用 TurnDialogs 连接工具栏和存档窗口。以下 activeModal 仅针对原有引擎调用
 │   │   │                               `game.activeModal` 是**单选位**，十个取值：items / characters /
 │   │   │                               quests / plot / memory / snapshots / gallery / workshop / map /
 │   │   │                               debug（最后一个还要 `s.developerMode`）
@@ -1163,9 +1235,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                                  store 侧 `fullscreenStatus` / `toggleFullscreen` 一并删除
 │   │   │                               两级面板（主菜单 / 帮助说明）用一个 `panel` 状态机 + `watch(open)`
 │   │   │                               归位，**不按 `open` 重挂组件**
-│   │   │                               🔴 「存档管理」**不导航**：`ui.openSaveManager()` 打开 App.vue
-│   │   │                                  常驻的 `shared/SaveManager.vue`，GamePage 保持挂载；切换存档时
-│   │   │                                  App.vue 的 view key 才随 `activeSaveId` 改变并重挂 GamePage
+│   │   │                               「存档管理」在游戏页内打开 shared/SaveManager.vue。原卡由会话提供列表与操作，
+│   │   │                                  切换活动存档时不重挂 GamePage，也不调用旧库的 loadSaves
 │   │   │                               🔴 帮助说明里的键位与交互**逐条对着代码写**（改键位时两处一起改）
 │   │   ├── MapPanel.vue / TopBar.vue / SideToolbar.vue / ScenePanel.vue / ChatFlow.vue / InputBar.vue
 │   │   │                               [游戏菜单 2026-09-13] TopBar 只剩存档名 + 轮数 + 那颗入口按钮
@@ -1421,6 +1492,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               `lib/beautifier-frame.ts` 生成（sandbox / CSP / 主题变量注入 /
 │   │   │                               消息协议），storage 会话由 `lib/beautifier-storage.ts` 开。
 │   │   │                               🔴 本组件只**装**那两份契约，不在这里另写第二套消息协议
+│   │   │                               📌 2026-11-15（插件 v1）：+`hardened` prop（BeautifiedNarrative 按 `beautifierHardened` 传入），
+│   │   │                               走加固文档时消息经牢笼帧中转，`event.source` 比对的是牢笼帧的 contentWindow
 │   │   ├── DebugPanel.vue           ← 调试面板（`activeModal === 'debug'` 且 `developerMode`）：
 │   │   │                               Agent 请求/响应 + EJS 后端状态 + 引擎设置 + **随机事件区块**
 │   │   │                               战斗从就绪页延后启动时由 `game-pipeline` 建独立 Debug Turn；
@@ -1488,6 +1561,19 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                                  他只看到画面里少了个人。措辞说**「出图时的方言」不是「当前方言」**：
 │   │   │                                  告警是那一次装配留下的，把历史事实说成现状会让排查走错方向。
 │   │   │                                  不做 toast（每张图都会响）、不阻断（AI 新造 NPC 无预设仍要画场景）
+│   │   ├── PluginSurface.vue        ← 🆕 [插件 v1 / 2026-11-15] 一个插件界面：宿主在帧外画的标识边框（插件名 + 「联网」标记 +
+│   │   │                               关闭）+ 帧容器；四种形态 window（`position:fixed`，可拖动 / 调大小，240×160..1600×1200）/
+│   │   │                               overlay（`position:absolute; inset:0`，宿主必须是定位容器）/ panel / hidden。
+│   │   │                               只在 `pluginId` 变时重挂帧；自己不绑 Esc
+│   │   ├── PluginSurfaceLayer.vue   ← 🆕 [插件 v1] GamePage 游戏区里的插件图层：按 `plugin-runtime-store.openSurfaces` 渲染
+│   │   │                               PluginSurface（`panel.items.footer` 的 panel 归 ItemsPanel 内联）、外链弹窗、跨标签页锁横幅
+│   │   │                               （「重试」）。🔴 插件窗**不占** `game.activeModal`；z 序按名次映射，永远压不过页面级弹窗
+│   │   ├── PluginExternalLinkModal.vue ← 🆕 [插件 v1] `host.ui.openExternal` 的宿主弹窗：显示完整地址 + 「复制链接」，**宿主不打开**（Q12）
+│   │   ├── 📌 2026-11-15 插件贡献点（经 `composables/usePluginContributions`）：SideToolbar 末尾追加 `game.toolbar` /
+│   │   │       `game.overlay` 按钮（标签写「插件：名字」）；GameMenu 追加 `game.menu` 项；ItemsPanel 底部 `panel.items.footer`
+│   │   │       一节（panel 形态内联渲染 PluginSurface）。GamePage 挂 PluginSurfaceLayer，载入存档后
+│   │   │       `pluginRuntime.enterSave`、卸载 / 切档时 `leaveSave`，并把 `pendingInputFill` 回填输入框（只填不发）；
+│   │   │       系统通知开关新增 `plugin_note`（SystemNotifBar / MessagesSection），插件可见告知按纯文本渲染
 │   │   ├── combat/                  ← [战斗去代码化 · C6] 直接吃沙盒 `CombatState`（唯一数据源），
 │   │   │                               组件内零写死单位名/技能名/数值（展示映射集中在 `combat-view.ts`）：
 │   │   │                               `CombatPanel.vue` 三态外壳（就绪/战斗/结算，右上角常驻「↺ 重开战斗」）；
@@ -1524,16 +1610,26 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   bronze 擒纵轮每回合一齿。挂载不动画
 │   └── workshop/                    ← 扩展管理 + [工坊 P1] 创意工坊子页面
 │       ├── ExtensionManagementPage.vue
-│       │                               ← 首页/设置/游戏侧栏统一入口；原版扩展暂为明确占位，
+│       │                               ← 首页、设置页和游戏菜单统一入口，可进入创意工坊。
 │       │                                  社区扩展的按存档启用设置归本页
 │       │                                  📌 2026-11-14：`workshop.init()` 失败时显示错误态与重试（W-03）
-│       ├── workshop-lock.ts           ← 🆕 [2026-11-14] 工坊入口锁定常量 `WORKSHOP_LOCKED` 的**唯一出处** +
-│       │                                 `hasExtensionWork`（首页按钮显隐）。不是安全边界，解锁只改这一处
+│       │                                  📌 2026-11-15：「原版扩展」占位卡已删，原位换成「插件管理」一节（PluginManagerSection）
+│       ├── PluginManagerSection.vue   ← 🆕 [插件 v1 / 2026-11-15] 插件管理：本地插件目录状态（被 BFF 关掉时写原因）、插件列表
+│       │                                 （状态 / 联网域名 / 能力摘要）、安装与更新（**只在**风险确认点了确认后才装）、卸载（先确认）、
+│       │                                 自检面板、按存档启用（存档选择器 + PluginSaveEnableList）、开发者区「跟随文件夹自动重载」
+│       │                                 （设置键 `pluginDevAutoReload`，默认关，只在开发者模式生效）
+│       ├── PluginRiskConfirmModal.vue ← 🆕 [插件 v1] 风险确认弹窗（install 完整版 / save 短版；危险样式，默认焦点在「取消」，
+│       │                                 勾选框全勾才可确认，更新时高亮新增域名）；文案只取 `lib/plugin-risk-messages.ts`
+│       ├── PluginSelfCheckPanel.vue   ← 🆕 [插件 v1] 自检结果逐项列出（失败项在前）+「重新检查」；开发者模式下可打开
+│       │                                 「人工矩阵探针」（挂进生产插件帧，由人点按钮对照抓包，S7 文件选择器靠它验）
+│       ├── PluginSaveEnableList.vue   ← 🆕 [插件 v1] 某存档的插件开关：启用先过短版确认；标出「需要重新确认」（导入的存档 /
+│       │                                 联网变了）与「已启用但未安装」；「清除此插件在本存档的数据」先确认
+│       │                                 （删档时 SaveManager 调 `pluginStore.forgetSave` 清本机确认；单档导入后 toast 插件提示）
 │       ├── InstalledExtensionList.vue ← 🆕 [2026-11-14 / W-01·W-08] 扩展管理页上的**纯本地**已装列表：
 │       │                                 版本 / 条目与规则数 + 卸载（确认里列出勾选启用了它的存档，
 │       │                                 执行走 `workshop-store.uninstall`）；刻意不放查更新 / 更新
 │       ├── CommunityExtensionSettings.vue
-│       │                               ← 已安装社区扩展启用面（选择存档 + 项目粒度勾选）
+│       │                               ← 按楼层存档勾选已装项目，含纯美化项目。优先当前存档，其次最近存档
 │       ├── WorkshopPage.vue         ← 创意工坊子页面（浏览/安装/更新/卸载/投稿，不放启用设置）
 │       ├── WorkshopBrowseModal.vue    ← 搜索 + 服务端排序（5 模式）+ 恒定四标签筛选 + 骨架屏
 │       ├── WorkshopDetailModal.vue    ← 装前检视：条目/正则逐条展开
@@ -1620,6 +1716,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 
 ### 2026-09-13 游戏菜单与 Esc 分层补注
 
+> 2026-12-21 补充。原卡沿用此菜单，Esc 先交给顶层弹窗或音乐播放器。窄屏当前为场景、状态或工具时，Esc 先返回故事。设置和扩展往返仅在同档、同一楼和同一版本时恢复未发送的行动。
+
 游戏页的三颗常驻按钮（「← 首页」「设置」「全屏」）与侧栏「设置」合并成 `GameMenu` 一颗入口：点击或按 `Esc` 呼出，五项 = 设置 / 扩展 / 存档管理 / 返回首页 / 帮助说明。`Esc` 的裁决在 **`GamePage.vue` 的 `onEscapeCapture`**，挂在 **window + capture**：
 
 - 📌 **同日第二版的两处收尾**：①「全屏」从菜单退役 —— 它唯二的动作是翻 `game.fullscreenStatus`，而那个布尔值**在游戏页布局里一个读点都没有**（顶栏那颗删掉后就成了空转），连同 `fullscreenStatus` / `toggleFullscreen` 从 `game-store` 一起删除；②侧栏的「扩展」工具项搬进菜单（`ui.navigate('extensions')` → `components/workshop/ExtensionManagementPage.vue`，其「← 返回」走 `ui.back('home')` —— `'home'` 只是**兜底**：`navigate` 会把来路压进 `viewHistory`，从游戏页进来时 pop 出来的就是游戏页），侧栏剩 10 项。**别再往侧栏加回扩展**：跨页面入口集中在菜单里才不用猜哪颗是真的。
@@ -1627,4 +1725,5 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 - 🔴 **为什么非得是自己挂 window capture**：`modal-focus.ownModalFocus` 在 **document + capture** 上处理 Escape 并 `preventDefault` + `stopImmediatePropagation` —— 想「让路给浮层」就只能比它更早拿到事件，然后**主动**判断该不该开菜单。
 - 分层判据（自上而下，任一成立就让路）：`menuOpen`（菜单自己开着，关它归 `AppModal`）→ `hasOpenDialog()`（任意浮层在栈里）→ `game.activeModal !== null`（页面级弹窗位有值，注意 mock 里漏给这个字段时是 `undefined` → 判据恒真）→ `game.isInCombat` / `showMiniPlayer` / `ChatFlow` 暴露的 `ctxMenuOpen`（右键菜单）。
 - 「存档管理」是 `App.vue` 常驻的应用级 `shared/SaveManager.vue`：首页与游戏菜单只开同一 store 状态，不导航；从游戏页打开、关闭都保持 GamePage 挂载。选择另一存档进入时，App.vue 的 view key 随 `activeSaveId` 改变，才重挂 GamePage。
+- 📌 **2026-11-15 插件界面（插件 v1，设计 §5.7）**：判据在 `hasOpenDialog()` / `activeModal` 之后、战斗 / 迷你播放器之前多一档 —— `pluginRuntime.focusedSurfaceId !== null`（有获得过焦点的插件界面）时，Esc 关掉那个界面而不是开菜单。焦点在插件帧**里面**时按键到不了宿主，那时 Esc 归插件自己。
 - 测试注意：`Esc` 必须从 `document.body` 冒泡派发（`bubbles: true`），否则事件路径里没有 document、`modal-focus` 那条「浮层吃掉 Esc」的路会**假绿**；GamePage 的 `ChatFlow` 在 `v-else`（`loadingSave` 为 false 才渲染）后面，替身要等挂上再断言（`vi.waitFor`），否则 `chatFlowRef` 是 null、判据同样假绿。

@@ -12,7 +12,11 @@
  * 🔴 全部单位/技能/数值从 `CombatState` 读取（遍历 units、按 side 分阵营），组件不写死
  *    任何具体单位名/技能名/数值；集中映射见 combat-view.ts。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import { useNsfwText } from '@ui/composables/useNsfwText';
+import { ownModalFocus } from '@ui/lib/modal-focus';
+import { floorCombat } from './floor-combat';
 import { useGameStore } from '../../../stores/game-store';
 import { useUIStore } from '../../../stores/ui-store';
 import { currentActor, orderedUnits } from './combat-view';
@@ -29,15 +33,46 @@ import AppModal from '../../shared/AppModal.vue';
 const game = useGameStore();
 const ui = useUIStore();
 
-const state = computed(() => game.combatState);
+const floor = useFloorUI();
+const filter = useNsfwText();
+const projection = computed(() =>
+  floor?.active ? floorCombat(floor.active, floor.creation?.name ?? '', filter) : undefined,
+);
+const state = computed(() => (floor ? (projection.value?.state ?? null) : game.combatState));
+const visible = computed(() => (floor ? !!state.value : game.isAgentCombat));
+const target = ref('');
+const error = ref('');
+const submitting = ref(false);
+const locked = computed(() => submitting.value || !!floor?.blocked);
+const dialog = ref<HTMLElement>();
+watch([() => floor?.saveId, () => floor?.floorId], () => {
+  target.value = '';
+  error.value = '';
+  restartOpen.value = false;
+});
+
+async function strike(person: string, skill: string | null) {
+  if (!floor || locked.value || projection.value?.reason) return;
+  const id = floor.floorId;
+  submitting.value = true;
+  error.value = '';
+  try {
+    await floor.act({ kind: 'attack', target: person, skill });
+  } catch (cause) {
+    if (id === floor.floorId)
+      error.value = cause instanceof Error ? filter(cause.message) : '攻击未结算，请重试。';
+  } finally {
+    submitting.value = false;
+  }
+}
 const allies = computed(() => orderedUnits(state.value, 'ally'));
 const enemies = computed(() => orderedUnits(state.value, 'enemy'));
 const actor = computed(() => currentActor(state.value));
 // 🔴 输入框的判据 = 主持人是否空闲（`combatBusy`）—— 主持人忙 → 转圈/流式正文；空闲 → 轮到玩家。
 //    不认数据态的 `meta.pendingPlayerUnit`（会与真实交接时序脱节，症状是「DM 说轮到你了、
 //    UI 却写敌方行动中、输入框不出来」）。
-const awaiting = computed(() => !!state.value && !game.combatBusy);
-const isThinking = computed(() => !!state.value && game.combatBusy);
+const awaiting = computed(() => !!state.value && (!!floor || !game.combatBusy));
+const isThinking = computed(() => !floor && !!state.value && game.combatBusy);
 
 const resourceRows = computed(() => {
   const unit = actor.value;
@@ -46,7 +81,10 @@ const resourceRows = computed(() => {
     { label: 'HP', current: unit.hp, max: unit.maxHp, color: 'var(--theme-hp)' },
     { label: 'MP', current: unit.mp, max: unit.maxMp, color: 'var(--theme-mp)' },
     { label: 'SP', current: unit.sp, max: unit.maxSp, color: 'var(--theme-sp)' },
-  ].filter((row) => row.max > 0 || row.current > 0);
+  ].filter(
+    (row) =>
+      Number.isFinite(row.max) && Number.isFinite(row.current) && (row.max > 0 || row.current > 0),
+  );
 });
 
 const regionText = computed(() => (state.value?.meta.regions ?? []).join(' · '));
@@ -62,6 +100,7 @@ const restartOpen = ref(false);
 const collapsed = ref(false);
 
 function minimize() {
+  if (floor) return floor.close();
   collapsed.value = true;
 }
 function restore() {
@@ -74,8 +113,15 @@ function onKeydown(e: KeyboardEvent) {
   if (skipOpen.value || restartOpen.value) return;
   if (game.isAgentCombat && !collapsed.value) minimize();
 }
-onMounted(() => window.addEventListener('keydown', onKeydown));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
+let release: (() => void) | undefined;
+onMounted(() => {
+  if (floor && dialog.value) release = ownModalFocus(dialog.value, minimize);
+  else if (!floor) window.addEventListener('keydown', onKeydown);
+});
+onBeforeUnmount(() => {
+  release?.();
+  window.removeEventListener('keydown', onKeydown);
+});
 
 function confirmStart() {
   void game.startCombat();
@@ -88,6 +134,17 @@ function confirmSkip() {
 
 async function confirmRestart() {
   restartOpen.value = false;
+  if (floor) {
+    const previous = projection.value?.previous;
+    if (!locked.value && previous) {
+      try {
+        await floor.checkout(previous);
+      } catch (cause) {
+        error.value = cause instanceof Error ? filter(cause.message) : '撤回攻击失败，请重试。';
+      }
+    }
+    return;
+  }
   const result = await game.restartCombat();
   if (result.status === 'projection-failed') {
     ui.toast(result.error, 'error');
@@ -100,6 +157,11 @@ async function confirmRestart() {
 }
 
 function submitIntent(text: string) {
+  if (floor) {
+    if (locked.value) return;
+    floor.fill(text);
+    return;
+  }
   void game.submitCombatIntent(text);
 }
 
@@ -111,11 +173,19 @@ function continueSettlement(text: string) {
 <template>
   <Teleport to="body">
     <Transition name="combat-overlay">
-      <div v-if="game.isAgentCombat && !collapsed" class="combat-overlay">
-        <div class="combat-panel" :class="{ 'is-ready': game.combatReady }">
+      <div v-if="visible && !collapsed" class="combat-overlay">
+        <div
+          ref="dialog"
+          class="combat-panel"
+          :class="{ 'is-ready': !floor && game.combatReady }"
+          role="dialog"
+          aria-modal="true"
+          aria-label="战斗行动"
+          tabindex="-1"
+        >
           <!-- ═══ ① 就绪态 ═══ -->
           <CombatReadyPanel
-            v-if="game.combatReady"
+            v-if="!floor && game.combatReady"
             :ready="game.combatReady"
             @start="confirmStart"
             @skip="skipOpen = true"
@@ -123,7 +193,7 @@ function continueSettlement(text: string) {
 
           <!-- ═══ ③ 结算态 ═══ -->
           <CombatSettlementPanel
-            v-else-if="game.combatSettlement"
+            v-else-if="!floor && game.combatSettlement"
             :settlement="game.combatSettlement"
             :state="state"
             @continue="continueSettlement"
@@ -135,16 +205,16 @@ function continueSettlement(text: string) {
             <header class="combat-head">
               <div class="combat-title">
                 <span aria-hidden="true">⚔</span>
-                战斗行动 · 第 {{ state.meta.round }} 回合
+                战斗行动<template v-if="!floor"> · 第 {{ state.meta.round }} 回合</template>
               </div>
               <div class="combat-chips">
-                <span class="combat-chip"
+                <span v-if="!floor" class="combat-chip"
                   >类型 <b>{{ state.meta.combatType }}</b></span
                 >
                 <span v-if="state.meta.environment" class="combat-chip">
                   环境 <b>{{ state.meta.environment }}</b>
                 </span>
-                <span class="combat-chip"
+                <span v-if="!floor" class="combat-chip"
                   >坐标 <b>0 ~ {{ state.meta.coordinateRange }}</b></span
                 >
                 <span v-if="regionText" class="combat-chip"
@@ -152,7 +222,23 @@ function continueSettlement(text: string) {
                 >
               </div>
               <div class="head-spacer" />
-              <button class="restart-btn" @click="restartOpen = true">↺ 重开战斗</button>
+              <button
+                v-if="!floor || projection?.previous"
+                class="restart-btn"
+                :disabled="locked"
+                @click="restartOpen = true"
+              >
+                {{ floor ? '撤回攻击' : '↺ 重开战斗' }}
+              </button>
+              <button
+                v-if="floor"
+                class="combat-minimize close-floor"
+                type="button"
+                title="关闭战斗面板（Esc）"
+                @click="minimize"
+              >
+                关闭
+              </button>
             </header>
 
             <!-- 顶部资源条（当前行动单位） -->
@@ -169,7 +255,7 @@ function continueSettlement(text: string) {
               />
             </div>
 
-            <CombatPositionAxis :state="state" />
+            <CombatPositionAxis v-if="!floor" :state="state" />
 
             <main class="combat-grid">
               <section class="combat-col" aria-label="我方">
@@ -178,6 +264,7 @@ function continueSettlement(text: string) {
                   v-for="unit in allies"
                   :key="unit.name"
                   :unit="unit"
+                  :floor="!!floor"
                   :is-current="unit.name === actor?.name"
                 />
               </section>
@@ -185,23 +272,46 @@ function continueSettlement(text: string) {
               <CombatMessageFlow
                 class="combat-flow"
                 :state="state"
-                :flow="game.combatFlow"
-                :stream="game.combatStream"
+                :floor="!!floor"
+                :flow="projection?.flow ?? game.combatFlow"
+                :stream="floor ? undefined : game.combatStream"
                 :is-thinking="isThinking"
               />
 
-              <section class="combat-col" aria-label="敌方">
-                <div class="side-title">敌方</div>
+              <section class="combat-col" :aria-label="floor ? '在场人物' : '敌方'">
+                <div class="side-title">{{ floor ? '在场人物' : '敌方' }}</div>
+                <p v-if="floor && !enemies.length" class="combat-waiting">
+                  当前没有在场人物。可返回对话描述行动，或在角色管理中安排入场。
+                </p>
                 <CombatUnitCard
                   v-for="unit in enemies"
                   :key="unit.name"
                   :unit="unit"
-                  :is-current="unit.name === actor?.name"
+                  :floor="!!floor"
+                  :is-current="!floor && unit.name === actor?.name"
+                  :is-target="!!floor && target === unit.name"
                 />
               </section>
             </main>
 
-            <CombatActionPlanner v-if="awaiting" :state="state" @submit="submitIntent" />
+            <p v-if="error" class="combat-notice" role="alert">{{ error }}</p>
+            <p v-else-if="floor && locked" class="combat-notice" role="status">
+              {{ submitting ? '正在结算攻击…' : '当前有未完成的操作或草稿，请先返回对话处理。' }}
+            </p>
+            <p v-else-if="projection?.previous" class="combat-notice combat-receipt" role="status">
+              {{ projection.flow[projection.flow.length - 1]?.text }}
+            </p>
+            <CombatActionPlanner
+              v-if="awaiting"
+              :key="floor ? floor.saveId + '/' + floor.floorId : ''"
+              v-model:target="target"
+              :state="state"
+              :floor="!!floor"
+              :reason="projection?.reason"
+              :blocked="locked"
+              @attack="strike"
+              @submit="submitIntent"
+            />
             <div v-else class="combat-waiting">敌方行动中…</div>
           </template>
         </div>
@@ -210,7 +320,7 @@ function continueSettlement(text: string) {
 
     <!-- 收起 / 返回战斗（overlay 之外，任何三态都可用） -->
     <button
-      v-if="game.isAgentCombat && !collapsed"
+      v-if="!floor && game.isAgentCombat && !collapsed"
       class="combat-minimize"
       type="button"
       title="收起战斗面板（Esc），可查看设置 / 调试等其他界面"
@@ -219,7 +329,7 @@ function continueSettlement(text: string) {
       ⌄ 收起
     </button>
     <button
-      v-else-if="game.isAgentCombat"
+      v-else-if="!floor && game.isAgentCombat"
       class="combat-reopen"
       type="button"
       title="返回战斗面板"
@@ -238,13 +348,23 @@ function continueSettlement(text: string) {
     </AppModal>
 
     <!-- 重开战斗确认 -->
-    <AppModal :open="restartOpen" title="重开战斗" size="sm" @update:open="restartOpen = $event">
-      <p class="combat-confirm-text">
+    <AppModal
+      :open="restartOpen"
+      :title="floor ? '撤回攻击' : '重开战斗'"
+      size="sm"
+      @update:open="restartOpen = $event"
+    >
+      <p v-if="floor" class="combat-confirm-text">
+        将回到本次攻击前的楼层。当前结果仍保留在原分支。
+      </p>
+      <p v-else class="combat-confirm-text">
         将回到<b>开战前</b>的状态并重新开始本场战斗。本场战斗中已发生的所有变化（HP/MP/SP、状态、战利品、经验）都会被撤销。
       </p>
       <template #footer>
         <AppButton variant="ghost" size="sm" @click="restartOpen = false">取消</AppButton>
-        <AppButton variant="danger" size="sm" @click="confirmRestart">确认重开</AppButton>
+        <AppButton variant="danger" size="sm" @click="confirmRestart">{{
+          floor ? '确认撤回' : '确认重开'
+        }}</AppButton>
       </template>
     </AppModal>
   </Teleport>
@@ -387,6 +507,20 @@ function continueSettlement(text: string) {
   color: var(--theme-text-primary);
   background: color-mix(in srgb, var(--theme-window-bg) 92%, transparent);
 }
+.combat-minimize.close-floor {
+  position: static;
+  flex: none;
+  min-height: 36px;
+}
+.combat-notice {
+  margin: 0;
+  padding: var(--theme-spacing-sm) var(--theme-spacing-lg);
+  font-size: 0.8125rem;
+  color: var(--theme-warning);
+  max-height: 15dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 .combat-reopen {
   position: fixed;
   right: 16px;
@@ -502,6 +636,31 @@ function continueSettlement(text: string) {
 }
 
 @media (max-width: 960px) {
+  .resbar-name {
+    display: none;
+  }
+  .resbar :deep(.resource-bar) {
+    flex: 1 0 8rem;
+  }
+  .combat-head,
+  .resbar {
+    padding: var(--theme-spacing-sm);
+    gap: var(--theme-spacing-xs);
+    flex-wrap: wrap;
+  }
+  .combat-chips {
+    order: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    max-height: 10dvh;
+    overflow-y: auto;
+  }
+  .combat-chips:empty {
+    display: none;
+  }
+  .combat-flow {
+    min-height: 12rem;
+  }
   .combat-overlay {
     padding: 0;
   }
@@ -516,10 +675,20 @@ function continueSettlement(text: string) {
   }
   .combat-grid {
     grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    padding: var(--theme-spacing-sm);
     overflow-y: auto;
   }
   .combat-col {
     overflow: visible;
+  }
+}
+.combat-receipt {
+  color: var(--theme-text-primary);
+}
+@media (min-width: 961px) {
+  .combat-receipt {
+    display: none;
   }
 }
 

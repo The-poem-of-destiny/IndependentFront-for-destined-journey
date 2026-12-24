@@ -83,15 +83,32 @@ function badgeOf(wrapper: ReturnType<typeof mount>, name: string) {
 }
 
 describe('S-08 子导航角标', () => {
+  it('旧档专属选择不渲染、不回写，玩家明确选择缓存直出后跨分区恢复', async () => {
+    state.store.settings.activeAgent = 'story';
+    const wrapper = await openAgentNav();
+    expect(wrapper.text()).not.toContain('Agent 模式');
+    expect(wrapper.text()).not.toContain('正文生成');
+    expect(wrapper.find('.stub-AgentSection').exists()).toBe(false);
+    expect(state.store.settings.activeAgent).toBe('story');
+    await wrapper.findAll('.sub-nav-item')[1].trigger('click');
+    expect(state.store.settings.activeAgent).toBe('direct_cached');
+    const ui = useUIStore();
+    ui.openSettings('api');
+    await flushPromises();
+    ui.openSettings('agent');
+    await flushPromises();
+    expect(wrapper.get('.sub-nav-active').text()).toContain('直出主生成（缓存优化）');
+  });
+
   it('没有任何 API → 全部「!」', async () => {
     const wrapper = await openAgentNav();
-    expect(badgeOf(wrapper, '正文生成').text()).toBe('!');
+    expect(badgeOf(wrapper, '直出主生成').text()).toBe('!');
   });
 
   it('没绑定 → 跟随默认（中性，不是红色），悬停说明会用哪个 API', async () => {
     state.store.settings.apiPool = pool;
     const wrapper = await openAgentNav();
-    const badge = badgeOf(wrapper, '变量更新');
+    const badge = badgeOf(wrapper, '直出主生成（缓存优化）');
     expect(badge.classes()).toContain('sub-nav-default');
     expect(badge.classes()).not.toContain('sub-nav-bad');
     expect(badge.attributes('title')).toBe('跟随默认：主力 API');
@@ -100,19 +117,22 @@ describe('S-08 子导航角标', () => {
 
   it('🔴 S-00：内容包默认层带着本机不存在的池 id → 跟随默认，不是绿勾也不是红叉', async () => {
     state.store.settings.apiPool = pool;
-    state.store.projectAgentDefaults.agents.story = { model: 'author-machine-uuid' };
+    state.store.projectAgentDefaults.agents.direct_main = { model: 'author-machine-uuid' };
     const wrapper = await openAgentNav();
-    expect(badgeOf(wrapper, '正文生成').attributes('data-binding')).toBe('follow-default');
+    expect(badgeOf(wrapper, '直出主生成').attributes('data-binding')).toBe('follow-default');
   });
 
   it('用户指定且存在 → ✓；用户指定的 API 已删除 → 红色 ✕「绑定失效」', async () => {
     state.store.settings.apiPool = pool;
-    state.store.settings.agents = { story: { model: 'p2' }, vars_update: { model: 'gone' } };
+    state.store.settings.agents = {
+      direct_main: { model: 'p2' },
+      direct_cached: { model: 'gone' },
+    };
     const wrapper = await openAgentNav();
-    const ok = badgeOf(wrapper, '正文生成');
+    const ok = badgeOf(wrapper, '直出主生成');
     expect(ok.classes()).toContain('sub-nav-ok');
     expect(ok.attributes('title')).toBe('已指定：备用 API');
-    const stale = badgeOf(wrapper, '变量更新');
+    const stale = badgeOf(wrapper, '直出主生成（缓存优化）');
     expect(stale.classes()).toContain('sub-nav-bad');
     expect(stale.attributes('title')).toContain('绑定失效');
   });

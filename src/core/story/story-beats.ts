@@ -45,24 +45,44 @@ const ENTER_ATTR = /\benter\s*=\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”|([^\s"'
  * 属性段写 `[^<>]*` 而不是 `[^>]*`：大量没有 `>` 的 `<action_info ` 时，后者每次尝试都扫到文末，
  * 整体平方级；遇到下一个 `<` 即止则是线性的（属性里本就不该出现 `<`）。
  */
-const PANEL_TAG_SOURCE = String.raw`<\s*(?:(\/)\s*)?(action_info|item_info)\b[^<>]*>`;
+function panelSource(tags: string) {
+  return String.raw`<\s*(?:(\/)\s*)?(${tags})\b[^<>]*>`;
+}
+const PANEL_TAG_SOURCE = panelSource('action_info|item_info');
 
 /** 按 `PANEL_TAG_SOURCE` 新建一个正则（每次新建，免得共享 lastIndex）。 */
 export function panelTagPattern(flags = 'gi'): RegExp {
   return new RegExp(PANEL_TAG_SOURCE, flags);
 }
 
-/**
- * 面板块所占区间 `[开标签起点, 闭标签终点)`：从一个开标签起到同名闭标签为止，
- * 其间别的面板标签不算；漏写闭合时视为延伸到文末（流式中常见）。
- */
+// 正文外壳和排版标签可以跨节，不能因其中有一对闭合标签就把整楼并成一节。
+const containerTag =
+  /^(?:beat|maintext|story|content|html|body|main|section|article|div|p|span|b|i|em|strong|blockquote|details|summary|pre|code)$/;
+
+/** 原生面板漏写闭合时保护到文末。美化标签只有配对才保护，允许无名、带属性或嵌套的正文块。 */
 export function panelBlockRanges(text: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let openTag: string | null = null;
   let openAt = 0;
-  for (const match of text.matchAll(panelTagPattern())) {
+  // 角色卡里的空行及误写的分节标记不能切断 YAML。行动面板识别器不消费角色卡。
+  const protectedTags = new RegExp(panelSource('[a-z][\\w:-]*(?=[\\s/>])'), 'gi');
+  const openings = new Map<string, number[]>();
+  for (const match of text.matchAll(protectedTags)) {
     const closing = match[1] === '/';
     const tag = match[2].toLowerCase();
+    if (tag !== 'action_info' && tag !== 'item_info' && tag !== 'char_info') {
+      if (containerTag.test(tag) || match[0].endsWith('/>')) continue;
+      const stack = openings.get(tag);
+      if (closing) {
+        const start = stack?.pop();
+        if (start !== undefined) ranges.push([start, match.index + match[0].length]);
+      } else if (stack) {
+        stack.push(match.index);
+      } else {
+        openings.set(tag, [match.index]);
+      }
+      continue;
+    }
     if (!closing && openTag === null) {
       openTag = tag;
       openAt = match.index ?? 0;

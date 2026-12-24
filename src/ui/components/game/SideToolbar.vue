@@ -3,7 +3,9 @@ import { computed } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useAudioStore } from '../../stores/audio-store';
 import { useSettingsStore } from '../../stores/settings-store';
+import { usePluginContributions } from '../../composables/usePluginContributions';
 
+defineProps<{ busy?: boolean; blocked?: boolean }>();
 const game = useGameStore();
 const audio = useAudioStore();
 const settings = useSettingsStore().settings;
@@ -29,12 +31,23 @@ const allTools = [
   { id: 'gallery', label: '图鉴', icon: 'fa-solid fa-images' },
   { id: 'preset', label: '预设', icon: 'fa-solid fa-sliders' },
   { id: 'audio', label: '音乐', icon: 'fa-solid fa-music' },
+  { id: 'actions', label: '行动', icon: 'fa-solid fa-hand-sparkles' },
+  { id: 'journal', label: '讨论', icon: 'fa-solid fa-comments' },
+  { id: 'branches', label: '分支', icon: 'fa-solid fa-code-branch' },
+  { id: 'records', label: '记录', icon: 'fa-solid fa-clipboard-list' },
   { id: 'debug', label: '调试', icon: 'fa-solid fa-bug' },
 ];
-// 原始请求、响应、思维链与工具参数只在用户明确开启开发者模式后出现。
 const tools = computed(() =>
   settings.developerMode ? allTools : allTools.filter((tool) => tool.id !== 'debug'),
 );
+
+/**
+ * 插件贡献的按钮（插件系统设计 §5.7）：追加在内置工具列末尾。
+ * `game.toolbar` 是本来的槽位；`game.overlay` 没有自己的入口位置，触发按钮也放在这里
+ * （点一下打开覆盖层，覆盖层自己带关闭）。标签只做文本插值，图标只认宿主重编码的 PNG。
+ */
+const pluginTools = usePluginContributions();
+const pluginButtons = pluginTools.entriesFor('game.toolbar', 'game.overlay');
 
 function handleClick(id: string) {
   emit('toolClick', id);
@@ -48,12 +61,30 @@ function handleClick(id: string) {
       :key="tool.id"
       class="tool-btn"
       :data-tool="tool.id"
+      :disabled="
+        tool.id === 'actions' ||
+        (tool.id === 'journal' && blocked) ||
+        (tool.id === 'preset' && busy)
+      "
       :title="tool.label"
       :aria-label="tool.label"
       @click="handleClick(tool.id)"
     >
       <i :class="[tool.icon, { breathing: tool.id === 'audio' && musicPlaying }]" />
       <span v-show="!game.sidebarCollapsed" class="tool-label">{{ tool.label }}</span>
+    </button>
+    <button
+      v-for="entry in pluginButtons"
+      :key="entry.key"
+      class="tool-btn plugin-tool"
+      :data-plugin-tool="entry.key"
+      :title="`${entry.label}（插件：${entry.pluginName}）`"
+      :aria-label="`${entry.label}（插件：${entry.pluginName}）`"
+      @click="pluginTools.open(entry)"
+    >
+      <img v-if="entry.icon" class="plugin-tool-icon" :src="entry.icon" alt="" />
+      <i v-else class="fa-solid fa-puzzle-piece" aria-hidden="true" />
+      <span v-show="!game.sidebarCollapsed" class="tool-label">{{ entry.label }}</span>
     </button>
     <button
       class="collapse-toggle"
@@ -106,7 +137,25 @@ function handleClick(id: string) {
   padding: 8px 2px;
   margin: 0 2px;
 }
-.tool-btn:hover {
+/* 首屏优先放下全部常规工具。极矮窗口和额外的插件按钮仍由工具栏独立滚动。 */
+@media (min-width: 900px) and (max-height: 1040px) {
+  .side-toolbar {
+    padding-block: var(--theme-spacing-sm);
+    gap: 2px;
+  }
+  .side-toolbar:not(.collapsed) .tool-btn {
+    flex-shrink: 0;
+    gap: 2px;
+    --rail-button-padding: clamp(1px, 2.4dvh - 18px, 7px);
+    padding-block: var(--rail-button-padding);
+    line-height: 1.2;
+  }
+}
+.tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tool-btn:enabled:hover {
   background: var(--theme-tab-hover-bg);
   color: var(--theme-tab-active-text);
 }
@@ -139,6 +188,17 @@ function handleClick(id: string) {
 .tool-label {
   white-space: nowrap;
   overflow: hidden;
+}
+/* 插件按钮：标签可能比内置两字长，截断不换行；图标与内置字形图标同尺寸 */
+.plugin-tool .tool-label {
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.plugin-tool-icon {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  object-fit: contain;
 }
 .collapse-toggle {
   margin: auto 4px 0;

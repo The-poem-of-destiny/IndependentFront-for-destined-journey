@@ -16,11 +16,21 @@ import {
   orderedUnits,
 } from './combat-view';
 
-const props = defineProps<{ state: CombatState }>();
-const emit = defineEmits<{ submit: [text: string] }>();
+const props = defineProps<{
+  state: CombatState;
+  floor?: boolean;
+  blocked?: boolean;
+  reason?: string;
+}>();
+const emit = defineEmits<{
+  submit: [text: string];
+  attack: [target: string, skill: string | null];
+}>();
+const target = defineModel<string>('target', { default: '' });
+const candidates = computed(() => orderedUnits(props.state, 'enemy'));
 
 // 规划区只在 `combatBusy=false`（主持人空闲）时由 CombatPanel 渲染。
-const locked = ref(false);
+const locked = computed(() => !!props.blocked);
 const allyUnits = computed(() => orderedUnits(props.state, 'ally').filter((u) => u.alive));
 
 type OrderValue = 'attack-action' | 'action-attack';
@@ -29,11 +39,13 @@ type OrderValue = 'attack-action' | 'action-attack';
 //    玩家不再自由选择行动者（此前那个下拉让人可全选，与回合交接对不上）。
 const actorName = computed(() => {
   const pending = props.state.meta.pendingPlayerUnit;
-  if (pending && props.state.units[pending]?.alive) return pending;
+  if (pending && (props.floor || props.state.units[pending]?.alive)) return pending;
   return allyUnits.value[0]?.name ?? '';
 });
 const actor = computed(() => props.state.units[actorName.value] ?? null);
-const skills = computed(() => actor.value?.skills ?? []);
+const skills = computed(() =>
+  (actor.value?.skills ?? []).filter((skill) => !props.floor || skill.type === '主动'),
+);
 
 const facing = ref<CombatFacing>('right');
 const order = ref<OrderValue>('attack-action');
@@ -82,6 +94,7 @@ function suffix(): string {
 function compose(): string {
   const picks: string[] = [];
   if (attackPick.value) picks.push(`攻击用「${attackPick.value}」`);
+  if (props.floor && target.value) picks.push(`目标「${target.value}」`);
   if (actionPick.value) picks.push(`动作用「${actionPick.value}」`);
   let text = `我方「${actorName.value}」`;
   if (picks.length) text += '：' + picks.join('，');
@@ -90,15 +103,30 @@ function compose(): string {
   return text + suffix();
 }
 
-const canSubmit = computed(
+// 组合动作、有额外条件的技能和自由说明都必须整体交给叙事，不能只先扣一半资源。
+const localStrike = computed(
+  () =>
+    props.floor && !!attackPick.value && !actionPick.value && !inputText.value.trim() && !suffix(),
+);
+const canDescribe = computed(
   () =>
     !locked.value &&
     !!actorName.value &&
     (!!attackPick.value || !!actionPick.value || inputText.value.trim().length > 0),
 );
+const canSubmit = computed(
+  () =>
+    canDescribe.value &&
+    (!localStrike.value ||
+      (!props.reason && candidates.value.some((unit) => unit.name === target.value && unit.alive))),
+);
 
 function submit() {
   if (!canSubmit.value) return;
+  if (localStrike.value) {
+    emit('attack', target.value, attackPick.value === '普通攻击' ? null : attackPick.value);
+    return;
+  }
   emit('submit', compose());
   clearPicks();
 }
@@ -131,8 +159,22 @@ function onKeydown(e: KeyboardEvent) {
     <div class="selectors">
       <span class="sel-line">
         当前行动：<b>{{ actor?.name ?? '—' }}</b>
-        <template v-if="actor">（{{ COMBAT_FACING_LABELS[actor.facing] }}）</template>
+        <template v-if="actor && !floor">（{{ COMBAT_FACING_LABELS[actor.facing] }}）</template>
       </span>
+      <label v-if="floor" class="sel">
+        <span>目标</span>
+        <select v-model="target" aria-label="攻击目标" :disabled="locked || !candidates.length">
+          <option value="">选择在场人物</option>
+          <option
+            v-for="unit in candidates"
+            :key="unit.name"
+            :value="unit.name"
+            :disabled="!unit.alive"
+          >
+            {{ unit.name }}{{ unit.alive ? '' : '（已倒下）' }}
+          </option>
+        </select>
+      </label>
       <label class="sel">
         <span>面向</span>
         <select v-model="facing" :disabled="locked">
@@ -150,6 +192,9 @@ function onKeydown(e: KeyboardEvent) {
         </select>
       </label>
     </div>
+    <p v-if="floor" class="action-hint">
+      {{ reason || '普攻或单体物理攻击可直接结算。组合动作和复杂技能请写入行动，由叙事处理。' }}
+    </p>
 
     <!-- 攻击（选一）：普攻 + 该行动者的技能。可与「动作」一起提交。 -->
     <div class="pickrow">
@@ -198,8 +243,11 @@ function onKeydown(e: KeyboardEvent) {
           @click="pickAction(action.name)"
         >
           <span class="ac-name">{{ action.name }}</span>
-          <span class="ac-cost">消耗：{{ action.cost }}</span>
-          <span class="ac-eff">{{ action.effect }}</span>
+          <span v-if="floor" class="ac-cost">交给叙事</span>
+          <template v-else>
+            <span class="ac-cost">消耗：{{ action.cost }}</span>
+            <span class="ac-eff">{{ action.effect }}</span>
+          </template>
           <span class="ac-tags">
             <span v-for="tag in action.tags" :key="tag" class="tag">{{ tag }}</span>
           </span>
@@ -216,10 +264,22 @@ function onKeydown(e: KeyboardEvent) {
         placeholder="补充说明（可选），如指定目标/落点/与队友配合…（Ctrl / ⌘ + Enter 提交）"
         @keydown="onKeydown"
       />
-      <button class="planner-clear" :disabled="locked" @click="clearPicks">清空</button>
-      <button class="planner-continue" :disabled="locked" @click="emitContinue">继续</button>
-      <button class="planner-end-turn" :disabled="locked" @click="endTurn">结束回合</button>
-      <button class="planner-send" :disabled="!canSubmit" @click="submit">提交行动</button>
+      <div class="planner-buttons">
+        <button class="planner-clear" :disabled="locked" @click="clearPicks">清空</button>
+        <button class="planner-continue" :disabled="locked" @click="emitContinue">继续</button>
+        <button class="planner-end-turn" :disabled="locked" @click="endTurn">结束回合</button>
+        <button
+          v-if="localStrike"
+          class="planner-continue"
+          :disabled="!canDescribe"
+          @click="emit('submit', compose())"
+        >
+          写入行动
+        </button>
+        <button class="planner-send" :disabled="!canSubmit" @click="submit">
+          {{ floor ? (localStrike ? '结算攻击' : '写入行动') : '提交行动' }}
+        </button>
+      </div>
     </div>
   </div>
 </template>
@@ -244,7 +304,12 @@ function onKeydown(e: KeyboardEvent) {
 }
 .combat-planner.is-locked {
   opacity: 0.55;
-  pointer-events: none;
+}
+.action-hint {
+  color: var(--theme-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  margin: 0;
 }
 
 .selectors {
@@ -377,6 +442,9 @@ function onKeydown(e: KeyboardEvent) {
   font-size: 0.875rem;
   line-height: 1.5;
 }
+.planner-buttons {
+  display: contents;
+}
 .planner-input:focus-visible {
   outline: none;
   border-color: var(--theme-primary);
@@ -430,9 +498,46 @@ function onKeydown(e: KeyboardEvent) {
   cursor: not-allowed;
 }
 
-@media (max-width: 720px) {
-  .input-row {
+@media (max-width: 820px) {
+  .combat-planner {
+    padding: var(--theme-spacing-sm);
+    max-height: 50dvh;
+  }
+  .selectors {
+    gap: var(--theme-spacing-sm);
+  }
+  .sel,
+  .sel select {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .planner-input {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+  .planner-clear,
+  .planner-continue,
+  .planner-end-turn,
+  .planner-send {
+    padding-inline: var(--theme-spacing-xs);
+    font-size: 0.8125rem;
+  }
+  .planner-buttons {
+    display: flex;
     flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--theme-spacing-xs);
+    background: var(--theme-content-bg);
+    position: sticky;
+    bottom: 0;
+    padding-block: var(--theme-spacing-xs);
+  }
+  .input-row {
+    display: contents;
+  }
+  .planner-input {
+    flex: none;
+    width: 100%;
   }
 }
 

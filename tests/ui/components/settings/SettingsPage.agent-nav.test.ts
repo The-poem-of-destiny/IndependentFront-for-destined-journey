@@ -14,7 +14,11 @@
 import { describe, it, expect } from 'vitest';
 import source from '@ui/components/settings/SettingsPage.vue?raw';
 import agentSectionSource from '@ui/components/settings/agent/AgentSection.vue?raw';
-import { AGENT_LIST, resolveAgentSelection } from '@ui/components/settings/agent/agent-list';
+import {
+  AGENT_LIST,
+  generationSettingsGroups,
+  resolveAgentSelection,
+} from '@ui/components/settings/agent/agent-list';
 
 describe('resolveAgentSelection', () => {
   it('清单里有的 id 原样放行', () => {
@@ -61,26 +65,32 @@ describe('SettingsPage 主导航接线', () => {
     expect(template).not.toContain('activeAgent = null');
   });
 
-  it('进 Agent 分区时恢复持久化的选择，而不是清掉它', () => {
-    const start = source.indexOf('function selectSection');
-    expect(start).toBeGreaterThan(-1);
-    const body = source.slice(start, source.indexOf('\n}', start));
-    expect(body).toContain("key === 'agent'");
-    expect(body).toContain('resolveAgentSelection(s.activeAgent)');
-    // 别把置 null 搬进函数体里 —— 那是同一个 bug 换个地方待着
-    expect(body).not.toContain('= null');
+  it('仅两个直出配置可作为主生成，同时保留两种模式共用的记忆和大纲', () => {
+    const groups = generationSettingsGroups(false);
+    expect(groups.map((group) => group.key)).toEqual(['direct', 'auxiliary']);
+    expect(groups[0].items.map((entry) => entry.id)).toEqual(['direct_main', 'direct_cached']);
+    const entries = groups.flatMap((group) => group.items);
+    expect(entries.map((entry) => entry.id)).toEqual(
+      expect.arrayContaining(['memory_summary', 'memory_recall', 'plot_outline']),
+    );
+    expect(resolveAgentSelection('story', entries)).toBeNull();
+    expect(resolveAgentSelection('direct_cached', entries)).toBe('direct_cached');
   });
 
-  it('初值也过同一道校验，不直接吃 s.activeAgent', () => {
-    expect(source).toContain('ref<string | null>(resolveAgentSelection(s.activeAgent))');
+  it('加载旧档后能维护旧绑定，记忆配置只出现一次', () => {
+    const entries = generationSettingsGroups(true).flatMap((group) => group.items);
+    expect(resolveAgentSelection('story', entries)).toBe('story');
+    expect(entries.map((entry) => entry.id).sort()).toEqual(
+      AGENT_LIST.map((entry) => entry.id).sort(),
+    );
   });
 });
 
 describe('SettingsPage Agent 子导航分组', () => {
   const template = source.slice(source.indexOf('<template>'), source.indexOf('</template>'));
 
-  it('按 AGENT_GROUPS 分组渲染，组标题是文字不是按钮，行仍是按钮且点击走 selectAgent', () => {
-    expect(template).toContain('v-for="group in AGENT_GROUPS"');
+  it('按当前存档的可见分组渲染，组标题是文字不是按钮，行仍是按钮且点击走 selectAgent', () => {
+    expect(template).toContain('v-for="group in visibleGroups"');
     expect(template).toContain('v-for="ag in group.items"');
     expect(template).toMatch(/<h4[^>]*class="sub-nav-group-title"/);
     expect(template).toMatch(/<button\s+v-for="ag in group\.items"/);

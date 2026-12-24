@@ -32,9 +32,9 @@ function isChecked(projectId: string): boolean {
   return s instanceof Set ? s.has(projectId) : (s as readonly string[]).includes(projectId);
 }
 
-/** 无条目的项目没有可启用之物 —— 勾了也产不出 token，直接锁住并说明 */
+/** 纯正则项目按项目引用启用。没有任何可用内容时才禁用。 */
 function isSelectable(option: WorkshopEnableOption): boolean {
-  return !props.disabled && option.entryUids.length > 0;
+  return !props.disabled && (option.entryUids.length > 0 || !!option.hasRules);
 }
 
 function summary(text: string, maxLen = 120): string {
@@ -78,7 +78,8 @@ function onToggle(option: WorkshopEnableOption) {
             <span v-if="option.authorName">{{ option.authorName }}</span>
             <span v-if="option.authorName" class="wk-dot" aria-hidden="true">·</span>
             <span v-if="option.entryUids.length > 0">{{ option.entryUids.length }} 条条目</span>
-            <span v-else class="wk-warn">无世界书条目</span>
+            <span v-else-if="option.hasRules">仅美化规则</span>
+            <span v-else class="wk-warn">无世界书条目或可用规则</span>
           </div>
           <div v-if="option.tags.length > 0" class="wk-tags">
             <span v-for="tag in option.tags" :key="tag" class="wk-tag">{{ tag }}</span>
@@ -88,18 +89,10 @@ function onToggle(option: WorkshopEnableOption) {
       </label>
     </div>
 
-    <!--
-      W-02（2026-11-14）：口径对着 lib/workshop-enable.ts + worldbook-loader 的
-      filterBooksByEnabledEntries + useBeautify 写 —— 存档里只要有任一工坊条目 token，
-      工坊分区就只放行勾选的条目；一个都没有时不过滤。美化规则只在项目被勾选时生效。
-    -->
     <div v-if="options.length > 0" class="wk-note">
       <p>工坊内容来自社区投稿，可能与内置设定（含命定核心）重叠，请按标签与简介自行判断。</p>
-      <p>勾选：该扩展的世界书条目和美化规则在本存档生效。</p>
-      <p>
-        不勾选：它的美化规则不生效；只要本存档勾选了任意一个扩展，未勾选的扩展就完全不参与。
-        一个都没勾选时，所有已安装扩展的世界书条目仍会按各自的关键词规则参与。
-      </p>
+      <p>勾选后，世界书按条目开关和关键词参与生成，美化规则可在本存档生效。未勾选的扩展不参与。</p>
+      <p>楼层正文仅支持静态美化，不运行项目脚本。图片等外部资源仍可能联网加载。</p>
     </div>
   </div>
 </template>

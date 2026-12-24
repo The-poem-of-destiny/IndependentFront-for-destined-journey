@@ -20,8 +20,8 @@ describe('ApiSection 源级默认采样参数', () => {
     }
   });
 
-  it('默认采样参数只在 LLM 源上渲染', () => {
-    expect(apiSource).toContain('<div v-if="isLlmEntry" class="default-params">');
+  it('默认采样参数只在旧版 LLM 源上渲染', () => {
+    expect(apiSource).toContain('<div v-if="isLlmEntry && !cardSettings" class="default-params">');
   });
 
   it('S-10：新建源的采样参数一律留空（不悄悄盖掉内容包为各 Agent 调好的默认）', () => {

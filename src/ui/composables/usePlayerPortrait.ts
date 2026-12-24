@@ -85,14 +85,12 @@ export interface UsePlayerPortrait {
   row: Ref<AssetMetaRecord | null>;
   /** 铺成大画像还是留 1:1 小方框 —— 判据是命中的**档位**，不是「有没有图」 */
   hasLargePortrait: ComputedRef<boolean>;
-  /** 点画像时的说明（两条去处结果不同，说明也必须不同） */
-  actionLabel: ComputedRef<string>;
   /** 文件选择框的 accept 串 */
   accept: string;
   /** 绑到隐藏 `<input type="file">` 上 */
   inputRef: Ref<HTMLInputElement | null>;
-  /** 整块画像的点击入口 —— 有东西可调就开弹窗，否则直接开文件框 */
-  activate: () => void;
+  /** 人设编辑器中的取景入口 */
+  openDialog: () => void;
   /** 直接开文件选择框（弹窗里的「更换图片」走的也是这条） */
   pick: () => void;
   /** 隐藏 input 的 change 处理 */
@@ -133,32 +131,15 @@ export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): U
     inputRef.value?.click();
   }
 
-  // ── 点画像 = 一个入口，两种去处 ────────────────────────────
-  //
-  // 画像上**什么家具都不放**（没有旋钮、没有相机徽章）: 那两样都盖在图上，
-  // 而旋钮弹出的浮层还会盖住画像自己 —— 一边调一边看不见调的结果。
-  // 现在整块画像可点，点了去哪由**有没有东西可调**决定:
-  //   · 已经是大画像（立绘 / 立绘bg）→ 开设置弹窗，那里有取景滑块和「更换图片」；
-  //   · 没有素材，或只有一张头像 → **直接**开文件选择框。这时取景无从谈起
-  //     （头像是圆形裁切的脸位，没有取景概念），弹一个只有「更换图片」可点的
-  //     窗口纯属多一次点击。
-
   const dialogOpen = ref(false);
 
-  function activate(): void {
+  function openDialog(): void {
     if (hasLargePortrait.value) dialogOpen.value = true;
-    else pick();
   }
 
   function closeDialog(): void {
     dialogOpen.value = false;
   }
-
-  const actionLabel = computed(() =>
-    hasLargePortrait.value
-      ? `调整「${toValue(name) ?? ''}」的画像取景，或更换图片`
-      : `挑一张图，裁出「${toValue(name) ?? ''}」的立绘与头像`,
-  );
 
   // ── 裁剪台的开关 ──────────────────────────────────────────
   // 名字在**开台那一刻**就定死（`cropName`），不是每帧去读角色名: 编辑器
@@ -238,10 +219,9 @@ export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): U
     isVideo,
     row,
     hasLargePortrait,
-    actionLabel,
     accept: PORTRAIT_ACCEPT,
     inputRef,
-    activate,
+    openDialog,
     pick,
     onFile,
     dialogOpen,

@@ -356,7 +356,27 @@ describe('listProjects', () => {
     expect(calls).toHaveLength(3);
   });
 
-  it('projects 缺失时退化为空列表而非报错', async () => {
+  it('公开目录可用全站总数，搜索和标签筛选只采用当前查询的分页信息', async () => {
+    const raw = {
+      success: true,
+      page: 0,
+      pageSize: 20,
+      hasMore: true,
+      publicCounts: { total: 617 },
+      projects: [{ id: PROJECT_ID }],
+    };
+    setWorkshopFetch(routedFetch([[WORKSHOP_API_BASE, () => jsonResponse(raw)]]).impl);
+    const all = await listProjects();
+    expect(all.ok && all.data).toMatchObject({ total: 617, hasMore: true });
+    const tag = await listProjects({ tag: '角色' });
+    expect(tag.ok && tag.data).toMatchObject({ total: null, hasMore: true });
+    raw.hasMore = false;
+    raw.projects = [];
+    const search = await listProjects({ search: '查无结果' });
+    expect(search.ok && search.data).toMatchObject({ total: null, hasMore: false, projects: [] });
+  });
+
+  it('projects 缺失时退化为空列表，未知总数不当成零', async () => {
     setWorkshopFetch(
       routedFetch([[WORKSHOP_API_BASE, () => jsonResponse({ success: true })]]).impl,
     );
@@ -364,7 +384,7 @@ describe('listProjects', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.data.projects).toEqual([]);
-    expect(res.data.total).toBe(0);
+    expect(res.data.total).toBeNull();
   });
 });
 
@@ -373,6 +393,22 @@ describe('listProjects', () => {
 // ═══════════════════════════════════════════════════════════
 
 describe('fetchProject', () => {
+  it('详情对应其他项目时拒绝安装，避免覆盖未选择的项目', async () => {
+    setWorkshopFetch(async () => jsonResponse(detailResponse({ project: { id: 'other' } })));
+    const res = await fetchProject(PROJECT_ID);
+    expect(res).toMatchObject({ ok: false, error: { kind: 'malformed' } });
+  });
+
+  it('不同社区源下的同名项目不能复用详情缓存', async () => {
+    setWorkshopFetch(async (url) =>
+      jsonResponse(detailResponse({ project: { name: new URL(url).hostname } })),
+    );
+    await fetchProject(PROJECT_ID);
+    setWorkshopConfig({ apiBase: 'https://mirror.example' });
+    const second = await fetchProject(PROJECT_ID);
+    expect(second.ok && second.data.project.name).toBe('mirror.example');
+  });
+
   it('解析元数据 + 正则（来自 regexEntriesPreview）+ 世界书预览', async () => {
     const { impl } = happyFetch();
     setWorkshopFetch(impl);
@@ -681,8 +717,24 @@ describe('fetchInstallInput', () => {
     expect(res.error.status).toBe(404);
   });
 
-  it('既无下载地址也无预览条目 → no_source', async () => {
-    const detail = detailResponse({ project: { downloadUrl: '' }, worldbookEntriesPreview: [] });
+  it('没有下载地址和世界书的纯正则项目仍可生成安装计划', async () => {
+    const detail = detailResponse({ project: { downloadUrl: null }, worldbookEntriesPreview: [] });
+    setWorkshopFetch(routedFetch([[WORKSHOP_API_BASE, () => jsonResponse(detail)]]).impl);
+    const res = await fetchInstallInput(PROJECT_ID);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const plan = planInstall(res.data.input, {});
+    expect(plan.entries).toEqual([]);
+    expect(plan.rules).toHaveLength(1);
+    expect(res.data.notes).toEqual([]);
+  });
+
+  it('既无下载地址也无世界书和正则 → no_source', async () => {
+    const detail = detailResponse({
+      project: { downloadUrl: '' },
+      worldbookEntriesPreview: [],
+      regexEntriesPreview: [],
+    });
     setWorkshopFetch(routedFetch([[WORKSHOP_API_BASE, () => jsonResponse(detail)]]).impl);
 
     const res = await fetchInstallInput(PROJECT_ID);
@@ -1445,7 +1497,10 @@ describe('invalidateWorkshopProject', () => {
   it('别的项目的详情不受牵连', async () => {
     const OTHER = '99999999-8888-7777-6666-555555555555';
     const { impl, calls } = routedFetch([
-      [`${WORKSHOP_API_BASE}/api/projects/${OTHER}`, () => jsonResponse(detailResponse())],
+      [
+        `${WORKSHOP_API_BASE}/api/projects/${OTHER}`,
+        () => jsonResponse(detailResponse({ project: { id: OTHER } })),
+      ],
     ]);
     setWorkshopFetch(impl);
 

@@ -116,6 +116,27 @@ async function mountPanel() {
 }
 
 describe('CgGalleryPanel', () => {
+  it('预设尚未加载完就关闭图鉴，不会在卸载后再注册观察器或轮询', async () => {
+    let release!: () => void;
+    mockPresets.init = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const observer = vi.fn();
+    vi.stubGlobal('IntersectionObserver', observer);
+    try {
+      const w = mount(CgGalleryPanel, { attachTo: document.body });
+      w.unmount();
+      const timers = vi.getTimerCount();
+      release();
+      await flushPromises();
+      expect(observer).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(timers);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('只列已经画出来的 —— 排队中与失败的都不进图鉴', async () => {
     records.value = [
       rec({ id: 'done', messageId: 'm1', turn: 1 }),

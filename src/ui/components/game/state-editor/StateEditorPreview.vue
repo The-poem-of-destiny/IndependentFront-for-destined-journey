@@ -65,7 +65,9 @@ function statusClass(status: string): string {
       </li>
     </ul>
     <div class="se-preview-actions">
-      <AppButton size="sm" variant="ghost" @click="emit('close')">返回修改</AppButton>
+      <AppButton size="sm" variant="ghost" :disabled="committing" @click="emit('close')"
+        >返回修改</AppButton
+      >
       <AppButton
         size="sm"
         variant="primary"
@@ -92,6 +94,12 @@ function statusClass(status: string): string {
   background: color-mix(in srgb, var(--theme-primary) 6%, var(--theme-card-bg));
   border-radius: var(--theme-radius-md);
   animation: se-rise var(--motion-duration-slow) var(--motion-ease-enter) backwards;
+}
+@media (max-width: 900px), (max-height: 640px) {
+  .se-preview {
+    flex: none;
+    max-height: 60vh;
+  }
 }
 @keyframes se-rise {
   from {

@@ -52,6 +52,7 @@ import { reactive } from 'vue';
 import { findPath } from '@engine/map/map-path';
 import { confirmDialog } from '../../../../src/ui/lib/confirm-dialog';
 import { useUIStore } from '../../../../src/ui/stores/ui-store';
+import { worldFloor } from './world-floor';
 
 enableAutoUnmount(afterEach);
 
@@ -465,6 +466,80 @@ describe('MapPanel — 势力地图页签（地图 v1 / §9）', () => {
     expect(wrapper.find('.map-toolbar').exists()).toBe(true);
     expect(wrapper.find('.toolbar-badge').text()).toBe('2 标记');
     expect(wrapper.find('.pol-panel').exists()).toBe(false);
+  });
+
+  it('楼层地图按真实位置定位，标记随档保存，势力出发写入草稿，旅行只从当前位置结算', async () => {
+    const game = await useGameStub({});
+    const floor = worldFloor(
+      {
+        stat: {
+          世界: { 地点: '甲一', 时间: '测试纪元488年-1月-31日-星期三-09:00' },
+          主角: { 生命值: { 当前: 30 } },
+        },
+        runtime: {},
+        text: '',
+        raw: '',
+        input: '',
+        operations: [],
+        contentId: 'test',
+      },
+      {
+        places: [
+          { id: 'a', name: '甲一' },
+          { id: 'b', name: '乙一' },
+        ],
+        edges: [{ from: 'a', to: 'b', segments: [{ days: 1, transport: '步行' }] }],
+      },
+    );
+    setContentRegistry({ ...emptyRegistry(), mapPack: MAP_PACK, markers: MARKERS });
+    const wrapper = await mountPanel();
+    expect(wrapper.findAll('.tab-item').map((entry) => entry.text())).toEqual([
+      '标记地图',
+      '势力地图',
+      '旅行路线',
+    ]);
+    await clickButton(wrapper, '.toolbar-actions', '标记工作台');
+    await wrapper.get('.marker-item').trigger('click');
+    const input = wrapper.get('.workbench-editor .form-input');
+    await input.setValue('营地新名');
+    await input.trigger('change');
+    wrapper.unmount();
+    await flushPromises();
+    expect(floor.notes.mapMarkers).toMatchObject([{ name: '营地新名' }, { name: MARKERS[1].name }]);
+    expect(persistMapMarkers).not.toHaveBeenCalled();
+    expect(floor.floorId).toBe('0');
+    const reopened = await mountPanel();
+    await clickButton(reopened, '.toolbar-actions', '标记工作台');
+    expect(reopened.get('.marker-item').text()).toContain('营地新名');
+    await openPoliticalTab(reopened);
+    expect(reopened.get('.pol-chip').text()).toContain('甲一');
+    await reopened.get('.pol-stage').trigger('click', { clientX: 3, clientY: 0 });
+    await clickButton(reopened, '.pol-card', '查看路线');
+    await clickButton(reopened, '.pol-card', '出发');
+    expect(floor.fill).toHaveBeenCalledWith(expect.stringContaining('前往乙一'));
+    expect(floor.close).toHaveBeenCalledOnce();
+    expect(game.fillInput).not.toHaveBeenCalled();
+    await clickButton(reopened, '.pol-card', '设为当前位置');
+    await flushPromises();
+    expect(floor.stat.世界).toMatchObject({ 地点: '乙一' });
+    expect(game.setPlayerLocation).not.toHaveBeenCalled();
+    await reopened.findAll('.tab-item')[2].trigger('click');
+    await reopened.get('.travel-tab select').setValue('a');
+    expect(reopened.get('.travel-tab').text()).toContain('仅浏览');
+    expect(
+      reopened
+        .get('.travel-tab')
+        .findAll('button')
+        .some((button) => button.text() === '出发'),
+    ).toBe(false);
+    await reopened.get('.travel-tab select').setValue('');
+    await clickButton(reopened, '.travel-tab', '出发');
+    await flushPromises();
+    expect(floor.stat.世界).toMatchObject({
+      地点: '甲一',
+      时间: '测试纪元488年-2月-1日-星期四-09:00',
+    });
+    expect(floor.floorId).toBe('2');
   });
 
   it('势力页签首次打开才解码像素（懒构建），且标记页签的 OSD 容器不被拆掉', async () => {

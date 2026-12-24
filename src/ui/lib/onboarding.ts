@@ -33,7 +33,7 @@ interface OnboardingSubItem {
 export interface OnboardingStep {
   id: OnboardingStepId;
   status: OnboardingStepStatus;
-  /** 必需步（API、存档）全部满足后面板自动收起；内容包是建议步 */
+  /** 当前入口的必需步全部满足后面板自动收起 */
   required: boolean;
   /** 步骤序号（从 1 开始），与 README 的小节编号一致 */
   index: number;
@@ -49,7 +49,7 @@ export interface OnboardingStep {
 
 export interface OnboardingModel {
   steps: OnboardingStep[];
-  /** 必需步全部为 done */
+  /** 当前入口的必需步全部为 done */
   requiredDone: boolean;
   /** 三步全部为 done */
   allDone: boolean;
@@ -60,6 +60,9 @@ export interface OnboardingModel {
 }
 
 export interface OnboardingInput {
+  /** 固定资料由本机开发启动器提供。发行版必须从已解锁的包取得运行资料。 */
+  turnSource?: 'pinned' | 'pack';
+  hasTurnRuntime?: boolean;
   /** content-store 已完成首轮载入（`contentStatus` 可信） */
   contentLoaded: boolean;
   contentStatus: ContentStatus;
@@ -106,13 +109,29 @@ function contentStep(input: OnboardingInput): OnboardingStep {
   const base = {
     id: 'content' as const,
     index: 1,
-    required: false,
-    title: '导入内容包',
-    badge: '建议',
+    required: !!input.turnSource,
+    title: input.turnSource === 'pinned' ? '本机原卡' : '导入内容包',
+    badge: input.turnSource ? '必须' : '建议',
     actionLabel: '前往 设置 → 内容包',
   };
   if (!input.contentLoaded) {
     return { ...base, status: 'unknown', hint: '正在读取内容状态…' };
+  }
+  if (input.turnSource === 'pinned')
+    return { ...base, status: 'done', hint: '已加载本机原卡资料。' };
+  if (input.turnSource === 'pack' && !input.hasTurnRuntime) {
+    if (
+      input.activePackId ||
+      input.contentStatus === 'error' ||
+      input.contentStatus === 'needs_attention'
+    ) {
+      return {
+        ...base,
+        status: 'attention',
+        hint: '请在内容包设置中解锁或更新含原卡资料的内容包。',
+      };
+    }
+    return { ...base, status: 'todo', hint: '导入包含原卡资料和预设的内容包，或登录后检查更新。' };
   }
   switch (input.contentStatus) {
     case 'pack':
@@ -175,6 +194,15 @@ function apiStep(input: OnboardingInput): OnboardingStep {
   const usable = llm.some(
     (endpoint) => isHttpUrl(endpoint.baseUrl) && endpoint.defaultModel.trim() !== '',
   );
+  if (input.turnSource) {
+    return {
+      ...base,
+      status: usable ? 'done' : llm.length ? 'attention' : 'todo',
+      hint: usable
+        ? '已设置对话连接。生成参数可在预设助手里调整。'
+        : '添加对话连接，填写服务地址、密钥和模型。',
+    };
+  }
   const hasEmbedding = input.apiPool.some((entry) => {
     if (!entry || typeof entry !== 'object') return false;
     const row = entry as { kind?: unknown; apiType?: unknown; baseUrl?: unknown };
@@ -237,7 +265,9 @@ function saveStep(input: OnboardingInput): OnboardingStep {
   return {
     ...base,
     status: 'todo',
-    hint: '点「新建存档」，在「启程前的准备」里选择生成模式并通过本机配置检查。模式随存档固定，创建后不可更改。',
+    hint: input.turnSource
+      ? '点「新建存档」，选择生成模式和难度，创建角色并配置开局。确认后使用当前预设生成开场。'
+      : '点「新建存档」，在「启程前的准备」里选择生成模式并通过本机配置检查。模式随存档固定，创建后不可更改。',
   };
 }
 

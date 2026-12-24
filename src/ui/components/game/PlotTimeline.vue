@@ -15,7 +15,9 @@ import { buildPlotTimeline, type TimelineChapterBar, type TimelineNodeBox } from
  *   - 剧透模式 / 逐条揭示。
  * 数据源与 PlotPanel / PlotThreadsPanel 同源（game store + saveProfile）。
  */
+import { useFloorPlot } from '../../lib/floor-plot';
 const game = useGameStore();
+const floor = useFloorPlot();
 
 // ═══ 缩放（px / 天）═══
 const MIN_PX_PER_DAY = 3;
@@ -39,7 +41,7 @@ watch(spoilerMode, (on) => {
   }
 });
 watch(
-  () => game.activeSaveId,
+  () => floor.value?.saveId ?? game.activeSaveId,
   () => {
     spoilerMode.value = false;
     peekedEvents.value = new Set();
@@ -49,20 +51,20 @@ watch(
 );
 
 const threadFlags = computed(() =>
-  game.saveProfile ? getPlotThreadFlags(game.saveProfile) : null,
+  floor.value ? floor.value.flags : game.saveProfile ? getPlotThreadFlags(game.saveProfile) : null,
 );
 const threadView = computed(() =>
   threadFlags.value ? buildThreadDisplayView(threadFlags.value, peekedThreads.value) : null,
 );
 
 const nowEpochMinutes = computed(() => {
-  const gt = game.saveProfile?.gameTime;
+  const gt = floor.value ? floor.value.time : game.saveProfile?.gameTime;
   return gt ? toEpochMinutes(gt) : null;
 });
 
 const model = computed(() =>
   buildPlotTimeline({
-    events: game.activePlotEvents,
+    events: floor.value?.events ?? game.activePlotEvents,
     threadView: threadView.value,
     nowEpochMinutes: nowEpochMinutes.value,
     peekedEventIds: peekedEvents.value,

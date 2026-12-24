@@ -1,0 +1,205 @@
+import Dexie from 'dexie';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as queue from '../../../src/core/state/state-write-queue';
+import { exportFloorBackup, importFloorBackup } from '../../../src/core/turn/floor-backup';
+import { FloorStore, type FloorData } from '../../../src/core/turn/floor-store';
+
+function data(text: string): FloorData {
+  return {
+    text,
+    input: '前行',
+    contentId: '样本',
+    raw: text + '<更新/>',
+    stat: { 主角: { 背包: { 戒指: text === '接受' ? 0 : 1 } } },
+    runtime: {
+      request: { messages: [{ role: 'user', content: '前行' }], sampling: { temperature: 0.1 } },
+      date: { 事件: text },
+      prompts: ['本楼一次性提示'],
+    },
+    operations: [],
+  };
+}
+
+describe('楼层树独立备份', () => {
+  let source: FloorStore;
+  let target: FloorStore;
+  let name: string;
+  let json: string;
+  const active = { headId: '乙', revision: 3 };
+
+  beforeEach(async () => {
+    name = 'floor-backup-' + crypto.randomUUID();
+    source = new FloorStore(name);
+    target = new FloorStore(name + '-target');
+    await source.start('原档', data('开场'));
+    await source.commit('原档', { headId: '0', revision: 0 }, '0', '甲', data('准备'));
+    await source.commit('原档', { headId: '甲', revision: 1 }, '甲', '丙', data('拒绝'));
+    await source.commit('原档', { headId: '丙', revision: 2 }, '甲', '乙', data('接受'));
+    await source.saveDraft('原档', {
+      id: '丁',
+      parent: '乙',
+      expected: active,
+      stage: 'cancel',
+      input: '未提交',
+      raw: '未完成',
+    });
+    await target.start('原档', data('隔离档'));
+    json = await exportFloorBackup(source, '原档');
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    target.close();
+    source.close();
+    await Dexie.delete(name);
+    await Dexie.delete(name + '-target');
+  });
+
+  it('映射整棵树到隔离档，刷新后完整恢复消息、请求和父链，重复导入不重置新进度', async () => {
+    expect(json).not.toContain('未完成');
+    const id = await importFloorBackup(target, json);
+    expect(id).not.toBe('原档');
+    target.close();
+    target = new FloorStore(name + '-target');
+    const restored = (await target.read(id))!;
+    expect(restored.floor.data).toEqual(data('接受'));
+    expect(restored.head.headId).toBe(restored.floor.id);
+    expect(restored.head.revision).toBe(active.revision);
+    expect(restored.floors.map((row) => row.data.text)).toEqual(['开场', '准备', '拒绝', '接受']);
+    expect(
+      restored.floors.every((row) => row.saveId === id && !['甲', '乙', '丙'].includes(row.id)),
+    ).toBe(true);
+    expect((await target.branch(id))?.history.map((row) => row.data.text)).toEqual([
+      '开场',
+      '准备',
+      '接受',
+    ]);
+    const sibling = restored.floors.find((row) => row.data.text === '拒绝')!;
+    expect(sibling.parentId).toBe(restored.floor.parentId);
+    await target.checkout(id, restored.head, sibling.id);
+    const switched = (await target.branch(id))!;
+    expect(switched.floor.data).toEqual(data('拒绝'));
+    await target.checkout(id, switched.head, '0');
+    const root = (await target.branch(id))!;
+    expect(root.floor.data).toEqual(data('开场'));
+    await target.commit(id, root.head, '0', '新', data('继续'));
+    expect(await importFloorBackup(target, json)).toBe(id);
+    expect((await target.read(id))?.floor.data.text).toBe('继续');
+    expect(await target.readDraft(id)).toBeUndefined();
+    expect((await target.read('原档'))?.floor.data.text).toBe('隔离档');
+    expect((await source.read('原档'))?.head).toEqual(active);
+    expect(await target.list()).toHaveLength(2);
+  });
+
+  it.each(['agent', 'direct_cached', null])('旧直出档不能通过其他分支改为 %s', async (mode) => {
+    const file = JSON.parse(json);
+    file.payload.floors[2].data.runtime.generationMode = mode;
+    await expect(importFloorBackup(target, JSON.stringify(file))).rejects.toThrow('生成模式');
+    expect(await target.list()).toHaveLength(1);
+  });
+
+  it('两个连接同时导入相同文件只生成一份新档', async () => {
+    const other = new FloorStore(name + '-target');
+    vi.spyOn(queue, 'withSaveWriteLock').mockImplementation(async (_saveId, run) => run());
+    try {
+      const [a, b] = await Promise.all([
+        importFloorBackup(target, json),
+        importFloorBackup(other, json),
+      ]);
+      expect(a).toBe(b);
+      expect((await other.read(a))?.floors).toHaveLength(4);
+      expect(await target.list()).toHaveLength(2);
+    } finally {
+      other.close();
+    }
+  });
+
+  it('恢复写入中断没有残留数据，重新导入成功且不会覆盖同名现有档', async () => {
+    const original = IDBObjectStore.prototype.add;
+    vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (
+      this: IDBObjectStore,
+      value,
+      key,
+    ) {
+      if (this.name === 'heads') throw new DOMException('配额不足', 'QuotaExceededError');
+      return original.call(this, value, key);
+    });
+    await expect(importFloorBackup(target, json)).rejects.toThrow('配额不足');
+    expect(await target.list()).toHaveLength(1);
+    vi.restoreAllMocks();
+    const id = await importFloorBackup(target, json);
+    expect((await target.read(id))?.floors).toHaveLength(4);
+    await source.start(id, data('另一档'));
+    await expect(importFloorBackup(source, json)).rejects.toThrow('不能覆盖');
+    expect((await source.read(id))?.floor.data.text).toBe('另一档');
+  });
+
+  it('拒绝旧档、未来版本、损坏指针、跨档父楼、循环和快照篡改，任何分支都要检查', async () => {
+    await expect(importFloorBackup(target, '{')).rejects.toThrow('JSON');
+    await expect(importFloorBackup(target, '{"saveSlots":[]}')).rejects.toThrow('格式');
+    const file = JSON.parse(json);
+    const { floors, head } = file.payload;
+    const invalid = [
+      { ...file, formatVersion: 99 },
+      ...[
+        { head: { ...head, headId: '不存在' } },
+        { head: { ...head, revision: -1 } },
+        { floors: floors.slice(1) },
+        { floors: [...floors, floors[0]], head: { ...head, revision: 4 } },
+        ...[
+          { parentId: '无' },
+          { parentId: '丙' },
+          { saveId: '隔壁' },
+          { data: {} },
+          { data: { ...data('拒绝'), contentId: '另一版本' } },
+        ].map((change) => ({
+          floors: floors.map((row: { id: string }) =>
+            row.id === '丙' ? { ...row, ...change } : row,
+          ),
+        })),
+      ].map((change) => ({ ...file, payload: { ...file.payload, ...change } })),
+    ];
+    for (const value of invalid) {
+      await expect(importFloorBackup(target, JSON.stringify(value))).rejects.toThrow(
+        /格式|损坏|缺少|循环|不一致/,
+      );
+    }
+    await expect(importFloorBackup(target, json.replace('接受', '改变'))).rejects.toThrow(
+      '校验失败',
+    );
+    expect(await target.list()).toHaveLength(1);
+  });
+
+  it('拒收嵌套凭据、认证头、带凭据的网址和原型字段，不把秘密带入新档或失败草稿', async () => {
+    for (const item of [
+      { apiKey: '测试' },
+      { headers: { Authorization: '测试' } },
+      { cookie: '测试' },
+      { endpoint: 'https://user:pass@example.test' },
+      { url: 'https://example.test/?api_key=secret' },
+      { message: 'Bearer some-token' },
+      JSON.parse('{"__proto__":{"polluted":true}}'),
+    ]) {
+      const file = JSON.parse(json);
+      const snapshot = file.payload.floors[0].data;
+      snapshot.runtime.request = item;
+      await expect(importFloorBackup(target, JSON.stringify(file))).rejects.toThrow(/凭据|非法/);
+      await expect(source.commit('原档', active, '乙', '新', snapshot)).rejects.toThrow(
+        /凭据|非法/,
+      );
+      await expect(
+        source.saveDraft('原档', {
+          id: '丁',
+          expected: active,
+          parent: '乙',
+          input: '',
+          raw: '',
+          stage: '失败',
+          runtime: item,
+        }),
+      ).rejects.toThrow(/凭据|非法/);
+    }
+    expect(await target.list()).toHaveLength(1);
+    expect((await source.read('原档'))?.head).toEqual(active);
+  });
+});

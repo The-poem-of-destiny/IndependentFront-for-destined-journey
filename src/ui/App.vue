@@ -14,6 +14,7 @@ import { syncFxGate, useFxEnabled } from './lib/fx-gate';
 import { runContentStartupChain } from './lib/content-startup-chain';
 import { createViewRegistry } from './lib/view-loader';
 import { initPlaytest } from './lib/playtest-client';
+import { turnCardEnabled } from './lib/turn-route';
 import ViewLoading from './components/shared/ViewLoading.vue';
 import ToastContainer from './components/shared/ToastContainer.vue';
 import ConfirmDialogHost from './components/shared/ConfirmDialogHost.vue';
@@ -165,7 +166,7 @@ watch(
 
 // ═══ 页面懒加载（动效 v1，2026-11-16）═══════════════════════
 //
-// 六个页面仍按需加载，但「载好没有」由 lib/view-loader.ts 显式持有：没载好渲染
+// 页面仍按需加载，但「载好没有」由 lib/view-loader.ts 显式持有：没载好渲染
 // ViewLoading，载好后换成真页面 —— 这是 Transition 看得见的一次子节点变化，所以
 // 每次进入页面都有入场动画，也不再有「旧页淡出后一整段纯黑」。
 // 不用 defineAsyncComponent 的原因见 view-loader.ts 文件头。
@@ -173,6 +174,8 @@ const views = createViewRegistry<AppView>({
   home: () => import('./components/home/HomePage.vue'),
   create: () => import('./components/create/CreatePage.vue'),
   game: () => import('./components/game/GamePage.vue'),
+  // 两个路由只区分存档来源，页面与输入、导航共用。
+  turn: () => import('./components/game/GamePage.vue'),
   settings: () => import('./components/settings/SettingsPage.vue'),
   extensions: () => import('./components/workshop/ExtensionManagementPage.vue'),
   workshop: () => import('./components/workshop/WorkshopPage.vue'),
@@ -187,7 +190,10 @@ watch(
 // 首页开场动画（星流）跑完之前不抢主线程；之后按「最可能的下一站」逐个空闲预取
 let stopPrefetch: (() => void) | undefined;
 onMounted(() => {
-  stopPrefetch = views.prefetch(['create', 'game', 'settings', 'extensions', 'workshop'], {
+  const upcoming: AppView[] = turnCardEnabled
+    ? ['create', 'turn', 'settings']
+    : ['create', 'game', 'settings', 'extensions', 'workshop'];
+  stopPrefetch = views.prefetch(upcoming, {
     startDelayMs: 2500,
   });
 });
@@ -218,7 +224,7 @@ const viewProps = computed(() =>
     <transition name="view" mode="out-in">
       <component :is="viewComponent" :key="viewKey" v-bind="viewProps" />
     </transition>
-    <SaveManager />
+    <SaveManager v-if="!turnCardEnabled && ui.currentView !== 'turn'" />
     <ToastContainer />
     <ConfirmDialogHost />
     <ApiRateLimitWaitPopup />

@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import type { FloorData } from '@engine/turn/floor-store';
 import StatusOverview from './StatusOverview.vue';
+
+defineProps<{ turnFloor?: FloorData; turnBusy?: boolean; turnUser?: string }>();
+const emit = defineEmits<{ toolClick: [id: string] }>();
 </script>
 
 <template>
   <aside class="status-hud">
-    <StatusOverview />
+    <StatusOverview
+      :turn-floor="turnFloor"
+      :turn-busy="turnBusy"
+      :turn-user="turnUser"
+      @tool-click="emit('toolClick', $event)"
+    />
   </aside>
 </template>
 

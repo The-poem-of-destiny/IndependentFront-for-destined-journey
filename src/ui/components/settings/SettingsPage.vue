@@ -10,7 +10,8 @@
  * 自己的模板与子组件的**根节点**，够不到根节点里面，所以那份共用规则由各分区
  * （含本页）各自 `<style scoped src>` 引入 —— 一份源码，各自作用域。
  */
-import { ref, computed, onMounted, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, provide } from 'vue';
+import { getActivePackPayload, subscribePackRuntime } from '@engine/content/pack-runtime';
 import { useUIStore } from '../../stores/ui-store';
 import type { SettingsAnchor, SettingsSection } from '../../stores/ui-store';
 import { scrollBehavior } from '../../lib/reduced-motion';
@@ -26,8 +27,7 @@ import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import AgentSection from './agent/AgentSection.vue';
 import AgentUpdateCenter from './agent/AgentUpdateCenter.vue';
 import {
-  AGENT_GROUPS,
-  AGENT_LIST,
+  generationSettingsGroups,
   resolveAgentSelection,
   type AgentGroupKey,
 } from './agent/agent-list';
@@ -38,6 +38,7 @@ import {
   type AgentBindingState,
 } from '../../lib/endpoint-resolver';
 import ApiSection from './ApiSection.vue';
+import { cardSettingsKey } from './card-settings';
 import ContentPackSection from './ContentPackSection.vue';
 import WorldBookSection from './WorldBookSection.vue';
 import PlotSection from './PlotSection.vue';
@@ -49,9 +50,13 @@ import AudioSection from './AudioSection.vue';
 import AssetSection from './AssetSection.vue';
 import ImageSection from './image/ImageSection.vue';
 import DataSection from './DataSection.vue';
+import TurnPresetPanel from './TurnPresetPanel.vue';
+import { turnCardEnabled } from '@ui/lib/turn-route';
+import { turnSettingsScope } from './turn-settings-scope';
 import DeveloperSection from './DeveloperSection.vue';
 
 const ui = useUIStore();
+const game = useGameStore();
 const cfg = useSettingsStore();
 const s = cfg.settings; // 短别名，模板里用 s.xxx
 // Phase 0：书本体在 Dexie，唯一入口是 worldbook-store（`s.worldBooks` 已不存在）
@@ -68,6 +73,7 @@ const hasApi = computed(() => s.apiPool.some((entry) => !entry.kind || entry.kin
 // 主导航
 // ============================================================
 type Section = SettingsSection;
+const presetPanel = ref<InstanceType<typeof TurnPresetPanel>>();
 const activeSection = ref<Section>(ui.consumeSettingsSectionRequest() ?? 'api');
 const pageRoot = ref<HTMLElement | null>(null);
 /** 挂载时随分区请求一起带来的卡片锚点，等 DOM 就绪后再滚 */
@@ -105,11 +111,21 @@ watch(
   },
 );
 
-const navItems: { key: Section; label: string; icon: string }[] = [
+const hasTurnPresets = ref(turnCardEnabled || !!getActivePackPayload()?.turnPresets);
+const unsubscribePresets = subscribePackRuntime(() => {
+  hasTurnPresets.value = turnCardEnabled || !!getActivePackPayload()?.turnPresets;
+});
+onUnmounted(unsubscribePresets);
+
+// 安装的原卡内容决定生成入口。创建向导和游戏内返回设置不切换配置体系。
+const cardSettings = computed(() => hasTurnPresets.value);
+provide(cardSettingsKey, cardSettings);
+const allItems: { key: Section; label: string; icon: string }[] = [
   { key: 'api', label: 'API 配置', icon: 'fa-solid fa-plug' },
   // S-01：内容包是新玩家必装的东西，紧跟 API 配置，不再埋在「数据与备份」底部
   { key: 'content-pack', label: '内容包', icon: 'fa-solid fa-box-open' },
-  { key: 'agent', label: 'Agent 配置', icon: 'fa-solid fa-robot' },
+  { key: 'turn-preset', label: '预设助手', icon: 'fa-solid fa-sliders' },
+  { key: 'agent', label: '生成配置', icon: 'fa-solid fa-sliders' },
   { key: 'worldbook', label: '世界书', icon: 'fa-solid fa-book-open' },
   { key: 'plot', label: '剧情系统', icon: 'fa-solid fa-scroll' },
   { key: 'memory', label: '记忆 & 缓存', icon: 'fa-solid fa-brain' },
@@ -123,6 +139,26 @@ const navItems: { key: Section; label: string; icon: string }[] = [
   { key: 'data', label: '数据与备份', icon: 'fa-solid fa-database' },
   { key: 'developer', label: '开发者模式', icon: 'fa-solid fa-code' },
 ];
+const navItems = computed(() =>
+  allItems.filter(({ key }) => {
+    if (key === 'turn-preset') return hasTurnPresets.value;
+    return !cardSettings.value || key !== 'agent';
+  }),
+);
+
+// 旧快捷入口、已挂载时的分区请求以及内容包切换都经过相同的可见性判断。
+function availableSection(section: Section): Section {
+  if (navItems.value.some(({ key }) => key === section)) return section;
+  if (cardSettings.value) return 'turn-preset';
+  return section === 'turn-preset' && !hasTurnPresets.value ? 'content-pack' : 'agent';
+}
+watch(
+  navItems,
+  () => {
+    activeSection.value = availableSection(activeSection.value);
+  },
+  { immediate: true },
+);
 
 /**
  * 子导航当前选中的 Agent（null = 显示「未选择」空态）。
@@ -130,29 +166,22 @@ const navItems: { key: Section; label: string; icon: string }[] = [
  * 读回来的持久化值先过 `resolveAgentSelection` —— 陈旧 id 的判定是纯函数，
  * 连同「为什么不能原样用」的理由一起放在 `agent-list.ts`。
  */
-const activeAgent = ref<string | null>(resolveAgentSelection(s.activeAgent));
+const visibleGroups = computed(() =>
+  generationSettingsGroups(!!game.activeSave && game.generationMode === 'agent'),
+);
+const visibleEntries = computed(() => visibleGroups.value.flatMap((group) => group.items));
+const activeAgent = computed(() => resolveAgentSelection(s.activeAgent, visibleEntries.value));
 
-/**
- * 切主分区。
- *
- * 🔴 进 Agent 分区时**恢复上次选中的那个**，不要置 null。此前这里对每一个导航项
- *    都无条件 `activeAgent = null`（含「Agent 配置」自己），于是 `s.activeAgent`
- *    成了一个**存了却永远读不到**的值：`activeSection` 初值是 'api'，想进 Agent
- *    分区必须点一下那个按钮，而那一下正好把选择清掉 —— 每次都落在
- *    「← 请从左侧选择一个 Agent」空态，持久化白做。
- *
- *    置 null 当初是为了「强制重挂载，好让草稿的 immediate watch 触发」。那件事
- *    本来就由 `v-if` 保证：整个 Agent 分区随 `activeSection` 挂载/卸载，进来时
- *    永远是新挂载，`AgentConfigPanel` 的 `watch(..., { immediate: true })` 照常
- *    在挂载那一刻用正确的 agentId 触发。所以这里不需要拿一次用户点击去换它。
- */
+/** 切换分区不改持久化选择。旧档专用的选择离开旧档后仅隐藏，保留原值。 */
 async function selectSection(key: Section) {
+  key = availableSection(key);
+  if (key !== activeSection.value && presetPanel.value && !(await presetPanel.value.canClose()))
+    return;
   // S-15：换分区会卸载提示词草稿。没有未保存修改时**同步**放行（不多等一拍）
   if (key !== activeSection.value && promptDraftDirty.value) {
     if (!(await confirmDiscardPromptEdits())) return;
   }
-  activeSection.value = key;
-  if (key === 'agent') activeAgent.value = resolveAgentSelection(s.activeAgent);
+  activeSection.value = availableSection(key);
 }
 
 /**
@@ -168,18 +197,19 @@ async function selectAgent(agentId: string) {
   if (agentId !== activeAgent.value && promptDraftDirty.value) {
     if (!(await confirmDiscardPromptEdits())) return;
   }
-  activeAgent.value = agentId;
-  s.activeAgent = agentId;
+  if (resolveAgentSelection(agentId, visibleEntries.value)) s.activeAgent = agentId;
 }
 
 /** 页头「← 返回」：同样会丢掉未保存的提示词修改（返回目标仍按真实来路，兜底首页） */
 async function goBack() {
+  if (presetPanel.value && !(await presetPanel.value.canClose())) return;
   if (promptDraftDirty.value && !(await confirmDiscardPromptEdits())) return;
   ui.back('home');
 }
 
 /** 主导航「扩展管理」：整页离开设置，同样会丢掉未保存的提示词修改（S-15） */
 async function goExtensions() {
+  if (presetPanel.value && !(await presetPanel.value.canClose())) return;
   if (promptDraftDirty.value && !(await confirmDiscardPromptEdits())) return;
   ui.navigate('extensions');
 }
@@ -192,10 +222,31 @@ async function goExtensions() {
  *    现在与运行时同一个解析器：跟随默认是中性的，只有绑定失效才是红的。
  */
 const llmPool = computed(() => buildApiEndpoints(s.apiPool));
+const turnScope = computed(() => turnSettingsScope(ui));
+const currentModel = computed(() => {
+  const { endpointId } = turnScope.value;
+  const pool = llmPool.value;
+  return (endpointId ? pool.find((ep) => ep.id === endpointId) : pool[0])?.defaultModel.trim();
+});
+const turnPreview = computed(() => {
+  const { saveId, endpointId } = turnScope.value;
+  if (!saveId) return;
+  const saved = ui.turnComposer;
+  if (!saved || saved.saveId !== saveId) return;
+  return {
+    generationMode: saved.generationMode,
+    contentId: saved.contentId,
+    action: saved.input,
+    expected: { headId: saved.headId, revision: saved.revision },
+    mode: saved.revise ? ('rebuild' as const) : ('next' as const),
+    pendingDraft: saved.pendingDraft,
+    endpointId: endpointId || llmPool.value.length ? endpointId : undefined,
+  };
+});
 const agentBindings = computed<Record<string, AgentBindingState>>(() => {
   const layer = cfg.projectAgentDefaults?.agents ?? {};
   const out: Record<string, AgentBindingState> = {};
-  for (const ag of AGENT_LIST) {
+  for (const ag of visibleEntries.value) {
     out[ag.id] = describeAgentBinding(getAgentSettings(s, ag.id, layer).model, llmPool.value);
   }
   return out;
@@ -220,7 +271,6 @@ function badgeOf(agentId: string): { text: string; cls: string; title: string } 
  * 当前存档实际会读哪些 Agent 配置（没有活跃存档 → null，子导航不打任何标记）。
  * 只做**标记**、不重排：分组顺序固定，免得同一个 Agent 换个存档就换了位置。
  */
-const game = useGameStore();
 const saveUsedAgents = computed<ReadonlySet<string> | null>(() => {
   const save = game.activeSave;
   if (!save) return null;
@@ -249,7 +299,10 @@ onMounted(() => {
 <template>
   <div ref="pageRoot" class="settings-page">
     <!-- 内容态徽标（波 1 T2 / §5.5）：占位 / error / 检测到本地真实内容 -->
-    <ContentStatusBanner class="settings-content-banner" />
+    <ContentStatusBanner
+      v-if="!cardSettings || activeSection === 'content-pack'"
+      class="settings-content-banner"
+    />
     <!-- 顶部栏 -->
     <div class="settings-header">
       <AppButton variant="ghost" size="sm" @click="goBack">← 返回</AppButton>
@@ -289,15 +342,15 @@ onMounted(() => {
         </button>
       </nav>
 
-      <!-- ====== Agent 子导航（仅当选中 Agent 配置时显示）====== -->
+      <!-- ====== 生成配置子导航 ====== -->
       <!--
-        按模式分三组（分组由 agent-list.ts 从引擎管线推导）。组标题只是文字，
+        组标题只是文字，
         不是可聚焦项；每一行仍是一个按钮。有活跃存档时，本存档会用到的行与
         对应模式的组标题各挂一个小标记 —— 只标记、不重排。
       -->
-      <nav v-if="activeSection === 'agent'" class="sub-nav" aria-label="Agent 列表">
+      <nav v-if="activeSection === 'agent'" class="sub-nav" aria-label="生成配置列表">
         <section
-          v-for="group in AGENT_GROUPS"
+          v-for="group in visibleGroups"
           :key="group.key"
           class="sub-nav-group"
           :aria-labelledby="`sub-nav-group-${group.key}`"
@@ -347,10 +400,22 @@ onMounted(() => {
           <div :key="activeSection" class="section-wrapper">
             <!-- ========== API 池 ========== -->
             <!-- motion-stagger：分区根（单根 section.section）的直接子块依次入场（动效 v1） -->
-            <ApiSection v-if="activeSection === 'api'" class="motion-stagger" />
+            <ApiSection
+              v-if="activeSection === 'api'"
+              :key="cardSettings ? 'card-api' : 'legacy-api'"
+              class="motion-stagger"
+            />
 
             <!-- ========== 内容包 ========== -->
             <ContentPackSection v-if="activeSection === 'content-pack'" class="motion-stagger" />
+            <TurnPresetPanel
+              v-if="activeSection === 'turn-preset' && hasTurnPresets"
+              ref="presetPanel"
+              :save-id="turnScope.saveId"
+              :endpoint-id="turnScope.endpointId"
+              :turn="turnPreview"
+              :current-model="currentModel"
+            />
 
             <!-- ========== Agent 详情 ========== -->
             <AgentSection
@@ -365,17 +430,16 @@ onMounted(() => {
               class="section centered motion-stagger"
             >
               <div class="empty-tab">
-                <i class="fa-solid fa-robot empty-tab-icon" aria-hidden="true"></i>
-                请从左侧选择一个 Agent
+                <i class="fa-solid fa-sliders empty-tab-icon" aria-hidden="true"></i>
+                请从左侧选择一项生成配置
                 <span class="empty-tab-hint">
-                  每个 Agent 可单独配置 API 池与采样参数。名字旁的角标：「默」=
-                  跟随默认（自动使用第一个 API，无需设置），✓ = 已指定，红色 ✕ = 指定的 API
-                  已被删除，需要重新选择
+                  每项可单独配置 API 池与采样参数。「默」表示跟随第一个 API，✓ 表示已指定，红色 ✕
+                  表示原 API 已删除，需要重新选择。
                 </span>
               </div>
               <!-- 提示词更新中心：项目默认更新后，用户存量配置不会自动跟新（fillMissing
                    只填空位），这里给一个一键同步的入口。没有更新时组件自己不渲染。 -->
-              <AgentUpdateCenter />
+              <AgentUpdateCenter :entries="visibleEntries" />
             </section>
 
             <!-- ========== 世界书 (Phase 8) ========== -->

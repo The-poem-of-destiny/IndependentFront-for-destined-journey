@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import type { FloorData } from '@engine/turn/floor-store';
+import { row } from '@engine/turn/actions/shared';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import { useUIStore } from '../../stores/ui-store';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { turnScene } from '../../lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { tierVarByName } from '../../lib/quality-colors';
 import { useHoverPopup } from '../../composables/useHoverPopup';
@@ -12,11 +18,20 @@ import { nameColorVar, initialsOf } from '../../utils/name-color';
 import AppTabs from '../shared/AppTabs.vue';
 import CharacterViewerModal from './CharacterViewerModal.vue';
 
+const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean }>();
+const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
+const floor = useFloorUI();
+const ui = floor && useUIStore();
+const filter = useNsfwText();
+const scene = computed(
+  () => props.turnFloor && turnScene(props.turnFloor, filter, floor?.notes.newsRead),
+);
+const clock = computed(() => (scene.value ? scene.value.time : game.gameTime));
 
 // ═══ 时间 ═══
 const timeInfo = computed(() => {
-  const t = game.gameTime;
+  const t = clock.value;
   if (!t) return null;
   return {
     era: `${t.era}${t.year}年`,
@@ -43,7 +58,7 @@ const TOD_META: Record<string, { icon: string; colorVar: string }> = {
 };
 
 const todMeta = computed(() => {
-  const t = game.gameTime;
+  const t = clock.value;
   if (!t) return null;
   const tod = getTimeOfDay(t);
   return TOD_META[tod] ?? { icon: 'fa-solid fa-clock', colorVar: '--theme-text-muted' };
@@ -51,13 +66,14 @@ const todMeta = computed(() => {
 
 // ═══ 位置 ═══
 const locationDisplay = computed(() => {
-  const loc = game.player?.location;
+  const loc = scene.value ? scene.value.location : game.player?.location;
   if (!loc) return '未知';
   return loc.replace(/-/g, ' · ');
 });
 
 // ═══ 天气 —— 变量真源 SaveProfile.variables（M5 §12；dispatcher 的 天气 变量落 sys 命名空间），worldFlags 兜底旧数据 ═══
 const weather = computed(() => {
+  if (scene.value) return scene.value.weather;
   const sys = (game.saveProfile?.variables as any)?.sys;
   const wf = game.saveProfile?.worldFlags;
   return (sys?.['天气'] as string) ?? (wf?.['天气'] as string) ?? (wf?.['weather'] as string) ?? '';
@@ -65,6 +81,7 @@ const weather = computed(() => {
 
 // ═══ 在场角色 — present 字段判断 ═══
 const presentChars = computed(() => {
+  if (scene.value) return scene.value.people;
   // 兜 undefined：心声气泡的 popChar 计算在 activeSaveId 分支之外，
   // 未加载存档时也会求值一次，characters 还没就位就会炸。
   const all = game.characters ?? [];
@@ -80,7 +97,8 @@ type SceneTab = 'chars' | 'quests' | 'world';
 const activeTab = ref<SceneTab>('chars');
 
 /** 未读世界消息数 —— 只有它配得上 AppTabs 的红色 badge（真提醒，不是纯计数） */
-const unreadNews = computed(() => game.news.filter((n) => !n.read).length);
+const news = computed(() => scene.value?.news ?? game.news);
+const unreadNews = computed(() => news.value.filter((n) => !n.read).length);
 
 const sceneTabs = computed(() => [
   { key: 'chars' as SceneTab, label: '角色' },
@@ -94,7 +112,7 @@ const sceneTabs = computed(() => [
  * 分组与排序逻辑的唯一真源在引擎 `getGroupedQuests`，本组件只消费不重写。
  */
 const questSections = computed(() => {
-  const profile = game.saveProfile;
+  const profile = scene.value ?? game.saveProfile;
   if (!profile) return [];
   const { active, done } = getGroupedQuests(profile);
   return [
@@ -105,8 +123,9 @@ const questSections = computed(() => {
 
 const questTotal = computed(() => questSections.value.reduce((n, s) => n + s.entries.length, 0));
 
-function openQuests() {
-  game.showModal('quests');
+function openPanel(id: 'quests' | 'calendar' | 'characters') {
+  if (scene.value) return emit('toolClick', id);
+  game.showModal(id);
 }
 
 /** 任务就地展开详情（对齐右栏持有物条目的交互） */
@@ -130,9 +149,11 @@ const thoughtPop = useHoverPopup({
 const popChar = computed(
   () => presentChars.value.find((c) => c.id === thoughtPop.key.value) ?? null,
 );
-const popThought = computed(() =>
-  popChar.value ? game.getThoughts(popChar.value) || '此刻风平浪静，无声可闻…' : '',
-);
+const popThought = computed(() => {
+  const char = popChar.value;
+  if (!char) return '';
+  return ('thought' in char ? char.thought : game.getThoughts(char)) || '此刻风平浪静，无声可闻…';
+});
 
 /**
  * 层级名 → CSS 变量描边色。
@@ -146,15 +167,17 @@ const tierColor = tierVarByName;
 
 // ═══ 好感度 ═══
 // 真源是 saveProfile.affections，按**角色名**索引（M2/M5 起，rename_character 随迁）
-function affectionOf(name: string): number {
-  return game.saveProfile?.affections?.[name] ?? 0;
+type PresentCharacter = (typeof presentChars.value)[number];
+function affectionOf(char: PresentCharacter) {
+  return 'affection' in char ? char.affection : (game.saveProfile?.affections?.[char.name] ?? 0);
 }
 /** [-100,100] → 单边填充比例 [0,1]；符号决定往左还是往右长 */
-function affectionRatio(name: string): number {
-  return Math.min(1, Math.abs(affectionOf(name)) / 100);
+function affectionRatio(char: PresentCharacter): number {
+  return Math.min(1, Math.abs(affectionOf(char) ?? 0) / 100);
 }
-function affectionText(name: string): string {
-  const v = affectionOf(name);
+function affectionText(char: PresentCharacter): string {
+  const v = affectionOf(char);
+  if (v == null) return '—';
   return `${getAffectionLabel(v)} ${v > 0 ? '+' : ''}${v}`;
 }
 
@@ -174,6 +197,18 @@ async function toggleNews(id: string) {
   const opening = expandedNewsId.value !== id;
   expandedNewsId.value = opening ? id : null;
   if (!opening) return;
+  if (scene.value) {
+    const item = scene.value.news.find((entry) => entry.id === id);
+    if (!floor || !item || item.read) return;
+    try {
+      await floor.annotate((notes) => {
+        notes.newsRead = { ...row(notes.newsRead), [id]: item.content };
+      });
+    } catch {
+      ui?.toast('新闻已读标记保存失败，请重试', 'error');
+    }
+    return;
+  }
 
   const profile = game.saveProfile;
   if (!profile) return;
@@ -186,10 +221,6 @@ async function toggleNews(id: string) {
   } catch (err) {
     console.error('[ScenePanel] 新闻已读标记持久化失败:', err);
   }
-}
-
-function openCharList() {
-  game.showModal('characters');
 }
 
 /**
@@ -207,7 +238,7 @@ const viewingName = ref<string | null>(null);
 </script>
 
 <template>
-  <div v-if="game.activeSaveId" class="scene-panel">
+  <div v-if="scene || game.activeSaveId" class="scene-panel">
     <!-- ═══════ 上段：场景 (时间 + 位置 + 天气) ═══════ -->
     <div class="scene-top">
       <!-- 时间 —— 无标题：纪元年 + 月日周合并一行，时段/时刻置于其下 -->
@@ -217,7 +248,8 @@ const viewingName = ref<string | null>(null);
             class="scene-date-line scene-date-btn"
             title="打开日历"
             aria-label="打开日历"
-            @click="game.showModal('calendar')"
+            :disabled="turnBusy"
+            @click="openPanel('calendar')"
           >
             {{ timeInfo.era }} {{ timeInfo.date }}
           </button>
@@ -230,12 +262,25 @@ const viewingName = ref<string | null>(null);
             <span class="scene-tod-clock">{{ timeInfo.time }}</span>
           </div>
         </template>
+        <div v-else-if="scene?.clock" class="scene-date-line">{{ scene.clock }}</div>
         <div v-else class="scene-empty">时间未同步</div>
       </div>
 
       <!-- 位置 -->
       <div class="scene-section">
-        <div class="scene-section-title">位置</div>
+        <div class="scene-section-title scene-pane-title">
+          位置
+          <button
+            v-if="scene"
+            class="scene-title-action"
+            :disabled="turnBusy"
+            title="打开地图"
+            aria-label="打开地图"
+            @click="emit('toolClick', 'map')"
+          >
+            ›
+          </button>
+        </div>
         <div class="scene-location">{{ locationDisplay }}</div>
       </div>
 
@@ -255,10 +300,11 @@ const viewingName = ref<string | null>(null);
         <div class="scene-section-title scene-pane-title">
           <span>任务 ({{ questTotal }})</span>
           <button
+            :disabled="turnBusy"
             class="scene-title-action"
             title="打开任务面板"
             aria-label="打开任务面板"
-            @click="openQuests"
+            @click="openPanel('quests')"
           >
             ›
           </button>
@@ -322,8 +368,9 @@ const viewingName = ref<string | null>(null);
           <button
             class="scene-title-action"
             title="查看完整角色列表"
+            :disabled="turnBusy"
             aria-label="查看完整角色列表"
-            @click="openCharList"
+            @click="openPanel('characters')"
           >
             ›
           </button>
@@ -339,7 +386,8 @@ const viewingName = ref<string | null>(null);
             class="scene-npc-item"
             :class="{ hovered: thoughtPop.key.value === char.id }"
             :aria-describedby="thoughtPop.key.value === char.id ? 'npc-thought-pop' : undefined"
-            @click="viewingName = char.name"
+            :disabled="turnBusy"
+            @click="viewingName = scene ? char.id : char.name"
             @mouseenter="thoughtPop.onEnter($event, char.id)"
             @mouseleave="thoughtPop.hide"
             @focus="thoughtPop.onFocus($event, char.id)"
@@ -362,28 +410,28 @@ const viewingName = ref<string | null>(null);
                   v-if="char.tier"
                   class="npc-tier"
                   :style="{
-                    color: tierColor((char as any).tierName),
-                    borderColor: tierColor((char as any).tierName),
+                    color: tierColor(char.tierName),
+                    borderColor: tierColor(char.tierName),
                   }"
                 >
                   T{{ char.tier }}
                 </span>
               </span>
 
-              <span class="npc-lv">Lv.{{ char.level ?? 1 }}</span>
+              <span class="npc-lv">Lv.{{ char.level ?? (scene ? '—' : 1) }}</span>
 
               <!-- 好感度 [-100,100]：中线为 0，正向右生长、负向左生长 -->
-              <span class="npc-aff">
+              <span v-if="affectionOf(char) != null" class="npc-aff">
                 <span class="aff-track">
                   <span
                     class="aff-fill"
-                    :class="affectionOf(char.name) < 0 ? 'neg' : 'pos'"
-                    :style="{ transform: `scaleX(${affectionRatio(char.name)})` }"
+                    :class="(affectionOf(char) ?? 0) < 0 ? 'neg' : 'pos'"
+                    :style="{ transform: `scaleX(${affectionRatio(char)})` }"
                   />
                   <span class="aff-zero" aria-hidden="true" />
                 </span>
-                <span class="aff-text" :class="affectionOf(char.name) < 0 ? 'neg' : 'pos'">
-                  {{ affectionText(char.name) }}
+                <span class="aff-text" :class="(affectionOf(char) ?? 0) < 0 ? 'neg' : 'pos'">
+                  {{ affectionText(char) }}
                 </span>
               </span>
             </span>
@@ -401,9 +449,9 @@ const viewingName = ref<string | null>(null);
           世界消息 · {{ timeInfo?.date || '' }} {{ timeInfo?.time || '' }}
         </div>
 
-        <div v-if="game.news.length" class="scene-news-list">
+        <div v-if="news.length" class="scene-news-list">
           <div
-            v-for="item in game.news"
+            v-for="item in news"
             :key="item.id"
             class="news-item"
             :class="{ expanded: expandedNewsId === item.id, read: item.read }"
@@ -439,7 +487,11 @@ const viewingName = ref<string | null>(null);
   </div>
 
   <!-- ═══ 角色查看器 —— 点在场角色开（自己 Teleport 到 body，见 AppModal） ═══ -->
-  <CharacterViewerModal :name="viewingName" @close="viewingName = null" />
+  <CharacterViewerModal
+    v-if="!scene || viewingName"
+    :name="viewingName"
+    @close="viewingName = null"
+  />
 
   <!-- ═══ 心声气泡（Teleport 出滚动容器，否则会被 overflow 裁掉） ═══ -->
   <Teleport to="body">
@@ -542,6 +594,7 @@ const viewingName = ref<string | null>(null);
 .scene-date-line {
   font-family: var(--theme-font-title, serif);
   font-size: 0.95rem;
+  text-wrap: balance;
   color: var(--theme-text-primary);
   font-weight: 600;
   letter-spacing: 0.02em;

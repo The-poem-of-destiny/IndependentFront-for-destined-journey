@@ -19,6 +19,7 @@ import {
   type ActionPanel as ActionPanelData,
 } from '../../../lib/action-panel';
 import ActionPanel from '../ActionPanel.vue';
+import { combatValue } from './floor-combat';
 
 /** 一轮 AI 正文切出来的渲染块：叙事段落或已解析的面板 */
 type FlowBlock = { kind: 'narrative'; text: string } | { kind: 'panel'; panel: ActionPanelData };
@@ -39,6 +40,7 @@ function flowBlocks(text: string, partial = false): FlowBlock[] {
 
 const props = defineProps<{
   state: CombatState | null;
+  floor?: boolean;
   flow: CombatFlowEntry[];
   /** 当前 exchange 的流式正文（未定稿的实时预览） */
   stream?: string;
@@ -95,7 +97,12 @@ const overviewRows = computed(() => {
     .sort((a, b) => rank(a.name) - rank(b.name) || a.pos - b.pos)
     .map((u) => ({
       name: u.name,
-      value: `HP ${u.hp}/${u.maxHp} · MP ${u.mp}/${u.maxMp} · SP ${u.sp}/${u.maxSp} · 位置 ${u.pos}`,
+      value: [
+        'HP ' + combatValue(u.hp) + '/' + combatValue(u.maxHp),
+        'MP ' + combatValue(u.mp) + '/' + combatValue(u.maxMp),
+        'SP ' + combatValue(u.sp) + '/' + combatValue(u.maxSp),
+        ...(props.floor ? [] : ['位置 ' + u.pos]),
+      ].join(' · '),
     }));
 });
 
@@ -184,7 +191,9 @@ watch([() => props.flow.length, () => (props.stream ?? '').length], () => {
         <ActionPanel v-else class="combat-panel" :panel="block.panel" />
       </template>
 
-      <div v-if="flow.length === 0 && !streamBlocks.length" class="empty-tab">战斗即将开始…</div>
+      <div v-if="flow.length === 0 && !streamBlocks.length" class="empty-tab">
+        {{ floor ? '暂无本轮行动记录' : '战斗即将开始…' }}
+      </div>
 
       <div
         v-if="isThinking && !streamBlocks.length"

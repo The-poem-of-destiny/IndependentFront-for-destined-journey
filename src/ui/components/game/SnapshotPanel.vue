@@ -2,7 +2,13 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
-import { getSnapshots } from '@engine/persistence/database';
+import { getSnapshots, selectTieredTurnSnapshots } from '@engine/persistence/database';
+import { useSettingsStore } from '../../stores/settings-store';
+import { useFloorUI } from '../../lib/floor-ui';
+import { row } from '@engine/turn/actions/shared';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { floorProse } from '../../lib/turn-chat';
+import { firstSentenceOf, truncateText, SNAPSHOT_INPUT_EXCERPT_MAX } from './snapshot-turn-context';
 import AppButton from '../shared/AppButton.vue';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { findSnapshotTurnContext, type SnapshotTurnContext } from './snapshot-turn-context';
@@ -14,7 +20,55 @@ const ui = useUIStore();
 // 🔴 拿的是**元数据**：列表要的只有 turn / reason / createdAt 与那一行缩略。
 //    整档载荷（characters / 对话历史）在 snapshotPayloads 表里，恢复时才 join ——
 //    为了列 30 行字去读 30 份对话历史，正是 v22 拆表要消灭的开销。
-const snapshots = ref<SnapshotMeta[]>([]);
+const floor = useFloorUI();
+const settings = useSettingsStore().settings;
+const filter = useNsfwText();
+const legacy = ref<SnapshotMeta[]>([]);
+const showAll = ref(false);
+const bookmarks = computed(() => row(floor?.notes.bookmarks));
+const snapshots = computed(() => {
+  if (!floor) return legacy.value;
+  const all: SnapshotMeta[] = (floor.view?.history ?? [])
+    .map(({ id, presentation }, index) => ({
+      id,
+      saveId: floor.saveId,
+      turn: index,
+      reason: bookmarks.value[id] ? ('manual' as const) : ('turn' as const),
+      createdAt: presentation?.createdAt ?? 0,
+      preview: {
+        playerName: filter(floor.creation?.name),
+        hp: presentation?.hp,
+        maxHp: presentation?.maxHp,
+      },
+    }))
+    .reverse();
+  const limit = settings.memorySnapshotLimit || 30;
+  if (showAll.value || all.length <= limit) return all;
+  const chosen =
+    settings.snapshotRetentionMode === 'dense' ? undefined : selectTieredTurnSnapshots(all);
+  let count = 0;
+  return all.filter(
+    (s) => s.reason === 'manual' || ((!chosen || chosen.has(s.id)) && ++count <= limit),
+  );
+});
+const pendingMark = ref(false);
+async function toggleMark(id: string) {
+  if (!floor || pendingMark.value) return;
+  errorMsg.value = '';
+  pendingMark.value = true;
+  try {
+    await floor.annotate((notes) => {
+      const marks = row(notes.bookmarks);
+      if (marks[id]) delete marks[id];
+      else marks[id] = true;
+      notes.bookmarks = marks;
+    });
+  } catch (e) {
+    errorMsg.value = e instanceof Error ? e.message : '标记失败';
+  } finally {
+    pendingMark.value = false;
+  }
+}
 const restoring = ref(false);
 const errorMsg = ref('');
 
@@ -24,14 +78,16 @@ const reasonLabel: Record<string, string> = {
   'pre-combat': '战斗前',
 };
 
-const currentSnapshotId = computed(() => game.activeSave?.activeSnapshotId ?? null);
+const currentSnapshotId = computed(
+  () => floor?.floorId ?? game.activeSave?.activeSnapshotId ?? null,
+);
 
 /**
  * 🆕 最新一张回合档的 id —— 它就是「自动存档」那张：会被持续覆写、吸收手动改动，
  * 直到下一轮拍出新快照后冻结。列表已按 turn 倒序，第一条 reason==='turn' 即最新。
  */
-const latestTurnSnapshotId = computed(
-  () => snapshots.value.find((s) => s.reason === 'turn')?.id ?? null,
+const latestTurnSnapshotId = computed(() =>
+  floor ? floor.floorId : (snapshots.value.find((s) => s.reason === 'turn')?.id ?? null),
 );
 
 /** 读取快照列表失败（SNP-03：与「暂无快照」区分开，不再显示成空态） */
@@ -40,8 +96,12 @@ const loadFailed = ref(false);
 const loaded = ref(false);
 
 async function fetchSnapshots() {
+  if (floor) {
+    loaded.value = true;
+    return;
+  }
   if (!game.activeSaveId) {
-    snapshots.value = [];
+    legacy.value = [];
     loadFailed.value = false;
     loaded.value = true;
     return;
@@ -49,11 +109,11 @@ async function fetchSnapshots() {
   try {
     const all = await getSnapshots(game.activeSaveId);
     // 按回合数倒序：最新（回合数大）在前
-    snapshots.value = all.sort((a, b) => b.turn - a.turn);
+    legacy.value = all.sort((a, b) => b.turn - a.turn);
     loadFailed.value = false;
   } catch (err) {
     console.error('[SnapshotPanel] 加载快照失败:', err);
-    snapshots.value = [];
+    legacy.value = [];
     loadFailed.value = true;
   } finally {
     loaded.value = true;
@@ -66,6 +126,22 @@ async function fetchSnapshots() {
  */
 const turnContexts = computed(() => {
   const map = new Map<string, SnapshotTurnContext>();
+  if (floor) {
+    for (const { id, data } of floor.view?.history ?? []) {
+      const input = filter(data.input).trim();
+      const prose = row(floor.notes.rewrites)[id];
+      const narrativeLead = firstSentenceOf(
+        floorProse(filter(typeof prose === 'string' ? prose : data.text)),
+      );
+      if (input || narrativeLead)
+        map.set(id, {
+          input,
+          inputExcerpt: truncateText(input, SNAPSHOT_INPUT_EXCERPT_MAX),
+          narrativeLead,
+        });
+    }
+    return map;
+  }
   const messages = game.messages ?? [];
   for (const snap of snapshots.value) {
     const ctx = findSnapshotTurnContext(snap, messages);
@@ -82,6 +158,7 @@ function contextsOf(snap: SnapshotMeta): SnapshotTurnContext[] {
 
 /** 恢复按钮不可用的原因（显示在面板顶部）；空串 = 可用 */
 const restoreBlockedReason = computed(() => {
+  if (floor) return floor.blocked ? '请先结束当前操作再切换快照' : '';
   if (game.isAgentCombat) return '战斗进行中，恢复已禁用';
   if (game.isGenerating) return '正在生成本回合，完成后才能恢复';
   return '';
@@ -96,12 +173,14 @@ function playerText(snap: SnapshotMeta): string {
 }
 
 function gameTimeText(snap: SnapshotMeta): string {
+  if (floor) return filter(floor.view?.history[snap.turn]?.presentation?.clock);
   const t = snap.preview?.gameTime;
   if (!t) return '';
   return `${t.era ?? ''}${t.year ?? '?'}年${t.month ?? '?'}月${t.day ?? '?'}日`;
 }
 
 function timeText(ts: number): string {
+  if (!ts) return '时间未记录';
   try {
     return new Date(ts).toLocaleString();
   } catch {
@@ -121,11 +200,13 @@ async function restore(snap: SnapshotMeta) {
   if (gameTime) details.push(`游戏时间：${gameTime}`);
   if (ctx) details.push(`玩家输入：${ctx.inputExcerpt}`);
   const ok = await confirmDialog({
-    title: `恢复到第 ${snap.turn} 回合？`,
-    message: '该回合之后的所有进度（对话 / 状态 / 记忆）都会被丢弃，无法撤销。',
+    title: floor ? `恢复到第 ${snap.turn} 楼？` : `恢复到第 ${snap.turn} 回合？`,
+    message: floor
+      ? '将切回这里的对话、人物和变量。当前进度仍保留在分支中。'
+      : '该回合之后的所有进度（对话 / 状态 / 记忆）都会被丢弃，无法撤销。',
     details,
     confirmLabel: '恢复',
-    danger: true,
+    danger: !floor,
   });
   if (!ok) return;
   // 确认期间可能开始了新回合 / 进入战斗
@@ -136,6 +217,10 @@ async function restore(snap: SnapshotMeta) {
   restoring.value = true;
   errorMsg.value = '';
   try {
+    if (floor) {
+      await floor.checkout(snap.id);
+      return;
+    }
     const result = await game.restoreToSnapshot(snap.id);
     if (result.status === 'restored') {
       if (result.continuation === 'save-switched') {
@@ -169,7 +254,15 @@ watch(
   <div class="snapshot-panel">
     <div class="panel-header">
       <span class="panel-title">快照列表 ({{ snapshots.length }})</span>
-      <span class="panel-hint">最近 5 回合每轮留档，更早的按阶梯稀疏保留</span>
+      <div v-if="floor" class="snap-actions">
+        <AppButton variant="secondary" size="sm" @click="showAll = !showAll">
+          {{ showAll ? '按设置显示' : '全部楼层' }}
+        </AppButton>
+        <AppButton variant="secondary" size="sm" @click="floor.open('branches')"
+          >存档分支</AppButton
+        >
+      </div>
+      <span v-else class="panel-hint">最近 5 回合每轮留档，更早的按阶梯稀疏保留</span>
     </div>
     <div v-if="restoreBlockedReason" class="combat-warn">⚠ {{ restoreBlockedReason }}</div>
 
@@ -180,7 +273,7 @@ watch(
         </div>
         <div class="snapshot-card" :class="{ current: currentSnapshotId === snap.id }">
           <div class="snap-header">
-            <span class="snap-turn">第 {{ snap.turn }} 回合</span>
+            <span class="snap-turn">第 {{ snap.turn }} {{ floor ? '楼' : '回合' }}</span>
             <span class="snap-reason">{{
               snap.id === latestTurnSnapshotId
                 ? '自动存档'
@@ -200,13 +293,24 @@ watch(
               </summary>
               <p class="snap-input-full">{{ ctx.input }}</p>
             </details>
-            <div v-else class="snap-input"><span class="snap-label">输入</span>{{ ctx.input }}</div>
+            <div v-else-if="ctx.input" class="snap-input">
+              <span class="snap-label">输入</span>{{ ctx.input }}
+            </div>
             <div v-if="ctx.narrativeLead" class="snap-lead">
               <span class="snap-label">正文</span>{{ ctx.narrativeLead }}
             </div>
           </div>
           <div class="snap-realtime">存档于 {{ timeText(snap.createdAt) }}</div>
           <div class="snap-actions">
+            <AppButton
+              v-if="floor"
+              variant="secondary"
+              size="sm"
+              :disabled="pendingMark"
+              @click="toggleMark(snap.id)"
+            >
+              {{ bookmarks[snap.id] ? '取消标记' : '标记快照' }}
+            </AppButton>
             <AppButton
               variant="secondary"
               size="sm"

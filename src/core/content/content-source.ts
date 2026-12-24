@@ -25,6 +25,7 @@
  */
 
 import { lintNsfwMarkup } from './nsfw-filter';
+import { isPresetPlugin } from '../turn/preset-plugin';
 import { validateLoreProtocol } from './lore-protocol';
 import { isWorldBookUid, uidPartition } from './worldbook-uid';
 import { isMediaHashAvailable, hashMediaBytes } from '../assets/media-hash';
@@ -35,6 +36,7 @@ import type {
   PackFormatVersion,
   PackInstallPlan,
   PackValidationNote,
+  TurnPresetCatalog,
 } from '../types/types-content';
 import { planPackInstall as planPackInstallImpl } from './content-pack-plan';
 import type { CurrentLibrary } from './content-pack-plan';
@@ -297,6 +299,19 @@ export function validatePackOrThrow(pack: unknown): PackValidationNote[] {
     if (!Array.isArray(pack.presets)) {
       notes.push(makeError('bad-presets-section', 'presets 分节必须是数组'));
     }
+  }
+
+  if (pack.turnPresets !== undefined && !isTurnPresetCatalog(pack.turnPresets)) {
+    // 旧版以预设家族为适配器名，没有独立的脚本。仅兼容包的解锁与其他分节，
+    // 原卡入口仍通过严格校验，不能用普通 ST 适配器静默执行未知预设。
+    if (validCatalog(pack.turnPresets, true))
+      notes.push({
+        level: 'warning',
+        code: 'legacy-turn-presets',
+        text: '原卡预设需要新版内容包，其他内容仍可使用',
+      });
+    else
+      notes.push(makeError('bad-turn-presets-section', '原卡预设目录、默认项或 ST 条目顺序无效'));
   }
 
   // beautifierRules 分节形状
@@ -701,6 +716,90 @@ export function planPackInstall(
 // ═══════════════════════════════════════════════════════════
 // 小工具
 // ═══════════════════════════════════════════════════════════
+
+/** ST 原始扩展保留未知字段。只校验选取和排序所依赖的结构，禁止缺失或歧义引用。 */
+export function isTurnPresetCatalog(value: unknown): value is TurnPresetCatalog {
+  return validCatalog(value, false);
+}
+function validCatalog(value: unknown, legacy: boolean) {
+  if (!isPlainObject(value) || !Array.isArray(value.items) || !value.items.length) return false;
+  const runtime = value.runtime;
+  if (
+    runtime !== undefined &&
+    (!isPlainObject(runtime) ||
+      runtime.apiVersion !== 1 ||
+      typeof runtime.sample !== 'string' ||
+      !runtime.sample ||
+      runtime.sample.length > 4194304 ||
+      typeof runtime.module !== 'string' ||
+      !runtime.module ||
+      runtime.module.length > 2097152)
+  )
+    return false;
+  const ids = new Set<string>();
+  for (const item of value.items) {
+    if (
+      !isPlainObject(item) ||
+      typeof item.id !== 'string' ||
+      !/^[a-z0-9][a-z0-9_.-]*$/.test(item.id) ||
+      ids.has(item.id) ||
+      typeof item.name !== 'string' ||
+      !item.name.trim() ||
+      (item.adapter !== 'plugin' &&
+        item.adapter !== 'st' &&
+        !(
+          legacy &&
+          !runtime &&
+          typeof item.adapter === 'string' &&
+          /^[a-z0-9][a-z0-9_.-]*$/.test(item.adapter) &&
+          item.id.startsWith(item.adapter + '-') &&
+          /^\d+\.\d+\.\d+$/.test(item.id.slice(item.adapter.length + 1))
+        ))
+    )
+      return false;
+    if (item.adapter === 'plugin' ? !isPresetPlugin(item.plugin) : item.plugin !== undefined)
+      return false;
+    ids.add(item.id);
+    const p = item.preset;
+    if (
+      !isPlainObject(p) ||
+      !Array.isArray(p.prompts) ||
+      !p.prompts.length ||
+      !Array.isArray(p.prompt_order) ||
+      !p.prompt_order.length
+    )
+      return false;
+    const prompts = new Set<string>();
+    for (const row of p.prompts) {
+      if (
+        !isPlainObject(row) ||
+        typeof row.identifier !== 'string' ||
+        !row.identifier.trim() ||
+        prompts.has(row.identifier) ||
+        (row.role !== 'system' && row.role !== 'user' && row.role !== 'assistant') ||
+        (row.marker !== true && typeof row.content !== 'string')
+      )
+        return false;
+      prompts.add(row.identifier);
+    }
+    for (const group of p.prompt_order) {
+      if (!isPlainObject(group) || !Array.isArray(group.order)) return false;
+      const seen = new Set<string>();
+      for (const row of group.order) {
+        if (
+          !isPlainObject(row) ||
+          typeof row.identifier !== 'string' ||
+          !prompts.has(row.identifier) ||
+          seen.has(row.identifier) ||
+          typeof row.enabled !== 'boolean'
+        )
+          return false;
+        seen.add(row.identifier);
+      }
+    }
+  }
+  return typeof value.defaultId === 'string' && ids.has(value.defaultId);
+}
 
 /** 造一条 error 级校验 note */
 function makeError(code: string, text: string): PackValidationNote {

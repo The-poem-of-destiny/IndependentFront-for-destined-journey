@@ -34,30 +34,21 @@ function buttons(wrapper: ReturnType<typeof mountReadiness>, text: string) {
 }
 
 describe('CreateReadiness 准入页', () => {
-  it('三张模式卡不预选；点卡片发出 update:generationMode', async () => {
+  it('只显示两种直出，默认不预选，普通直出和缓存直出均可选择', async () => {
     const wrapper = mountReadiness();
     const cards = wrapper.findAll('.mode-card');
-    expect(cards).toHaveLength(3);
+    expect(cards).toHaveLength(2);
+    expect(cards[0].text()).toContain('直出（无缓存优化）');
+    expect(cards[1].text()).toContain('直出（缓存优化）');
+    expect(wrapper.text()).not.toContain('Agent 模式');
+    expect(wrapper.text()).not.toContain('暂未开放');
     expect(wrapper.findAll('.card-selected')).toHaveLength(0);
     expect(wrapper.text()).not.toContain('推荐');
-    await cards[1].trigger('click');
-    expect(wrapper.emitted('update:generationMode')).toEqual([['direct']]);
-  });
-
-  it('Agent 与直出（缓存优化）两张卡置灰、标「暂未开放」，点击不发事件', async () => {
-    const wrapper = mountReadiness();
-    const cards = wrapper.findAll('.mode-card');
-    expect(cards[0].text()).toContain('Agent 模式');
-    expect(cards[2].text()).toContain('直出（缓存优化）');
-    for (const card of [cards[0], cards[2]]) {
-      expect(card.text()).toContain('暂未开放');
-      expect(card.classes()).toContain('is-locked');
-      expect(card.attributes('aria-disabled')).toBe('true');
+    for (const card of cards) {
+      expect(card.attributes('aria-disabled')).not.toBe('true');
       await card.trigger('click');
     }
-    expect(wrapper.emitted('update:generationMode')).toBeUndefined();
-    expect(cards[1].text()).not.toContain('暂未开放');
-    expect(cards[1].classes()).not.toContain('is-locked');
+    expect(wrapper.emitted('update:generationMode')).toEqual([['direct'], ['direct_cached']]);
   });
 
   it('选中的模式卡带选中态', () => {
@@ -105,7 +96,7 @@ describe('CreateReadiness 准入页', () => {
 
   it('清单没有 API 行时，操作行给出唯一的「打开 API 设置」', async () => {
     const wrapper = mountReadiness({
-      generationMode: 'agent',
+      generationMode: 'direct',
       checkError: '配置未能加载，请重新检查；若仍失败，请打开 API 设置。',
       blocked: true,
     });
@@ -132,7 +123,7 @@ describe('CreateReadiness 准入页', () => {
 
   it('目录未就绪作为需要处理的一行出现；演示内容时主按钮换文案', () => {
     const wrapper = mountReadiness({
-      generationMode: 'agent',
+      generationMode: 'direct_cached',
       catalogStatus: 'empty',
       contentSource: 'placeholder',
       blocked: true,
@@ -149,7 +140,7 @@ describe('CreateReadiness 准入页', () => {
   });
 
   it('点开始与重新检查分别发出事件', async () => {
-    const wrapper = mountReadiness({ generationMode: 'agent' });
+    const wrapper = mountReadiness({ generationMode: 'direct' });
     await buttons(wrapper, '开始创建角色')[0].trigger('click');
     await buttons(wrapper, '重新检查')[0].trigger('click');
     expect(wrapper.emitted('accept')).toHaveLength(1);

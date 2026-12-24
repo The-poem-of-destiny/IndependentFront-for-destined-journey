@@ -28,11 +28,9 @@
  * `{ ok: false, error }` 返回。上层据此把项目置 `installState: 'broken'`（D17）。
  * 一次上游抽风不该让工坊页白屏，更不该冒泡成未捕获的 Promise rejection。
  *
- * ⚠️ **正则条目不在载荷文件里**（P1-1 实测）: 世界书条目来自 `downloadUrl` 下载的
- * 载荷，正则条目来自**详情响应**的 `regexEntriesPreview` 字段。后者名字里虽写着
- * "Preview"，实测带**完整** `replaceString`（最长 340 KB），不是截断预览。所以
- * 喂给 `planInstall()` 的 `WorkshopInstallInput` 必须由**两个响应合成** ——
- * 这正是 `fetchInstallInput()` 存在的理由，别让调用方各自去合。
+ * 正则条目来自详情响应的 `regexEntriesPreview`。旧版世界书另从 `downloadUrl` 下载，
+ * 当前公开详情可能只有 `worldbookEntriesPreview`，也有仅含正则的项目。
+ * 统一由 `fetchInstallInput()` 合成安装输入。
  *
  * 缓存边界: **只在内存**，不落库。它是「省一次往返」的加速器，不是离线能力 ——
  * 离线走的是本地 `project-{id}.json` 文件导入那条并行来源（D17）。刷新页面即清空，
@@ -269,8 +267,10 @@ export interface WorkshopListQuery {
 
 /** 列表页结果 */
 export interface WorkshopListPage {
-  /** 上游报的总数（拿不到时回退成本页条数，UI 至少不会算出负数页） */
-  total: number;
+  /** 当前查询的总数。筛选后上游可能只给全站总数，不能拿来代替。 */
+  total: number | null;
+  /** 当前接口提供下一页标志，旧接口只报总数。 */
+  hasMore?: boolean;
   page: number;
   pageSize: number;
   projects: WorkshopProjectMeta[];
@@ -1072,12 +1072,18 @@ export async function listProjects(
         const value = isRecord(raw) ? raw[key] : undefined;
         return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
       };
+      const counts = isRecord(raw) ? raw.publicCounts : undefined;
+      const siteTotal =
+        !query.search?.trim() && !query.tag?.trim() && isRecord(counts) ? counts.total : undefined;
+      const total = readNum('total', typeof siteTotal === 'number' ? siteTotal : NaN);
+      const hasMore = isRecord(raw) ? raw.hasMore : undefined;
 
       return {
         ok: true,
         fromCache: false,
         data: {
-          total: readNum('total', projects.length),
+          total: Number.isSafeInteger(total) && total >= 0 ? total : null,
+          ...(typeof hasMore === 'boolean' ? { hasMore } : {}),
           page: readNum('page', normalizePage(query.page)),
           pageSize: readNum('pageSize', normalizePageSize(query.pageSize)),
           projects,
@@ -1161,8 +1167,8 @@ export async function fetchProject(
   }
 
   return withCache<WorkshopProjectDetail>(
-    // 详情同样按身份分桶（D24）—— 它带的 `userLiked` 与列表里那个是同一种毒
-    `detail:${identityPrefix()}:${id}`,
+    // 与列表一样，切换社区源或账号后不能复用另一侧的正文与社交状态。
+    `detail:${getWorkshopApiBase()}:${identityPrefix()}:${id}`,
     WORKSHOP_DETAIL_TTL_MS,
     opts.force === true,
     async () => {
@@ -1172,6 +1178,13 @@ export async function fetchProject(
       const project = parseProjectMeta(res.data);
       if (!project) {
         return { ok: false, error: { kind: 'malformed', message: '详情响应缺少项目 id', url } };
+      }
+
+      if (project.id !== id) {
+        return {
+          ok: false,
+          error: { kind: 'malformed', message: '详情与所选项目 id 不一致', url },
+        };
       }
 
       // 一次 parsePayload 同时吃到 worldbookEntriesPreview 与 regexEntriesPreview
@@ -1273,16 +1286,17 @@ export async function fetchInstallInput(
     if (payload.data.regexEntries.length > 0) {
       notes.push(`载荷文件内含 ${payload.data.regexEntries.length} 条正则，已以详情响应为准`);
     }
-  } else if (previewEntries.length > 0) {
+  } else if (previewEntries.length > 0 || regexEntries.length > 0) {
     worldbookEntries = previewEntries;
     entriesSource = 'detail_preview';
-    notes.push('项目未提供下载地址，世界书条目取自详情预览，内容可能不完整');
+    if (previewEntries.length > 0)
+      notes.push('项目未提供下载地址，世界书条目取自详情预览，内容可能不完整');
   } else {
     return {
       ok: false,
       error: {
         kind: 'no_source',
-        message: '项目既无下载地址也无预览条目',
+        message: '项目未提供下载地址、世界书条目或正则',
         url: buildProjectUrl(project.id),
       },
     };

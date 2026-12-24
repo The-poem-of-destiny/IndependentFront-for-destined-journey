@@ -37,6 +37,65 @@ function minimalPack(): ContentPack {
   };
 }
 
+describe('原卡回合的 ST 预设目录', () => {
+  const row = {
+    id: 'fantasy-1.0',
+    name: '样例',
+    adapter: 'st' as const,
+    preset: {
+      prompts: [{ identifier: 'main', role: 'system', content: '示例' }],
+      prompt_order: [{ order: [{ identifier: 'main', enabled: true }] }],
+      extensions: { custom: { preserved: true } },
+    },
+  };
+  const catalog = { defaultId: row.id, items: [row] };
+
+  it('旧版随包条目不阻断解锁，不得执行未声明的插件', () => {
+    const legacy = {
+      defaultId: 'legacy-1.2.3',
+      items: [{ ...row, id: 'legacy-1.2.3', adapter: 'legacy' }],
+    };
+    const notes = validatePackOrThrow({ ...minimalPack(), turnPresets: legacy });
+    expect(notes).toContainEqual(
+      expect.objectContaining({ level: 'warning', code: 'legacy-turn-presets' }),
+    );
+    expect(notes.filter((n) => n.level === 'error')).toEqual([]);
+    const untrusted = { ...legacy, items: [{ ...legacy.items[0], plugin: { modules: ['x'] } }] };
+    expect(validatePackOrThrow({ ...minimalPack(), turnPresets: untrusted })).toContainEqual(
+      expect.objectContaining({ level: 'error', code: 'bad-turn-presets-section' }),
+    );
+  });
+
+  it('整节随包保留，旧预设库不增加条目', () => {
+    const pack = { ...minimalPack(), turnPresets: catalog };
+    const plan = planPackInstall(pack, {});
+    expect(plan.validationErrors).toEqual([]);
+    expect(plan.sections.turnPresets?.updated).toEqual([catalog]);
+    expect(plan.sections.presets).toBeUndefined();
+    expect(planPackInstall(minimalPack(), {}).sections.turnPresets).toBeUndefined();
+  });
+
+  it('无效目录和缺失或重复的条目引用在装包前报错', () => {
+    const order = row.preset.prompt_order[0].order;
+    const invalid = [
+      null,
+      { ...catalog, defaultId: 'missing' },
+      { ...catalog, items: [row, row] },
+      { ...catalog, items: [{ ...row, adapter: 'unknown' }] },
+      ...[[null], [...order, ...order], [{ identifier: 'missing', enabled: true }]].map((bad) => ({
+        ...catalog,
+        items: [{ ...row, preset: { ...row.preset, prompt_order: [{ order: bad }] } }],
+      })),
+    ];
+    for (const turnPresets of invalid) {
+      const notes = validatePackOrThrow({ ...minimalPack(), turnPresets });
+      expect(notes).toContainEqual(
+        expect.objectContaining({ code: 'bad-turn-presets-section', level: 'error' }),
+      );
+    }
+  });
+});
+
 /** 一本合法的正式世界书（非 creative_workshop 分区） */
 function makeBook(overrides: Partial<WorldBook> = {}): WorldBook {
   return {

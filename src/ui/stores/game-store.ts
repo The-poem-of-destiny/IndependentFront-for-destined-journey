@@ -58,15 +58,6 @@ import { detach } from './db-write';
 import { agentActivityLabel, presentToolActivity } from '../lib/agent-activity';
 import { buildTurnFailure, sanitizeFailureDetail } from '../lib/turn-failure';
 import { recordCombatEnd, recordPlayerAction, recordTurnEnd } from '../lib/playtest-client';
-// 🆕 重铸（2026-08-24）：单条目重铸的类型 + 注入缝（实现由 GamePage 挂 GamePipeline.rewriteLoadoutItem）
-import type { RewriteTarget } from '@engine/agents/entity-gen-agent';
-
-/** 重铸实现注入缝 —— GamePipeline 装配好 endpoint/chainData/stateManager 后由 GamePage 挂进来 */
-export type RewriteLoadoutImpl = (
-  characterId: string,
-  target: RewriteTarget,
-  userDescription: string,
-) => Promise<{ ok: boolean; reason?: string }>;
 
 export type TimelineRestoreResult =
   | { status: 'rejected'; error: string }
@@ -77,13 +68,6 @@ export type TimelineRestoreResult =
     }
   | { status: 'projection-failed'; error: string };
 
-let rewriteLoadoutImpl: RewriteLoadoutImpl | null = null;
-
-/** 由 GamePage 在创建 GamePipeline 后调用，把引擎实现挂进 store（照 scene-image-seams 的缝模式） */
-export function setRewriteLoadoutImpl(impl: RewriteLoadoutImpl): void {
-  rewriteLoadoutImpl = impl;
-}
-
 /** 正文润色实现注入缝 —— GamePipeline 装配好 endpoint/chainData 后由 GamePage 挂进来 */
 export type RewriteProseImpl = (
   bodyText: string,
@@ -91,7 +75,7 @@ export type RewriteProseImpl = (
 
 let rewriteProseImpl: RewriteProseImpl | null = null;
 
-/** 由 GamePage 在创建 GamePipeline 后调用，把引擎实现挂进 store（照 setRewriteLoadoutImpl） */
+/** 由 GamePage 在创建 GamePipeline 后调用，把引擎实现挂进 store。 */
 export function setRewriteProseImpl(impl: RewriteProseImpl): void {
   rewriteProseImpl = impl;
 }
@@ -105,7 +89,7 @@ export type AutosaveImpl = () => Promise<void>;
 
 let autosaveImpl: AutosaveImpl | null = null;
 
-/** 由 GamePage 在创建 GamePipeline 后调用（照 setRewriteLoadoutImpl）。 */
+/** 由 GamePage 在创建 GamePipeline 后调用。 */
 export function setAutosaveImpl(impl: AutosaveImpl): void {
   autosaveImpl = impl;
 }
@@ -149,6 +133,11 @@ export const useGameStore = defineStore('game', () => {
   const saves = ref<SaveSlot[]>([]);
   const activeSaveId = ref<string | null>(null);
   let loadGeneration = 0;
+  /**
+   * 时间线恢复计数：每次快照恢复 / 回退 / 重开战斗把当前存档的投影整体换掉时 +1。
+   * 插件运行时据此向已打开的插件面重推视图（插件系统设计 §6.3）。
+   */
+  const timelineRestoreSeq = ref(0);
 
   function invalidatePendingLoads() {
     loadGeneration++;
@@ -1044,6 +1033,38 @@ export const useGameStore = defineStore('game', () => {
     );
   }
 
+  /**
+   * 改写指定存档的插件启用轴（`metadata.enabledPluginIds`，插件系统设计 §3.5）。
+   * 启用非空时顺手置 `pluginHardened = true`（决策 8：一旦启用过插件，本存档的美化帧
+   * 从此走加固模式）；🔴 永不清除 —— 停用全部插件后也保持加固。
+   * 必须经 `patchSaveMetadataFor`：它整行写回内存里的存档，绕开会被下一次整行写覆盖。
+   */
+  async function setSaveEnabledPlugins(saveId: string, ids: string[]): Promise<boolean> {
+    const patch: Record<string, unknown> = { enabledPluginIds: [...ids] };
+    if (ids.length > 0) patch.pluginHardened = true;
+    return patchSaveMetadataFor(saveId, patch, {
+      optimistic: false,
+      failMessage: '写入指定存档的插件启用轴失败',
+    });
+  }
+
+  /**
+   * 补齐粘滞加固（决策 8）：存档的 `enabledPluginIds` 非空、却没有 `pluginHardened` 时置真。
+   * 导入或手改的存档可能只列了插件 id 而缺这一位 —— 进入存档与玩家（重新）确认启用时都要调。
+   * 启用轴为空或已加固时不写库，直接返回 true；只有写库失败（或找不到存档）才返回 false。
+   */
+  async function ensureSaveHardened(saveId: string): Promise<boolean> {
+    const save = saves.value.find((s: SaveSlot) => s.id === saveId);
+    if (!save) return false;
+    const ids = save.metadata?.enabledPluginIds ?? [];
+    if (ids.length === 0 || save.metadata?.pluginHardened === true) return true;
+    return patchSaveMetadataFor(
+      saveId,
+      { pluginHardened: true },
+      { optimistic: false, failMessage: '写入指定存档的插件加固标记失败' },
+    );
+  }
+
   /** 在生成开始前原子认领开场 Prompt。 */
   async function markOpeningPromptConsumed(): Promise<boolean> {
     const current = activeSave.value;
@@ -1536,6 +1557,7 @@ export const useGameStore = defineStore('game', () => {
       plotOutline.value = projection.outline;
       messages.value = projection.messages;
       turnCounter = projection.turn;
+      timelineRestoreSeq.value += 1;
 
       return { status: 'restored', continuation: 'same-save' };
     } catch (err) {
@@ -1706,25 +1728,6 @@ export const useGameStore = defineStore('game', () => {
   }
 
   /**
-   * 单条目重铸（2026-08-24）：把某角色的一条技能/装备/物品交给 item_gen 重写。
-   *
-   * 🔴 实现走注入缝（GamePipeline.rewriteLoadoutItem），store 不直接碰引擎装配；
-   *    成功即 refreshFromDb 回读最新 characters（含替换后的条目），面板随之刷新。
-   *    存档安全：remove 旧 + add 新同一次 commitChatState（原子），玩家可用快照回退。
-   */
-  async function rewriteLoadoutItem(
-    characterId: string,
-    target: RewriteTarget,
-    userDescription = '',
-  ): Promise<{ ok: boolean; reason?: string }> {
-    if (!activeSaveId.value) return { ok: false, reason: '无活跃存档' };
-    if (!rewriteLoadoutImpl) return { ok: false, reason: '游戏管线未就绪' };
-    const result = await rewriteLoadoutImpl(characterId, target, userDescription);
-    if (result.ok) await refreshFromDb();
-    return result;
-  }
-
-  /**
    * 就地覆盖一条消息的正文并落库（正文润色的写回口）。
    *
    * 🔴 只改 `content`，id/role/turn/timestamp 一律不动 —— 它是同一条消息的改写，
@@ -1741,8 +1744,7 @@ export const useGameStore = defineStore('game', () => {
   /**
    * 正文润色（手动）：把一条 assistant 消息的正文交给「正文润色」侧链改写，成功后就地覆盖。
    *
-   * 🔴 实现走注入缝（GamePipeline.rewriteProseText），store 不直接碰引擎装配 ——
-   *    与 rewriteLoadoutItem 同一条纪律。
+   * 🔴 实现走注入缝（GamePipeline.rewriteProseText），store 不直接碰引擎装配。
    */
   async function rewriteProse(
     messageId: string,
@@ -1971,6 +1973,9 @@ export const useGameStore = defineStore('game', () => {
     releaseOpeningPromptClaim,
     setEnabledWorldBookEntries,
     setSaveEnabledWorldBookEntries,
+    setSaveEnabledPlugins,
+    ensureSaveHardened,
+    timelineRestoreSeq,
     pendingOptions,
     setPendingOptions,
     pendingItemFocus,
@@ -2010,7 +2015,6 @@ export const useGameStore = defineStore('game', () => {
     removeSkill,
     removeCharacter,
     setPlayerLocation,
-    rewriteLoadoutItem,
     replaceMessageContent,
     rewriteProse,
     isRewriting,

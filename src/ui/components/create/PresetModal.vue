@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue';
 import { useCreateStore, type CreatePreset } from '../../stores/create-store';
+import { turnCardEnabled } from '../../lib/turn-route';
+import { parseAgeHint } from '@engine/character/character-age';
 import {
   getCreatePresets,
   saveCreatePreset,
@@ -91,8 +93,7 @@ async function handleSave() {
 
 /**
  * 「加载」会整份替换当前草稿（C-13）。草稿非空时先确认，并列出会被替换的内容；
- * 预设带大纲且当前已有大纲时点明大纲也会被替换 —— 被替换的大纲进入大纲历史，
- * 仍可在剧情规划步骤用「回退上一版」找回。
+ * 预设带大纲且当前已有大纲时点明大纲也会被替换。
  */
 async function handleLoad(preset: CreatePresetRecord) {
   if (store.hasDraftContent) {
@@ -104,7 +105,7 @@ async function handleLoad(preset: CreatePresetRecord) {
     ];
     const carriesOutline = data.plotOutline !== undefined || data.plotOutlineChapters !== undefined;
     if (carriesOutline && store.plotOutline) {
-      details.push('当前剧情大纲（可在「剧情规划」步骤用「回退上一版」找回）');
+      details.push('当前剧情大纲');
     }
     const confirmed = await confirmDialog({
       title: `加载预设「${preset.name}」？`,
@@ -211,7 +212,9 @@ async function handleRename(preset: CreatePresetRecord) {
 
 /** 生日显示为「M月D日」，缺省为「未设置」 */
 function formatBirthday(p: CreatePresetRecord): string {
-  const b = p.data.character?.birthday;
+  const b = turnCardEnabled
+    ? parseAgeHint(p.data.character, true).birthday
+    : p.data.character?.birthday;
   if (!b || !b.month || !b.day) return '未设置';
   return `${b.month}月${b.day}日`;
 }
