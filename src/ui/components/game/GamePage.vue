@@ -230,7 +230,7 @@ function onModalOpenChange(open: boolean) {
           :streaming-text="turn.preview"
           @update:input="turn.input = $event"
           @send="turn.send"
-          @select-option="turn.pickChoice($event, false)"
+          @select-option="turn.pickChoice($event)"
           @stop="handleStop"
           @edit-reply="editReply"
           @feedback="openFeedbackForMessage"
@@ -271,7 +271,6 @@ function onModalOpenChange(open: boolean) {
           <template v-if="turn.options.length && !turn.blocked && !turn.revise" #after-messages>
             <TurnChoices
               :items="turn.options"
-              :input="turn.input"
               :disabled="turn.busy"
               :can-request="!turn.endpointMissing && !!turn.endpoints.length"
               @pick="turn.pickChoice"

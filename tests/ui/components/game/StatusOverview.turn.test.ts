@@ -169,7 +169,9 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(hud.findAll('.attr-plus')).toHaveLength(5);
     await hud.get('.attr-plus').trigger('click');
     await flushPromises();
-    expect(context.stat.主角).toMatchObject({ 属性点: 2, 属性: { 力量: 10 } });
+    expect(context.fill).toHaveBeenCalledWith('我将 1 点自由属性点分配给力量。');
+    expect(context.floorId).toBe('0');
+    expect(context.stat.主角).toMatchObject({ 属性点: 3, 属性: { 力量: 9 } });
     expect(props.turnFloor.stat.主角).toMatchObject({ 属性点: 3, 属性: { 力量: 9 } });
     expect(hud.get('.kv-value').text()).toBe('9');
     expect(hud.findAll('.buff-row')).toHaveLength(1);
@@ -183,7 +185,7 @@ describe('原卡快照复用游戏侧栏', () => {
       玩家角色: { 身份: ['旅人'], 生日: '3月5日', 性格: '冷静', 外貌: '银发', 背景: '水手' },
       开局难度: '简单',
     });
-    expect(context.floorId).toBe('2');
+    expect(context.floorId).toBe('1');
     await hud.get('.hold-open-action').trigger('click');
     expect(hud.emitted('toolClick')).toEqual([['items']]);
     await hud.setProps({ turnFloor: floor({}), turnUser: '{{user}}', turnBusy: true });
@@ -195,7 +197,7 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(hud.get('.hold-open-action').attributes('disabled')).toBeDefined();
   });
 
-  it('任务详情、焦点、完成和删除只改变当前分支，删除后清除焦点', async () => {
+  it('任务可设焦点，完成仅填入行动，已结束的任务不能直接删除', async () => {
     const data = floor({
       任务列表: { 护送: { 状态: '进行中', 详情: masked, 目标: '出港' }, 密令: hidden },
     });
@@ -211,17 +213,16 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(document.querySelector('.inspect-modal')?.textContent).not.toContain('不应展示');
     await panel.get('.qc-action-btn').trigger('click');
     await flushPromises();
-    expect(context.stat.任务列表).toMatchObject({ 护送: { 状态: '已完成' } });
-    expect(panel.get('.qc-status').text()).toBe('已完成');
-    await panel.get('.qc-action-danger').trigger('click');
-    await flushPromises();
-    expect(confirmRemoval).toHaveBeenCalledWith(
-      expect.objectContaining({ details: [expect.stringContaining('回退到上一楼')] }),
-    );
-    expect(context.stat.任务列表).toEqual({ 密令: hidden });
-    expect(context.meta.focusQuest).toBe('');
-    expect(data.stat.任务列表).toMatchObject({ 护送: { 状态: '进行中' } });
-    expect(context.floorId).toBe('3');
+    expect(context.fill).toHaveBeenCalledWith('我尝试完成任务「护送」。');
+    expect(context.stat.任务列表).toMatchObject({ 护送: { 状态: '进行中' } });
+    expect(context.meta.focusQuest).toBe('护送');
+    expect(context.floorId).toBe('1');
+    panel.unmount();
+    worldFloor(floor({ 任务列表: { 护送: { 状态: '已完成' } } }));
+    const settled = mount(QuestsPanel);
+    expect(settled.text()).toContain('已完成');
+    expect(settled.find('.qc-action-btn').exists()).toBe(false);
+    expect(confirmRemoval).not.toHaveBeenCalled();
   });
 
   it('原卡 31 日生日不提前，闰日仅在闰年出现，未给年龄时不虚构岁数', async () => {

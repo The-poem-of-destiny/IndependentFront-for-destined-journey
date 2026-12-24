@@ -2265,6 +2265,59 @@ describe('AgentOrchestrator — Stage2 世界新闻 → add_news', () => {
   });
 });
 
+describe('AgentOrchestrator — 按 AI 指令提交任务与变量', () => {
+  beforeEach(() => {
+    commitChatStateMock.mockReset();
+  });
+
+  it('带旧交付标记的全局变量在调度阶段直接提交，不等待后续任务核验', async () => {
+    const onStateCommitError = vi.fn();
+    const patches = await runDispatcherWithJson(
+      { replace: [{ path: '药商委托', value: '已完成', deliveryId: '旧委托' }] },
+      { onStateCommitError },
+    );
+    expect(patches).toMatchObject([
+      { op: 'set_variable', target: 'variables.药商委托', value: '已完成' },
+    ]);
+    expect(onStateCommitError).not.toHaveBeenCalled();
+  });
+
+  it('AI 指定结单并发奖时，无扣货指令也提交指定奖励和任务状态', async () => {
+    const onStateCommitError = vi.fn();
+    const patches = await runVarsUpdateWithJson(
+      {
+        characters: {
+          delta: [{ name: '林远', path: 'money', amount: 350, deliveryId: '旧委托' }],
+        },
+        quests: {
+          upsert: [{ name: '交付草药', status: '已完成', deliveryId: '旧委托' }],
+        },
+      },
+      { onStateCommitError },
+    );
+    expect(patches).toMatchObject([
+      { op: 'update_character', target: 'characters.林远', value: { money: 350 } },
+      { op: 'update_quest', target: 'quests.交付草药', value: { status: '已完成' } },
+    ]);
+    expect(onStateCommitError).not.toHaveBeenCalled();
+  });
+
+  it('单条物品指令格式错误只上报该项，同批可解析的任务仍按 AI 输出提交', async () => {
+    const onStateCommitError = vi.fn();
+    const patches = await runVarsUpdateWithJson(
+      {
+        characters: {
+          add: [{ name: '林远', path: 'inventory', value: { name: '草药', quantity: '若干' } }],
+        },
+        quests: { upsert: [{ name: '采集', status: '已完成' }] },
+      },
+      { onStateCommitError },
+    );
+    expect(patches).toMatchObject([{ op: 'update_quest', target: 'quests.采集' }]);
+    expect(onStateCommitError).toHaveBeenCalledExactlyOnceWith('vars_update', [expect.any(String)]);
+  });
+});
+
 // ========== onStateCommitError 上浮 ==========
 
 describe('AgentOrchestrator — onStateCommitError 上浮', () => {

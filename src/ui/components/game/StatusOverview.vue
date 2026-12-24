@@ -245,30 +245,25 @@ const attrEntries = computed(() =>
       value,
       atCap,
       /** 禁用时说清为什么；能点时说清点了会发生什么 */
-      plusTitle: atCap ? `已达当前层级上限（${cap}）` : `分配 1 点到${ATTR_LABELS[key] || key}`,
+      plusTitle: props.turnFloor
+        ? '分配 1 点到' + (ATTR_LABELS[key] || key) + ' · 写入行动'
+        : atCap
+          ? `已达当前层级上限（${cap}）`
+          : `分配 1 点到${ATTR_LABELS[key] || key}`,
     };
   }),
 );
 
-/** 点「+」→ 花 1 点。失败原因由引擎给（点数不足 / 到顶 / 落库失败），本层只负责播报 */
+/** 楼层游戏只填入行动，旧引擎维持原有分配入口。 */
 async function addAttrPoint(attr: string) {
   if (allocating.value || props.turnBusy || floor?.blocked) return;
+  if (props.turnFloor) {
+    const label = ATTR_LABELS[attr];
+    if (floor && label) floor.fill('我将 1 点自由属性点分配给' + label + '。');
+    return;
+  }
   allocating.value = true;
   try {
-    if (props.turnFloor) {
-      const label = ATTR_LABELS[attr];
-      if (!floor || !label) return;
-      await floor.edit('分配属性点：' + label, ({ stat }) => {
-        const player = record(stat.主角);
-        const attrs = record(player.属性);
-        const value = attrs[label];
-        if (typeof player.属性点 !== 'number' || player.属性点 < 1 || typeof value !== 'number')
-          throw new Error('当前没有可分配的属性点或属性值未同步');
-        attrs[label] = value + 1;
-        player.属性点 -= 1;
-      });
-      return;
-    }
     const result = await game.allocateAttrPoint(attr as AllocatableAttr);
     if (!result.ok) ui.toast(result.error ?? '属性点分配失败', 'error');
   } catch (error) {
@@ -583,7 +578,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
                   class="attr-plus"
                   type="button"
                   :disabled="
-                    attr.atCap ||
+                    (!turnFloor && attr.atCap) ||
                     allocating ||
                     turnBusy ||
                     (turnFloor && (!floor || floor.blocked || attr.value == null))

@@ -26,14 +26,13 @@
 - 直出模式：[`docs/reference/direct-generation.md`](docs/reference/direct-generation.md)。建档显式选择并固定模式，独立主生成复用原有记忆；入口为 `src/core/agents/direct-main.ts` 与 `src/core/combat/direct-combat.ts`。
 - 缓存直出：[`docs/reference/direct-generation-cache.md`](docs/reference/direct-generation-cache.md)。`direct_cached` 配置独立，仍执行 `direct_main`；缓存只在状态接纳后提交，保留既有记忆，Dexie v32 拦截旧 app 误读。
 
-**🔴 「提交」「推送」「合并」是三件事，各自只授权它自己（2026-11-21 更正）：**
+**Git 操作按请求逐级授权（2026-12-24 更新）**
 
-- **提交** = 本地 `git commit`，不推送、不开 PR、不合并。
-- **推送** = `git push` 到远程分支（需要时顺带开 PR），不合并。
-- **合并** = 把 PR 合进目标分支（默认 squash merge，免 review；需要 review 时主人会明说）。合并前先确认 CI 全绿。
+- **提交（commit）** 只授权本地提交，不推送、不开 PR、不合并。
+- **推送（push）** 自动授权提交并推送到远程分支，按需创建或更新 PR，不合并。
+- **合并（merge）** 自动授权提交、推送、创建或更新 PR，并将 PR 合入目标分支。默认 squash merge，合并前确认 GitHub CI 全绿。需要 review 时主人会明说。
 
-> 📌 2026-11-21 推翻旧条：此前这里写着「主人说『提交』= 默认授权直接合并到 GitHub」，已作废 ——
-> 听到「提交」只做本地提交，别顺手推送或合并。
+授权仅覆盖本次任务涉及的改动。已授权的前置操作无需再次确认。主人另有明确限制时，以该次指令为准。
 
 **每次 push 之前必须先检查是否有文档需要更新，包括但不限于:**
 

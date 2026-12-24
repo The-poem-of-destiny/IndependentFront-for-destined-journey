@@ -1,26 +1,28 @@
 # 独立前端综合审查 · 2026-12-24
 
-**初审在 `c5ceb47` 记录 14 项 P1。2026-12-24 复测后，12 项待修复，1 项部分修复，1 项已修复。**按受影响的功能决定发布顺序。下表只列高优先级事项，完整触发条件、源码行号、修复建议与验收见 [综合审查](reviews/2026-12-24-independent-frontend-review.md) 和 [跟踪表](reviews/2026-12-24-independent-frontend-review.md#tracker)。本轮没有修改产品代码。
+**初审在 `c5ceb47` 记录 14 项 P1。2026-12-24 复测和设计确认后，7 项待修复，1 项仅涉及旧测试档，2 项按设计排除，1 项部分修复，3 项已修复。**按受影响的功能决定发布顺序。下表只列高优先级事项，完整触发条件、源码行号、修复建议与验收见 [综合审查](reviews/2026-12-24-independent-frontend-review.md) 和 [跟踪表](reviews/2026-12-24-independent-frontend-review.md#tracker)。
+
+[U02](reviews/2026-12-24-independent-frontend-review.md#u02) 已在本地修复。用两条模拟连接核对插画提示词模型与采样参数，连接失效时阻止请求。
+
+[G08](reviews/2026-12-24-independent-frontend-review.md#g08) 已在本地修复。用 Alpha 4.3.7 验证，移动到无效数组下标时来源保留，其他更新照常执行，保存和重导备份后数据一致。
+
+项目尚未发布，无需迁移旧测试档。G01（P1）和 S11（P3）依赖已停用的润色记录格式，均不列入修复清单。
+
+任务完成、交付和奖励由 AI 决定。G02、G03（P1）和 G04（P2）按设计排除，不再要求前端检查库存守恒或推断任务条件。
 
 | 范围                 | 问题                                                                                                                   | 报告编号                                                                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 实机测试与授权       | 退出后，另一页仍把新事件交给模拟上传接口。存储满时撤回可能根本没有发出。换号后，旧反馈和正文片段落入新账号的本地记录。 | [W02](reviews/2026-12-24-independent-frontend-review.md#w02)、[W03](reviews/2026-12-24-independent-frontend-review.md#w03)、[W15](reviews/2026-12-24-independent-frontend-review.md#w15) |
-| 模型与费用           | 插画提示词选了独立模型，实际走剧情连接。拦截请求里的温度是 0.86，设置值为 0.15。                                       | [U02](reviews/2026-12-24-independent-frontend-review.md#u02)                                                                                                                             |
-| 旧档与状态写入       | 带旧润色的分支在请求发出前即失败，重新导入备份仍失败。数组移动的目标不被支持时，来源被删且新状态已保存。               | [G01](reviews/2026-12-24-independent-frontend-review.md#g01)、[G08](reviews/2026-12-24-independent-frontend-review.md#g08)                                                               |
-| 交货与奖励           | 全额退货仍加 350，同一件货可触发两次奖励。复合目标混用数量格式时，漏交第二项也能结单。                                 | [G02](reviews/2026-12-24-independent-frontend-review.md#g02)、[G03](reviews/2026-12-24-independent-frontend-review.md#g03)                                                               |
 | 角色与编辑内容       | 混合冲突文件的两种导入选择都可能失败。加载预设和插件回填还可能丢失没提交的角色文字或记忆。                             | [C01](reviews/2026-12-24-independent-frontend-review.md#c01)、[C04](reviews/2026-12-24-independent-frontend-review.md#c04)、[X04](reviews/2026-12-24-independent-frontend-review.md#x04) |
 | 受开关影响的发行功能 | 预览锁已覆盖存档管理，设置页仍能恢复备份。跨页卸载的包可在模拟续期后被写回。五回合计数与评价触发已恢复。               | [U01](reviews/2026-12-24-independent-frontend-review.md#u01)、[W13](reviews/2026-12-24-independent-frontend-review.md#w13)、[W01](reviews/2026-12-24-independent-frontend-review.md#w01) |
 
-[#203](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/pull/203) 合入后，在 [`ddca373`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/tree/ddca373dce5f4c07b7a92f9bc4e4e9d56639ce97) 复测了 U01 和 W01。其他条目沿用初审状态。复核优先使用本地替身和合成存档。撤回和跨账号问题已在浏览器中核实客户端行为，未连接生产服务。修复时逐项回写跟踪表并同步本节状态。
+[#203](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/pull/203) 合入后，在 [`ddca373`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/tree/ddca373dce5f4c07b7a92f9bc4e4e9d56639ce97) 复测了 U01 和 W01。复核优先使用本地替身和合成存档。撤回和跨账号问题已在浏览器中核实客户端行为，未连接生产服务。修复时逐项回写跟踪表并同步本节状态。
 
 ---
 
 # Story v2 实验性上下文与交付一致性（2026-12-22 验收）
 
-**CTX-01 复合委托误记自用品已在本地修复，六项均待实机验证。** [修复复测](reviews/2026-12-22-story-v2-acceptance.md#item-progress)通过 62 项验收及 5 项新增边界测试。见[修复跟踪表](reviews/2026-12-21-story-v2-52-turn-review.md#修复跟踪表)。
-
-- 只交草药、药瓶自用时，账本仅记草药。次轮缺药瓶不能领款。旧存档中已写入的误记不会自动更正。
-- 仍需在完整原卡和真实供应商上验证交货、领款及长程上下文用量。
+**2026-12-24 更新**　CTX-01 的交付账本和结算冲突规则已移除，旧验收中的扣货与领款限制不再适用。其余上下文项仍待实机验证。保留当时的[修复复测](reviews/2026-12-22-story-v2-acceptance.md#item-progress)和[修复跟踪表](reviews/2026-12-21-story-v2-52-turn-review.md#修复跟踪表)供查阅。
 
 ---
 

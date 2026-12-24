@@ -56,14 +56,14 @@ it('行动面板保留资产与角色管理，只发送可见对象的意图并�
   await click('确认归属');
   await click('角色管理');
   expect(wrapper.text()).not.toContain('不可见');
-  expect(wrapper.text()).toContain('重新入场会补满人物资源');
+  expect(wrapper.text()).toContain('写入行动');
   await click('离场');
   await wrapper.setProps({ busy: true });
   await click('入场');
   expect(actions()).toEqual([
-    { kind: 'rent', name: '商铺' },
-    { kind: 'link', name: '商铺', parent: null },
-    { kind: 'presence', name: '在场者', present: false },
+    '我向「商铺」收取一期租金。',
+    '我将「商铺」改为独立管理。',
+    '我请「在场者」离场。',
   ]);
   wrapper.unmount();
 });

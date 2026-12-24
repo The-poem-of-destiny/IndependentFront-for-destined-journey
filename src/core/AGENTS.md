@@ -60,6 +60,8 @@
 实现自 2026-09-30 起按职责归入子目录；根目录仅保留 `index.ts` 和指令文件。
 引擎测试、专用辅助文件和夹具独立放入 `tests/core/`，按相同模块职责分类。
 完整分类与新增文件约定见 [src 目录与模块归属](../../docs/reference/src-directory-structure.md)。
+任务完成、交货、奖励和物品归属由 AI 的变量更新决定。原卡回合和旧 Agent 都不从任务描述推导扣货、发奖或冲突，也不据此改写叙事和记忆。
+
 以下为模块职责索引，模块路径相对于 `src/core/`；纵向注释线表示说明归属。
 
 ````
@@ -69,7 +71,7 @@ src/core/                    ← 核心引擎
 │   ├── presets.ts / preset-config.ts / preset-adapter.ts ← ST 通用字段、按档差异、插件配置编译
 │   ├── preset-plugin.ts / output-tool.ts / preset-journal.ts ← 隔离插件、单次正文工具、讨论与分层总结
 │   ├── prompt/              ← 包内预设、世界书、宏、QuickJS 投影与消息编排接口
-│   ├── replay.ts / settle.ts / patch.ts / delivery.ts / changes.ts ← 开局、更新块、MVU 逐条操作、交付账本校验与实际差异
+│   ├── replay.ts / settle.ts / patch.ts / changes.ts ← 开局、更新块、MVU 逐条操作与实际差异
 │   ├── actions/             ← 本地操作和双扣保护
 │   └── floor-store.ts / floor-backup.ts / archive.ts    ← 指针与草稿并发校验、只读分支、备份、恢复及删除预检
   │
@@ -428,7 +430,6 @@ src/core/                    ← 核心引擎
   │         `amendCurrentTurnSnapshot`（后者自己拿锁，放进锁内就是自等死锁）
   ├── state/patch-reducer.ts              ← 🆕 [2026-11-25 / 审查 R5] 补丁纯变换唯一实现（角色域 + 档案域）；StateManager handler、
   │                                    状态树翻译层（`reduceStatePatch`）与 `state/patch-rehearsal.ts` 共用
-  ├── state/delivery-settlement.ts        ← 🆕 [2026-12-22 / CTX-01] 旧 Agent 交付计划构建、工作态顺序演进与 `DeliveryNetContract` 事务净额核验
   ├── character/attribute-allocation.ts       ← 自由属性点分配的引擎侧唯一入口（校验上限查 `getTierConfig`，
   │                                    落库走 `commitChatState`）。🔴 补丁只写 attributes + freeAttrPoints，
   │                                    **绝不碰 level/tier** —— 那两个字段的差值正是自动加点钩子的判据

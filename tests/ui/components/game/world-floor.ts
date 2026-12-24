@@ -1,12 +1,12 @@
 import { shallowRef } from 'vue';
 import { vi } from 'vitest';
-import { applyFloorEdit, applyLocalAction } from '@engine/turn/actions';
+import { applyFloorEdit } from '@engine/turn/actions';
 import { row } from '@engine/turn/actions/shared';
 import type { FloorData, Floor } from '@engine/turn/floor-store';
 import type { ReplayRules } from '@engine/turn/replay';
 import * as floorUI from '@ui/lib/floor-ui';
 
-/** 只替换持久化和内容包，按钮调用真实的本地操作与楼层编辑逻辑。 */
+/** 只替换持久化和内容包，楼层编辑使用真实逻辑，玩法按钮只记录行动草稿。 */
 export function worldFloor(
   data: FloorData,
   geo: Record<string, unknown> = {},
@@ -62,12 +62,8 @@ export function worldFloor(
     rollback: vi.fn(),
     locate: vi.fn(),
     readFloor: vi.fn(),
-    ask: vi.fn(),
     async edit(label, change) {
       append(applyFloorEdit(rules, active.value.data, label, change, 1));
-    },
-    async act(action) {
-      append(applyLocalAction(rules, active.value.data, action, 1));
     },
     async annotate(change) {
       const draft = structuredClone(notes.value);

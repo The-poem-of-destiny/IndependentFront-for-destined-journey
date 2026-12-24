@@ -223,6 +223,72 @@ export interface AssetZipWriteEntry {
   bytes: Uint8Array;
 }
 
+export interface AssetZipSource {
+  name: string;
+  /** 归档名经过转义时仍向玩家展示曲名。 */
+  label?: string;
+  blob: Blob;
+  section: keyof AssetZipManifest;
+  meta: ImportManifestMeta;
+}
+
+interface ArchivePart {
+  files: AssetZipSource[];
+  manifest: AssetZipManifest;
+}
+
+/** 只看 Blob 大小和清单就能分包；超限原件单列，不为测量而把整个库读入内存。 */
+export function planAssetArchives(files: readonly AssetZipSource[], limits: ZipLimits = {}) {
+  const parts: ArchivePart[] = [];
+  const originals: AssetZipSource[] = [];
+  const maxTotal = limits.maxTotalBytes ?? ASSET_ZIP_MAX_TOTAL_BYTES;
+  const maxManifest = assetZipEntryLimit(ASSET_ZIP_MANIFEST_NAME, limits);
+  const base = encodeUtf8(JSON.stringify({ assets: {}, audio: {} })).length;
+  let part: ArchivePart | undefined;
+  let mediaBytes = 0;
+  let manifestBytes = base;
+  const hasMeta = new Set<keyof AssetZipManifest>();
+  for (const file of files) {
+    const { name, blob, section, meta } = file;
+    // 去掉单项 JSON 最外层的两个花括号，同一分区自第二项起再计一个逗号。
+    const itemBytes = Object.keys(meta).length
+      ? encodeUtf8(JSON.stringify({ [name]: meta })).length - 2
+      : 0;
+    if (
+      blob.size > assetZipEntryLimit(name, limits) ||
+      itemBytes + base > maxManifest ||
+      blob.size + itemBytes + base > maxTotal ||
+      encodeUtf8(name).length > 65535
+    ) {
+      originals.push(file);
+      continue;
+    }
+    const nextManifest = manifestBytes + itemBytes + (itemBytes && hasMeta.has(section) ? 1 : 0);
+    // 传统 ZIP 的条目计数还需为根清单预留一项。
+    if (
+      !part ||
+      nextManifest > maxManifest ||
+      mediaBytes + blob.size + nextManifest > maxTotal ||
+      part.files.length >= 65534
+    ) {
+      part = { files: [], manifest: { assets: {}, audio: {} } };
+      parts.push(part);
+      mediaBytes = 0;
+      manifestBytes = base + itemBytes;
+      hasMeta.clear();
+    } else {
+      manifestBytes = nextManifest;
+    }
+    if (itemBytes) {
+      part.manifest[section][name] = meta;
+      hasMeta.add(section);
+    }
+    part.files.push(file);
+    mediaBytes += blob.size;
+  }
+  return { parts, originals };
+}
+
 export type AssetZipErrorCode =
   | 'entry-too-large'
   | 'total-too-large'
@@ -285,6 +351,37 @@ function isImportableName(basename: string): boolean {
 function isAudioEntryName(basename: string): boolean {
   const ext = normalizedExtensionOf(basename);
   return ext !== '' && AUDIO_EXTENSIONS.has(ext);
+}
+
+type ZipLimits = Pick<
+  ReadAssetZipOptions,
+  'maxEntryBytes' | 'maxAudioEntryBytes' | 'maxTotalBytes'
+>;
+
+/** 散装文件、归档写入和解压必须按同一扩展名选取限额。 */
+export function assetZipEntryLimit(name: string, limits: ZipLimits = {}): number {
+  return isAudioEntryName(basenameOf(name))
+    ? (limits.maxAudioEntryBytes ?? ASSET_ZIP_MAX_AUDIO_ENTRY_BYTES)
+    : (limits.maxEntryBytes ?? ASSET_ZIP_MAX_ENTRY_BYTES);
+}
+
+// 音轨显示名允许以点开头、包含路径分隔符。只对有歧义的名字使用保留前缀；
+// 名字本身也以此前缀开头时再转义一次，避免把用户文本当成编码。清单无权改名。
+const AUDIO_ESCAPE = '~pod-audio-v1~';
+export function audioZipFilename(name: string, ext: string): string {
+  const escape = name.startsWith(AUDIO_ESCAPE) || name.startsWith('.') || /[\\/]/.test(name);
+  return (escape ? AUDIO_ESCAPE + encodeURIComponent(name) : name) + '.' + ext;
+}
+
+function decodeAudioZipName(path: string): string | undefined {
+  if (!path.startsWith(AUDIO_ESCAPE) || !isAudioEntryName(path)) return;
+  const dot = path.lastIndexOf('.');
+  try {
+    const value = decodeURIComponent(path.slice(AUDIO_ESCAPE.length, dot));
+    if (value.trim() && audioZipFilename(value, path.slice(dot + 1)) === path) return value;
+  } catch {
+    // 外来归档可能恰好带有此前缀。编码无效时仍按普通文件名导入。
+  }
 }
 
 /**
@@ -642,9 +739,7 @@ function inflateStreaming(source: Uint8Array, cfg: InflateConfig): Promise<Infla
 
       // 音频与素材各有一条线（音频高一个量级，见 ASSET_ZIP_MAX_AUDIO_ENTRY_BYTES）。
       // 根 manifest.json 不是音频，照素材那条算 —— 一份清单不该有几十兆。
-      const entryLimit = isAudioEntryName(basenameOf(file.name))
-        ? maxAudioEntryBytes
-        : maxEntryBytes;
+      const entryLimit = assetZipEntryLimit(file.name, { maxAudioEntryBytes, maxEntryBytes });
 
       if (typeof file.originalSize === 'number' && file.originalSize > entryLimit) {
         abort(
@@ -821,7 +916,8 @@ export async function readAssetZip(
     const path = basenameOf(entry.path);
     if (!path) continue;
     if (isSuspectFilename(path)) warnings.add('suspect-filename-encoding');
-    entries.push({ path, bytes: entry.bytes });
+    const audioName = decodeAudioZipName(path);
+    entries.push({ path, bytes: entry.bytes, ...(audioName === undefined ? {} : { audioName }) });
   }
 
   // ── 逐条目哈希（异步，所以只能在这一层做；计划器是纯同步的，D18）──
@@ -907,6 +1003,24 @@ export async function writeAssetZip(
 ): Promise<Blob> {
   const payload: Record<string, [Uint8Array, { level: 0 | 6 }]> = {};
   const flattenedNames: SeparatorInNameReport[] = [];
+  let total = 0;
+  function add(name: string, bytes: Uint8Array, level: 0 | 6) {
+    // 图鉴单独导出原图也复用底层打包器，只有传入素材清单时才遵守素材库的回导限制。
+    const limit = assetZipEntryLimit(name);
+    if (manifest && bytes.length > limit) {
+      throw new AssetZipError('entry-too-large', name + ' 超过单文件上限', name, limit);
+    }
+    total += bytes.length;
+    if (manifest && total > ASSET_ZIP_MAX_TOTAL_BYTES) {
+      throw new AssetZipError(
+        'total-too-large',
+        '解压后体积超过整包上限',
+        name,
+        ASSET_ZIP_MAX_TOTAL_BYTES,
+      );
+    }
+    payload[name] = [bytes, { level }];
+  }
 
   for (const entry of entries) {
     // 刻意不 trim: 见上方 D2 说明
@@ -921,7 +1035,7 @@ export async function writeAssetZip(
     if (Object.prototype.hasOwnProperty.call(payload, name)) {
       throw new AssetZipError('duplicate-name', `导出条目文件名重复：${name}`, name);
     }
-    payload[name] = [entry.bytes, { level: 0 }];
+    add(name, entry.bytes, 0);
   }
 
   if (flattenedNames.length) {
@@ -948,10 +1062,7 @@ export async function writeAssetZip(
       assets: manifest.assets ?? {},
       audio: manifest.audio ?? {},
     };
-    payload[ASSET_ZIP_MANIFEST_NAME] = [
-      encodeUtf8(JSON.stringify(normalized, null, 2)),
-      { level: 6 },
-    ];
+    add(ASSET_ZIP_MANIFEST_NAME, encodeUtf8(JSON.stringify(normalized)), 6);
   }
 
   const zipped = await new Promise<Uint8Array>((resolve, reject) => {

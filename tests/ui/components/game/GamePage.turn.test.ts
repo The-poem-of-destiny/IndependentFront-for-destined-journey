@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { nextTick } from 'vue';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import Dexie from 'dexie';
 import { createPinia, setActivePinia } from 'pinia';
@@ -136,7 +137,7 @@ async function menu(id: 'settings' | 'saves' | 'home') {
   await page.get('button[data-menu="' + id + '"]').trigger('click');
 }
 
-async function start(generationMode = 'direct') {
+async function start(generationMode = 'direct', choices: string[] = []) {
   const ui = useUIStore();
   const saveId = 'card-' + Date.now() + '-' + crypto.randomUUID();
   await store.start(saveId, {
@@ -149,7 +150,7 @@ async function start(generationMode = 'direct') {
       主角: { 生命值: { 当前: 12, 上限: 20 }, 背包: { 药水: { 类型: '消耗品', 数量: 3 } } },
       关系列表: { 旅人: { 在场: true } },
     },
-    runtime: { kind: 'opening', endpointId: 'first', generationMode },
+    runtime: { kind: 'opening', endpointId: 'first', generationMode, choices },
   });
   ui.navigate('turn', saveId);
   display();
@@ -421,9 +422,70 @@ it('恢复草稿时优先回填原行动和原连接，重新生成携带该草�
   });
 });
 
-it('填写赠礼后仍可执行本地操作，未发文字继续保留，改写后按实际输入发送', async () => {
-  const id = await start();
-  const { floor } = (await store.branch(id))!;
+async function pickChoice(mode: 'fill' | 'append' | 'direct', index = 0) {
+  await page.get('[title="可选行动"]').trigger('click');
+  await page.get('select[aria-label="选择行动后的操作"]').setValue(mode);
+  await page.findAll('.options-popup section button')[index].trigger('click');
+  await nextTick();
+}
+
+it('默认替换先确认，取消保留手写文字，追加不确认，直接发送只提交一次', async () => {
+  await start('direct', ['查看柜台', '向旅人问路']);
+  await input().setValue('我先看了看四周。');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await pickChoice('fill');
+  expect(input().element.value).toBe('我先看了看四周。');
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  await pickChoice('append');
+  expect(input().element.value).toBe('我先看了看四周。\n查看柜台');
+  expect(mocks.confirm).toHaveBeenCalledOnce();
+  await pickChoice('fill', 1);
+  expect(input().element.value).toBe('向旅人问路');
+  await input().setValue('补充细节');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await pickChoice('direct');
+  expect(input().element.value).toBe('补充细节');
+  expect(mocks.generate).not.toHaveBeenCalled();
+  await pickChoice('direct', 1);
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  expect(mocks.generate.mock.calls[0][0].input).toBe('向旅人问路');
+  localStorage.removeItem('turn-choice-settings-v1');
+});
+
+it('重新打开选项时保留手写前缀，取消替换不更改上一次选择', async () => {
+  await start('direct', ['查看柜台', '向旅人问路']);
+  await pickChoice('fill');
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  await input().setValue('先停下\n查看柜台');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await pickChoice('fill', 1);
+  expect(input().element.value).toBe('先停下\n查看柜台');
+  await pickChoice('fill', 1);
+  expect(input().element.value).toBe('先停下\n向旅人问路');
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('确认期间输入变化时不覆盖后写的文字', async () => {
+  await start('direct', ['查看柜台']);
+  await input().setValue('停下');
+  let resolve!: (ok: boolean) => void;
+  mocks.confirm.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((done) => {
+        resolve = done;
+      }),
+  );
+  await pickChoice('fill');
+  await input().setValue('我改变了主意');
+  resolve(true);
+  await nextTick();
+  expect(input().element.value).toBe('我改变了主意');
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('取消替换保留待赠礼，背包使用只追加行动，手动发送前存档不变', async () => {
+  const id = await start('direct', ['查看柜台']);
+  const before = (await store.branch(id))!;
   await button('背包').trigger('click');
   await page.get('.item-row').trigger('click');
   await button('赠礼').trigger('click');
@@ -432,28 +494,20 @@ it('填写赠礼后仍可执行本地操作，未发文字继续保留，改写�
   await button('写入行动').trigger('click');
   await vi.waitFor(() => expect(input().element.value).toContain('「药水」× 2'));
   const original = input().element.value;
-  await button('背包').trigger('click');
-  await page.get('.item-row').trigger('click');
-  expect(button('使用一件').element.disabled).toBe(false);
-  mocks.local.mockImplementationOnce(async (saveId, head) => {
-    await store.commit(saveId, head, floor.id, 'local-1', {
-      ...floor.data,
-      runtime: { ...floor.data.runtime, kind: 'local' },
-    });
-    return { status: 'saved', id: 'local-1' };
-  });
-  await button('使用一件').trigger('click');
-  await vi.waitFor(async () => expect((await store.branch(id))?.floor.id).toBe('local-1'));
-  await vi.waitFor(() => expect(page.text()).not.toContain('正在保存'));
-  expect(mocks.local).toHaveBeenCalledWith(
-    id,
-    { headId: '0', revision: 0 },
-    { kind: 'use', name: '药水' },
-  );
-  await button('关闭').trigger('click');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await pickChoice('fill');
   expect(input().element.value).toBe(original);
   expect(page.text()).toContain('赠礼 · 药水');
+  await button('背包').trigger('click');
+  await page.get('.item-row').trigger('click');
+  expect(page.text()).not.toContain('使用一件');
+  await button('使用 · 写入行动').trigger('click');
+  await vi.waitFor(() => expect(input().element.value).toBe(original + '\n我使用「药水」。'));
+  expect(mocks.local).not.toHaveBeenCalled();
   expect(mocks.generate).not.toHaveBeenCalled();
+  const after = (await store.branch(id))!;
+  expect(after.head).toEqual(before.head);
+  expect(after.floor.data.stat).toEqual(before.floor.data.stat);
   await input().setValue('改为问好');
   expect(page.text()).not.toContain('赠礼 · 药水');
   await button('发送').trigger('click');

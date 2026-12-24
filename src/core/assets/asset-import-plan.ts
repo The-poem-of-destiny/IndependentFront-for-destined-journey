@@ -53,6 +53,8 @@ import type { AssetFraming, AssetMetaRecord, AssetType, AudioTrack } from '../ty
 export interface DecodedEntry {
   path: string;
   bytes: Uint8Array;
+  /** 仅由 zip 解码器从转义后的音轨文件名还原。清单仍按原归档名取元数据。 */
+  audioName?: string;
   /** sha-256 hex；`crypto.subtle` 不可用时缺省 → 该条**完全跳过去重**（§4.4） */
   hash?: string;
 }
@@ -515,7 +517,7 @@ export function planImport(
       // ══ 音频 ══
       if (entry.hash === undefined || entry.hash === '') warnings.add('hash-unavailable');
 
-      const desired = stripExtension(basename);
+      const desired = entry.audioName ?? stripExtension(basename);
       const normalized = normalizeAudioName(desired);
 
       // 去重: 同规范名下哈希命中即跳（§4.4）。没哈希则**完全跳过去重**，

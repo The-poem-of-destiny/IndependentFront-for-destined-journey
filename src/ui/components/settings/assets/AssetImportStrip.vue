@@ -18,13 +18,14 @@
  * 路由（拖进来的 .mp3 照样落音频库）、D16 拒收、去重、编号、部分成功回执全都一致，
  * 这里不必为散装路径分叉任何显示逻辑。
  */
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import type { ImportWarning } from '@engine/assets/asset-import-plan';
 import { ASSET_MIME_BY_EXTENSION } from '@engine/assets/asset-types';
 import { AUDIO_MIME_BY_EXTENSION } from '@engine/audio/audio-names';
 import AppButton from '../../shared/AppButton.vue';
 import {
   useAssetStore,
+  type AssetExportResult,
   type AssetImportSummary,
   type AssetStorageEstimate,
 } from '../../../stores/asset-store';
@@ -190,16 +191,27 @@ async function runImport(files: File[]): Promise<void> {
 
 // ═══ 导出 ═════════════════════════════════════════════════
 
-async function runExport(): Promise<void> {
-  const res = await assets.exportZip();
+const exportResult = shallowRef<AssetExportResult | null>(null);
+
+async function runExport(allowPartial = false): Promise<void> {
+  exportResult.value = null;
+  const res = await assets.exportZip(allowPartial);
   if (disposed) return;
   emit('announce', res.message);
-  if (!res.blob) return;
+  // 完整的单包仍直接下载。多个文件由玩家逐一保存，避免浏览器拦截连续下载。
+  if (res.failed || res.skippedCollision || res.parts.length > 1) {
+    exportResult.value = res;
+  } else if (res.blob) {
+    download(res.blob, res.filename);
+  }
+}
+
+function download(blob: Blob, filename: string): void {
   // 下载全在这一层: store 只产出字节与建议文件名，不认识 DOM
-  const url = URL.createObjectURL(res.blob);
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = res.filename;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -311,7 +323,7 @@ const persistText = computed(() => {
       variant="secondary"
       size="sm"
       :disabled="assets.exporting || assets.importing"
-      @click="runExport"
+      @click="runExport()"
     >
       {{ assets.exporting ? '正在打包…' : '导出素材包' }}
     </AppButton>
@@ -324,6 +336,38 @@ const persistText = computed(() => {
       aria-label="选择素材包或媒体文件"
       @change="onFilePicked"
     />
+  </div>
+
+  <div v-if="exportResult" class="io-summary" role="group" aria-label="导出结果">
+    <p :class="exportResult.failed ? 'sum-fail' : 'sum-note'">{{ exportResult.message }}</p>
+    <div class="sum-chips export-files">
+      <AppButton
+        v-if="exportResult.canExportPartial"
+        variant="secondary"
+        size="sm"
+        :disabled="assets.exporting || assets.importing"
+        @click="runExport(true)"
+      >
+        仅导出可读取的库
+      </AppButton>
+      <AppButton
+        v-for="part in exportResult.parts"
+        :key="part.filename"
+        variant="secondary"
+        size="sm"
+        @click="download(part.blob, part.filename)"
+        >保存 {{ part.filename }}</AppButton
+      >
+      <AppButton
+        v-for="original in exportResult.originals"
+        :key="original.filename"
+        variant="secondary"
+        size="sm"
+        @click="download(original.blob, original.filename)"
+        >另存原件 {{ original.label ?? original.filename }}</AppButton
+      >
+      <AppButton variant="ghost" size="sm" @click="exportResult = null">关闭</AppButton>
+    </div>
   </div>
 
   <!--
@@ -546,6 +590,15 @@ const persistText = computed(() => {
   gap: var(--theme-spacing-sm);
   flex-wrap: wrap;
 }
+.export-files {
+  margin-top: var(--theme-spacing-sm);
+}
+.export-files .app-btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
 /*
  * 纵向 1px 硬编码沿用音频曲库 .tag-chip 的既有取舍: 间距体系最小档是 4px，
  * 换上去药丸会明显变胖、与右侧计数文字的基线对不齐。横向仍走 token。
@@ -575,6 +628,7 @@ const persistText = computed(() => {
 .sum-warn,
 .sum-fail {
   margin: var(--theme-spacing-sm) 0 0;
+  overflow-wrap: anywhere;
   font-size: 0.75rem;
   line-height: 1.55;
 }

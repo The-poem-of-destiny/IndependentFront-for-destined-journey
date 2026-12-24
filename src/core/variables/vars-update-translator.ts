@@ -17,7 +17,7 @@ import type { StatePatch, StatePatchOp } from '../types/types';
 import { normalizeSlot } from '../content/field-enums';
 import { parsePositiveIntQuantity } from '../story/marker-protocol';
 
-/** 提取可选的交付关联标识与动作序号（只保留非空字符串与有限数字） */
+/** 兼容旧预设的关联标识和序号，只作为元数据透传，不分组或重排补丁 */
 function readDeliveryMeta(entry: Record<string, any> | undefined): Record<string, any> {
   if (!entry || typeof entry !== 'object') return {};
   const meta: Record<string, any> = {};
@@ -244,7 +244,7 @@ export function buildDispatcherPatches(parsed: Record<string, any>): {
   return { patches, deltaTime };
 }
 
-/** vars_update 翻译诊断：记录被拒的非法数量/越权键（供交付结算阻断，而非静默吞掉） */
+/** 记录无法翻译的字段，只诊断对应指令，不阻止其他变量写入 */
 export interface VarsUpdateTranslationIssue {
   code: 'invalid_quantity' | 'forbidden_items_add' | 'forbidden_modify_quantity';
   message: string;
@@ -256,7 +256,7 @@ export interface VarsUpdateTranslationIssue {
 /**
  * vars_update 的 `<json>` → 角色 / 物品 / 好感度补丁（附带校验问题列表）。
  *
- * CTX-01 规则：
+ * 数量指令的协议：
  * - 已有物品数量增量唯一映射到 `characters.add` (`path="inventory"`) → `add_item`（正整数增量，沿用同名累加）；
  * - `items.add` 禁止使用（避免与 `characters.add.inventory` / `entity_gen` 双重入库）；
  * - `items.modify` 严格仅改描述/耐久/属性，禁止改 `quantity` 或从描述推测数量增量。
@@ -412,7 +412,7 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
         });
         break;
       case 'inventory': {
-        // CTX-01 第 1 步：唯一映射到 characters.add.inventory → add_item；显式 quantity 必须为正整数
+        // 映射到 characters.add.inventory → add_item；显式 quantity 必须为正整数
         const itemName = typeof value?.name === 'string' ? value.name.trim() : '';
         const qty = readPatchQuantity(value?.quantity, 1);
         if (qty === null) {

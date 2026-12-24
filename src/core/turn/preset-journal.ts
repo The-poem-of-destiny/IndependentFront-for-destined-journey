@@ -202,6 +202,7 @@ export async function summarizeBranch(
   manual?: SummaryMode,
   retry?: JournalEntry,
   entries: readonly import('../types/types').WorldBookEntry[] = [],
+  canClaim: () => boolean = () => true,
 ) {
   const card = client.preset?.prompt;
   const plugin = card?.plugin;
@@ -341,7 +342,9 @@ export async function summarizeBranch(
     ...(next.sourceIds ? { sourceIds: next.sourceIds } : {}),
     ...(existing?.metrics ? { metrics: existing.metrics } : {}),
   };
-  const pending = await store.claimSummary(taskEntry, view.head, log, existing);
+  // 规划期间可能切到了别的存档，原档的版本不会体现这次切换。
+  if (!canClaim()) return;
+  const pending = await store.claimSummary(taskEntry, view.head, log, existing, view.floor);
   if (!pending) return;
   const controller = new AbortController();
   const cancel = () => controller.abort();

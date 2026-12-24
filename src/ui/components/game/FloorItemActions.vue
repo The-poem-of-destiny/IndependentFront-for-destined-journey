@@ -1,19 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { EQUIP_SLOTS, type EquipSlot } from '@engine/content/field-enums';
-import { blockedReason, type LocalAction } from '@engine/turn/actions';
 import { itemSlot } from '@engine/turn/actions/inventory';
 import { row, visible } from '@engine/turn/actions/shared';
 import { giftInput } from '@engine/turn/gift';
 import { useFloorUI } from '@ui/lib/floor-ui';
 import type { PanelEntry } from '@ui/lib/item-view';
 import { useNsfwText } from '@ui/composables/useNsfwText';
-import { useUIStore } from '@ui/stores/ui-store';
-import AppButton from '../shared/AppButton.vue';
 
 const props = defineProps<{ entry: PanelEntry; disabled: boolean }>();
 const floor = useFloorUI()!;
-const ui = useUIStore();
 const nsfw = useNsfwText();
 const name = computed(() => props.entry.row.name);
 const equipped = computed(() => props.entry.kind === 'item' && props.entry.row.equippedSlot);
@@ -21,9 +17,7 @@ const item = computed(() => row(row(row(floor.stat.主角).背包)[name.value]))
 const slot = ref<EquipSlot>('武器');
 const fixedSlot = computed(() => itemSlot(item.value));
 const people = computed(() => visible(floor.stat.关系列表));
-const restriction = computed(() => floor.active && blockedReason(floor.active.data, 'use'));
-const pending = ref(false);
-const busy = computed(() => props.disabled || floor.blocked || pending.value);
+const busy = computed(() => props.disabled || floor.blocked);
 const form = ref<'gift' | 'discard'>();
 const quantity = ref(1);
 const recipient = ref('');
@@ -50,17 +44,10 @@ function stageGift() {
   floor.gift(gift.value);
   form.value = undefined;
 }
-async function send(action: LocalAction) {
-  if (busy.value || restriction.value || (action.kind === 'discard' && !canDiscard.value)) return;
+function discard() {
+  if (busy.value || !canDiscard.value) return;
+  floor.fill('我丢弃「' + name.value + '」× ' + quantity.value + '。');
   form.value = undefined;
-  pending.value = true;
-  try {
-    await floor.act(action);
-  } catch (error) {
-    ui.toast(error instanceof Error ? error.message : '操作失败', 'error');
-  } finally {
-    pending.value = false;
-  }
 }
 </script>
 
@@ -71,43 +58,28 @@ async function send(action: LocalAction) {
     :disabled="busy"
   >
     <legend>行动</legend>
-    <p v-if="restriction" role="status">{{ restriction }}</p>
     <button v-if="entry.kind === 'skill'" type="button" @click="floor.fill(`我施展「${name}」。`)">
       施展技能 · 写入行动
     </button>
-    <button
-      v-else-if="equipped"
-      type="button"
-      :disabled="!!restriction"
-      @click="send({ kind: 'unequip', name })"
-    >
-      卸下
+    <button v-else-if="equipped" type="button" @click="floor.fill('我卸下「' + name + '」。')">
+      卸下 · 写入行动
     </button>
     <template v-else>
       <template v-if="fixedSlot || item.类型 === '装备'">
         <label v-if="!fixedSlot"
           >装备位置
-          <select v-model="slot" :disabled="!!restriction">
+          <select v-model="slot">
             <option v-for="s in EQUIP_SLOTS" :key="s">{{ s }}</option>
           </select>
         </label>
         <button
           type="button"
-          :disabled="!!restriction"
-          @click="send({ kind: 'equip', name, slot: fixedSlot ?? slot })"
+          @click="floor.fill('我将「' + name + '」装备到' + (fixedSlot ?? slot) + '位。')"
         >
-          穿戴 · {{ fixedSlot ?? slot }}
+          穿戴 · {{ fixedSlot ?? slot }} · 写入行动
         </button>
       </template>
-      <button
-        v-else-if="item.类型 === '消耗品'"
-        type="button"
-        :disabled="!!restriction"
-        @click="send({ kind: 'use', name })"
-      >
-        使用一件
-      </button>
-      <button type="button" @click="floor.fill(`我使用「${name}」。`)">使用 · 写入行动</button>
+      <button type="button" @click="floor.fill('我使用「' + name + '」。')">使用 · 写入行动</button>
       <button
         v-if="people.length"
         type="button"
@@ -119,7 +91,6 @@ async function send(action: LocalAction) {
       <button
         v-if="stock && Number.isSafeInteger(stock)"
         type="button"
-        :disabled="!!restriction"
         :aria-expanded="form === 'discard'"
         @click="toggle('discard')"
       >
@@ -130,18 +101,7 @@ async function send(action: LocalAction) {
           >丢弃数量<input v-model.number="quantity" type="number" min="1" :max="stock" step="1"
         /></label>
         <small v-if="!canDiscard" role="alert">请输入 1 到 {{ stock }} 之间的整数。</small>
-        <small v-else role="status"
-          >将从背包丢弃「{{ nsfw(name) }}」× {{ quantity }}，剩余
-          {{ stock - quantity }} 件。确认后立即生效，可回退到上一楼。</small
-        >
-        <AppButton
-          type="button"
-          variant="danger"
-          size="sm"
-          :disabled="!canDiscard || !!restriction"
-          @click="send({ kind: 'discard', name, quantity })"
-          >确认丢弃</AppButton
-        >
+        <button type="button" :disabled="!canDiscard" @click="discard">丢弃 · 写入行动</button>
       </div>
       <div v-else-if="form === 'gift'" class="item-panel">
         <label

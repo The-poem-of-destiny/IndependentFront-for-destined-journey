@@ -24,7 +24,6 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   submit: [text: string];
-  attack: [target: string, skill: string | null];
 }>();
 const target = defineModel<string>('target', { default: '' });
 const candidates = computed(() => orderedUnits(props.state, 'enemy'));
@@ -103,30 +102,14 @@ function compose(): string {
   return text + suffix();
 }
 
-// 组合动作、有额外条件的技能和自由说明都必须整体交给叙事，不能只先扣一半资源。
-const localStrike = computed(
-  () =>
-    props.floor && !!attackPick.value && !actionPick.value && !inputText.value.trim() && !suffix(),
-);
-const canDescribe = computed(
+const canSubmit = computed(
   () =>
     !locked.value &&
     !!actorName.value &&
     (!!attackPick.value || !!actionPick.value || inputText.value.trim().length > 0),
 );
-const canSubmit = computed(
-  () =>
-    canDescribe.value &&
-    (!localStrike.value ||
-      (!props.reason && candidates.value.some((unit) => unit.name === target.value && unit.alive))),
-);
-
 function submit() {
   if (!canSubmit.value) return;
-  if (localStrike.value) {
-    emit('attack', target.value, attackPick.value === '普通攻击' ? null : attackPick.value);
-    return;
-  }
   emit('submit', compose());
   clearPicks();
 }
@@ -193,7 +176,7 @@ function onKeydown(e: KeyboardEvent) {
       </label>
     </div>
     <p v-if="floor" class="action-hint">
-      {{ reason || '普攻或单体物理攻击可直接结算。组合动作和复杂技能请写入行动，由叙事处理。' }}
+      {{ reason || '攻击和组合动作写入行动，发送后由剧情决定结果。' }}
     </p>
 
     <!-- 攻击（选一）：普攻 + 该行动者的技能。可与「动作」一起提交。 -->
@@ -268,16 +251,8 @@ function onKeydown(e: KeyboardEvent) {
         <button class="planner-clear" :disabled="locked" @click="clearPicks">清空</button>
         <button class="planner-continue" :disabled="locked" @click="emitContinue">继续</button>
         <button class="planner-end-turn" :disabled="locked" @click="endTurn">结束回合</button>
-        <button
-          v-if="localStrike"
-          class="planner-continue"
-          :disabled="!canDescribe"
-          @click="emit('submit', compose())"
-        >
-          写入行动
-        </button>
         <button class="planner-send" :disabled="!canSubmit" @click="submit">
-          {{ floor ? (localStrike ? '结算攻击' : '写入行动') : '提交行动' }}
+          {{ floor ? '写入行动' : '提交行动' }}
         </button>
       </div>
     </div>

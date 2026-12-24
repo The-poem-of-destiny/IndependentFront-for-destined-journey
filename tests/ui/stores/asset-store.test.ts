@@ -77,7 +77,7 @@ import {
   getAudioTracks,
   saveAudioTrack,
 } from '@engine/persistence/database';
-import { readAssetZip } from '../../../src/ui/lib/asset-zip';
+import { ASSET_ZIP_MAX_ENTRY_BYTES, readAssetZip } from '../../../src/ui/lib/asset-zip';
 import type { ImageCropSeams } from '../../../src/ui/lib/image-crop';
 import {
   AVATAR_CROP_MAX_EDGE,
@@ -254,6 +254,114 @@ describe('往返: 导出 → 再导入 一个字节都不加', () => {
 // ═══════════════════════════════════════════════════════════
 
 describe('导出范围', () => {
+  it('散装文件恰好达限允许往返，超限一字节在读文件之前提示且不影响合格项', async () => {
+    const store = useAssetStore();
+    const limit = ASSET_ZIP_MAX_ENTRY_BYTES;
+    const good = new File([new ArrayBuffer(limit)], '合格_头像.png');
+    const bad = new File([new ArrayBuffer(limit + 1)], '超限_头像.png');
+    const read = vi.spyOn(bad, 'arrayBuffer');
+    const imported = await store.importFiles([bad, good]);
+    expect(imported.assetsAdded).toBe(1);
+    expect(imported.readErrors).toEqual(['超限_头像.png 超过单文件上限 10 MiB，未导入']);
+    expect(read).not.toHaveBeenCalled();
+    const exported = await store.exportZip();
+    const back = await readAssetZip(exported.blob!);
+    expect(back.entries.map((entry) => [entry.path, entry.bytes.length])).toEqual([
+      ['合格_头像.png', limit],
+    ]);
+  });
+
+  it('已有超限文件单列原件，合格项仍能回导，源库保持完整', async () => {
+    const store = useAssetStore();
+    const large = new Blob([new ArrayBuffer(ASSET_ZIP_MAX_ENTRY_BYTES + 1)]);
+    await saveAsset(makeAssetRow({ name: '大图', bytes: large.size }), large);
+    await store.importZip(makeZip({ '小图_头像.png': fakeBytes(3) }));
+    const res = await store.exportZip();
+    expect(res.message).toContain('导出不完整');
+    expect(res.failed).toBe(1);
+    expect(res.filename).toContain('不完整');
+    expect(res.originals.map((f) => [f.filename, f.blob.size])).toEqual([
+      ['大图_头像.png', large.size],
+    ]);
+    expect((await readAssetZip(res.blob!)).entries.map((e) => e.path)).toEqual(['小图_头像.png']);
+    expect(await getAssets()).toHaveLength(2);
+  });
+
+  it.each(['assetMeta', 'audioTracks'] as const)(
+    '%s 枚举异常时停止，明确允许后才另存不完整归档',
+    async (table) => {
+      const store = useAssetStore();
+      await store.importZip(typicalZip());
+      const read = vi
+        .spyOn(getDatabase()[table], 'toArray')
+        .mockRejectedValue(new Error('无法访问'));
+      try {
+        const stopped = await store.exportZip();
+        expect(stopped).toMatchObject({ blob: null, failed: 1, canExportPartial: true });
+        expect(stopped.message).toContain('读取失败');
+        expect(store.assets).toHaveLength(2);
+        const partial = await store.exportZip(true);
+        expect(partial.filename).toContain('不完整');
+        expect(partial.message).toContain('读取失败');
+        expect((await readAssetZip(partial.blob!)).entries).toHaveLength(
+          table === 'assetMeta' ? 1 : 2,
+        );
+      } finally {
+        read.mockRestore();
+      }
+      const full = await store.exportZip();
+      expect(full).toMatchObject({ assets: 2, audio: 1, failed: 0 });
+    },
+  );
+
+  it('单个文件丢失只标记不完整，不误报整表读取失败', async () => {
+    const store = useAssetStore();
+    await saveAsset(makeAssetRow());
+    await saveAudioTrack(makeTrack(), new Blob(['音频占位']));
+    const res = await store.exportZip();
+    expect(res).toMatchObject({ assets: 0, audio: 1, failed: 1, canExportPartial: false });
+    expect(res.message).toContain('字节缺失 1');
+    expect(res.message).not.toContain('已导出');
+    expect((await readAssetZip(res.blob!)).entries).toHaveLength(1);
+  });
+
+  it('曲名带前导点、目录分隔符或转义前缀时可回导，重名不覆盖其他文件和署名', async () => {
+    const store = useAssetStore();
+    const names = ['.夜航', '甲/乙', '丙\\丁', '~pod-audio-v1~1~.夜航', '同名', '同名', '同名'];
+    for (const [i, name] of names.entries()) {
+      const track = makeTrack({
+        id: 't' + i,
+        name,
+        credit: '作者' + i,
+        mimeType: i === 6 ? 'audio/wav' : 'audio/mpeg',
+      });
+      await saveAudioTrack(track, new Blob(['音轨' + i]));
+    }
+    const res = await store.exportZip();
+    expect(res).toMatchObject({ audio: names.length, skippedCollision: 0, failed: 0 });
+    const back = await readAssetZip(res.blob!);
+    expect(back.skippedNoise).toEqual([]);
+    expect(back.entries).toHaveLength(names.length);
+    for (const entry of back.entries) {
+      expect(entry.path).not.toMatch(/^\.|[\\/]/);
+      expect(back.manifest?.audio[entry.path].credit).toMatch(/^作者/);
+    }
+    await clearAllData();
+    await initializeDatabase();
+    expect((await store.importZip(res.blob!)).audioAdded).toBe(names.length);
+    const tracks = await getAudioTracks();
+    for (const [i, name] of names.slice(0, 4).entries()) {
+      expect(tracks.find((t) => t.credit === '作者' + i)?.name).toBe(name);
+    }
+    expect(
+      tracks
+        .map((t) => t.name)
+        .filter((n) => n.startsWith('同名'))
+        .sort(),
+    ).toEqual(['同名', '同名 (2)', '同名 (3)']);
+    expect((await store.importZip(res.blob!)).audioAdded).toBe(0);
+  });
+
   it('排除 builtin 与 file 音频，且摘要把两项排除都说出来', async () => {
     const store = useAssetStore();
     await store.importZip(makeZip({ '苏婉_头像.png': fakeBytes(1), '战斗主题.mp3': fakeBytes(3) }));

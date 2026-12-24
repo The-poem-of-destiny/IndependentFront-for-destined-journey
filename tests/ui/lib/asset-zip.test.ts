@@ -16,6 +16,8 @@ import {
 import {
   readAssetZip,
   writeAssetZip,
+  planAssetArchives,
+  type AssetZipSource,
   parseAssetZipManifest,
   AssetZipError,
   ASSET_ZIP_MANIFEST_NAME,
@@ -159,6 +161,60 @@ describe('契约与 asset-import-plan 对齐', () => {
 // ═══════════════════════════════════════════════════════════
 // 往返
 // ═══════════════════════════════════════════════════════════
+
+describe('按解压后的实际字节分包', () => {
+  it('总量恰好达限不拆，多一字节再拆，每个子包都能独立读回自己的清单', async () => {
+    const meta = { credit: '画师甲' };
+    const files: AssetZipSource[] = ['甲.png', '乙.png', '丙.png'].map((name) => ({
+      section: 'assets',
+      name,
+      meta,
+      blob: new Blob(['图']),
+    }));
+    const manifest = { assets: { '甲.png': meta, '乙.png': meta }, audio: {} };
+    const maxTotalBytes = strToU8(JSON.stringify(manifest)).length + 2 * files[0].blob.size;
+    const { parts, originals } = planAssetArchives(files, { maxTotalBytes });
+    expect(originals).toHaveLength(0);
+    expect(parts.map((part) => part.files.length)).toEqual([2, 1]);
+    expect(parts[0].manifest).toEqual(manifest);
+    expect(planAssetArchives(files, { maxTotalBytes: maxTotalBytes - 1 }).parts).toHaveLength(3);
+    for (const part of parts) {
+      const entries = await Promise.all(
+        part.files.map(async ({ name, blob }) => ({
+          name,
+          bytes: new Uint8Array(await blob.arrayBuffer()),
+        })),
+      );
+      const zip = await writeAssetZip(entries, part.manifest);
+      const back = await readAssetZip(zip, { maxTotalBytes });
+      expect(back.entries.map((entry) => entry.path)).toEqual(part.files.map((f) => f.name));
+      expect(back.manifest).toEqual(part.manifest);
+    }
+  });
+
+  it('清单自身超限也拆包，音轨上限单独计算', () => {
+    const files: AssetZipSource[] = ['甲.mp3', '乙.mp3'].map((name) => ({
+      section: 'audio',
+      name,
+      meta: { credit: '甲'.repeat(10) },
+      blob: new Blob([new ArrayBuffer(120)]),
+    }));
+    const limits = { maxEntryBytes: 90, maxAudioEntryBytes: 120 };
+    expect(planAssetArchives(files, limits).parts).toHaveLength(2);
+    expect(planAssetArchives(files, { ...limits, maxAudioEntryBytes: 119 }).originals).toEqual(
+      files,
+    );
+  });
+
+  it('按素材清单打包时拒绝无法用默认配置读回的超限条目', async () => {
+    await expect(
+      writeAssetZip(
+        [{ name: '大图.png', bytes: new Uint8Array(ASSET_ZIP_MAX_ENTRY_BYTES + 1) }],
+        {},
+      ),
+    ).rejects.toMatchObject({ code: 'entry-too-large', path: '大图.png' });
+  });
+});
 
 describe('writeAssetZip → readAssetZip 往返', () => {
   it('字节完全一致，清单原样带回', async () => {

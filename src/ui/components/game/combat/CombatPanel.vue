@@ -42,8 +42,7 @@ const state = computed(() => (floor ? (projection.value?.state ?? null) : game.c
 const visible = computed(() => (floor ? !!state.value : game.isAgentCombat));
 const target = ref('');
 const error = ref('');
-const submitting = ref(false);
-const locked = computed(() => submitting.value || !!floor?.blocked);
+const locked = computed(() => !!floor?.blocked);
 const dialog = ref<HTMLElement>();
 watch([() => floor?.saveId, () => floor?.floorId], () => {
   target.value = '';
@@ -51,20 +50,6 @@ watch([() => floor?.saveId, () => floor?.floorId], () => {
   restartOpen.value = false;
 });
 
-async function strike(person: string, skill: string | null) {
-  if (!floor || locked.value || projection.value?.reason) return;
-  const id = floor.floorId;
-  submitting.value = true;
-  error.value = '';
-  try {
-    await floor.act({ kind: 'attack', target: person, skill });
-  } catch (cause) {
-    if (id === floor.floorId)
-      error.value = cause instanceof Error ? filter(cause.message) : '攻击未结算，请重试。';
-  } finally {
-    submitting.value = false;
-  }
-}
 const allies = computed(() => orderedUnits(state.value, 'ally'));
 const enemies = computed(() => orderedUnits(state.value, 'enemy'));
 const actor = computed(() => currentActor(state.value));
@@ -296,7 +281,7 @@ function continueSettlement(text: string) {
 
             <p v-if="error" class="combat-notice" role="alert">{{ error }}</p>
             <p v-else-if="floor && locked" class="combat-notice" role="status">
-              {{ submitting ? '正在结算攻击…' : '当前有未完成的操作或草稿，请先返回对话处理。' }}
+              当前有未完成的操作或草稿，请先返回对话处理。
             </p>
             <p v-else-if="projection?.previous" class="combat-notice combat-receipt" role="status">
               {{ projection.flow[projection.flow.length - 1]?.text }}
@@ -309,7 +294,6 @@ function continueSettlement(text: string) {
               :floor="!!floor"
               :reason="projection?.reason"
               :blocked="locked"
-              @attack="strike"
               @submit="submitIntent"
             />
             <div v-else class="combat-waiting">敌方行动中…</div>

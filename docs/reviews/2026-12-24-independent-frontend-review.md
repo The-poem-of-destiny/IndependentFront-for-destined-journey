@@ -2,11 +2,15 @@
 
 2026-12-24 · [独立前端仓库](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey) · [master 快照 `c5ceb471877a`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/tree/c5ceb471877a71eea3f5b9cf044aae72b4cf4506) · [同一提交的 CI](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/actions/runs/51543253361) 已通过。审查对象为独立客户端、随附运行逻辑及相关 Web 服务接口。未修改产品代码。
 
-**建议先修复实机测试的撤回授权与换号归属，再扩大测试范围。正式发版前应优先验证旧档续玩、状态写入、交货结算和模型选择。**
+**建议先修复实机测试的撤回授权与换号归属，再扩大测试范围。首发前应优先验证新档的状态写入和模型选择。**
 
 合计 **106 条审查记录**，其中 **P1 14 条、P2 70 条、P3 22 条**。未发现达到 P0 定义的现象。按可行动的修复点计数，多种入口、表现与对照可归在同一条。记录包括功能缺陷、设计边界、回归覆盖和文档问题。
 
-> **2026-12-24 补充复测**　以下统计和分项证据保留初审快照。[#203](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/pull/203) 合入后，在 [`ddca373`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/tree/ddca373dce5f4c07b7a92f9bc4e4e9d56639ce97) 复测了两项 P1。[W01](#w01) 的五回合计数与评价触发已恢复，[U01](#u01) 的存档管理入口已锁定，设置页仍能恢复备份。其余条目沿用初审状态。
+> **2026-12-24 补充复测**　以下统计和分项证据保留初审快照。[#203](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/pull/203) 合入后，在 [`ddca373`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/tree/ddca373dce5f4c07b7a92f9bc4e4e9d56639ce97) 复测了两项 P1。[W01](#w01) 的五回合计数与评价触发已恢复，[U01](#u01) 的存档管理入口已锁定，设置页仍能恢复备份。后续进展见[修复跟踪表](#tracker)。
+
+> **2026-12-24 首发范围确认**　项目尚未发布，没有需要迁移的玩家旧档。[G01](#g01) 和 [S11](#s11) 依赖早期测试版的 `notes.rewrites`。当前版本编辑回复直接写入楼层，已排除这两项。下文保留初审复现记录和当时的建议。
+
+> **2026-12-24 设计确认**　任务完成、扣货、收货和发奖由 AI 的变量更新决定。[G02](#g02)、[G03](#g03)、[G04](#g04) 保留原始复现记录，按设计排除。下文涉及前端交付校验的修复建议不再适用。
 
 [先处理的风险](#risks) · [范围与验证](#verification) · [首次上手](#first-use) · [分项记录](#records) · [修复跟踪表](#tracker)
 
@@ -17,9 +21,6 @@
 | 范围                 | 优先编号                              | 证据摘要                                                                                                               | 建议与放行条件                                                                                     |
 | -------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | 实机测试与授权       | [W02](#w02)、[W03](#w03)、[W15](#w15) | 退出后，另一页仍把新事件交给模拟上传接口。存储满时撤回可能根本没有发出。换号后，旧反馈和正文片段落入新账号的本地记录。 | 撤回后拒绝新采集，发送前复核当前授权。把表单绑定到账号、批次和存档。先修这三项，再接通更多采集点。 |
-| 模型与费用           | [U02](#u02)                           | 插画提示词选了独立模型，实际走剧情连接。拦截请求里的温度是 0.86，设置值为 0.15。                                       | 在发请求前明确实际目标，按已选连接和参数执行。模拟两条连接核对接收方、调用次数及正文范围。         |
-| 旧档与状态写入       | [G01](#g01)、[G08](#g08)              | 带旧润色的分支在请求发出前即失败，重新导入备份仍失败。数组移动的目标不被支持时，来源被删且新状态已保存。               | 保留原始协议，把阅读文本与结算依据分开。先验证移动目标，写入失败则保留来源。测试原档和恢复档。     |
-| 交货与奖励           | [G02](#g02)、[G03](#g03)              | 全额退货仍加 350，同一件货可触发两次奖励。复合目标混用数量格式时，漏交第二项也能结单。                                 | 用库存净变化分配实物，所有目标逐项核对。不可核验时保留草稿，进度与奖励不变。                       |
 | 角色与编辑内容       | [C01](#c01)、[C04](#c04)、[X04](#x04) | 混合冲突文件的两种导入选择都可能失败。加载预设和插件回填还可能丢失没提交的角色文字或记忆。                             | 按整批校验可写数据，完整识别草稿字段，外部回填不得强制关闭编辑窗口。                               |
 | 受开关影响的发行功能 | [U01](#u01)、[W13](#w13)、[W01](#w01) | 预览期两处导入仍能写本地库，跨页卸载的包可在模拟续期后被写回。参与实机测试并保存五轮后，评价资格仍为假。               | 锁定时让所有写入入口使用同一判断。续约只更新仍安装的版本。授权验证通过后再统一回合统计。           |
 
@@ -338,6 +339,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 
 ### G08 · P1 · 数组移动到不支持的目标时静默删除源元素
 
+> **2026-12-24 本地复测 · 已修复**　使用 Alpha 4.3.7 和模拟回复重跑下方案例，保存及备份恢复后职业均为「甲、乙」，楼层提示数组下标无效。前导零和无效中间路径同样保留来源，后续金钱增量仍生效。目标改为下标 1 后得到「乙、甲」。回归用例见 [补丁测试](../../tests/core/turn/patch.test.ts) 和 [回合存档测试](../../tests/core/turn/session.test.ts)。
+
 - **实测范围**　主角的职业为 `["甲","乙"]`。模型回复发出 `{"op":"move","from":"/主角/职业/0","path":"/主角/职业/-"}`，希望移到末尾。直接执行补丁后只剩「乙」，警告列表为空。整轮流程也保存成功，重新读档只剩「乙」。
 - **证据**　[`src/core/turn/patch.ts:385-394`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/core/turn/patch.ts#L385-L394) 先删除来源再写目标。数组写入 [`src/core/turn/patch.ts:256-272,275-291`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/core/turn/patch.ts#L256-L272) 在非插入模式下只认长度和规范索引，目标为短横线时什么也没写且未抛错。结果通过校验并发布。现有 [`tests/core/turn/patch.test.ts:153-166,227-242`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/tests/core/turn/patch.test.ts#L153-L166) 明确仅允许插入或添加操作用短横线追加，也要求移动失败保留来源，缺少两种情形结合的回归。
 - **修复与验收**　移动时验证每一级目标容器及数组下标。无法写入则整条操作回滚并记录警告。保持既有插入语义。测试目标为短横线、前导零、非法中间路径、有效索引及同数组内跨位移动，断言失败时来源和目标均不变，其他有效操作仍然执行。
@@ -394,6 +397,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 
 ### C06 · P2 · 编辑自定义物品时切换分类，确认后更改消失
 
+> **2026-12-24 本地复测 · 已修复**　编辑时锁定大类，保留原 ID。核对三类条目的子类型、数量、点数、库副本和开局字段。
+
 - **实测**　已选自定义装备「木剑」，点击编辑，改选「道具」并改名「蒲草」，点确认。表单关闭，装备仍为木剑，道具列表为空。
 - **证据**　[`src/ui/components/create/CustomItemForm.vue:111-133,195-211`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/create/CustomItemForm.vue#L111-L133) 允许改分类，保留原 ID。[`src/ui/components/create/CreateStepSelections.vue:44-56`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/create/CreateStepSelections.vue#L44-L56) 按新分类调用更新。[`src/ui/stores/create-store.ts:1275-1283`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/stores/create-store.ts#L1275-L1283) 在新列表中找不到旧 ID，静默空操作。
 - **修复与验收**　编辑时锁定类别，或原子移除旧记录并插入新类别。跨三种分类测试数量、点数和自定义库副本，失败时保留编辑内容。
@@ -401,6 +406,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 <a id="c07"></a>
 
 ### C07 · P2 · 自定义物品表单残留前一件内容，连续创建道具可写成武器
+
+> **2026-12-24 本地复测 · 已修复**　每次打开都初始化字段，新建只沿用上次成功创建的分类，子类型按该分类初始化。
 
 - **实测**　编辑木剑，改名「取消稿」再取消。打开新建，名称仍是「取消稿」。另一组先创建一件道具再连续创建第二件，第二件未切分类，实际保存为道具类别、武器类型。
 - **证据**　[`src/ui/components/create/CreateStepSelections.vue:58-65,217-225`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/create/CreateStepSelections.vue#L58-L65) 常驻同一个表单。[`src/ui/components/create/CustomItemForm.vue:132-175,309-312`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/create/CustomItemForm.vue#L132-L175) 取消时不重置，编辑项变空时不处理，成功时把类型设为武器却没有同步分类。
@@ -442,6 +449,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 <a id="u02"></a>
 
 ### U02 · P1 · 图像提示词页面选了独立模型，发送时却使用剧情连接
+
+> **2026-12-24 本地复测 · 已修复**　两个模拟连接验证了插画提示词的模型与采样参数。显式绑定失效会中止请求，缓存命中不发请求。
 
 - **隔离实测与静态核对**　使用真实楼层读取和提示词请求逻辑，替换规则与网络。在夹具中将对话模型设为 story-model、插画模型设为 image-model，后者温度为 0.15。拦截到的请求使用 story-model 和剧情采样温度 0.86。界面复现时配置对话连接甲，在“图像生成 → 提示词生成”选乙并修改温度。启用自动配图后收到含图像标记的新故事楼，或改用另一方言重画一张没有手写提示词的图。需要重新生成提示词时，所用连接来自对话选择，参数来自预设。乙上的独立配置不起作用。命中同方言缓存或有手写提示词的重画会跳过这次调用。
 - **影响**　用户依据界面选择了接收场景资料和承担费用的服务，实际请求可能把正文与角色资料交给另一条已配置的连接。未发送真实请求，未认定有实际扣费。此项只涉及文字提示词请求，后续绘图服务另行配置。
@@ -584,6 +593,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 
 ### S01 · P2 · 使用物品等正常推进会取消后台总结，后续自动总结随之停下
 
+> **2026-12-24 已修复**　使用物品只填入行动框。添加记忆或继续剧情时，自动总结可在原楼领取并收尾，连续剧情按最新一轮合并触发。切换分支或存档后，尚未领取的旧计划不再发送，已发请求只写原楼。主动取消后可在「场外讨论 → 总结」重试或删除。使用模拟模型和隔离存档验证了规划、请求、刷新三个阶段的推进及切档、锁包、取消与重试。见 [回合测试](../../tests/ui/lib/use-turn-game.summary.test.ts) 和 [领取测试](../../tests/core/turn/preset-journal.test.ts)。
+
 - **实测触发**　开启预设的后台总结。剧情已保存、总结请求仍在等待时，打开背包并点「使用一件」。子楼保存成功，总结信号变为已取消。另用两层真实分支和总结处理器重放该时序，原任务落成 `failed / 总结已取消`，再触发自动总结未产生第二次请求。
 - **影响与证据**　[`src/ui/lib/use-turn-game.ts:106-113,177-194,362-389,522-526,577-587`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/lib/use-turn-game.ts#L106-L113) 允许此时执行本地动作，却在楼号或版本变化时一律中止后台任务，取消时不显示提示。[`src/core/turn/preset-journal.ts:219-228,344-390`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/core/turn/preset-journal.ts#L219-L228) 会记录失败，并在同一插件、同一父链存在未完成记录时跳过自动任务。玩家需要主动到讨论记录重试或移除，已发请求可能产生费用。现有 [`src/core/turn/floor-store.ts:645-664`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/core/turn/floor-store.ts#L645-L664) 已支持按原楼层收尾。
 - **修复与验收**　同档沿原分支推进时允许有效任务完成，按任务所属楼和租约校验落库，刷新仍包含该楼的当前分支。分别回归使用物品、添加记忆、发送下一轮以及主动取消。前三种应只完成一次，主动取消应保留失败记录并给出处理入口。
@@ -591,6 +602,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 <a id="s02"></a>
 
 ### S02 · P2 · 默认选择行动会直接覆盖未发文字
+
+> **2026-12-24 本地复测 · 已修复**　替换和直发前保护手写输入及待赠礼，追加保留原文。弹层重开后更换选项能保留手写前缀。
 
 - **实测触发**　已有剧情选项时先写一段未发送的行动，打开「可选行动」，保留默认「替换填入」并点击「说话」。原文字立刻被替换，确认函数调用次数为零。代码还会清空待赠礼选择。
 - **影响与证据**　[`docs/reference/original-ui-on-floors.md:9`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/docs/reference/original-ui-on-floors.md#L9) 要求替换待发送行动前确认。[`src/ui/components/game/TurnChoices.vue:21-25,50-65`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/game/TurnChoices.vue#L21-L25) 首次填入时丢弃原文字并传出 `immediate=false`。[`src/ui/components/game/GamePage.vue:231,269-276`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/game/GamePage.vue#L231) 接入同一处理器，[`src/ui/lib/use-turn-controls.ts:186-204,229-244`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/lib/use-turn-controls.ts#L186-L204) 只有立即发送才会询问。未发文字没有对应的已提交楼层可恢复。
@@ -872,6 +885,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 
 ### M03 · P2 · 散装导入和导出均成功，生成的素材包却超出自身读取上限
 
+> **2026-12-24 本地复测 · 已修复**　导入与导出共用单项限制，解压总量或清单超限时拆包，已有超限原件可单独保存。分包使用缩小的限额验证。
+
 - **实测触发**　使用长度为 10,485,761 字节的全零图片占位，文件名为 `样本_头像.png`。`importFiles` 新增 1 项，`exportZip` 报 1 项成功、0 项失败，直接用本项目的 `readAssetZip` 读取所得归档抛出 `entry-too-large`。
 - **影响与证据**　[`src/ui/components/settings/assets/AssetImportStrip.vue:168-194,302-316`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/settings/assets/AssetImportStrip.vue#L168-L194)、[`src/ui/stores/asset-store.ts:1296-1324,1867-1883,1975-1993`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/stores/asset-store.ts#L1296-L1324) 的散装入口与导出未沿用读取端限制。[`src/ui/lib/asset-zip.ts:75-93,643-658,796-803,903-925`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/lib/asset-zip.ts#L75-L93) 对非音频单项限 10 MiB，音频单项限 128 MiB，另有总量限制。超限会中止本次读包，同包其他合格文件也无法经这次操作恢复。判定依据是长度，不涉及图像解码。
 - **修复与验收**　保留读包保护，共用可恢复性检查。导出前明确列出不兼容条目，支持独立保存超限原件和拆分总量超限的包。覆盖单项恰好达限、多一字节、夹带合格文件和总量达限场景，保证标记成功的归档可由同版本读回。
@@ -880,6 +895,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 
 ### M04 · P2 · 导出时整张音轨表读取失败，仍提示导出成功
 
+> **2026-12-24 本地复测 · 已修复**　整表读取失败时终止，另选仅导出可读取的库后才生成标为不完整的包。
+
 - **实测触发**　数据库含一张图片和一条音轨，令 `getAudioTracks` 首次读游标时失败。`exportZip` 返回可下载归档，`failed=0`，提示「已导出 素材 1 · 音频 0」。恢复后检查数据库，音轨仍在源库。
 - **影响与证据**　[`src/ui/stores/asset-store.ts:650-656,1867-1874,1900-1905,1954-1966,1987-1993`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/stores/asset-store.ts#L650-L656) 在素材刷新和音轨枚举时把异常回退成空数组。逐项检查能识别缺少内容的条目，但无法识别整张表读取失败。用户迁移前无法从成功提示判断文件缺了一整类内容。
 - **修复与验收**　导出使用严格读取接口，区分空库和无法枚举。任一表失败时默认终止并提示重试，允许用户确认后另存明确标记的不完整归档。分别模拟素材表失败、音轨表失败、单个 Blob 缺失、真正空表，核对文件与提示一致。
@@ -887,6 +904,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 <a id="m05"></a>
 
 ### M05 · P2 · 可以给音轨取一个回导时会被忽略的名字
+
+> **2026-12-24 本地复测 · 已修复**　音轨归档名可逆转义。已测前导点、分隔符、重名和重复导入。
 
 - **实测触发**　把一条音轨改名为 `.夜航`，保存成功。导出报告音频 1、失败 0。读回同一归档时 `entries` 为空，`.夜航.mp3` 出现在 `skippedNoise` 中。
 - **影响与证据**　[`src/ui/components/settings/audio/AudioLibrary.vue:367-383,628-640`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/components/settings/audio/AudioLibrary.vue#L367-L383) 和 [`src/ui/stores/audio-store.ts:688-701`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/stores/audio-store.ts#L688-L701) 允许前导点，[`src/ui/stores/asset-store.ts:1935-1948`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/stores/asset-store.ts#L1935-L1948) 直接用显示名构造文件名。[`src/ui/lib/asset-zip.ts:301-308,500-504,632-641,911-934`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/blob/c5ceb471877a71eea3f5b9cf044aae72b4cf4506/src/ui/lib/asset-zip.ts#L301-L308) 过滤隐藏文件。命名成功的条目在迁移时静默缺失。
@@ -1012,20 +1031,20 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 
 ## 修复跟踪表
 
-验收时优先覆盖旧档与新档、单页与双页、正常写入与拒写、在线与离线、同账号与换号。数据修改应读回存储结果并统计实际请求次数。统一以修复提交、结果证据与复测日期闭环，产品边界需先确认预期。
+验收时优先覆盖当前版本的新档及其备份恢复、单页与双页、正常写入与拒写、在线与离线、同账号与换号。数据修改应读回存储结果并统计实际请求次数。统一以修复提交、结果证据与复测日期闭环，产品边界需先确认预期。
 
-2026-12-24 复测后，97 项待修复，1 项部分修复，1 项已修复，5 项待评估，1 项待补测，1 项已补充复核记录。P1 索引见 [已知问题](../known-issue.md)。
+2026-12-24 复测和设计确认后，83 项待修复，2 项仅涉及旧测试档，3 项按设计排除，1 项部分修复，10 项已修复，5 项待评估，1 项待补测，1 项已补充复核记录。P1 索引见 [已知问题](../known-issue.md)。
 
 | 编号        | 级别 | 摘要                                                                 | 证据       | 状态     | 复现入口或依据                                                        | 修复提交及复测         |
 | ----------- | ---- | -------------------------------------------------------------------- | ---------- | -------- | --------------------------------------------------------------------- | ---------------------- |
 | [W02](#w02) | P1   | 在另一标签页退出实机测试后，本页仍采集并发送新事件                   | 浏览器复核 | 待修复   | `web-review/consent.extra、consent-check.py consent`                  | —                      |
 | [W03](#w03) | P1   | 本机存储已满时，撤回联系授权未发送且参与开关会恢复                   | 浏览器复核 | 待修复   | `web-review/consent.extra、consent-check.py consent`                  | —                      |
 | [W15](#w15) | P1   | 换号后仍能把原账号的反馈草稿与正文片段提交到新账号                   | 浏览器复核 | 待修复   | `web-review/consent.extra、consent-check.py consent`                  | —                      |
-| [U02](#u02) | P1   | 图像提示词页面选了独立模型，发送时却使用剧情连接                     | 隔离复现   | 待修复   | `visual/prompt.test.ts`                                               | —                      |
-| [G01](#g01) | P1   | 带旧润色记录的分支无法发起下一回合                                   | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
-| [G08](#g08) | P1   | 数组移动到不支持的目标时静默删除源元素                               | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
-| [G02](#g02) | P1   | 模糊交货任务即使全额退货也能发奖，同一件货能结多单                   | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
-| [G03](#g03) | P1   | 复合任务使用混合数量写法时，第二项漏扣仍会结单                       | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
+| [U02](#u02) | P1   | 图像提示词页面选了独立模型，发送时却使用剧情连接                     | 隔离复现   | 已修复   | `visual/prompt.test.ts`                                               | 提示词连接及采样通过   |
+| [G01](#g01) | P1   | 带旧润色记录的分支无法发起下一回合                                   | 隔离复现   | 已排除   | `game-probes.test.ts`                                                 | 仅涉及未发布的旧测试档 |
+| [G08](#g08) | P1   | 数组移动到不支持的目标时静默删除源元素                               | 隔离复现   | 已修复   | `game-probes.test.ts`                                                 | 本地回归及备份恢复通过 |
+| [G02](#g02) | P1   | 模糊交货任务即使全额退货也能发奖，同一件货能结多单                   | 隔离复现   | 已排除   | `game-probes.test.ts`                                                 | AI 决定任务结算        |
+| [G03](#g03) | P1   | 复合任务使用混合数量写法时，第二项漏扣仍会结单                       | 隔离复现   | 已排除   | `game-probes.test.ts`                                                 | AI 决定任务结算        |
 | [C01](#c01) | P1   | 角色预设遇到同名冲突后，两种导入按钮都可能写入失败                   | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
 | [C04](#c04) | P1   | 跳步只写身世、性格或外貌后，加载预设无确认覆盖                       | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
 | [X04](#x04) | P1   | 插件回填行动会关闭玩家正在编辑的记忆，丢失未保存文字                 | 隔离复现   | 待修复   | `extensions-probes.test.ts`                                           | —                      |
@@ -1052,14 +1071,14 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 | [W18](#w18) | P2   | 读取 ComfyUI 轮询正文时取消，已排队的出图任务没有收到停止请求        | 隔离复现   | 待修复   | `web-review/image.test.ts`                                            | —                      |
 | [W19](#w19) | P2   | ComfyUI 取消清理没有时限，单个卡住的清理请求可阻塞后续出图           | 隔离复现   | 待修复   | `web-review/image.test.ts`                                            | —                      |
 | [W20](#w20) | P2   | 内容包升级显示失败，实际已写入新版，界面却仍使用旧版                 | 隔离复现   | 待修复   | `web-review/pack.extra`                                               | —                      |
-| [G04](#g04) | P2   | 指定收货方的明确交付允许凭空多出同名物品                             | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
+| [G04](#g04) | P2   | 指定收货方的明确交付允许凭空多出同名物品                             | 隔离复现   | 已排除   | `game-probes.test.ts`                                                 | AI 决定任务结算        |
 | [G05](#g05) | P2   | 开启总结隐藏历史后，已到期的世界书条目仍会注入                       | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
 | [G06](#g06) | P2   | 旅行能进入有完整父路径的重名地点，抵达后却无法从该地出发             | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
 | [G07](#g07) | P2   | 自定义纪元下可显示时间，却不能跨天旅行                               | 隔离复现   | 待修复   | `game-probes.test.ts`                                                 | —                      |
 | [C02](#c02) | P2   | 残缺的角色文件能入库，加载报错前已改写向导                           | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
 | [C05](#c05) | P2   | 完整载入未选难度的预设会继承旧角色的点数                             | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
-| [C06](#c06) | P2   | 编辑自定义物品时切换分类，确认后更改消失                             | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
-| [C07](#c07) | P2   | 自定义物品表单残留前一件内容，连续创建道具可写成武器                 | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
+| [C06](#c06) | P2   | 编辑自定义物品时切换分类，确认后更改消失                             | 隔离复现   | 已修复   | `create-probes.test.ts`                                               | 三类编辑与点数通过     |
+| [C07](#c07) | P2   | 自定义物品表单残留前一件内容，连续创建道具可写成武器                 | 隔离复现   | 已修复   | `create-probes.test.ts`                                               | 取消、连续新建通过     |
 | [C08](#c08) | P2   | 同名技能收取两份点数，首楼只保留第一份                               | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
 | [C09](#c09) | P2   | 角色改种族后，已失效的限定背景仍写入开场                             | 隔离复现   | 待修复   | `create-probes.test.ts`                                               | —                      |
 | [U03](#u03) | P2   | 从游戏打开图像设置，当前存档的外貌变化不可见                         | 组件复现   | 待修复   | `visual/interface.test.ts`                                            | —                      |
@@ -1073,8 +1092,8 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 | [U14](#u14) | P2   | 另一标签页改一项设置会撤销本页已保存的其他偏好                       | 浏览器实测 | 待修复   | `preferences.py`                                                      | —                      |
 | [U15](#u15) | P2   | 本地设置写入失败时界面仍显示修改已生效，刷新后无提示回退             | 浏览器实测 | 待修复   | `preferences.py`                                                      | —                      |
 | [U18](#u18) | P2   | 获取模型后，键盘无法从返回列表中选择                                 | 浏览器实测 | 待修复   | `keyboard.py`                                                         | —                      |
-| [S01](#s01) | P2   | 使用物品等正常推进会取消后台总结，后续自动总结随之停下               | 隔离复现   | 待修复   | `saves-probes/saves-ui.test.ts、saves-probes/saves-summary.test.ts`   | —                      |
-| [S02](#s02) | P2   | 默认选择行动会直接覆盖未发文字                                       | 隔离复现   | 待修复   | `saves-probes/saves-ui.test.ts`                                       | —                      |
+| [S01](#s01) | P2   | 使用物品等正常推进会取消后台总结，后续自动总结随之停下               | 隔离复现   | 已修复   | `saves-probes/saves-ui.test.ts、saves-probes/saves-summary.test.ts`   | 推进、切档与取消通过   |
+| [S02](#s02) | P2   | 默认选择行动会直接覆盖未发文字                                       | 隔离复现   | 已修复   | `saves-probes/saves-ui.test.ts`                                       | 替换、取消与追加通过   |
 | [S03](#s03) | P2   | 保存记忆等待向量服务时，用户后写的内容会被清空                       | 隔离复现   | 待修复   | `saves-probes/saves-ui.test.ts`                                       | —                      |
 | [S04](#s04) | P2   | 记忆召回数量允许负值，实际可接近全量                                 | 隔离复现   | 待修复   | `saves-probes/saves-recall.test.ts`                                   | —                      |
 | [S09](#s09) | P2   | 缺少匹配内容包时，遗留草稿或中断插画可使存档无法清理                 | 隔离复现   | 待评估   | `saves-probes/saves-reader.test.ts、saves-probes/saves-media.test.ts` | —                      |
@@ -1092,9 +1111,9 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 | [X06](#x06) | P2   | 限时状态写入两小时，插件回读却得到空时长和回合单位                   | 隔离复现   | 待修复   | `extensions-probes.test.ts`                                           | —                      |
 | [X08](#x08) | P2   | 同一档在两个页面勾选不同社区扩展时，后提交者覆盖前一次选择           | 隔离复现   | 待修复   | `extensions-probes.test.ts`                                           | —                      |
 | [X09](#x09) | P2   | 修正草稿或重试保存成功后，插件没有收到回合接纳通知                   | 隔离复现   | 待修复   | `visual/accept.test.ts`                                               | —                      |
-| [M03](#m03) | P2   | 散装导入和导出均成功，生成的素材包却超出自身读取上限                 | 隔离复现   | 待修复   | `media-probes/media-library.test.ts`                                  | —                      |
-| [M04](#m04) | P2   | 导出时整张音轨表读取失败，仍提示导出成功                             | 隔离复现   | 待修复   | `media-probes/media-library.test.ts`                                  | —                      |
-| [M05](#m05) | P2   | 可以给音轨取一个回导时会被忽略的名字                                 | 隔离复现   | 待修复   | `media-probes/media-library.test.ts`                                  | —                      |
+| [M03](#m03) | P2   | 散装导入和导出均成功，生成的素材包却超出自身读取上限                 | 隔离复现   | 已修复   | `media-probes/media-library.test.ts`                                  | 单项限额与分包通过     |
+| [M04](#m04) | P2   | 导出时整张音轨表读取失败，仍提示导出成功                             | 隔离复现   | 已修复   | `media-probes/media-library.test.ts`                                  | 读取失败与部分导出通过 |
+| [M05](#m05) | P2   | 可以给音轨取一个回导时会被忽略的名字                                 | 隔离复现   | 已修复   | `media-probes/media-library.test.ts`                                  | 特殊曲名回导通过       |
 | [M06](#m06) | P2   | 旧页面改名会复活已删除的空素材和空音轨                               | 隔离复现   | 待修复   | `media-probes/media-library.test.ts`                                  | —                      |
 | [M07](#m07) | P2   | 保存曲目期间切换编辑行，下一首的标签和类型会写入上一首               | 隔离复现   | 待修复   | `media-probes/media-edit.test.ts`                                     | —                      |
 | [M08](#m08) | P2   | 并发修改歌单会丢失已确认的新增，改名还能写回已删除曲目的 ID          | 隔离复现   | 待修复   | `media-probes/media-library.test.ts、media-probes/media-edit.test.ts` | —                      |
@@ -1111,7 +1130,7 @@ P0 指常规路径下的大范围不可用或不可恢复的数据损失。P1 �
 | [U16](#u16) | P3   | 窄屏 API 空状态指向了错误的位置                                      | 浏览器实测 | 待修复   | `sweep.py`                                                            | —                      |
 | [U17](#u17) | P3   | 首次上手没有区分“保存角色”和“发送开场”的必要条件                     | 界面与代码 | 待修复   | `probe.py ＋ sweep.py`                                                | —                      |
 | [S10](#s10) | P3   | 删除恢复档再导入原文件，已删除档的预设偏好重新生效                   | 隔离复现   | 待评估   | `saves-probes/saves-prefs.test.ts`                                    | —                      |
-| [S11](#s11) | P3   | 旧档润色在只读查阅和目录预览中退回原文                               | 隔离复现   | 待修复   | `saves-probes/saves-reader.test.ts`                                   | —                      |
+| [S11](#s11) | P3   | 旧档润色在只读查阅和目录预览中退回原文                               | 隔离复现   | 已排除   | `saves-probes/saves-reader.test.ts`                                   | 仅涉及未发布的旧测试档 |
 | [S12](#s12) | P3   | 总结重试累计请求和用量，却漏记前次工具调用                           | 隔离复现   | 待修复   | `saves-probes/saves-summary.test.ts`                                  | —                      |
 | [S13](#s13) | P3   | 插画中止已经落库，迟到的成功结果仍会覆盖中止记录                     | 隔离复现   | 待修复   | `saves-probes/saves-media.test.ts`                                    | —                      |
 | [S14](#s14) | P3   | 记忆重要度筛选与卡片颜色的分档不同                                   | 隔离复现   | 待修复   | `saves-probes/saves-ui.test.ts`                                       | —                      |

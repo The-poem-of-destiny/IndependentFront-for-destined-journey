@@ -1,11 +1,11 @@
 /**
- * game-pipeline.archive-background.test.ts — CTX-03 端到端验收测试 + CTX-01 管线结算门控验收：
+ * game-pipeline.archive-background.test.ts — 后台归档和 AI 结算验收：
  * 1. 人为延迟 2 次归档详情请求，证明下一回合可在简要归档落库后立即开始；分别测量输入解锁耗时与全部细化完成耗时；
  * 2. 后台串行执行、前台回合优先让路、UI 状态「正在保存记忆」与「后台完善归档 X/Y」分离；
  * 3. 旧回合临时运行令牌结束 / 下一回合中止不否决仍有效的持久化后台任务；
  * 4. 刷新恢复、切档隔离、同回合改写、回退过期写回拒收、同批部分失败不重做已完成兄弟归档、去重防重复；
  * 5. 后台向量化失败清除旧向量并记录失败原因；前台落库失败明确报错；
- * 6. CTX-01 交付结算失败在 game-pipeline.ts 中阻断虚假成功归档/摘要、补建与正文待核提示，并隔离交付实体暂存。
+ * 6. 旧档交付记录不干预摘要补建，实体直接提交。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
@@ -28,13 +28,8 @@ import {
 import { resetPromptSessionsForTest } from '@engine/prompts/prompt-session-assembler';
 import { setEngineSettingsProvider } from '@engine/runtime/engine-settings';
 import { buildStoryRecallCandidates, expandStoryRecall } from '@engine/memory/story-recall';
-import {
-  DELIVERY_PENDING_HINT_MARKER,
-  DeliverySettlementCollector,
-  recordDeliveryConflictInPlace,
-} from '@engine/state/delivery-settlement';
 import type { StoryArchiveRecordWithMeta } from '@engine/memory/story-archive';
-import type { ChatMessage, SaveSlot, TurnDeliverySettlementReport } from '@engine/types/types';
+import type { ChatMessage, SaveSlot } from '@engine/types/types';
 
 const { advance, toast, computeEmbeddingWithMetaMock } = vi.hoisted(() => ({
   advance: vi.fn(async () => {}),
@@ -805,9 +800,9 @@ describe('CTX-03: 简要归档前台先落库，详情细化异步后台运行',
   });
 });
 
-describe('CTX-01 交付结算门控接入 game-pipeline.ts', () => {
-  it('结算失败时追加正文待核提示、拦截虚假成功归档与摘要，并在补建阶段继续约束', async () => {
-    const saveId = 'save-delivery-gate';
+describe('交付按 AI 输出处理', () => {
+  it('旧档中的冲突记录不改变补建提示或重写模型摘要', async () => {
+    const saveId = 'save-legacy-delivery';
     const messages: ChatMessage[] = [
       { id: 'u1', role: 'user', content: '交付草药并领赏', timestamp: 1, saveId, turn: 1 },
       {
@@ -819,87 +814,23 @@ describe('CTX-01 交付结算门控接入 game-pipeline.ts', () => {
         turn: 1,
       },
     ];
-    const { game, pipeline } = await setupSave(saveId, messages);
+    const { pipeline } = await setupSave(saveId, messages);
     const p = pipeline as any;
-    p.runMode = 'v2';
-    p.lastStoryMessage = { id: 'a1', turn: 1, content: messages[1].content };
-    p.currentTurnMessages = messages.map((m) => ({ ...m }));
-
-    const failedOutcome = {
-      saveId,
-      sourceTurnKey: 'u1',
-      deliveryId: 'deliv-1',
-      status: 'failed' as const,
-      patchesApplied: 0,
-      errors: ['库存不足'],
-      questNames: ['采集草药'],
-      itemNames: ['草药'],
-      receiptNames: ['交货回执'],
-      conflictNotice: '【交付结算冲突·待核】 任务「采集草药」未能完成原子结算（库存不足）。',
-    };
-    const conflictReport: TurnDeliverySettlementReport = {
-      saveId,
-      sourceTurnKey: 'u1',
-      hasFailures: true,
-      conflictBanner:
-        '【交付结算冲突·待核】 任务「采集草药」未能完成原子结算（库存不足）。相关扣货、奖励、回执与任务变更已整笔回滚。',
-      outcomes: [failedOutcome],
-      failedDeliveries: [failedOutcome],
-    };
-
-    const events = p.buildEventHandlers('run-1');
-    await events.onDeliverySettlement(conflictReport);
-
-    // 1. 已展示叙事保留待核提示（幂等）且发出 warning 通知
-    expect(game.messages[1].content).toContain(DELIVERY_PENDING_HINT_MARKER);
-    expect(toast).toHaveBeenCalledWith(
-      expect.stringContaining(DELIVERY_PENDING_HINT_MARKER),
-      'warning',
-      6000,
-    );
-    await saveMessages(game.messages.map((m) => ({ ...m, saveId })));
-
-    // 2. 摘要与归档落库：拦截「采集草药」completed 归档，改写涉及段为待核，无关事件照常保留
-    p.v2SummaryDraft = {
-      archives: [
+    const profile = createDefaultSaveProfile(saveId);
+    profile.worldFlags.deliveryConflicts = {
+      u1: [
         {
-          eventName: '采集草药',
-          outcome: 'completed',
-          evidence: '委托顺利完成',
-          overview: '已交付草药并领赏',
-          detail: { cause: '', process: '', ending: '完成', promises: '', impact: '' },
+          deliveryId: 'deliv-1',
+          sourceTurnKey: 'u1',
+          questNames: ['采集草药'],
+          itemNames: ['草药'],
+          receiptNames: ['交货回执'],
+          errors: ['库存不足'],
+          conflictNotice: '【交付结算冲突·待核】 任务「采集草药」未能完成原子结算（库存不足）。',
+          recordedAt: 2,
         },
       ],
-      segments: [
-        { eventName: '采集草药', content: '交付二十株草药并收款，任务完成。' },
-        { eventName: '集市见闻', content: '在广场听到商队南下的消息。' },
-      ],
     };
-    await p.commitStoryTurnSummary();
-
-    expect(await getStoryArchives(saveId)).toEqual([]);
-    const savedSummaries = await getStoryTurnSummaries(saveId);
-    expect(savedSummaries).toHaveLength(2);
-    expect(savedSummaries.find((s) => s.eventName === '采集草药')?.content).toContain(
-      DELIVERY_PENDING_HINT_MARKER,
-    );
-    expect(savedSummaries.find((s) => s.eventName === '集市见闻')?.content).toBe(
-      '在广场听到商队南下的消息。',
-    );
-
-    // 3. 后续补建同样读取持久化冲突并注入约束、过滤虚假完成段
-    await getDatabase().storyTurnSummaries.clear();
-    const profile = createDefaultSaveProfile(saveId);
-    recordDeliveryConflictInPlace(profile, {
-      deliveryId: 'deliv-1',
-      sourceTurnKey: 'u1',
-      questNames: ['采集草药'],
-      itemNames: ['草药'],
-      receiptNames: ['交货回执'],
-      errors: ['库存不足'],
-      conflictNotice: '【交付结算冲突·待核】 任务「采集草药」未能完成原子结算（库存不足）。',
-      recordedAt: 2,
-    });
     await saveSaveProfile(profile);
     const backfillChat = vi.fn(async (_req: any) =>
       agentResult(
@@ -915,16 +846,16 @@ describe('CTX-01 交付结算门控接入 game-pipeline.ts', () => {
     const sentBackfillPrompt = String(
       backfillChat.mock.calls[0]?.[0]?.messages?.[1]?.content ?? '',
     );
-    expect(sentBackfillPrompt).toContain('<本回合结算冲突约束>');
+    expect(sentBackfillPrompt).toContain('掌柜收下二十株草药');
+    expect(sentBackfillPrompt).not.toContain('<本回合结算冲突约束>');
     const backfilled = await getStoryTurnSummaries(saveId);
-    expect(backfilled[0]?.content).toContain(DELIVERY_PENDING_HINT_MARKER);
+    expect(backfilled[0]?.content).toBe('交付草药并领赏，任务完成。');
   });
 
-  it('handleBatchEntityGen 将关联交付的回执请求路由至暂存适配器，不提前写入真实状态库', async () => {
+  it('同轮普通物品和带旧交付标识的回执按 AI 指定的收件人直接写入', async () => {
     const saveId = 'save-entity-staging';
     const { pipeline } = await setupSave(saveId);
     const p = pipeline as any;
-    const collector = new DeliverySettlementCollector(saveId, 'u1');
     const receiptMarker = {
       type: 'entity_gen_request' as const,
       rawContent: '',
@@ -937,29 +868,50 @@ describe('CTX-01 交付结算门控接入 game-pipeline.ts', () => {
         source: 'receipt',
       },
     };
-    collector.recordDispatcherDeclarations({ entityGenMarkers: [receiptMarker] });
 
+    const npcMarker = {
+      ...receiptMarker,
+      bodyText: '生成药瓶',
+      attributes: { entityType: 'item' as const, owner: '药商' },
+    };
     const realCommitSpy = vi.fn(async () => {});
     p.getStateManager = () => ({ commitDomainCommand: realCommitSpy });
-    const stagingSpy = vi.spyOn(collector, 'createStagingStateManager');
-    vi.spyOn(AgentClient.prototype, 'chat').mockResolvedValueOnce(
-      agentResult(
-        'entity_gen',
-        '<entity_result><inventory><item name="交货回执" quantity="1" type="其他" rarity="普通">药铺盖章凭据</item></inventory></entity_result>',
-      ),
-    );
+    vi.spyOn(AgentClient.prototype, 'chat')
+      .mockResolvedValueOnce(
+        agentResult(
+          'entity_gen',
+          '<entity_result><inventory><item name="药瓶" quantity="1" type="其他" rarity="普通">空瓶</item></inventory></entity_result>',
+        ),
+      )
+      .mockResolvedValueOnce(
+        agentResult(
+          'entity_gen',
+          '<entity_result><inventory><item name="交货回执" quantity="1" type="其他" rarity="普通">药铺盖章凭据</item></inventory></entity_result>',
+        ),
+      );
 
     const ctx: any = {
       userInput: '交付',
       history: [],
       characters: [{ id: 'p1', saveId, name: '旅人', type: 'player', inventory: [] }],
       agentOutputs: new Map([['story', '收到交货回执。']]),
-      deliverySettlementCollector: collector,
     };
-    await p.handleBatchEntityGen([receiptMarker], ctx);
+    await p.handleBatchEntityGen([npcMarker, receiptMarker], ctx);
 
-    expect(stagingSpy).toHaveBeenCalledWith('deliv-receipt');
-    expect(realCommitSpy).not.toHaveBeenCalled();
-    expect(collector.stagedEntityPatches.get('deliv-receipt')?.length ?? 0).toBeGreaterThan(0);
+    expect(realCommitSpy).toHaveBeenCalledTimes(2);
+    expect(realCommitSpy).toHaveBeenNthCalledWith(1, [
+      expect.objectContaining({
+        op: 'add_item',
+        target: 'characters.药商',
+        value: expect.objectContaining({ name: '药瓶' }),
+      }),
+    ]);
+    expect(realCommitSpy).toHaveBeenNthCalledWith(2, [
+      expect.objectContaining({
+        op: 'add_item',
+        target: 'characters.旅人',
+        value: expect.objectContaining({ name: '交货回执' }),
+      }),
+    ]);
   });
 });

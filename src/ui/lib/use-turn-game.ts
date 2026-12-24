@@ -17,7 +17,7 @@ import {
   type TurnMode,
 } from '@engine/turn/session';
 import { TransportError } from '@engine/turn/transport';
-import type { EditDraft, LocalAction } from '@engine/turn/actions';
+import type { EditDraft } from '@engine/turn/actions';
 import { useApiSourceStore } from '../stores/api-source-store';
 import { useSettingsStore } from '../stores/settings-store';
 import { useUIStore } from '../stores/ui-store';
@@ -34,7 +34,7 @@ import {
   isProtectedContentInstalled,
   subscribePackRuntime,
 } from '@engine/content/pack-runtime';
-import { createTurnClient } from './turn-client';
+import { createImagePromptClient, createTurnClient } from './turn-client';
 import { resolveArchivedTurnPreset, resolveTurnPreset } from './turn-presets';
 import { floorSupplements } from './floor-supplements';
 import {
@@ -68,9 +68,21 @@ export function useTurnGame() {
   const answer = ref('');
   const journal = shallowRef<JournalEntry[]>([]);
   const summaryEnabled = ref(false);
-  const summarizing = ref(false);
-  let background: AbortController | undefined;
   const view = shallowRef<TurnView>();
+  type SummaryJob = { current: TurnView; client: Awaited<ReturnType<typeof clientFor>> };
+  const background = shallowRef<{ current: TurnView; controller: AbortController }>();
+  let queued: SummaryJob | undefined;
+  function onBranch(origin: TurnView, current = view.value) {
+    return (
+      current?.floor.saveId === origin.floor.saveId &&
+      current.history.some((row) => row.id === origin.floor.id)
+    );
+  }
+  const summarizing = computed(() => !!background.value && onBranch(background.value.current));
+  function stopSummary() {
+    queued = undefined;
+    background.value?.controller.abort();
+  }
   const draft = shallowRef<FloorDraft>();
   const persisted = ref(true);
   const busy = ref(false);
@@ -128,7 +140,7 @@ export function useTurnGame() {
     protectedPack = protectedNow;
     if (!rules.value) return;
     controller?.abort();
-    background?.abort();
+    stopSummary();
     journal.value = [];
     answer.value = '';
     summaryEnabled.value = false;
@@ -165,7 +177,7 @@ export function useTurnGame() {
       draftProfiles.value = undefined;
       controller = undefined;
       busy.value = false;
-      if (disposed && !background) store.close();
+      if (disposed && !background.value) store.close();
     }
   }
 
@@ -190,8 +202,12 @@ export function useTurnGame() {
       }
       question.value = '';
       answer.value = '';
-      journal.value = [];
-      background?.abort();
+      if (queued && !onBranch(queued.current, next)) queued = undefined;
+      // 已发送的任务由原楼和租约收尾。推进时保留父链记录，切换分支时清空旧面板。
+      if (!old || !onBranch(old, next)) {
+        journal.value = [];
+        notice.value = '';
+      } else if (old.floor.id === next.floor.id) journal.value = [];
     }
     view.value = next;
   }
@@ -270,6 +286,12 @@ export function useTurnGame() {
     }
   }
 
+  async function prepareApiSources() {
+    const migration = await settings.initApiSecrets();
+    if (migration.status === 'failed') throw new Error('请先在设置中完成 API 密钥迁移');
+    await sources.initialize();
+  }
+
   async function clientFor(
     saveId: string,
     reuse: boolean,
@@ -278,9 +300,7 @@ export function useTurnGame() {
     saved?: import('@engine/turn/preset-config').PresetPatch,
     archived = false,
   ) {
-    const migration = await settings.initApiSecrets();
-    if (migration.status === 'failed') throw new Error('请先在设置中完成 API 密钥迁移');
-    await sources.initialize();
+    await prepareApiSources();
     const client = createTurnClient(settings.settings.apiPool, selection.value, legacySource);
     if (rules.value?.presetFromPack) {
       if (reuse) {
@@ -303,14 +323,23 @@ export function useTurnGame() {
     return client;
   }
 
-  async function refreshJournal() {
-    const current = view.value;
-    if (!current) return;
-    const records = await store.journal(
-      current.floor.saveId,
-      current.history.map((h) => h.id),
-    );
-    if (!disposed && current.head === view.value?.head && rules.value) journal.value = records;
+  let journalRead = 0;
+  async function refreshJournal(origin = view.value) {
+    const source = rules.value;
+    if (!source || !origin) return;
+    const readId = ++journalRead;
+    while (!disposed && view.value && onBranch(origin) && source === rules.value) {
+      const current = view.value;
+      const records = await store.journal(
+        current.floor.saveId,
+        current.history.map((h) => h.id),
+      );
+      if (disposed || source !== rules.value || readId !== journalRead) return;
+      // 读取期间又推进了一楼时，按最新父链重读，不能让旧的待完成记录留在面板上。
+      if (current.head !== view.value?.head) continue;
+      journal.value = records;
+      return records;
+    }
   }
   const openJournal = () =>
     guard(async () => {
@@ -365,10 +394,22 @@ export function useTurnGame() {
     current: TurnView,
     client: Awaited<ReturnType<typeof clientFor>>,
   ) {
-    if (background || disposed || !client.preset?.prompt.plugin?.background) return;
+    if (disposed || !rules.value) return;
+    if (!client.preset?.prompt.plugin?.background) {
+      queued = undefined;
+      return;
+    }
+    if (background.value) {
+      // 新剧情只保留最新一次触发。前一个任务落库后，预设再按已覆盖范围规划。
+      queued = { current, client };
+      return;
+    }
     const job = new AbortController();
-    background = job;
-    summarizing.value = true;
+    const source = rules.value;
+    const pluginId = client.preset.prompt.plugin.definition.id;
+    background.value = { current, controller: job };
+    const visible = () => !disposed && source === rules.value && onBranch(current);
+    let message = '';
     try {
       const completed = await summarizeBranch(
         store,
@@ -377,24 +418,37 @@ export function useTurnGame() {
         job.signal,
         undefined,
         undefined,
-        rules.value?.creationEntries,
+        source.creationEntries,
+        visible,
       );
-      if (completed && view.value?.head === current.head && !disposed)
-        notice.value = '本分支总结已更新，可在场外讨论中查看。';
+      if (completed) message = '本分支总结已更新，可在场外讨论中查看。';
     } catch (e) {
-      if (!job.signal.aborted && !disposed && view.value?.head === current.head)
-        notice.value = '剧情已保存。' + (e instanceof Error ? e.message : '后台总结未完成');
+      if (!job.signal.aborted)
+        message = '剧情已保存。' + (e instanceof Error ? e.message : '后台总结未完成');
     } finally {
-      if (!disposed && view.value?.head === current.head) await refreshJournal().catch(() => {});
-      background = undefined;
-      summarizing.value = false;
+      if (visible()) {
+        const records = await refreshJournal(current).catch(() => undefined);
+        const problem = records?.find(
+          (entry) =>
+            entry.pluginId === pluginId &&
+            entry.kind !== 'discussion' &&
+            (entry.status === 'failed' || entry.status === 'pending'),
+        );
+        if (problem)
+          message = (problem.error || '上一次总结尚未完成') + '。可在场外讨论 → 总结中重试或删除。';
+        if (visible() && message) notice.value = message;
+      }
+      background.value = undefined;
+      const next = queued;
+      queued = undefined;
+      if (next && onBranch(next.current)) void automaticSummary(next.current, next.client);
       if (disposed && !busy.value) store.close();
     }
   }
   function summarize(kind?: SummaryMode, retry?: JournalEntry) {
     return guard(async () => {
       const current = view.value;
-      if (!current || disposed || background || unsaved.value) return;
+      if (!current || disposed || summarizing.value || unsaved.value) return;
       controller = new AbortController();
       const signal = controller.signal;
       stage.value = 'prepare';
@@ -622,13 +676,6 @@ export function useTurnGame() {
       await task(current, engine);
     }, strict);
   }
-  const act = (action: LocalAction, strict = false) =>
-    writeFloor(async ({ floor, head }, session) => {
-      const result = await session.local(floor.saveId, head, action);
-      await finish(floor.saveId, result);
-      if (strict && result.status !== 'saved') throw new Error('操作未保存，请先处理草稿');
-    }, strict);
-
   const edit = (label: string, change: (draft: EditDraft) => void, editSeed?: number) =>
     writeFloor(async ({ floor, head }, session) => {
       if (await session.edit(floor.saveId, head, label, change, editSeed)) await read(floor.saveId);
@@ -652,8 +699,8 @@ export function useTurnGame() {
     return !disposed && saveId === active.value?.saveId ? result : undefined;
   };
 
-  // 插画提示等单次请求复用对话连接与预设的后台参数，不触发剧情结算。
-  async function ask(system: string, text: string, signal?: AbortSignal) {
+  // 插画提示词只用图像设置里指定的模型和采样参数，切换存档或内容包后丢弃结果。
+  async function askImagePrompt(system: string, text: string, signal?: AbortSignal) {
     const floor = active.value;
     if (!floor) throw new Error('当前没有存档');
     const job = new AbortController();
@@ -669,16 +716,18 @@ export function useTurnGame() {
           throw new Error('存档或内容包已切换，本次结果已丢弃');
       };
       ensure();
-      const client = await clientFor(floor.saveId, false);
-      const card = client.preset?.prompt ?? current.prompt;
-      if (!card) throw new Error('未加载预设');
+      await prepareApiSources();
       ensure();
+      const client = createImagePromptClient(
+        settings.settings,
+        settings.projectAgentDefaults?.agents,
+      );
       const result = await client.transport(
         {
           model: client.model,
           provider: client.provider,
-          sampling: { ...(card.backgroundSampling ?? card.sampling), ...client.sampling },
-          ...(card.stream === false ? { stream: false } : {}),
+          sampling: client.sampling,
+          ...(current.prompt?.stream === false ? { stream: false } : {}),
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: text },
@@ -849,8 +898,8 @@ export function useTurnGame() {
     for (const job of sideJobs) job.abort();
     window.removeEventListener('beforeunload', beforeUnload);
     if (canCancel.value) controller?.abort();
-    background?.abort();
-    if (!busy.value && !background) store.close();
+    stopSummary();
+    if (!busy.value && !background.value) store.close();
   });
 
   return {
@@ -871,7 +920,9 @@ export function useTurnGame() {
     editSummary,
     setJournalVisibility,
     summarize,
-    cancelSummary: () => background?.abort(),
+    cancelSummary: () => {
+      if (summarizing.value) stopSummary();
+    },
     discuss,
     view,
     active,
@@ -900,11 +951,10 @@ export function useTurnGame() {
     library,
     directory,
     generate,
-    act,
     edit,
     readFloor,
     annotate,
-    ask,
+    askImagePrompt,
     checkout,
     recover,
     discard,

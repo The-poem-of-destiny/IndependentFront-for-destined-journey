@@ -32,147 +32,57 @@ function mountPanel() {
   return fixture.panel(ItemsPanel);
 }
 
-describe('ItemsPanel — 重铸', () => {
-  it('按持有者和原卡完整数据发送一次重铸，保留旧楼、同名装备、数量和未改字段，品质重排后列表与详情仍选中背包目标', async () => {
-    const wrapper = mountPanel();
-    const potion = wrapper.findAll('.item-row').find((row) => row.text().includes('生命药水'))!;
-    await potion.trigger('click');
-    expect(wrapper.get('.d-desc').text()).toBe('回血药水');
-    await wrapper.get('.rewrite-btn').trigger('click');
-    expect(wrapper.find('.rewrite-body').exists()).toBe(true);
-    await wrapper.get('.rewrite-desc').setValue('  生命药水效果不对，应该回 50 HP  ');
-    fixture.ask.mockResolvedValueOnce(
-      JSON.stringify({ 描述: '强效药水', 品质: '史诗', 效果: { 恢复: '生命值+50' } }),
-    );
-    await wrapper.get('.rewrite-confirm').trigger('click');
-    await flushPromises();
-    expect(fixture.ask).toHaveBeenCalledOnce();
-    expect(fixture.request()).toEqual({
-      持有者: '理查德',
-      等级: 8,
-      职业: ['术士'],
-      生命层级: '英雄',
-      名称: '生命药水',
-      分区: '背包',
-      当前条目: fixture.source.主角.背包.生命药水,
-      重铸要求: '生命药水效果不对，应该回 50 HP',
-    });
-    expect(fixture.edit).toHaveBeenCalledOnce();
-    expect(fixture.current.value.parentId).toBe('0');
-    expect(fixture.data().主角.背包.生命药水).toMatchObject({
-      数量: 3,
-      类型: '消耗品',
-      效果: { 恢复: '生命值+50' },
-    });
-    expect(fixture.source.主角.背包.生命药水.描述).toBe('回血药水');
-    expect(wrapper.findAll('.item-row')[0].classes()).toContain('selected');
-    expect(wrapper.get('.item-row.selected').text()).toContain('生命药水');
-    expect(wrapper.get('.d-name').text()).toBe('生命药水');
-    expect(wrapper.get('.d-desc').text()).toBe('强效药水');
-    expect(wrapper.get('.fx-desc').text()).toBe('生命值+50');
-    expect(wrapper.find('.rewrite-body').exists()).toBe(false);
-    expect(mockUi.toast).toHaveBeenCalledWith(expect.stringContaining('生命药水'), 'success');
-  });
-  it('重铸修改了类型时退出失效筛选，列表与详情继续选中同一件物品', async () => {
+describe('ItemsPanel — 重铸行动', () => {
+  it.each([
+    ['背包', '生命药水', '背包物品'],
+    ['背包', '精铁长剑', '背包物品'],
+    ['装备', '精铁长剑', '装备'],
+    ['技能', '火球术', '技能'],
+    ['技能', '血祭', '技能'],
+  ])('%s里的%s只填入主角、分区、名称和要求，不写回楼层', async (tab, name, group) => {
     const wrapper = mountPanel();
     await wrapper
-      .findAll('.filter-bar button')
-      .find((b) => b.text() === '消耗品')!
+      .findAll('.cat-tabs button')
+      .find((b) => b.text().startsWith(tab))!
       .trigger('click');
-    expect(wrapper.findAll('.item-row')).toHaveLength(1);
-    fixture.ask.mockResolvedValueOnce(JSON.stringify({ 类型: '材料' }));
+    await wrapper
+      .findAll('.item-row')
+      .find((r) => r.text().includes(name))!
+      .trigger('click');
     await wrapper.get('.rewrite-btn').trigger('click');
+    await wrapper.get('.rewrite-desc').setValue('  保留原有特性  ');
+    expect(wrapper.get('.rewrite-confirm').text()).toContain('写入行动');
     await wrapper.get('.rewrite-confirm').trigger('click');
-    await flushPromises();
-    expect(wrapper.get('.filter-bar .active').text()).toBe('全部');
-    expect(wrapper.get('.item-row.selected').text()).toContain('生命药水');
-    expect(wrapper.get('.item-row.selected .i-tag').text()).toBe('材料');
-    expect(wrapper.get('.d-name').text()).toBe('生命药水');
-    expect(mockUi.toast).toHaveBeenCalledWith(expect.stringContaining('生命药水'), 'success');
-  });
-  it('装备读取实际位置、效果和标签，不误改同名背包物品', async () => {
-    const wrapper = mountPanel();
-    await wrapper.findAll('.cat-tabs button')[1].trigger('click');
-    await wrapper.get('.rewrite-btn').trigger('click');
-    await wrapper.get('.rewrite-confirm').trigger('click');
-    await flushPromises();
-    expect(fixture.request()).toMatchObject({
-      分区: '装备',
-      名称: '精铁长剑',
-      当前条目: fixture.source.主角.装备.精铁长剑,
-      重铸要求: '',
-    });
-    expect(fixture.data().主角.装备.精铁长剑).toEqual({
-      ...fixture.source.主角.装备.精铁长剑,
-      描述: '重铸后的描述',
-    });
-    expect(fixture.data().主角.背包.精铁长剑.描述).toBe('备用剑');
-    expect(wrapper.get('.d-desc').text()).toBe('重铸后的描述');
-  });
-  it.each(['火球术', '血祭'] as const)(
-    '技能 %s 按原文传递数值或自由文本消耗、效果和类型，允许修改消耗',
-    async (name) => {
-      const wrapper = mountPanel();
-      await wrapper.findAll('.cat-tabs button')[2].trigger('click');
-      await wrapper
-        .findAll('.item-row')
-        .find((r) => r.text().includes(name))!
-        .trigger('click');
-      await wrapper.get('.rewrite-btn').trigger('click');
-      fixture.ask.mockResolvedValueOnce(JSON.stringify({ 消耗: '两枚魂石' }));
-      await wrapper.get('.rewrite-confirm').trigger('click');
-      await flushPromises();
-      expect(fixture.request()).toMatchObject({
-        分区: '技能',
-        名称: name,
-        当前条目: fixture.source.主角.技能[name],
-      });
-      expect(fixture.data().主角.技能[name]).toEqual({
-        ...fixture.source.主角.技能[name],
-        消耗: '两枚魂石',
-      });
-      expect(wrapper.get('.detail').text()).toContain('两枚魂石');
-    },
-  );
-  it('回复格式错误时保留旧数据、说明与重试入口', async () => {
-    const wrapper = mountPanel();
-    fixture.ask.mockResolvedValueOnce('不合规回复');
-    await wrapper.get('.rewrite-btn').trigger('click');
-    await wrapper.get('.rewrite-desc').setValue('需要增加攻击力');
-    await wrapper.get('.rewrite-confirm').trigger('click');
-    await flushPromises();
-    expect(mockUi.toast).toHaveBeenCalledWith(expect.stringContaining('不是有效的 JSON'), 'error');
-    expect(fixture.edit).not.toHaveBeenCalled();
-    expect(fixture.current.value).toBe(fixture.opening);
-    expect(wrapper.get('textarea').element.value).toEqual('需要增加攻击力');
-    await wrapper.get('.rewrite-confirm').trigger('click');
-    await flushPromises();
-    expect(fixture.edit).toHaveBeenCalledOnce();
-  });
-  it.each(['切换条目', '取消重铸', '关闭面板'])('%s 会中止请求，忽略迟到回复', async (action) => {
-    const wrapper = mountPanel();
-    let resolve!: (text: string) => void;
-    fixture.ask.mockImplementationOnce(
-      () =>
-        new Promise((done) => {
-          resolve = done;
-        }),
+    expect(fixture.fill).toHaveBeenCalledExactlyOnceWith(
+      '我想重铸主角「理查德」的' + group + '「' + name + '」。保留原有特性',
     );
-    await wrapper.get('.rewrite-btn').trigger('click');
-    await wrapper.get('.rewrite-confirm').trigger('click');
-    expect(wrapper.get('.rewrite-confirm').attributes('disabled')).toBeDefined();
-    if (action === '关闭面板') wrapper.unmount();
-    else {
-      if (action === '切换条目') await wrapper.findAll('.item-row')[1].trigger('click');
-      else await wrapper.get('.rewrite-btn').trigger('click');
-      expect(wrapper.find('.rewrite-body').exists()).toBe(false);
-    }
-    expect(fixture.ask.mock.calls[0][2]?.aborted).toBe(true);
-    resolve(JSON.stringify({ 描述: '迟到的回复' }));
-    await flushPromises();
     expect(fixture.edit).not.toHaveBeenCalled();
+    expect(fixture.current.value.data.stat).toEqual(fixture.source);
+    expect(wrapper.find('.rewrite-body').exists()).toBe(false);
+    expect(wrapper.find('.remove-btn').exists()).toBe(false);
     expect(mockUi.toast).not.toHaveBeenCalled();
   });
+
+  it.each(['切换条目', '切换楼层', '收起重铸', '关闭面板'])(
+    '%s 会清空未确认的重铸要求',
+    async (action) => {
+      const wrapper = mountPanel();
+      await wrapper.get('.rewrite-btn').trigger('click');
+      await wrapper.get('.rewrite-desc').setValue('短剑改成长剑');
+      if (action === '关闭面板') wrapper.unmount();
+      else {
+        if (action === '切换条目') await wrapper.findAll('.item-row')[1].trigger('click');
+        else if (action === '切换楼层') fixture.current.value = { ...fixture.opening, id: '2' };
+        else await wrapper.get('.rewrite-btn').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('.rewrite-body').exists()).toBe(false);
+        await wrapper.get('.rewrite-btn').trigger('click');
+        expect(wrapper.get('textarea').element.value).toBe('');
+      }
+      expect(fixture.fill).not.toHaveBeenCalled();
+      expect(fixture.edit).not.toHaveBeenCalled();
+    },
+  );
 });
 
 /**

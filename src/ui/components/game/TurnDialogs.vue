@@ -47,7 +47,6 @@ const {
   selection,
   endpoints,
   library,
-  act,
   recover,
   discard,
   exportDiagnostics,
@@ -172,7 +171,7 @@ const tool = computed(() => {
       @checkout="switchFloor"
     />
     <template v-else>
-      <TurnActions :floor="active.data" :busy="blocked || revise" @action="act" />
+      <TurnActions :floor="active.data" :busy="blocked || revise" @action="floor?.fill($event)" />
     </template>
     <p v-if="error" role="alert">{{ filter(error) }}</p>
     <p v-if="notice" role="status">{{ filter(notice) }}</p>

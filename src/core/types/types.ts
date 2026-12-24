@@ -2191,10 +2191,6 @@ export interface AgentContext {
 
   /** 存档级游戏时间（供 memory_summary 等 Agent 注入时间上下文） */
   gameTime?: GameTime;
-  /** 本回合来源键（StoryTurn.key / 首个消息 id），供交付结算去重与冲突落账（CTX-01） */
-  sourceTurnKey?: string;
-  /** 本回合交付结算收集器（由 AgentOrchestrator.run 注入，供 entity_gen 侧链暂存交付补丁） */
-  deliverySettlementCollector?: import('../state/delivery-settlement').DeliverySettlementCollector;
 
   /**
    * 🆕 daily_check（Phase 3）：**本轮**推进的游戏时间（分钟）。
@@ -2852,93 +2848,6 @@ export interface AgentActivityRun {
   failure?: TurnFailureInfo;
 }
 
-/** 单笔交付结算的结果状态（CTX-01） */
-export type DeliverySettlementStatus = 'committed' | 'failed' | 'duplicate';
-
-/** 单笔交付在锁内复核的结构化预期净变更契约（CTX-01） */
-export interface DeliveryNetContract {
-  /** 是否源自调度器权威声明（true 时严控未声明金钱/FP/物品/任务终态变动） */
-  strict: boolean;
-  /** 角色金钱预期净变动 */
-  moneyDeltas: Array<{
-    payee: string;
-    /** 明确数额净变动；省略且 requirePositive=true 时要求实际净变动 > 0 */
-    expectedDelta?: number;
-    requirePositive?: boolean;
-  }>;
-  /** 存档级命运点（FP）预期净变动 */
-  fpDelta?: {
-    expectedDelta?: number;
-    requirePositive?: boolean;
-  };
-  /** 角色物品与回执/装备预期净数量变动（afterQty - beforeQty === expectedDelta） */
-  itemDeltas: Array<{
-    owner: string;
-    itemName: string;
-    expectedDelta: number;
-    isReceiptOrReward?: boolean;
-  }>;
-  /** 预期终态存在的非物品类生成实体（技能/状态/角色/登神） */
-  expectedEntities: Array<{
-    entityType: 'skill' | 'status' | 'character' | 'ascension';
-    owner?: string;
-    name: string;
-  }>;
-  /** 预期任务终态 */
-  questExpectations: Array<{
-    operation: 'upsert' | 'remove';
-    name?: string;
-    expectedStatus?: string;
-  }>;
-  /** 本笔交付允许触及的任务名集合（strict=true 时用于拒绝未声明任务变更） */
-  allowedQuestNames: string[];
-  /** 是否禁止同任务在单笔交付内出现矛盾写入（upsert/remove 混用或多重冲突状态） */
-  forbidQuestContradictions: boolean;
-}
-
-/** 单笔交付原子结算的回报（CTX-01） */
-export interface DeliverySettlementOutcome {
-  deliveryId: string;
-  saveId: string;
-  sourceTurnKey: string;
-  status: DeliverySettlementStatus;
-  /** 关联的任务名 */
-  questNames: string[];
-  /** 关联的交付物品名（扣货/增量） */
-  itemNames: string[];
-  /** 关联的回执/奖励物品名 */
-  receiptNames: string[];
-  /** 失败原因列表（status === 'failed' 时非空） */
-  errors: string[];
-  /** 面向玩家与待核提示的中文说明 */
-  conflictNotice?: string;
-  /** 本笔交付实际应用的补丁数（committed 时 > 0，failed/duplicate 时为 0） */
-  patchesApplied: number;
-}
-
-/** 整回合的交付结算汇总报告（CTX-01） */
-export interface TurnDeliverySettlementReport {
-  saveId: string;
-  sourceTurnKey: string;
-  outcomes: DeliverySettlementOutcome[];
-  hasFailures: boolean;
-  failedDeliveries: DeliverySettlementOutcome[];
-  /** 汇总的冲突与待核提示文案（存在失败时非空） */
-  conflictBanner?: string;
-}
-
-/** 持久化在 SaveProfile.worldFlags 中的未解决交付冲突记录（供后续摘要补建约束，CTX-01） */
-export interface DeliveryConflictRecord {
-  deliveryId: string;
-  sourceTurnKey: string;
-  questNames: string[];
-  itemNames: string[];
-  receiptNames: string[];
-  errors: string[];
-  conflictNotice: string;
-  recordedAt: number;
-}
-
 /** 编排器运行记录 */
 export interface OrchestratorRun {
   id: string;
@@ -2949,8 +2858,6 @@ export interface OrchestratorRun {
   currentStage: string | null;
   agentResults: Map<string, AgentResult>;
   status: 'idle' | 'running' | 'completed' | 'failed';
-  /** 本回合交付原子结算报告（无交付事务时缺席，CTX-01） */
-  deliverySettlement?: TurnDeliverySettlementReport;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -4373,9 +4280,6 @@ export type DetectedMarker =
 /** 实体生成类型（`<entity_gen_request type="...">` 的取值） */
 export type EntityGenType = 'character' | 'skill' | 'equipment' | 'item' | 'status' | 'ascension';
 
-/** 已有物品更新操作类型（`<item_update_request operation="...">`） */
-export type ItemUpdateOperation = 'add' | 'consume' | 'transfer' | 'modify' | 'equip' | 'unequip';
-
 /**
  * <entity_gen_request> 标记 — request_dispatcher 检测到新实体（角色/技能/装备/道具/状态/登神）时输出。
  *
@@ -4388,7 +4292,7 @@ export interface EntityGenRequestMarker extends DetectedMarkerBase {
   attributes: {
     /** 实体类型（XML 属性名就是 `type`，此处字段名 entityType 避免与 marker 判别字段冲突） */
     entityType: EntityGenType;
-    /** 可选显式实体名称（供交付回执/奖励精确身份绑定，CTX-01） */
+    /** 可选显式实体名称 */
     name?: string;
     /** 可选显式目标实体名称别名（等价于 name） */
     target?: string;
@@ -4398,7 +4302,7 @@ export interface EntityGenRequestMarker extends DetectedMarkerBase {
     owner?: string;
     /** 来源: craft | loot | gift | story */
     source?: string;
-    /** 交付关联标识（同一交付的回执/奖励实体先暂存，由交付结算原子提交，CTX-01） */
+    /** 兼容旧预设的关联标识，仅作元数据 */
     deliveryId?: string;
     /** character 专用：指定名字（可能为空，空则 AI 自取名） */
     characterName?: string;
@@ -4418,12 +4322,12 @@ export interface CharUpdateRequestMarker extends DetectedMarkerBase {
   type: 'char_update_request';
   attributes: {
     target: string; // 必填：角色 ID
-    /** 交付关联标识（同一交付的奖励/扣款绑定，CTX-01） */
+    /** 兼容旧预设的关联标识 */
     deliveryId?: string;
-    /** 可选结构化金钱变化量（供交付结算核验，CTX-01） */
+    /** 可选结构化金钱变化量 */
     money?: string;
     moneyDelta?: string;
-    /** 可选结构化命运点变化量（供交付结算核验，CTX-01） */
+    /** 可选结构化命运点变化量 */
     fp?: string;
     fpDelta?: string;
   };
@@ -4441,28 +4345,10 @@ export interface ItemUpdateRequestMarker extends DetectedMarkerBase {
     operation: string; // add | consume | transfer | modify | equip | unequip
     quantity?: string;
     owner?: string;
-    /** 可选接收方角色名（operation="transfer" 时用于严格核验接收方，CTX-01） */
+    /** 可选接收方角色名 */
     to?: string;
     recipient?: string;
-    /** 交付关联标识（同一交付的增减/转移绑定，CTX-01） */
-    deliveryId?: string;
-  };
-  bodyText: string;
-}
-
-/**
- * <quest_update_request> 标记 — request_dispatcher 检测到任务变更时输出。
- * 由 Stage 3 vars_update 转为 quests.upsert / remove，并可经 deliveryId 与交付结算关联。
- */
-export interface QuestUpdateRequestMarker {
-  type: 'quest_update_request';
-  rawContent: string;
-  position: number;
-  attributes: {
-    operation: string; // upsert | remove
-    name?: string;
-    /** 可选结构化目标状态（如 已完成 / 进行中 / 已失败，CTX-01） */
-    status?: string;
+    /** 兼容旧预设的关联标识 */
     deliveryId?: string;
   };
   bodyText: string;
