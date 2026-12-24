@@ -19,10 +19,12 @@ import AboutSection from '../settings/AboutSection.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import PlaytestConsentCard from './PlaytestConsentCard.vue';
 import PlaytestRatingBar from './PlaytestRatingBar.vue';
+import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
 import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
+import { activePlaytestSurvey, hasSubmittedPlaytestSurvey } from '../../lib/playtest-client';
 import { getActivePackPayload } from '@engine/content/pack-runtime';
 import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
 
@@ -126,6 +128,9 @@ const currentQuote = ref(0);
 let quoteTimer: ReturnType<typeof setInterval> | null = null;
 
 const aboutOpen = ref(false);
+const surveyOpen = ref(false);
+const activeSurvey = computed(() => activePlaytestSurvey());
+const surveySubmitted = computed(() => hasSubmittedPlaytestSurvey(activeSurvey.value?.id));
 const showDevButton = ref(false);
 // 🔒 P1-14: 快速测试按钮仅 DEV 构建存在 —— 生产构建不应有可清库/建测试存档的入口。
 // 🔴 必须写成字面量 `import.meta.env.DEV ? … : null`：生产构建里整个分支、DevQuickTestRow
@@ -175,6 +180,10 @@ function exitApp() {
 }
 
 function loadGame(saveId: string) {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   ui.navigate(turnCardEnabled ? 'turn' : 'game', saveId);
 }
 
@@ -202,6 +211,10 @@ async function loadSaves() {
 }
 
 async function startOrContinue() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   // 首页刚挂载时存档列表仍可能在读取中；点击不能因此误入新建流程。
   await ensureSavesLoaded();
 
@@ -343,6 +356,18 @@ async function startOrContinue() {
           >
             <i class="btn-icon fa-solid fa-gear" aria-hidden="true"></i>设 置
           </AppButton>
+          <AppButton
+            v-if="activeSurvey"
+            variant="secondary"
+            size="lg"
+            block
+            class="btn-survey"
+            @click="surveyOpen = true"
+          >
+            <i class="btn-icon fa-solid fa-clipboard-list" aria-hidden="true"></i
+            >{{ activeSurvey.entryLabel || '填 写 问 卷' }}
+            <span v-if="surveySubmitted" class="survey-done-badge">已填</span>
+          </AppButton>
           <div class="btn-row">
             <AppButton
               variant="ghost"
@@ -388,6 +413,8 @@ async function startOrContinue() {
     <AppModal :open="aboutOpen" title="关于" size="lg" @update:open="aboutOpen = $event">
       <AboutSection />
     </AppModal>
+    <!-- 实机测试常驻问卷入口弹窗（中心服下发非空问卷时开放） -->
+    <PlaytestSurveyModal :open="surveyOpen" entry="home" @close="surveyOpen = false" />
   </div>
 </template>
 
@@ -785,6 +812,17 @@ async function startOrContinue() {
 .btn-icon {
   font-size: 1.1em;
   margin-right: 4px;
+}
+
+.survey-done-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 0.72em;
+  line-height: 1.4;
+  color: var(--theme-primary);
+  background: color-mix(in srgb, var(--theme-primary) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--theme-primary) 40%, transparent);
+  border-radius: 999px;
 }
 
 .btn-row {

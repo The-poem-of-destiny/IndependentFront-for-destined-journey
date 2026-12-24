@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import type { PlaytestReport } from '@engine/types/types-playtest';
-import { claimPlaytestRatingPrompt, submitPlaytestReport } from '../../lib/playtest-client';
+import {
+  activePlaytestSurvey,
+  claimPlaytestRatingPrompt,
+  submitPlaytestReport,
+} from '../../lib/playtest-client';
 import { useUIStore } from '../../stores/ui-store';
 import AppButton from '../shared/AppButton.vue';
+import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
 
 /**
- * 实机测试「本局评价」（设计 §5 第 4 条）：从游戏页回到首页时，底部一行 1–5 星 + 一句话。
+ * 实机测试退出游戏后的弹出入口（设计 §5 第 4 条）：从游戏页回到首页时触发。
  *
+ * - 中心服下发了非空问卷时，直接弹出问卷弹窗替换打分条；
+ * - 问卷表单为空时，回退显示底部 1–5 星 + 一句话评价条。
  * 克制：本次会话 ≥ 5 回合、同一天最多出现一次、可关闭；判定全在 `claimPlaytestRatingPrompt`。
- * 首页随视图切换重新挂载，所以挂载时判定一次即可。
  */
 const ui = useUIStore();
 const visible = ref(false);
+const surveyPromptOpen = ref(false);
 const rating = ref<NonNullable<PlaytestReport['rating']>>();
 const comment = ref('');
 const submitting = ref(false);
@@ -20,7 +27,12 @@ const canSubmit = computed(() => rating.value !== undefined && !submitting.value
 const stars = [1, 2, 3, 4, 5] as const;
 
 onMounted(() => {
-  visible.value = claimPlaytestRatingPrompt();
+  if (!claimPlaytestRatingPrompt()) return;
+  if (activePlaytestSurvey()) {
+    surveyPromptOpen.value = true;
+  } else {
+    visible.value = true;
+  }
 });
 
 async function submit() {
@@ -43,6 +55,7 @@ async function submit() {
 </script>
 
 <template>
+  <PlaytestSurveyModal :open="surveyPromptOpen" entry="prompt" @close="surveyPromptOpen = false" />
   <form v-if="visible" class="rating-bar" aria-label="本局评价" @submit.prevent="submit">
     <span class="rating-title">这局玩得怎么样？</span>
     <span class="rating-stars" role="radiogroup" aria-label="评分">

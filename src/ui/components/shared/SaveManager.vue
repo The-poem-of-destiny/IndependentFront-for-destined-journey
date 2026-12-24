@@ -75,16 +75,42 @@ async function canSwitch(reason: string) {
   return !turn.input.trim() || (await turn.confirmReplace(reason));
 }
 
+const webPreviewLocked = computed(() => isWebPreviewLocked());
+
 async function resumeTurn(saveId: string) {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   if (!turn || turn.busy) return;
   if (turn.active?.saveId === saveId) return close();
   if (await canSwitch('即将切换到另一个存档。')) await turn.resume(saveId);
+}
+
+function newTurnGame() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  void turn?.newGame();
+}
+
+function openTurnImportPicker() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  picker.value?.click();
 }
 
 async function importTurn(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   if (file && turn && (await canSwitch('导入后会打开恢复档。'))) await turn.restore(file);
 }
 
@@ -308,6 +334,10 @@ function newGame() {
 }
 
 function loadGame(saveId: string) {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   // 前门提示：模式不匹配时留在存档窗口里说明原因（游戏页载入时还会再判一次，那里是权威闸门）
   const admission = decideStoryContextAdmission(
     game.saves.find((save) => save.id === saveId),
@@ -616,18 +646,22 @@ function formatTime(timestamp: number) {
               variant="ghost"
               size="sm"
               :disabled="!turn.canLeave"
-              @click="turn.newGame"
+              @click="newTurnGame"
               >新建存档</AppButton
             >
             <AppButton
-              v-else
+              v-else-if="!webPreviewLocked"
               variant="ghost"
               size="sm"
               :disabled="!turn.canLeave"
               @click="turn.settings('content-pack')"
               >管理内容包</AppButton
             >
-            <AppButton variant="ghost" size="sm" :disabled="!turn.canLeave" @click="picker?.click()"
+            <AppButton
+              variant="ghost"
+              size="sm"
+              :disabled="!turn.canLeave"
+              @click="openTurnImportPicker"
               >导入备份</AppButton
             >
             <input

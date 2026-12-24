@@ -16,6 +16,7 @@ import {
   type TurnOutcome,
   type TurnMode,
 } from '@engine/turn/session';
+import { TransportError } from '@engine/turn/transport';
 import type { EditDraft, LocalAction } from '@engine/turn/actions';
 import { useApiSourceStore } from '../stores/api-source-store';
 import { useSettingsStore } from '../stores/settings-store';
@@ -41,6 +42,7 @@ import {
   waitForFloorPlugins,
   whenPluginWritesSettled,
 } from './plugin-run-signals';
+import { recordFloorTurnEnd } from './playtest-client';
 import { useContentStore } from '../stores/content-store';
 
 type Directory = Awaited<ReturnType<FloorStore['list']>>;
@@ -488,8 +490,12 @@ export function useTurnGame() {
         await waitForFloorPlugins(floor.saveId);
       await whenPluginWritesSettled();
       if (signal.aborted || !engine || disposed) return;
+      const startedAt = Date.now();
+      const parentHistoryLen = view.value?.history.length ?? 1;
       emitPluginTurnSignal({ type: 'turn.start', saveId: floor.saveId });
       let savedTurn = false;
+      let outcome: TurnOutcome | undefined;
+      let thrownError: unknown;
       try {
         const result = await engine.generate({
           saveId: floor.saveId,
@@ -514,6 +520,7 @@ export function useTurnGame() {
             );
           },
         });
+        outcome = result;
         await finish(
           floor.saveId,
           result,
@@ -524,11 +531,52 @@ export function useTurnGame() {
           savedTurn = true;
           void automaticSummary(view.value, client);
         }
+      } catch (err) {
+        thrownError = err;
+        throw err;
       } finally {
         emitPluginTurnSignal({
           type: savedTurn ? 'turn.end' : 'turn.failed',
           saveId: floor.saveId,
         });
+        const status: 'completed' | 'failed' | 'cancelled' = savedTurn
+          ? 'completed'
+          : signal.aborted || outcome?.status === 'cancelled'
+            ? 'cancelled'
+            : 'failed';
+        const turnIndex = savedTurn
+          ? Math.max(0, (view.value?.history.length ?? parentHistoryLen + 1) - 1)
+          : Math.max(
+              0,
+              mode === 'rebuild' || mode === 'resample' ? parentHistoryLen - 1 : parentHistoryLen,
+            );
+        const metrics = savedTurn
+          ? row(view.value?.floor.data.runtime.metrics)
+          : outcome?.status === 'draft'
+            ? row(outcome.draft.runtime?.metrics)
+            : thrownError instanceof TransportError && thrownError.metrics
+              ? thrownError.metrics
+              : undefined;
+        const errText =
+          outcome?.status === 'draft'
+            ? outcome.draft.error
+            : thrownError instanceof Error
+              ? thrownError.message
+              : thrownError !== undefined
+                ? String(thrownError)
+                : undefined;
+        void recordFloorTurnEnd(
+          {
+            turn: turnIndex,
+            status,
+            durationMs: Math.max(0, Date.now() - startedAt),
+            protocol: client.provider,
+            model: client.model,
+            metrics,
+            error: errText,
+          },
+          floor.saveId,
+        );
       }
     });
 

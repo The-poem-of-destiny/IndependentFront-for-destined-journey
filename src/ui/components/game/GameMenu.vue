@@ -3,7 +3,11 @@ import { computed, ref, watch } from 'vue';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmLeaveGame } from '../../lib/leave-game-guard';
 import AppModal from '../shared/AppModal.vue';
-import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
+import {
+  activePlaytestSurvey,
+  hasSubmittedPlaytestSurvey,
+  isPlaytestFeedbackVisible,
+} from '../../lib/playtest-client';
 import {
   usePluginContributions,
   type PluginContributionEntry,
@@ -24,8 +28,9 @@ import {
 const props = defineProps<{ open: boolean; turn?: boolean; locked?: boolean }>();
 const emit = defineEmits<{
   close: [];
-  navigate: [id: Exclude<MenuAction, 'help' | 'feedback'>];
+  navigate: [id: Exclude<MenuAction, 'help' | 'feedback' | 'survey'>];
   feedback: [];
+  survey: [];
 }>();
 
 const ui = useUIStore();
@@ -39,7 +44,7 @@ watch(
   },
 );
 
-type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'feedback' | 'help';
+type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'feedback' | 'survey' | 'help';
 
 /**
  * 顺序即**屏上顺序**。
@@ -69,6 +74,12 @@ const allItems: { id: MenuAction; label: string; icon: string; hint: string }[] 
     hint: '实机测试：报告问题或建议',
   },
   {
+    id: 'survey',
+    label: '填写问卷',
+    icon: 'fa-solid fa-clipboard-list',
+    hint: '实机测试体验问卷',
+  },
+  {
     id: 'help',
     label: '帮助说明',
     icon: 'fa-solid fa-circle-question',
@@ -76,10 +87,27 @@ const allItems: { id: MenuAction; label: string; icon: string; hint: string }[] 
   },
 ];
 
-/** 「反馈」只在实机测试期间出现（参与中或中心服开着测试），正式发行时不占位置 */
-const items = computed(() =>
-  allItems.filter((item) => item.id !== 'feedback' || isPlaytestFeedbackVisible()),
-);
+/** 「反馈」只在实机测试期间出现；「问卷」仅在中心服下发了非空问卷表单时出现 */
+const items = computed(() => {
+  const survey = activePlaytestSurvey();
+  const submitted = survey ? hasSubmittedPlaytestSurvey(survey.id) : false;
+  return allItems
+    .filter((item) => {
+      if (item.id === 'feedback') return isPlaytestFeedbackVisible();
+      if (item.id === 'survey') return survey !== null;
+      return true;
+    })
+    .map((item) => {
+      if (item.id === 'survey' && survey) {
+        return {
+          ...item,
+          label: survey.entryLabel || item.label,
+          hint: submitted ? `${survey.title}（已提交，可再次填写）` : survey.title,
+        };
+      }
+      return item;
+    });
+});
 
 const menuItems = computed(() =>
   props.turn
@@ -109,6 +137,11 @@ function run(id: MenuAction) {
   if (id === 'feedback') {
     close();
     emit('feedback');
+    return;
+  }
+  if (id === 'survey') {
+    close();
+    emit('survey');
     return;
   }
   if (props.turn && id !== 'help') {
@@ -231,7 +264,9 @@ const turnHelp = [
         :key="item.id"
         class="menu-item"
         :data-menu="item.id"
-        :disabled="turn && locked && item.id !== 'help'"
+        :disabled="
+          turn && locked && item.id !== 'help' && item.id !== 'feedback' && item.id !== 'survey'
+        "
         @click="run(item.id)"
       >
         <i :class="item.icon" aria-hidden="true" />

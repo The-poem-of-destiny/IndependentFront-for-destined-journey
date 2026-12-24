@@ -3,10 +3,12 @@ import { computed } from 'vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { row } from '@engine/turn/actions/shared';
 import type { TurnControls } from '@ui/lib/use-turn-controls';
+import { isWebPreviewLocked } from '@ui/lib/web-preview-lock';
 import AppButton from '../shared/AppButton.vue';
 
 const props = defineProps<{ session: TurnControls }>();
 const filter = useNsfwText();
+const webPreviewLocked = computed(() => isWebPreviewLocked());
 const {
   active,
   ready,
@@ -59,7 +61,7 @@ const qualityNote = computed(() => {
       <h2 v-if="!ready">{{ rules ? '暂时无法打开存档' : '需要原卡资料' }}</h2>
       <span>{{ filter(error) }}</span>
       <AppButton
-        v-if="!rules"
+        v-if="!rules && !webPreviewLocked"
         size="sm"
         variant="primary"
         :disabled="!canLeave"
