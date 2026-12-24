@@ -65,9 +65,9 @@ async function load(): Promise<void> {
 }
 
 onMounted(() => void load());
-// 回合落库发生在正文之后、生成结束之前：两个信号都盯，才不会停在上一回合
+// 回合落库发生在正文之后、生成结束之前；后台归档详情写回也会推进 revision
 watch(
-  () => [game.messages.length, game.isGenerating] as const,
+  () => [game.messages.length, game.isGenerating, game.archiveRefinementRevision] as const,
   () => void load(),
 );
 

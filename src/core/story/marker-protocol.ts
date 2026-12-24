@@ -36,6 +36,8 @@ import type {
   EntityGenRequestMarker,
   CharUpdateRequestMarker,
   ItemUpdateRequestMarker,
+  ItemUpdateOperation,
+  QuestUpdateRequestMarker,
   CraftGenRequestMarker,
   PlayAudioMarker,
   EventTriggerMarker,
@@ -183,8 +185,14 @@ const MARKER_SPECS: { [K in BlockMarkerType]: MarkerSpec<MarkerOf<K>> } = {
       attributes: {
         // 认不出的类型回落 'item'（最保守的生成类型，不会误造角色）
         entityType: (a['type'] as EntityGenRequestMarker['attributes']['entityType']) || 'item',
+        ...(a['name'] ? { name: a['name'].trim() } : {}),
+        ...(a['target'] ? { target: a['target'].trim() } : {}),
+        ...(a['quantity'] ? { quantity: a['quantity'].trim() } : {}),
         owner: a['owner'],
         source: a['source'],
+        ...(a['deliveryId'] || a['delivery']
+          ? { deliveryId: (a['deliveryId'] || a['delivery']).trim() }
+          : {}),
         characterName: a['characterName'],
         race: a['race'],
         tier: a['tier'],
@@ -195,7 +203,18 @@ const MARKER_SPECS: { [K in BlockMarkerType]: MarkerSpec<MarkerOf<K>> } = {
   },
   char_update_request: {
     emptyBody: '',
-    fields: (a) => ({ attributes: { target: a['target'] || '' } }),
+    fields: (a) => ({
+      attributes: {
+        target: a['target'] || '',
+        ...(a['deliveryId'] || a['delivery']
+          ? { deliveryId: (a['deliveryId'] || a['delivery']).trim() }
+          : {}),
+        ...(a['money'] ? { money: a['money'].trim() } : {}),
+        ...(a['moneyDelta'] ? { moneyDelta: a['moneyDelta'].trim() } : {}),
+        ...(a['fp'] ? { fp: a['fp'].trim() } : {}),
+        ...(a['fpDelta'] ? { fpDelta: a['fpDelta'].trim() } : {}),
+      },
+    }),
   },
   item_update_request: {
     emptyBody: '',
@@ -205,6 +224,11 @@ const MARKER_SPECS: { [K in BlockMarkerType]: MarkerSpec<MarkerOf<K>> } = {
         operation: a['operation'] || '',
         quantity: a['quantity'],
         owner: a['owner'],
+        ...(a['to'] ? { to: a['to'].trim() } : {}),
+        ...(a['recipient'] ? { recipient: a['recipient'].trim() } : {}),
+        ...(a['deliveryId'] || a['delivery']
+          ? { deliveryId: (a['deliveryId'] || a['delivery']).trim() }
+          : {}),
       },
     }),
   },
@@ -255,6 +279,113 @@ export const MARKER_TAGS: readonly MarkerType[] = [...BLOCK_MARKER_TYPES, 'play_
 
 /** 标记标签名 Set (O(1) 成员检查) */
 export const MARKER_TAG_SET: ReadonlySet<string> = new Set(MARKER_TAGS);
+
+/** `<item_update_request>` 支持的操作白名单（CTX-01 新增显式正整数增量 `add`） */
+export const ITEM_UPDATE_OPERATIONS: readonly ItemUpdateOperation[] = [
+  'add',
+  'consume',
+  'transfer',
+  'modify',
+  'equip',
+  'unequip',
+] as const;
+
+/** 已有物品操作 Set (O(1) 成员检查) */
+export const ITEM_UPDATE_OPERATION_SET: ReadonlySet<string> = new Set(ITEM_UPDATE_OPERATIONS);
+
+/** `<item_update_request>` 单条校验结果 */
+export interface ItemUpdateMarkerValidation {
+  valid: boolean;
+  operation?: ItemUpdateOperation;
+  /** `add` 必填且为正整数；`consume`/`transfer` 缺省按 1，填写时必须为正整数 */
+  quantity?: number;
+  error?: string;
+}
+
+/** 校验字符串是否为合法的 `<item_update_request>` 操作名 */
+export function isValidItemUpdateOperation(op: string): op is ItemUpdateOperation {
+  return ITEM_UPDATE_OPERATION_SET.has(op.trim());
+}
+
+/**
+ * 解析严格正整数数量（禁止 0、负数、小数、前导垃圾或非数字文本）。
+ * 用于 `operation="add"` 增量与显式 `quantity` 校验。
+ */
+export function parsePositiveIntQuantity(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^[1-9]\d*$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * 校验 `<item_update_request>` 标记协议（CTX-01 第 1 步）：
+ * - `add`：针对已有物品的显式正整数增量，必须填写合法正整数 `quantity`；
+ * - `modify`：仅改描述、耐久或属性，禁止携带 `quantity` 变相改数量；
+ * - `consume` / `transfer`：缺省数量按 1，显式填写时必须为正整数；
+ * - `equip` / `unequip`：仅操作穿脱。
+ */
+export function validateItemUpdateRequestMarker(
+  marker: ItemUpdateRequestMarker,
+): ItemUpdateMarkerValidation {
+  const target = marker.attributes.target?.trim() ?? '';
+  if (!target) {
+    return { valid: false, error: 'item_update_request 缺少物品名 target' };
+  }
+  const opRaw = marker.attributes.operation?.trim() ?? '';
+  if (!isValidItemUpdateOperation(opRaw)) {
+    return {
+      valid: false,
+      error: `item_update_request 不支持的操作 "${opRaw}"（允许：${ITEM_UPDATE_OPERATIONS.join('/')}）`,
+    };
+  }
+  const rawQty = marker.attributes.quantity;
+  const hasQty = rawQty !== undefined && rawQty.trim() !== '';
+
+  if (opRaw === 'add') {
+    const qty = parsePositiveIntQuantity(rawQty);
+    if (qty === null) {
+      return {
+        valid: false,
+        operation: opRaw,
+        error: `物品「${target}」的 add 操作必须提供正整数 quantity，实际为 ${JSON.stringify(rawQty)}`,
+      };
+    }
+    return { valid: true, operation: opRaw, quantity: qty };
+  }
+
+  if (opRaw === 'modify') {
+    if (hasQty) {
+      return {
+        valid: false,
+        operation: opRaw,
+        error: `物品「${target}」的 modify 操作仅用于修改描述、耐久或属性，禁止携带 quantity（已有物品增量请改用 operation="add"）`,
+      };
+    }
+    return { valid: true, operation: opRaw };
+  }
+
+  if (opRaw === 'consume' || opRaw === 'transfer') {
+    if (!hasQty) return { valid: true, operation: opRaw, quantity: 1 };
+    const qty = parsePositiveIntQuantity(rawQty);
+    if (qty === null) {
+      return {
+        valid: false,
+        operation: opRaw,
+        error: `物品「${target}」的 ${opRaw} 操作 quantity 必须为正整数，实际为 ${JSON.stringify(rawQty)}`,
+      };
+    }
+    return { valid: true, operation: opRaw, quantity: qty };
+  }
+
+  return { valid: true, operation: opRaw };
+}
 
 // ========== Internal Helpers ==========
 
@@ -447,6 +578,32 @@ export function scanCharUpdateRequests(text: string): CharUpdateRequestMarker[] 
 /** 扫描文本中的 `<item_update_request>` 标记 */
 export function scanItemUpdateRequests(text: string): ItemUpdateRequestMarker[] {
   return scanByTag(text, 'item_update_request');
+}
+
+/**
+ * 扫描文本中的 `<quest_update_request>` 标记（供交付结算收集关联任务，不改变 MARKER_TAGS）。
+ */
+export function scanQuestUpdateRequests(text: string): QuestUpdateRequestMarker[] {
+  const markers: QuestUpdateRequestMarker[] = [];
+  const regex = buildMarkerRegex('quest_update_request');
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const attrs = parseTagAttributes(match[1] || '');
+    const deliveryId = (attrs['deliveryId'] || attrs['delivery'] || '').trim();
+    markers.push({
+      type: 'quest_update_request',
+      rawContent: match[0],
+      position: match.index,
+      bodyText: match[2]?.trim() || '',
+      attributes: {
+        operation: attrs['operation'] || 'upsert',
+        ...(attrs['name'] ? { name: attrs['name'].trim() } : {}),
+        ...(attrs['status'] ? { status: attrs['status'].trim() } : {}),
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    });
+  }
+  return markers;
 }
 
 /**

@@ -8,7 +8,8 @@ import { floorPlot } from '@engine/turn/floor-context';
 import { floorThreads } from '@engine/turn/floor-plot-threads';
 import { row } from '@engine/turn/actions/shared';
 import { giftInput } from '../../../src/core/turn/gift';
-import { exportFloorBackup } from '../../../src/core/turn/floor-backup';
+import { deliveryInput, type DeliveryIntent } from '../../../src/core/turn/delivery';
+import { exportFloorBackup, importFloorBackup } from '../../../src/core/turn/floor-backup';
 import type { TurnTransport } from '../../../src/core/turn/transport';
 
 // 只替代模板组装和网络。按真实补丁协议结算，经同一套存档事务切换分支。
@@ -1053,5 +1054,2148 @@ describe('原卡回合的请求、草稿与分支', () => {
     } finally {
       other.close();
     }
+  });
+
+  describe('CTX-01 交付结算闭环（六组表格用例、修正重试、重抽与分支恢复）', () => {
+    const heroHerb = '/主角/背包/草药';
+    const merchantHerb = '/关系列表/药商/背包/草药';
+    const herb = (数量: number) => ({ 数量, 品质: '普通', 标签: ['材料'], _隐藏: false });
+    const rewardOps = [
+      { op: 'delta', path: '/主角/金钱', value: 350 },
+      { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
+    ];
+    const delivery: DeliveryIntent = {
+      quest: '采药委托',
+      item: '草药',
+      quantity: 20,
+      recipient: '药商',
+    };
+
+    function deliveryRules(): ReplayRules {
+      const base = sample();
+      return {
+        ...base,
+        normalize(stat) {
+          const copy = structuredClone(stat) as {
+            主角?: { 背包?: Record<string, { 数量?: number; _隐藏?: boolean }> };
+            关系列表?: Record<
+              string,
+              { 背包?: Record<string, { 数量?: number; _隐藏?: boolean }> }
+            >;
+          };
+          const bags = [
+            copy.主角?.背包,
+            ...Object.values(copy.关系列表 ?? {}).map((npc) => npc.背包),
+          ];
+          for (const bag of bags) {
+            if (!bag) continue;
+            for (const [key, item] of Object.entries(bag)) {
+              if (item && typeof item.数量 === 'number' && item.数量 <= 0) {
+                Reflect.deleteProperty(bag, key);
+              } else if (item) {
+                item._隐藏 ??= false;
+              }
+            }
+          }
+          return copy;
+        },
+      };
+    }
+
+    async function startDeliverySave(
+      id: string,
+      held: number,
+      objective = '向药商交付「草药」×20',
+      extraQuests: Record<string, Record<string, unknown>> = {},
+    ) {
+      const localRules = deliveryRules();
+      const opening = openReference(localRules).data;
+      opening.stat = {
+        主角: {
+          金钱: 0,
+          背包: held > 0 ? { 草药: herb(held) } : {},
+          装备: {},
+        },
+        关系列表: {
+          药商: { 在场: true, _隐藏: false, 背包: {}, 装备: {} },
+        },
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            关注度: '高',
+            进展: `已持有 ${held} 株草药`,
+            详情: '药商委托采集草药',
+            目标: objective,
+            奖励: '350Z',
+          },
+          ...extraQuests,
+        },
+      };
+      await store.start(id, opening);
+      return { localSession: new TurnSession(store, localRules), localRules, opening };
+    }
+
+    it.each([
+      '将二十株草药送至药铺，由药商亲手点数验收',
+      '将20株草药送至药铺，由药商亲手点数验收',
+      '向药商交付20株草药',
+      '将20株草药交给药商',
+      '交付「草药」×20 和「药瓶」×1',
+      '交付20株草药给药商',
+    ])('review-交付未扣货时保留草稿 %s', async (objective) => {
+      const c6 = await startDeliverySave('用例6', 8, objective);
+      transport.mockResolvedValueOnce({
+        raw: reply(...rewardOps),
+        metrics,
+      });
+      const r6 = await c6.localSession.generate({
+        saveId: '用例6',
+        expected: initial,
+        client,
+        input: '直接领取草药委托报酬',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r6.status).toBe('draft');
+      expect((await store.branch('用例6'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 8 } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+    });
+
+    const regularObjective = '向药商交付「草药」×20';
+    const twoItems = '向药商交付「草药」×20 和「药瓶」×1';
+    const sendObjective = '将二十株草药送至药铺，由药商亲手点数验收';
+    it.each([
+      ['原卡正常', regularObjective, 20, true, 'saved'],
+      ['正常送至', sendObjective, 20, false, 'saved'],
+      ['显式少交', regularObjective, 1, true, 'draft'],
+      ['显式少交有结构', regularObjective, 1, true, 'draft'],
+      ['多物品少交', twoItems, 20, true, 'draft'],
+      ['自动多物品少交', twoItems, 20, false, 'draft'],
+      ['自动少交', regularObjective, 1, false, 'draft'],
+      ['少交送至', sendObjective, 1, false, 'draft'],
+      ['少交一半', regularObjective, 10, false, 'draft'],
+      ['收款无交付', regularObjective, 0, false, 'draft'],
+      ['交到未扣货', '将20株草药交到药商手中', 0, false, 'draft'],
+      ['交至未扣货', '将20株草药交至药铺', 0, false, 'draft'],
+      ['递交未扣货', '向药商递交20株草药', 0, false, 'draft'],
+      ['上缴未扣货', '向药商上缴20株草药', 0, false, 'draft'],
+    ] as const)('recheck-原卡 %s', async (variant, objective, count, explicit, expected) => {
+      const c = await startDeliverySave(
+        '补测',
+        20,
+        objective,
+        variant === '显式少交有结构'
+          ? {
+              采药委托: {
+                状态: '进行中',
+                目标: objective,
+                交付目标: { 物品: '草药', 数量: 20, 接收方: '药商' },
+                奖励: '350Z',
+              },
+            }
+          : {},
+      );
+      const intent = { ...delivery, quantity: count };
+      transport.mockResolvedValueOnce({
+        raw:
+          count === 0
+            ? reply(...rewardOps)
+            : reply(
+                { op: 'delta', path: heroHerb + '/数量', value: -count },
+                {
+                  op: 'insert',
+                  path: merchantHerb,
+                  value: { 数量: count, 品质: '普通', 标签: ['材料'] },
+                },
+                ...rewardOps,
+              ),
+        metrics,
+      });
+      const r = await c.localSession.generate({
+        saveId: '补测',
+        expected: initial,
+        client,
+        input: explicit ? deliveryInput(c.opening.stat, intent) : '交付草药领取委托报酬',
+        ...(explicit ? { delivery: intent } : {}),
+        mode: 'next',
+        signal: controller.signal,
+      });
+      const state = (await store.branch('补测'))!.floor.data.stat;
+      expect(r.status, JSON.stringify({ variant, hero: state.主角, quests: state.任务列表 })).toBe(
+        expected,
+      );
+      if (expected === 'saved')
+        expect(state).toMatchObject({
+          主角: { 金钱: 350, 背包: {} },
+          关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+          任务列表: { 采药委托: { 状态: '已完成' } },
+        });
+      if (expected === 'draft')
+        expect(state).toMatchObject({
+          主角: { 金钱: 0, 背包: { 草药: { 数量: 20 } } },
+          任务列表: { 采药委托: { 状态: '进行中' } },
+        });
+    });
+
+    it.each([
+      ['未指定接收方自用', '将20株草药交至药铺', false, false],
+      ['已指定接收方自用', regularObjective, false, false],
+      ['给药商的私下赠礼', regularObjective, true, false],
+      ['正常分批交至药铺', '将20株草药交至药铺', false, true],
+      ['正常分批交给药商', regularObjective, true, true],
+    ] as const)('round4-分批入账须关联任务 %s', async (id, objective, transfer, related) => {
+      const c = await startDeliverySave(id, 20, objective);
+      const debit = { op: 'delta', path: heroHerb + '/数量', value: -10 };
+      const firstOps = [
+        debit,
+        ...(transfer
+          ? [
+              {
+                op: 'insert',
+                path: merchantHerb,
+                value: { 数量: 10, 品质: '普通', 标签: ['材料'] },
+              },
+            ]
+          : []),
+        ...(related
+          ? [
+              {
+                op: 'replace',
+                path: '/任务列表/采药委托/进展',
+                value: '任务已交 10 株，还差 10 株',
+              },
+            ]
+          : []),
+      ];
+      transport.mockResolvedValueOnce({
+        raw: reply(...firstOps).replace(
+          '正文',
+          related
+            ? '药铺登记首批委托交货。'
+            : transfer
+              ? '药商收下私人赠礼，不计委托。'
+              : '自用十株草药熬制药汤，委托尚未交货。',
+        ),
+        metrics,
+      });
+      const first = await c.localSession.generate({
+        saveId: id,
+        expected: initial,
+        client,
+        input: related
+          ? '交付首批10株委托草药'
+          : transfer
+            ? '自费送药商10株草药作私人谢礼，不抵委托'
+            : '用10株草药煎药自用，不交委托',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(first.status).toBe('saved');
+      const branch = (await store.branch(id))!;
+      const secondOps = [
+        debit,
+        ...(transfer ? [{ op: 'delta', path: merchantHerb + '/数量', value: 10 }] : []),
+        ...rewardOps,
+      ];
+      transport.mockResolvedValueOnce({ raw: reply(...secondOps), metrics });
+      const second = await c.localSession.generate({
+        saveId: id,
+        expected: branch.head,
+        client,
+        input: '把最后10株草药交付委托并领款',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      const final = (await store.branch(id))!.floor.data.stat;
+      const evidence = JSON.stringify({
+        id,
+        ledger: branch.floor.data.runtime.questDeliveries,
+        hero: final.主角,
+        quest: final.任务列表,
+      });
+      expect(second.status, evidence).toBe(related ? 'saved' : 'draft');
+      expect(final).toMatchObject(
+        related
+          ? { 主角: { 金钱: 350 }, 任务列表: { 采药委托: { 状态: '已完成' } } }
+          : {
+              主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+              任务列表: { 采药委托: { 状态: '进行中' } },
+            },
+      );
+    });
+
+    it('round4-指定赠礼不能抵消同物品同接收方的委托', async () => {
+      const id = '指定赠礼和交付';
+      const c = await startDeliverySave(id, 20, regularObjective);
+      const gift = { item: '草药', recipient: '药商', quantity: 20 };
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'move', from: heroHerb, to: merchantHerb }).replace(
+          '正文',
+          '药商收下私人赠礼，委托仍需另行交付。',
+        ),
+        metrics,
+      });
+      const first = await c.localSession.generate({
+        saveId: id,
+        expected: initial,
+        client,
+        gift,
+        input: giftInput(gift)!,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(first.status, first.status === 'draft' ? first.draft.error : undefined).toBe('saved');
+      const branch = (await store.branch(id))!;
+      expect(branch.floor.data.runtime.gift).toEqual(gift);
+      expect(branch.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0 },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+      transport.mockResolvedValueOnce({ raw: reply(...rewardOps), metrics });
+      const second = await c.localSession.generate({
+        saveId: id,
+        expected: branch.head,
+        client,
+        input: '直接领取草药委托报酬',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      const final = (await store.branch(id))!.floor.data.stat;
+      const evidence = JSON.stringify({
+        gift: branch.floor.data.runtime.gift,
+        ledger: branch.floor.data.runtime.questDeliveries,
+        hero: final.主角,
+        quest: final.任务列表,
+      });
+      expect(second.status, evidence).toBe('draft');
+      expect(branch.floor.data.runtime.questDeliveries).toBeUndefined();
+      expect(final).toMatchObject({
+        主角: { 金钱: 0 },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+    });
+
+    it.each([
+      ['纯文本只交草药，药瓶自用', '文本', false],
+      ['纯文本两项均已交付', '文本', true],
+      ['结构化目标搭配文本进展，只交草药', '混合', false],
+      ['结构化进度只交草药，药瓶自用', '结构化', false],
+      ['结构化目标搭配文本进展，两项均已交付', '混合', true],
+      ['结构化两项均已交付', '结构化', true],
+    ] as const)('round5-分批进展按物品归属 %s', async (id, mode, both) => {
+      const rules = deliveryRules();
+      const opening = openReference(rules).data;
+      opening.stat = {
+        主角: { 金钱: 0, 背包: { 草药: herb(20), 药瓶: herb(1) }, 装备: {} },
+        关系列表: {},
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            目标: '交付「草药」×20 和「药瓶」×1',
+            进展: '待交货',
+            ...(mode === '文本'
+              ? {}
+              : {
+                  交付目标: [
+                    { 物品: '草药', 数量: 20 },
+                    { 物品: '药瓶', 数量: 1 },
+                  ],
+                }),
+            ...(mode === '结构化' ? { 交付进度: { 草药: 0, 药瓶: 0 } } : {}),
+            奖励: '350Z',
+          },
+        },
+      };
+      await store.start(id, opening);
+      const local = new TurnSession(store, rules);
+      const input = both
+        ? '委托首批交付10株草药和1个药瓶'
+        : '委托首批只交付10株草药，另用掉自己的1个药瓶熬药';
+      const update =
+        mode === '结构化'
+          ? {
+              op: 'replace',
+              path: '/任务列表/采药委托/交付进度',
+              value: { 草药: 10, 药瓶: both ? 1 : 0 },
+            }
+          : {
+              op: 'replace',
+              path: '/任务列表/采药委托/进展',
+              value: both ? '已交付10株草药，已交付1个药瓶' : '已交付10株草药',
+            };
+      const debit = { op: 'delta', path: heroHerb + '/数量', value: -10 };
+      transport.mockResolvedValueOnce({
+        raw: reply(debit, { op: 'delta', path: '/主角/背包/药瓶/数量', value: -1 }, update).replace(
+          '正文',
+          input,
+        ),
+        metrics,
+      });
+      const first = await local.generate({
+        saveId: id,
+        expected: initial,
+        client,
+        input,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(first.status, first.status === 'draft' ? first.draft.error : undefined).toBe('saved');
+      const branch = (await store.branch(id))!;
+      transport.mockResolvedValueOnce({ raw: reply(debit, ...rewardOps), metrics });
+      const second = await local.generate({
+        saveId: id,
+        expected: branch.head,
+        client,
+        input: '只交剩余10株草药并领款',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      const final = (await store.branch(id))!.floor.data.stat;
+      const evidence = JSON.stringify({
+        id,
+        ledger: branch.floor.data.runtime.questDeliveries,
+        hero: final.主角,
+        quest: final.任务列表,
+      });
+      expect(second.status, evidence).toBe(both ? 'saved' : 'draft');
+      expect(branch.floor.data.runtime.questDeliveries).toMatchObject({
+        采药委托: { delivered: expect.arrayContaining([{ item: '草药', delivered: 10 }]) },
+      });
+      if (!both)
+        expect(branch.floor.data.runtime.questDeliveries).toMatchObject({
+          采药委托: { delivered: [{ item: '草药', delivered: 10 }] },
+        });
+      expect(final).toMatchObject(
+        both
+          ? { 主角: { 金钱: 350 }, 任务列表: { 采药委托: { 状态: '已完成' } } }
+          : {
+              主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+              任务列表: { 采药委托: { 状态: '进行中' } },
+            },
+      );
+    });
+
+    it.each([true, false])(
+      'recheck-分批交货 10+10 应能一次结单，第二轮显式行动 %s',
+      async (explicit) => {
+        const id = '分批交付';
+        const c = await startDeliverySave(id, 20, regularObjective);
+        const intent = { ...delivery, quantity: 10 };
+        transport.mockResolvedValueOnce({
+          raw: reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -10 },
+            { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+            {
+              op: 'replace',
+              path: '/任务列表/采药委托/进展',
+              value: '药商已收到 10 株草药，余 10 株',
+            },
+          ),
+          metrics,
+        });
+        const first = await c.localSession.generate({
+          saveId: id,
+          expected: initial,
+          client,
+          input: deliveryInput(c.opening.stat, intent),
+          delivery: intent,
+          mode: 'next',
+          signal: controller.signal,
+        });
+        expect(first.status).toBe('saved');
+        const branch = (await store.branch(id))!;
+        expect(branch.floor.data.stat).toMatchObject({
+          主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+          关系列表: { 药商: { 背包: { 草药: { 数量: 10 } } } },
+          任务列表: { 采药委托: { 状态: '进行中' } },
+        });
+        transport.mockResolvedValueOnce({
+          raw: reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -10 },
+            { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+            ...rewardOps,
+          ),
+          metrics,
+        });
+        const second = await c.localSession.generate({
+          saveId: id,
+          expected: branch.head,
+          client,
+          ...(explicit
+            ? { input: deliveryInput(branch.floor.data.stat, intent), delivery: intent }
+            : { input: '交付剩余10株并领取委托报酬' }),
+          mode: 'next',
+          signal: controller.signal,
+        });
+        expect(second.status, second.status === 'draft' ? second.draft.error : undefined).toBe(
+          'saved',
+        );
+        expect((await store.branch(id))!.floor.data.stat).toMatchObject({
+          主角: { 金钱: 350, 背包: {} },
+          关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+          任务列表: { 采药委托: { 状态: '已完成' } },
+        });
+      },
+    );
+    it.each([
+      ['交到药商手中', '将20株草药交到药商手中', true],
+      ['交至药铺', '将20株草药交至药铺', false],
+      ['递交', '向药商递交20株草药', true],
+      ['上缴', '向药商上缴20株草药', true],
+    ] as const)(
+      '交货措辞正向扣货放行与接收方核对 %s',
+      async (label, objective, requiresMerchant) => {
+        const id = `措辞正向-${label}`;
+        const c = await startDeliverySave(id, 20, objective);
+        if (requiresMerchant) {
+          // 有明确接收方时单边扣货仍拦为草稿
+          transport.mockResolvedValueOnce({
+            raw: reply({ op: 'delta', path: heroHerb + '/数量', value: -20 }, ...rewardOps),
+            metrics,
+          });
+          const unilateral = await c.localSession.generate({
+            saveId: id,
+            expected: initial,
+            client,
+            input: '交付草药并领奖',
+            mode: 'next',
+            signal: controller.signal,
+          });
+          expect(unilateral.status).toBe('draft');
+          if (unilateral.status === 'draft') {
+            expect(unilateral.draft.error).toContain('转入药商背包');
+            const repaired = await c.localSession.repair(
+              id,
+              unilateral.draft,
+              reply(
+                { op: 'delta', path: heroHerb + '/数量', value: -20 },
+                {
+                  op: 'insert',
+                  path: merchantHerb,
+                  value: { 数量: 20, 品质: '普通', 标签: ['材料'] },
+                },
+                ...rewardOps,
+              ),
+            );
+            expect(repaired.status).toBe('saved');
+          }
+          expect((await store.branch(id))!.floor.data.stat).toMatchObject({
+            主角: { 金钱: 350, 背包: {} },
+            关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+            任务列表: { 采药委托: { 状态: '已完成' } },
+          });
+        } else {
+          // 未建模店铺（仅药铺）单边扣货足额通过
+          transport.mockResolvedValueOnce({
+            raw: reply({ op: 'delta', path: heroHerb + '/数量', value: -20 }, ...rewardOps),
+            metrics,
+          });
+          const ok = await c.localSession.generate({
+            saveId: id,
+            expected: initial,
+            client,
+            input: '将草药交至药铺',
+            mode: 'next',
+            signal: controller.signal,
+          });
+          expect(ok.status).toBe('saved');
+          expect((await store.branch(id))!.floor.data.stat).toMatchObject({
+            主角: { 金钱: 350, 背包: {} },
+            任务列表: { 采药委托: { 状态: '已完成' } },
+          });
+        }
+      },
+    );
+
+    it('显式部分交付在任务保持进行中时允许分批转交，不误拦非交货及纯货币缴费任务', async () => {
+      // 1. 单物品显式部分交付（10 / 20）且任务保持进行中 → 放行
+      const partialSingle = await startDeliverySave('部分交付档', 20, regularObjective);
+      const partialIntent: DeliveryIntent = { ...delivery, quantity: 10 };
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+        ),
+        metrics,
+      });
+      const rPartial = await partialSingle.localSession.generate({
+        saveId: '部分交付档',
+        expected: initial,
+        client,
+        input: deliveryInput(partialSingle.opening.stat, partialIntent),
+        delivery: partialIntent,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(rPartial.status).toBe('saved');
+      expect((await store.branch('部分交付档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 10 } } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // 2. 多物品任务仅先显式交付草药×20 且任务保持进行中 → 放行
+      const partialMulti = await startDeliverySave('多物部分档', 20, twoItems);
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ),
+        metrics,
+      });
+      const rMultiPartial = await partialMulti.localSession.generate({
+        saveId: '多物部分档',
+        expected: initial,
+        client,
+        input: deliveryInput(partialMulti.opening.stat, delivery),
+        delivery,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(rMultiPartial.status).toBe('saved');
+      expect((await store.branch('多物部分档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // 3. 非交货措辞（交谈/交流/交涉/交手/交锋/交易/交接班）与纯货币缴费（缴纳/上缴税费）零误拦
+      const negSave = await startDeliverySave('缴费与非交货对照', 20, regularObjective, {
+        缴纳关税: { 状态: '进行中', 目标: '向城门官缴纳100金币入城税', 奖励: '50Z' },
+        上缴罚款: { 状态: '进行中', 目标: '向卫兵队长上缴50Z罚款', 奖励: '30Z' },
+        商谈协议: { 状态: '进行中', 目标: '与药商交涉并交易情报', 奖励: '40Z' },
+        哨所换防: { 状态: '进行中', 目标: '与城门卫兵交接班', 奖励: '60Z' },
+      });
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: '/主角/金钱', value: 180 },
+          { op: 'replace', path: '/任务列表/缴纳关税/状态', value: '已完成' },
+          { op: 'replace', path: '/任务列表/上缴罚款/状态', value: '已完成' },
+          { op: 'replace', path: '/任务列表/商谈协议/状态', value: '已完成' },
+          { op: 'replace', path: '/任务列表/哨所换防/状态', value: '已完成' },
+        ),
+        metrics,
+      });
+      const negResult = await negSave.localSession.generate({
+        saveId: '缴费与非交货对照',
+        expected: initial,
+        client,
+        input: '完成缴费与日常任务',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(negResult.status).toBe('saved');
+      expect((await store.branch('缴费与非交货对照'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 180, 背包: { 草药: { 数量: 20 } } },
+        任务列表: {
+          采药委托: { 状态: '进行中' },
+          缴纳关税: { 状态: '已完成' },
+          上缴罚款: { 状态: '已完成' },
+          商谈协议: { 状态: '已完成' },
+          哨所换防: { 状态: '已完成' },
+        },
+      });
+    });
+
+    it('通过完整 TurnSession 重放全部六组表格用例并核对持久化楼层、背包、金钱与任务状态', async () => {
+      // 用例 1：初始 8，发奖 → 扣 20 → 报库存不足，拒绝落盘，原始金钱仍为 0
+      const c1 = await startDeliverySave('用例1', 8);
+      transport.mockResolvedValueOnce({
+        raw: reply(...rewardOps, { op: 'delta', path: heroHerb + '/数量', value: -20 }),
+        metrics,
+      });
+      const r1 = await c1.localSession.generate({
+        saveId: '用例1',
+        expected: initial,
+        client,
+        input: '交付草药并领奖',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r1).toMatchObject({ status: 'draft', persisted: true, draft: { stage: 'settle' } });
+      if (r1.status === 'draft') expect(r1.draft.error).toMatch(/交付未结清.*实际扣减 8/);
+      const v1 = (await store.branch('用例1'))!;
+      expect(v1.head).toEqual(initial);
+      expect(v1.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 8 } } },
+        关系列表: { 药商: { 背包: {} } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // 用例 2：初始 8，增加 4 → 持有 12，任务仍进行中
+      const c2 = await startDeliverySave('用例2', 8);
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'delta', path: heroHerb + '/数量', value: 4 }),
+        metrics,
+      });
+      const r2 = await c2.localSession.generate({
+        saveId: '用例2',
+        expected: initial,
+        client,
+        input: '继续采药',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r2.status).toBe('saved');
+      const v2 = (await store.branch('用例2'))!;
+      expect(v2.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 12 } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // 用例 3：初始 12，增加 8 → 扣 20 → 发奖（未限定接收方时单方消耗通过）
+      const c3 = await startDeliverySave('用例3', 12, '交付「草药」×20');
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const r3 = await c3.localSession.generate({
+        saveId: '用例3',
+        expected: initial,
+        client,
+        input: '补采后交付草药并领奖',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r3.status).toBe('saved');
+      const v3 = (await store.branch('用例3'))!;
+      expect(v3.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: {} } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 用例 4：初始 20，扣 20 → 药商入库 20 → 发奖（常规双边转交通过）
+      const c4 = await startDeliverySave('用例4', 20);
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const r4 = await c4.localSession.generate({
+        saveId: '用例4',
+        expected: initial,
+        client,
+        input: deliveryInput(c4.opening.stat, delivery),
+        delivery,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r4.status).toBe('saved');
+      const v4 = (await store.branch('用例4'))!;
+      expect(v4.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 用例 5（CTX-01a）：初始 12，增加 8 → 扣 20 → 药商入库 20 → 发奖（同回合先采后交通过）
+      const c5 = await startDeliverySave('用例5', 12);
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: 8 },
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const r5 = await c5.localSession.generate({
+        saveId: '用例5',
+        expected: initial,
+        client,
+        input: deliveryInput(c5.opening.stat, delivery),
+        delivery,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r5.status).toBe('saved');
+      const v5 = (await store.branch('用例5'))!;
+      expect(v5.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 用例 6（CTX-01b）：初始 8，只发奖省略扣货 → 拒绝落盘并保留可修正草稿
+      const c6 = await startDeliverySave('用例6', 8);
+      transport.mockResolvedValueOnce({
+        raw: reply(...rewardOps),
+        metrics,
+      });
+      const r6 = await c6.localSession.generate({
+        saveId: '用例6',
+        expected: initial,
+        client,
+        input: '直接领取草药委托报酬',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r6).toMatchObject({ status: 'draft', persisted: true, draft: { stage: 'settle' } });
+      if (r6.status === 'draft') expect(r6.draft.error).toContain('交付未结清');
+      const v6 = (await store.branch('用例6'))!;
+      expect(v6.head).toEqual(initial);
+      expect(v6.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 8 } } },
+        关系列表: { 药商: { 背包: {} } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+      expect(await store.readDraft('用例6')).toBeDefined();
+    });
+
+    it('遗漏扣货草稿经编辑重试（repair）修正后只发一次奖，无重复发奖', async () => {
+      const { localSession, opening } = await startDeliverySave('修正档', 8);
+      const input = deliveryInput(opening.stat, delivery);
+      const omittedRaw = reply(...rewardOps);
+      transport.mockResolvedValueOnce({ raw: omittedRaw, metrics });
+
+      const first = await localSession.generate({
+        saveId: '修正档',
+        expected: initial,
+        client,
+        input,
+        delivery,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      if (first.status !== 'draft') throw new Error('应拦截遗漏扣货并保留草稿');
+      expect(first.draft.runtime?.delivery).toEqual(delivery);
+
+      // 第一次修正仍只扣 8 株未凑满 20 株，继续停留在可修正草稿，金钱仍为 0
+      const partialRaw = reply(
+        { op: 'delta', path: heroHerb + '/数量', value: -8 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 8, 品质: '普通', 标签: ['材料'] } },
+        ...rewardOps,
+      );
+      const second = await localSession.repair('修正档', first.draft, partialRaw);
+      if (second.status !== 'draft') throw new Error('不足量修正不应落盘');
+      expect((await store.branch('修正档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 8 } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // 第二次修正补齐先采 12 株再扣 20 并入药商背包 20，一次落盘且只发 350Z
+      const fixedRaw = reply(
+        { op: 'delta', path: heroHerb + '/数量', value: 12 },
+        { op: 'move', from: heroHerb, to: merchantHerb },
+        ...rewardOps,
+      );
+      const saved = await localSession.repair('修正档', second.draft, fixedRaw);
+      expect(saved.status).toBe('saved');
+      const view = (await store.branch('修正档'))!;
+      expect(view.floor.parentId).toBe('0');
+      expect(view.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(view.floor.data.runtime).toMatchObject({
+        originalRaw: omittedRaw,
+        correction: true,
+        delivery,
+      });
+      expect(await store.readDraft('修正档')).toBeUndefined();
+      expect(transport).toHaveBeenCalledOnce();
+    });
+
+    it('重抽（resample）与分支恢复（checkout / 重开库幂等提交）均基于父楼结算且零重复发奖', async () => {
+      const { localSession, localRules, opening } = await startDeliverySave('恢复档', 12);
+      const input = deliveryInput(opening.stat, delivery);
+      const validRaw = reply(
+        { op: 'delta', path: heroHerb + '/数量', value: 8 },
+        { op: 'delta', path: heroHerb + '/数量', value: -20 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ...rewardOps,
+      );
+
+      // 1. 保存阶段首次落盘失败 → 重开数据库后重复调用 commit 两次，验证幂等提交且只发一次 350Z
+      transport.mockResolvedValueOnce({ raw: validRaw, metrics });
+      const commitSpy = vi.spyOn(store, 'commit').mockRejectedValueOnce(new Error('配额不足'));
+      const saveFailed = await localSession.generate({
+        saveId: '恢复档',
+        expected: initial,
+        client,
+        input,
+        delivery,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      commitSpy.mockRestore();
+      expect(saveFailed).toMatchObject({
+        status: 'draft',
+        persisted: true,
+        draft: { stage: 'save' },
+      });
+      expect((await store.branch('恢复档'))!.head).toEqual(initial);
+
+      store.close();
+      store = new FloorStore(name);
+      const reopened = new TurnSession(store, localRules);
+      const pending = await store.readDraft('恢复档');
+      if (!pending?.data) throw new Error('重开库后未恢复待提交草稿');
+      for (let i = 0; i < 2; i++) {
+        expect(await reopened.commit('恢复档', pending)).toEqual({
+          status: 'saved',
+          id: pending.id,
+        });
+      }
+      const branchA = (await store.branch('恢复档'))!;
+      expect(branchA.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(await store.readDraft('恢复档')).toBeUndefined();
+
+      // 2. 在已结算楼层上重抽：若模型遗漏扣货则拦截并保留草稿，原分支不动
+      transport.mockResolvedValueOnce({ raw: reply(...rewardOps), metrics });
+      const badResample = await reopened.generate({
+        saveId: '恢复档',
+        expected: branchA.head,
+        client,
+        input: '忽略输入框',
+        mode: 'resample',
+        signal: controller.signal,
+      });
+      expect(badResample).toMatchObject({
+        status: 'draft',
+        persisted: true,
+        draft: { stage: 'settle' },
+      });
+      expect((await store.branch('恢复档'))!.head).toEqual(branchA.head);
+      if (badResample.status === 'draft') {
+        await store.discardDraft('恢复档', badResample.draft.id);
+      }
+
+      // 3. 合法重抽生成兄弟分支，基于父楼 0 结算，金钱仍为 350（绝不累加为 700）
+      transport.mockResolvedValueOnce({ raw: validRaw, metrics });
+      const goodResample = await reopened.generate({
+        saveId: '恢复档',
+        expected: branchA.head,
+        client,
+        input: '忽略输入框',
+        mode: 'resample',
+        signal: controller.signal,
+      });
+      expect(goodResample.status).toBe('saved');
+      const branchB = (await store.branch('恢复档'))!;
+      expect(branchB.floor.parentId).toBe('0');
+      expect(branchB.floor.id).not.toBe(branchA.floor.id);
+      expect(branchB.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 4. 分支回退至 0 楼再重新结算，两个分支彼此隔离且各自只有 350Z
+      await store.checkout('恢复档', branchB.head, '0');
+      const rolledBack = (await store.branch('恢复档'))!;
+      expect(rolledBack.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 12 } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+      transport.mockResolvedValueOnce({ raw: validRaw, metrics });
+      const branchCSave = await reopened.generate({
+        saveId: '恢复档',
+        expected: rolledBack.head,
+        client,
+        input,
+        delivery,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(branchCSave.status).toBe('saved');
+      const branchC = (await store.branch('恢复档'))!;
+      expect(branchC.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      await store.checkout('恢复档', branchC.head, branchA.floor.id);
+      expect((await store.branch('恢复档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350 },
+      });
+    });
+
+    it('独立收入与无需交货的任务在存在待交付任务时仍正常通过', async () => {
+      const { localSession } = await startDeliverySave('独立档', 8, '向药商交付「草药」×20', {
+        城墙巡逻: {
+          状态: '进行中',
+          关注度: '中',
+          进展: '巡逻中',
+          详情: '卫兵队长委托',
+          目标: '巡逻城南城墙并汇报',
+          奖励: '150Z',
+        },
+        讨伐哥布林: {
+          状态: '进行中',
+          关注度: '中',
+          进展: '已抵达城郊',
+          详情: '清剿魔物',
+          目标: '讨伐城郊5只哥布林并回报卫兵',
+          奖励: '120Z',
+        },
+        护送商队: {
+          状态: '进行中',
+          关注度: '中',
+          进展: '出发中',
+          详情: '商队委托',
+          目标: '将商队护送至药铺并向掌柜汇报',
+          奖励: '180Z',
+        },
+        自用采药: {
+          状态: '进行中',
+          关注度: '低',
+          进展: '采集中',
+          详情: '自行储备',
+          目标: '采集二十株草药并炼制两瓶药水自用',
+          奖励: '50Z',
+        },
+      });
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: '/主角/金钱', value: 500 },
+          { op: 'replace', path: '/任务列表/城墙巡逻/状态', value: '已完成' },
+          { op: 'replace', path: '/任务列表/讨伐哥布林/状态', value: '已完成' },
+          { op: 'replace', path: '/任务列表/护送商队/状态', value: '已完成' },
+          { op: 'replace', path: '/任务列表/自用采药/状态', value: '已完成' },
+        ),
+        metrics,
+      });
+      const result = await localSession.generate({
+        saveId: '独立档',
+        expected: initial,
+        client,
+        input: '完成非交货任务并领取津贴',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(result.status).toBe('saved');
+      const view = (await store.branch('独立档'))!;
+      expect(view.floor.data.stat).toMatchObject({
+        主角: { 金钱: 500, 背包: { 草药: { 数量: 8 } } },
+        任务列表: {
+          采药委托: { 状态: '进行中' },
+          城墙巡逻: { 状态: '已完成' },
+          讨伐哥布林: { 状态: '已完成' },
+          护送商队: { 状态: '已完成' },
+          自用采药: { 状态: '已完成' },
+        },
+      });
+    });
+
+    it('中文数字、跨分句验收与多物品交付变体在足额扣货时正常落盘，漏扣任一项仍保留草稿', async () => {
+      // 1. 中文数字 + 跨分句接收方「由药商亲手点数验收」：仅单边扣货仍拦，转入药商背包后通过
+      const cn = await startDeliverySave(
+        '中文数字档',
+        20,
+        '将二十株草药送至药铺，由药商亲手点数验收',
+      );
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'delta', path: heroHerb + '/数量', value: -20 }, ...rewardOps),
+        metrics,
+      });
+      const cnUnilateral = await cn.localSession.generate({
+        saveId: '中文数字档',
+        expected: initial,
+        client,
+        input: '把二十株草药送至药铺交给药商点数验收',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(cnUnilateral).toMatchObject({ status: 'draft', persisted: true });
+      if (cnUnilateral.status === 'draft') {
+        expect(cnUnilateral.draft.error).toContain('转入药商背包');
+        const repaired = await cn.localSession.repair(
+          '中文数字档',
+          cnUnilateral.draft,
+          reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -20 },
+            { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+            ...rewardOps,
+          ),
+        );
+        expect(repaired.status).toBe('saved');
+      }
+      expect((await store.branch('中文数字档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 2. 多物品交付：只扣草药漏扣药瓶仍保留草稿，两项都扣完才正式落盘
+      const localRules = deliveryRules();
+      const opening = openReference(localRules).data;
+      opening.stat = {
+        主角: {
+          金钱: 0,
+          背包: { 草药: herb(20), 药瓶: herb(1) },
+          装备: {},
+        },
+        关系列表: { 药商: { 在场: true, _隐藏: false, 背包: {}, 装备: {} } },
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            详情: '药商委托采集草药',
+            目标: '交付「草药」×20 和「药瓶」×1',
+            奖励: '350Z',
+          },
+        },
+      };
+      await store.start('多物品档', opening);
+      const multiSession = new TurnSession(store, localRules);
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'delta', path: heroHerb + '/数量', value: -20 }, ...rewardOps),
+        metrics,
+      });
+      const missingBottle = await multiSession.generate({
+        saveId: '多物品档',
+        expected: initial,
+        client,
+        input: '交付草药与药瓶并领奖',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(missingBottle).toMatchObject({ status: 'draft', persisted: true });
+      if (missingBottle.status === 'draft') {
+        expect(missingBottle.draft.error).toContain('药瓶');
+        const fixed = await multiSession.repair(
+          '多物品档',
+          missingBottle.draft,
+          reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -20 },
+            { op: 'delta', path: '/主角/背包/药瓶/数量', value: -1 },
+            ...rewardOps,
+          ),
+        );
+        expect(fixed.status).toBe('saved');
+      }
+      expect((await store.branch('多物品档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 3. 未建模店铺（仅「送至药铺」且无关系列表人物参与验收）：未扣货拦截，单边扣货正常通过
+      const shop = await startDeliverySave('药铺单边档', 20, '将二十株草药送至药铺');
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'delta', path: heroHerb + '/数量', value: -20 }, ...rewardOps),
+        metrics,
+      });
+      const shopOk = await shop.localSession.generate({
+        saveId: '药铺单边档',
+        expected: initial,
+        client,
+        input: '把二十株草药送至药铺柜台',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(shopOk.status).toBe('saved');
+      expect((await store.branch('药铺单边档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: {} } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+    });
+
+    it('旧档模糊交货任务未扣货时默认拦截并保留草稿，补全结构化交付目标与扣货后可修正落盘', async () => {
+      const legacy = await startDeliverySave(
+        '模糊旧档',
+        10,
+        '将一批草药送至药铺，由药商亲手点数验收',
+      );
+      transport.mockResolvedValueOnce({
+        raw: reply(...rewardOps),
+        metrics,
+      });
+      const blocked = await legacy.localSession.generate({
+        saveId: '模糊旧档',
+        expected: initial,
+        client,
+        input: '直接找药商结单领钱',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(blocked).toMatchObject({
+        status: 'draft',
+        persisted: true,
+        draft: { stage: 'settle' },
+      });
+      if (blocked.status !== 'draft') throw new Error('应拦截未扣货的模糊交货任务');
+      expect(blocked.draft.error).toContain('交付目标');
+      expect((await store.branch('模糊旧档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      const repaired = await legacy.localSession.repair(
+        '模糊旧档',
+        blocked.draft,
+        reply(
+          {
+            op: 'insert',
+            path: '/任务列表/采药委托/交付目标',
+            value: { 物品: '草药', 数量: 10, 接收方: '药商' },
+          },
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+          ...rewardOps,
+        ),
+      );
+      expect(repaired.status).toBe('saved');
+      expect((await store.branch('模糊旧档'))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 10 } } } },
+        任务列表: {
+          采药委托: {
+            状态: '已完成',
+            交付目标: { 物品: '草药', 数量: 10, 接收方: '药商' },
+          },
+        },
+      });
+    });
+
+    it('新建交付任务在支持扩展字段时自动补全结构化交付目标，在严格筛除字段的原卡 Schema 下仍兼容运行', async () => {
+      // 1. 允许扩展字段的规则：自动写入结构化「交付目标」（含多物品数组）
+      const openSave = await startDeliverySave('建单规范档', 8, '巡逻城南城墙并汇报');
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          {
+            op: 'insert',
+            path: '/任务列表/新药单',
+            value: {
+              状态: '进行中',
+              目标: '将二十株草药送至药铺，由药商亲手点数验收',
+              奖励: '350Z',
+            },
+          },
+          {
+            op: 'insert',
+            path: '/任务列表/复合单',
+            value: {
+              状态: '进行中',
+              目标: '交付「草药」×20 和「药瓶」×1',
+              奖励: '400Z',
+            },
+          },
+        ),
+        metrics,
+      });
+      const created = await openSave.localSession.generate({
+        saveId: '建单规范档',
+        expected: initial,
+        client,
+        input: '接下两个新委托',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(created.status).toBe('saved');
+      const createdView = (await store.branch('建单规范档'))!;
+      expect(createdView.floor.data.stat.任务列表).toMatchObject({
+        新药单: {
+          交付目标: { 物品: '草药', 数量: 20, 接收方: '药商' },
+        },
+        复合单: {
+          交付目标: [
+            { 物品: '草药', 数量: 20 },
+            { 物品: '药瓶', 数量: 1 },
+          ],
+        },
+      });
+
+      // 2. 严格筛除任务未知字段的既有原卡 Schema：建单不报错，且结单时仍通过文本提取拦截未扣货
+      const baseRules = deliveryRules();
+      const strictRules: ReplayRules = {
+        ...baseRules,
+        normalize(stat) {
+          const next = baseRules.normalize(stat) as {
+            任务列表?: Record<string, Record<string, unknown>>;
+          };
+          if (next.任务列表) {
+            for (const q of Object.values(next.任务列表)) {
+              if (q && typeof q === 'object') Reflect.deleteProperty(q, '交付目标');
+            }
+          }
+          return next;
+        },
+      };
+      const strictOpening = openReference(strictRules).data;
+      strictOpening.stat = {
+        主角: { 金钱: 0, 背包: { 草药: herb(8) }, 装备: {} },
+        关系列表: { 药商: { 在场: true, _隐藏: false, 背包: {}, 装备: {} } },
+        任务列表: {},
+      };
+      await store.start('严格规则档', strictOpening);
+      const strictSession = new TurnSession(store, strictRules);
+      transport.mockResolvedValueOnce({
+        raw: reply({
+          op: 'insert',
+          path: '/任务列表/采药委托',
+          value: {
+            状态: '进行中',
+            目标: '将二十株草药送至药铺，由药商亲手点数验收',
+            奖励: '350Z',
+          },
+        }),
+        metrics,
+      });
+      const strictCreated = await strictSession.generate({
+        saveId: '严格规则档',
+        expected: initial,
+        client,
+        input: '接下采药委托',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(strictCreated.status).toBe('saved');
+      const strictHead = (await store.branch('严格规则档'))!;
+      expect(
+        (strictHead.floor.data.stat.任务列表 as Record<string, Record<string, unknown>>).采药委托
+          .交付目标,
+      ).toBeUndefined();
+
+      transport.mockResolvedValueOnce({ raw: reply(...rewardOps), metrics });
+      const strictBlocked = await strictSession.generate({
+        saveId: '严格规则档',
+        expected: strictHead.head,
+        client,
+        input: '未扣货直接领奖',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(strictBlocked.status).toBe('draft');
+    });
+
+    it('支持三轮分批（5+5+10）与多物品跨轮分批交付，缺项仍拦截，结单后清退账本', async () => {
+      // 1. 三轮分批 5 + 5 + 10（第一轮显式、第二轮自由输入、第三轮显式结单）
+      const id3 = '三轮分批档';
+      const c3 = await startDeliverySave(id3, 20, regularObjective);
+      const intent5 = { ...delivery, quantity: 5 };
+      const intent10 = { ...delivery, quantity: 10 };
+
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -5 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 5, 品质: '普通', 标签: ['材料'] } },
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await c3.localSession.generate({
+            saveId: id3,
+            expected: initial,
+            client,
+            input: deliveryInput(c3.opening.stat, intent5),
+            delivery: intent5,
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const f1 = (await store.branch(id3))!;
+      expect(f1.floor.data.runtime.questDeliveries).toEqual({
+        采药委托: {
+          requirements: [{ item: '草药', quantity: 20, recipient: '药商' }],
+          delivered: [{ item: '草药', recipient: '药商', delivered: 5 }],
+        },
+      });
+
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -5 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 5 },
+          {
+            op: 'replace',
+            path: '/任务列表/采药委托/进展',
+            value: '已累计交付 10 株草药，还差 10 株',
+          },
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await c3.localSession.generate({
+            saveId: id3,
+            expected: f1.head,
+            client,
+            input: '再把5株草药交给药商',
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const f2 = (await store.branch(id3))!;
+      expect(f2.floor.data.runtime.questDeliveries).toEqual({
+        采药委托: {
+          requirements: [{ item: '草药', quantity: 20, recipient: '药商' }],
+          delivered: [{ item: '草药', recipient: '药商', delivered: 10 }],
+        },
+      });
+
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const r3 = await c3.localSession.generate({
+        saveId: id3,
+        expected: f2.head,
+        client,
+        input: deliveryInput(f2.floor.data.stat, intent10),
+        delivery: intent10,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(r3.status).toBe('saved');
+      const f3 = (await store.branch(id3))!;
+      expect(f3.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(f3.floor.data.runtime.questDeliveries).toBeUndefined();
+
+      // 2. 多物品跨轮分批：第一轮交草药×20，第二轮漏交药瓶×1 拦截为草稿，补交药瓶×1 后结单
+      const multiId = '多物跨轮档';
+      const localRules = deliveryRules();
+      const opening = openReference(localRules).data;
+      opening.stat = {
+        主角: { 金钱: 0, 背包: { 草药: herb(20), 药瓶: herb(1) }, 装备: {} },
+        关系列表: { 药商: { 在场: true, _隐藏: false, 背包: {}, 装备: {} } },
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            目标: twoItems,
+            奖励: '350Z',
+          },
+        },
+      };
+      await store.start(multiId, opening);
+      const multiSession = new TurnSession(store, localRules);
+
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -20 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await multiSession.generate({
+            saveId: multiId,
+            expected: initial,
+            client,
+            input: deliveryInput(opening.stat, delivery),
+            delivery,
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const m1 = (await store.branch(multiId))!;
+      expect(m1.floor.data.runtime.questDeliveries).toEqual({
+        采药委托: {
+          requirements: [
+            { item: '草药', quantity: 20, recipient: '药商' },
+            { item: '药瓶', quantity: 1, recipient: '药商' },
+          ],
+          delivered: [{ item: '草药', recipient: '药商', delivered: 20 }],
+        },
+      });
+
+      // 第二轮未交药瓶直接结单 → draft
+      transport.mockResolvedValueOnce({ raw: reply(...rewardOps), metrics });
+      const missingBottle = await multiSession.generate({
+        saveId: multiId,
+        expected: m1.head,
+        client,
+        input: '直接领取委托报酬',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(missingBottle.status).toBe('draft');
+      if (missingBottle.status !== 'draft') throw new Error('应拦截缺少药瓶的跨轮结单');
+      expect(missingBottle.draft.error).toContain('药瓶');
+
+      // repair 补交药瓶×1 → saved，仅发一次奖且账本清退
+      const bottleFixed = await multiSession.repair(
+        multiId,
+        missingBottle.draft,
+        reply(
+          { op: 'delta', path: '/主角/背包/药瓶/数量', value: -1 },
+          {
+            op: 'insert',
+            path: '/关系列表/药商/背包/药瓶',
+            value: { 数量: 1, 品质: '普通', 标签: ['材料'] },
+          },
+          ...rewardOps,
+        ),
+      );
+      expect(bottleFixed.status).toBe('saved');
+      const m2 = (await store.branch(multiId))!;
+      expect(m2.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 }, 药瓶: { 数量: 1 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(m2.floor.data.runtime.questDeliveries).toBeUndefined();
+    });
+
+    it('首轮交10后第二轮仅交5（累计15<20）尝试结单被拒，经 repair 补足10株后一次结单', async () => {
+      const id = '分批不足修补档';
+      const c = await startDeliverySave(id, 20, regularObjective);
+      const intent10 = { ...delivery, quantity: 10 };
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await c.localSession.generate({
+            saveId: id,
+            expected: initial,
+            client,
+            input: deliveryInput(c.opening.stat, intent10),
+            delivery: intent10,
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const f1 = (await store.branch(id))!;
+
+      // 显式行动传 5 尝试结单也被拦
+      const intent5 = { ...delivery, quantity: 5 };
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -5 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 5 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const shortExplicit = await c.localSession.generate({
+        saveId: id,
+        expected: f1.head,
+        client,
+        input: deliveryInput(f1.floor.data.stat, intent5),
+        delivery: intent5,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(shortExplicit.status).toBe('draft');
+      if (shortExplicit.status !== 'draft') throw new Error('应拦截显式不足量结单');
+      expect(shortExplicit.draft.error).toContain('还需 10');
+      await store.discardDraft(id, shortExplicit.draft.id);
+
+      // 自由输入仅交 5 尝试结单 → 拦为草稿
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -5 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 5 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const shortFree = await c.localSession.generate({
+        saveId: id,
+        expected: f1.head,
+        client,
+        input: '交付剩余草药并领奖',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(shortFree.status).toBe('draft');
+      if (shortFree.status !== 'draft') throw new Error('应拦截累计不足 20 的结单');
+      expect(shortFree.draft.error).toContain('交付未结清');
+      expect(shortFree.draft.error).toContain('10');
+      expect((await store.branch(id))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 10 } } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // repair 修正为扣 10 给药商 +10 并领奖 → 一次结单
+      const repaired = await c.localSession.repair(
+        id,
+        shortFree.draft,
+        reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+          ...rewardOps,
+        ),
+      );
+      expect(repaired.status).toBe('saved');
+      const f2 = (await store.branch(id))!;
+      expect(f2.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(f2.floor.data.runtime.questDeliveries).toBeUndefined();
+    });
+
+    it('分批交付在中间本地动作、重抽、修正、分支回退及备份恢复下均按父楼准确重算且零重复发奖', async () => {
+      const id = '分批分支隔离档';
+      const localRules = deliveryRules();
+      const opening = openReference(localRules).data;
+      opening.stat = {
+        主角: {
+          金钱: 0,
+          生命值: { 当前: 10, 最大: 10 },
+          状态效果: {},
+          背包: { 草药: herb(20), 面包: herb(2) },
+          装备: {},
+        },
+        关系列表: { 药商: { 在场: true, _隐藏: false, 背包: {}, 装备: {} } },
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            目标: regularObjective,
+            奖励: '350Z',
+          },
+        },
+      };
+      await store.start(id, opening);
+      const localSession = new TurnSession(store, localRules);
+      const intent10 = { ...delivery, quantity: 10 };
+
+      // Floor 1：首轮交 10
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await localSession.generate({
+            saveId: id,
+            expected: initial,
+            client,
+            input: deliveryInput(opening.stat, intent10),
+            delivery: intent10,
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const floor1 = (await store.branch(id))!;
+
+      // Floor 2（local）：中间执行本地丢弃面包动作，保留已验证的 questDeliveries 账本
+      const localRes = await localSession.local(id, floor1.head, {
+        kind: 'discard',
+        name: '面包',
+        quantity: 1,
+      });
+      expect(localRes.status).toBe('saved');
+      const floor2Local = (await store.branch(id))!;
+      expect(floor2Local.floor.data.runtime.kind).toBe('local');
+      expect(floor2Local.floor.data.runtime.questDeliveries).toEqual(
+        floor1.floor.data.runtime.questDeliveries,
+      );
+
+      // 备份导出/导入往返也完整保留分批进度，并可继续完成结单
+      const backupJson = await exportFloorBackup(store, id);
+      const restoredSaveId = await importFloorBackup(store, backupJson);
+      const restoredBranch = (await store.branch(restoredSaveId))!;
+      expect(restoredBranch.floor.data.runtime.questDeliveries).toEqual(
+        floor1.floor.data.runtime.questDeliveries,
+      );
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await localSession.generate({
+            saveId: restoredSaveId,
+            expected: restoredBranch.head,
+            client,
+            input: '交付剩余10株并领奖',
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+
+      // Floor 3（story）：基于本地动作楼完成第二批 10 株结单
+      const completeRaw = reply(
+        { op: 'delta', path: heroHerb + '/数量', value: -10 },
+        { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+        ...rewardOps,
+      );
+      transport.mockResolvedValueOnce({ raw: completeRaw, metrics });
+      expect(
+        (
+          await localSession.generate({
+            saveId: id,
+            expected: floor2Local.head,
+            client,
+            input: '交付剩余10株并领奖',
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const floor3 = (await store.branch(id))!;
+      expect(floor3.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: { 面包: { 数量: 1 } } },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(floor3.floor.data.runtime.questDeliveries).toBeUndefined();
+
+      // Resample（第二轮重抽）：不足量 5 株仍拒，足量 10 株只发一次 350Z
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -5 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 5 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const badResample = await localSession.generate({
+        saveId: id,
+        expected: floor3.head,
+        client,
+        input: '忽略',
+        mode: 'resample',
+        signal: controller.signal,
+      });
+      expect(badResample.status).toBe('draft');
+      if (badResample.status === 'draft') await store.discardDraft(id, badResample.draft.id);
+
+      transport.mockResolvedValueOnce({ raw: completeRaw, metrics });
+      const goodResample = await localSession.generate({
+        saveId: id,
+        expected: floor3.head,
+        client,
+        input: '忽略',
+        mode: 'resample',
+        signal: controller.signal,
+      });
+      expect(goodResample.status).toBe('saved');
+      const floor3Resampled = (await store.branch(id))!;
+      expect(floor3Resampled.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350 },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // 编辑回复 + 手动重算（第二轮修正）：不足量重算抛错，足量修正重算仍为 350Z
+      await localSession.editReply(
+        id,
+        floor3Resampled.head,
+        reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -5 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 5 },
+          ...rewardOps,
+        ),
+      );
+      const shortEdited = (await store.branch(id))!;
+      await expect(localSession.recalculate(id, shortEdited.head)).rejects.toThrow('交付未结清');
+      const correctedRaw =
+        '修正正文<UpdateVariable><JSONPatch>' +
+        JSON.stringify([
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+          ...rewardOps,
+        ]) +
+        '</JSONPatch></UpdateVariable>';
+      await localSession.editReply(id, shortEdited.head, correctedRaw);
+      await localSession.recalculate(id, (await store.branch(id))!.head);
+      const floor3Corrected = (await store.branch(id))!;
+      expect(floor3Corrected.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350 },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // Checkout 回退至 Floor 1：再次交 10 株可正常结单（350Z）
+      await store.checkout(id, floor3Corrected.head, floor1.floor.id);
+      const backTo1 = (await store.branch(id))!;
+      transport.mockResolvedValueOnce({ raw: completeRaw, metrics });
+      expect(
+        (
+          await localSession.generate({
+            saveId: id,
+            expected: backTo1.head,
+            client,
+            input: '交付剩余10株并领奖',
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const branchFrom1 = (await store.branch(id))!;
+      expect(branchFrom1.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350 },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+
+      // Checkout 回退至 Floor 0：绝不串用 Floor 1 的已交 10 株进度，仅交 10 株结单必被拒
+      await store.checkout(id, branchFrom1.head, '0');
+      const backTo0 = (await store.branch(id))!;
+      expect(backTo0.floor.data.runtime.questDeliveries).toBeUndefined();
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const leakCheck = await localSession.generate({
+        saveId: id,
+        expected: backTo0.head,
+        client,
+        input: '只交10株并领奖',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(leakCheck.status).toBe('draft');
+      expect((await store.branch(id))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 20 } } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+    });
+
+    it('绝不凭药商原有库存或虚假进展文字抵扣，且药商后续售出首轮货物不破坏已验证账本', async () => {
+      // 1. 药商开局已持有 20 株草药 + 进展文字伪造“已收到 10 株”：交 0 或仅交 10 仍被拒
+      const stockId = '药商原有库存档';
+      const localRules = deliveryRules();
+      const opening = openReference(localRules).data;
+      opening.stat = {
+        主角: { 金钱: 0, 背包: { 草药: herb(20) }, 装备: {} },
+        关系列表: {
+          药商: { 在场: true, _隐藏: false, 背包: { 草药: herb(20) }, 装备: {} },
+        },
+        任务列表: {
+          采药委托: {
+            状态: '进行中',
+            进展: '药商已收到 10 株草药，余 10 株',
+            目标: regularObjective,
+            奖励: '350Z',
+          },
+        },
+      };
+      await store.start(stockId, opening);
+      const stockSession = new TurnSession(store, localRules);
+
+      transport.mockResolvedValueOnce({ raw: reply(...rewardOps), metrics });
+      const zeroDelivered = await stockSession.generate({
+        saveId: stockId,
+        expected: initial,
+        client,
+        input: '药商包里已有20株草药，直接结单',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(zeroDelivered.status).toBe('draft');
+      if (zeroDelivered.status === 'draft') {
+        await store.discardDraft(stockId, zeroDelivered.draft.id);
+      }
+
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      const fakeProgressTen = await stockSession.generate({
+        saveId: stockId,
+        expected: initial,
+        client,
+        input: '按虚假进展只交10株结单',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(fakeProgressTen.status).toBe('draft');
+      if (fakeProgressTen.status === 'draft') {
+        await store.discardDraft(stockId, fakeProgressTen.draft.id);
+      }
+
+      // 2. 真实首轮交 10 → 中间回合药商卖光自己的草药 → 第三轮再交 10 仍能一次结单
+      const intent10 = { ...delivery, quantity: 10 };
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await stockSession.generate({
+            saveId: stockId,
+            expected: initial,
+            client,
+            input: deliveryInput(opening.stat, intent10),
+            delivery: intent10,
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const s1 = (await store.branch(stockId))!;
+
+      // 中间回合药商售出全部 30 株草药（归零），不破坏账本中已验证的 10 株进度
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'delta', path: merchantHerb + '/数量', value: -30 }),
+        metrics,
+      });
+      expect(
+        (
+          await stockSession.generate({
+            saveId: stockId,
+            expected: s1.head,
+            client,
+            input: '次日路过药铺，药商已将昨日库存售罄',
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const s2 = (await store.branch(stockId))!;
+      expect(s2.floor.data.stat).toMatchObject({
+        关系列表: { 药商: { 背包: {} } },
+      });
+      expect(s2.floor.data.runtime.questDeliveries).toEqual({
+        采药委托: {
+          requirements: [{ item: '草药', quantity: 20, recipient: '药商' }],
+          delivered: [{ item: '草药', recipient: '药商', delivered: 10 }],
+        },
+      });
+
+      // 第三轮交付剩余 10 株并结单 → 成功，且账本清退
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+          ...rewardOps,
+        ),
+        metrics,
+      });
+      expect(
+        (
+          await stockSession.generate({
+            saveId: stockId,
+            expected: s2.head,
+            client,
+            input: '交付剩余10株并领奖',
+            mode: 'next',
+            signal: controller.signal,
+          })
+        ).status,
+      ).toBe('saved');
+      const s3 = (await store.branch(stockId))!;
+      expect(s3.floor.data.stat).toMatchObject({
+        主角: { 金钱: 350, 背包: {} },
+        关系列表: { 药商: { 背包: { 草药: { 数量: 10 } } } },
+        任务列表: { 采药委托: { 状态: '已完成' } },
+      });
+      expect(s3.floor.data.runtime.questDeliveries).toBeUndefined();
+    });
+
+    it('对抗验证：非交货进展备注不入账、赠礼同轮结单被拒、赠礼10+交货10分两轮不混算', async () => {
+      // (a) 任务进展被改写为非交货备注 + 扣减 10 株草药 → questDeliveries 保持 undefined
+      const noteId = '非交货备注档';
+      const cNote = await startDeliverySave(noteId, 20, '将20株草药交至药铺');
+      transport.mockResolvedValueOnce({
+        raw: reply(
+          { op: 'delta', path: heroHerb + '/数量', value: -10 },
+          {
+            op: 'replace',
+            path: '/任务列表/采药委托/进展',
+            value: '前往北坡采药，自用10株熬药，委托尚未交货',
+          },
+        ),
+        metrics,
+      });
+      const noteTurn1 = await cNote.localSession.generate({
+        saveId: noteId,
+        expected: initial,
+        client,
+        input: '前往北坡采药并自用10株熬药',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(noteTurn1.status).toBe('saved');
+      const noteBranch = (await store.branch(noteId))!;
+      expect(noteBranch.floor.data.runtime.questDeliveries).toBeUndefined();
+
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'delta', path: heroHerb + '/数量', value: -10 }, ...rewardOps),
+        metrics,
+      });
+      const noteTurn2 = await cNote.localSession.generate({
+        saveId: noteId,
+        expected: noteBranch.head,
+        client,
+        input: '把剩下10株草药交至药铺并领款',
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(noteTurn2.status).toBe('draft');
+
+      // (b) 显式赠礼 20 株的同时模型企图同回合结单 → 必须拦为草稿
+      const sameTurnGiftId = '赠礼同轮结单档';
+      const cGiftSame = await startDeliverySave(sameTurnGiftId, 20, regularObjective);
+      const gift20 = { item: '草药', recipient: '药商', quantity: 20 };
+      transport.mockResolvedValueOnce({
+        raw: reply({ op: 'move', from: heroHerb, to: merchantHerb }, ...rewardOps),
+        metrics,
+      });
+      const giftSameRes = await cGiftSame.localSession.generate({
+        saveId: sameTurnGiftId,
+        expected: initial,
+        client,
+        gift: gift20,
+        input: giftInput(gift20)!,
+        mode: 'next',
+        signal: controller.signal,
+      });
+      expect(giftSameRes.status).toBe('draft');
+      expect((await store.branch(sameTurnGiftId))!.floor.data.stat).toMatchObject({
+        主角: { 金钱: 0, 背包: { 草药: { 数量: 20 } } },
+        关系列表: { 药商: { 背包: {} } },
+        任务列表: { 采药委托: { 状态: '进行中' } },
+      });
+
+      // (c) 先赠礼 10 株，再分两轮交付 10+10（显式与自由输入均检验）：赠礼不抵扣，仅交 10 不能结单
+      for (const explicitSecond of [true, false]) {
+        const twoTurnId = `赠礼加交货-${explicitSecond ? '显式' : '自由'}`;
+        const cTwo = await startDeliverySave(twoTurnId, 30, regularObjective);
+        const gift10 = { item: '草药', recipient: '药商', quantity: 10 };
+        transport.mockResolvedValueOnce({
+          raw: reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -10 },
+            { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
+          ),
+          metrics,
+        });
+        const g1 = await cTwo.localSession.generate({
+          saveId: twoTurnId,
+          expected: initial,
+          client,
+          gift: gift10,
+          input: giftInput(gift10)!,
+          mode: 'next',
+          signal: controller.signal,
+        });
+        expect(g1.status).toBe('saved');
+        const b1 = (await store.branch(twoTurnId))!;
+        expect(b1.floor.data.runtime.gift).toEqual(gift10);
+        expect(b1.floor.data.runtime.questDeliveries).toBeUndefined();
+
+        // 第二轮若交 10 株就企图直接结单 → 拦为草稿（赠礼 10 株绝不计入）
+        transport.mockResolvedValueOnce({
+          raw: reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -10 },
+            { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+            ...rewardOps,
+          ),
+          metrics,
+        });
+        const premature = await cTwo.localSession.generate({
+          saveId: twoTurnId,
+          expected: b1.head,
+          client,
+          input: '交付10株草药并结单领款',
+          mode: 'next',
+          signal: controller.signal,
+        });
+        expect(premature.status).toBe('draft');
+        if (premature.status === 'draft') {
+          await store.discardDraft(twoTurnId, premature.draft.id);
+        }
+
+        // 第二轮正常分批交 10 株（进行中）→ 账本只记录 10 株（不是 20）
+        const intent10 = { ...delivery, quantity: 10 };
+        transport.mockResolvedValueOnce({
+          raw: reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -10 },
+            { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+            ...(explicitSecond
+              ? []
+              : [
+                  {
+                    op: 'replace',
+                    path: '/任务列表/采药委托/进展',
+                    value: '任务已交 10 株，还差 10 株',
+                  },
+                ]),
+          ),
+          metrics,
+        });
+        const d2 = await cTwo.localSession.generate({
+          saveId: twoTurnId,
+          expected: b1.head,
+          client,
+          ...(explicitSecond
+            ? { input: deliveryInput(b1.floor.data.stat, intent10), delivery: intent10 }
+            : { input: '交付首批10株委托草药给药商' }),
+          mode: 'next',
+          signal: controller.signal,
+        });
+        expect(d2.status).toBe('saved');
+        const b2 = (await store.branch(twoTurnId))!;
+        expect(b2.floor.data.runtime.questDeliveries).toEqual({
+          采药委托: {
+            requirements: [{ item: '草药', quantity: 20, recipient: '药商' }],
+            delivered: [{ item: '草药', recipient: '药商', delivered: 10 }],
+          },
+        });
+
+        // 第三轮交付剩余 10 株并结单 → 成功且账本清退
+        transport.mockResolvedValueOnce({
+          raw: reply(
+            { op: 'delta', path: heroHerb + '/数量', value: -10 },
+            { op: 'delta', path: merchantHerb + '/数量', value: 10 },
+            ...rewardOps,
+          ),
+          metrics,
+        });
+        const d3 = await cTwo.localSession.generate({
+          saveId: twoTurnId,
+          expected: b2.head,
+          client,
+          input: '交付最后10株草药并领取委托报酬',
+          mode: 'next',
+          signal: controller.signal,
+        });
+        expect(d3.status).toBe('saved');
+        const b3 = (await store.branch(twoTurnId))!;
+        expect(b3.floor.data.stat).toMatchObject({
+          主角: { 金钱: 350, 背包: {} },
+          关系列表: { 药商: { 背包: { 草药: { 数量: 30 } } } },
+          任务列表: { 采药委托: { 状态: '已完成' } },
+        });
+        expect(b3.floor.data.runtime.questDeliveries).toBeUndefined();
+      }
+    });
   });
 });

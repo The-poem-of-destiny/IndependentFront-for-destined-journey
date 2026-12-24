@@ -73,10 +73,14 @@ vi.mock('@engine/persistence/database', () => ({
   getPresets: vi.fn(async () => []),
   getStoryTurnSummaries: vi.fn(async () => []),
   getStoryArchives: vi.fn(async () => []),
+  getMessages: vi.fn(async () => []),
   commitStoryTurnMemory: vi.fn(async () => true),
   getStoryArchiveRetries: vi.fn(async () => []),
   queueStoryArchiveRetries: vi.fn(async () => true),
   commitStoryArchiveRetry: vi.fn(async () => true),
+  recordStoryArchiveRetryFailure: vi.fn(async () => true),
+  splitLegacyStoryArchiveRetries: vi.fn(async () => 0),
+  pruneStoryContextOrphans: vi.fn(async () => 0),
   getSaveProfile: vi.fn(async () => undefined),
 }));
 
@@ -3459,7 +3463,7 @@ describe('Story 上下文新模式（v2）', () => {
     expect(toastSpy).toHaveBeenCalledWith(expect.stringContaining('虚构事件'), 'warning', 6000);
   });
 
-  it('归档的详细记录按事件原文重写；失败时保留简要版本并标注来源（D29）', async () => {
+  it('简要归档前台先落库并写入待细化任务，详情重写转入后台；失败时保留简要版本并记录重试状态（CTX-03 / D29）', async () => {
     const db = await import('@engine/persistence/database');
     const messages = [
       { id: 'u0', role: 'user', content: '接委托', timestamp: 0, turn: 0 },
@@ -3505,7 +3509,31 @@ describe('Story 上下文新模式（v2）', () => {
     Object.assign(earlier, storyTurnSource(collectCompleteStoryTurns(messages as any)[0]));
     async function runWith(chatImpl: (req: any) => Promise<any>) {
       vi.mocked(db.commitStoryTurnMemory).mockClear();
-      vi.mocked(db.getStoryTurnSummaries).mockResolvedValueOnce([earlier] as any);
+      vi.mocked(db.commitStoryArchiveRetry).mockClear();
+      vi.mocked(db.recordStoryArchiveRetryFailure).mockClear();
+      let storedSummaries: any[] = [earlier];
+      let storedArchives: any[] = [];
+      let storedRetries: any[] = [];
+      vi.mocked(db.getMessages).mockResolvedValue(messages as any);
+      vi.mocked(db.getStoryTurnSummaries).mockImplementation(async () => storedSummaries);
+      vi.mocked(db.getStoryArchives).mockImplementation(async () => storedArchives);
+      vi.mocked(db.getStoryArchiveRetries).mockImplementation(async () => storedRetries);
+      vi.mocked(db.commitStoryTurnMemory).mockImplementationOnce(
+        async (_saveId, _turnKey, summaries, archives, options) => {
+          storedSummaries = [earlier, ...summaries];
+          storedArchives = [...archives];
+          storedRetries = [...(options?.retries ?? [])];
+          return true;
+        },
+      );
+      vi.mocked(db.commitStoryArchiveRetry).mockImplementationOnce(
+        async (_saveId, retryId, nextArchives) => {
+          storedArchives = [...nextArchives];
+          storedRetries = storedRetries.filter((r) => r.id !== retryId);
+          return true;
+        },
+      );
+
       const pipeline = new GamePipeline({
         gameStore: makeGameStore({ activeSave: v2Save, messages }),
         settingsStore: makeSettingsStore({ storyContextV2Enabled: true }),
@@ -3521,8 +3549,16 @@ describe('Story 上下文新模式（v2）', () => {
         makeResult('memory_summary', JSON.stringify(archiveDecision)),
       );
       await pipeline.commitStoryTurnSummary();
-      const archives = (vi.mocked(db.commitStoryTurnMemory).mock.calls[0] as any[])[3];
-      return { chat, archive: archives[0] };
+      const foregroundArchives = (vi.mocked(db.commitStoryTurnMemory).mock.calls[0] as any[])[3];
+      const foregroundOptions = (vi.mocked(db.commitStoryTurnMemory).mock.calls[0] as any[])[4];
+      // 前台只落简要版 + 逐条待细化任务，不阻塞等待原文重写
+      expect(foregroundArchives[0].detailSource).toBe('summary');
+      expect(foregroundOptions.retries).toHaveLength(1);
+      expect(chat).not.toHaveBeenCalled();
+
+      await pipeline.waitForBackgroundArchiveRefinement();
+      pipeline.dispose();
+      return { chat, archive: storedArchives[0], retries: storedRetries };
     }
 
     const ok = await runWith(async () => ({
@@ -3533,10 +3569,12 @@ describe('Story 上下文新模式（v2）', () => {
     expect(sent).toContain('收信人收下了信。委托就此完成。');
     expect(ok.archive.detailSource).toBe('source-text');
     expect(ok.archive.detail.promises).toBe('报酬三十银币');
+    expect(ok.retries).toEqual([]);
 
     const failed = await runWith(async () => ({ rawResponse: '', error: 'timeout' }));
     expect(failed.archive.detailSource).toBe('summary');
     expect(failed.archive.detail.cause).toBe('摘要版起因');
+    expect(failed.retries).toHaveLength(1);
   });
 
   it('结局依据不在本回合正文里：不归档，事件保持未结', async () => {

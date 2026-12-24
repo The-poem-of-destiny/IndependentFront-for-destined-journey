@@ -20,11 +20,18 @@ import {
 } from '../../../src/core/memory/memory-context';
 import {
   buildStoryArchiveRecords,
+  buildStoryArchiveRetryRecords,
+  dedupeStoryArchiveRetries,
   evidenceAppearsInStory,
   measureSegmentRepetition,
   renderLongTermOverview,
   renderOpenEventsForSummary,
+  splitStoryArchiveRetryRecord,
 } from '../../../src/core/memory/story-archive';
+import {
+  buildStoryRecallCandidates,
+  expandStoryRecall,
+} from '../../../src/core/memory/story-recall';
 import {
   buildStoryArchiveDetailMessages,
   collectArchiveSourceTurns,
@@ -363,5 +370,126 @@ describe('依据事件原文的详细记录（D29）', () => {
     });
     expect(parseStoryArchiveDetail('{"cause":""}')).toBeNull();
     expect(parseStoryArchiveDetail('不是 JSON')).toBeNull();
+  });
+
+  it('按归档拆分待细化任务并去重；旧打包重试可拆成逐条独立任务（CTX-03）', () => {
+    const turn3 = collectCompleteStoryTurns(messages)[2];
+    const segs = [
+      seg('s1', 'u1', '送信', '接下送信'),
+      seg('s2', 'u3', '送信', '完成送信'),
+      seg('s3', 'u3', '寻猫', '找回走失的猫'),
+    ];
+    const { records } = buildStoryArchiveRecords({
+      saveId: 's',
+      turn: turn3,
+      openEvents: [{ eventName: '送信', segments: [segs[0]] }],
+      turnSegments: [segs[1], segs[2]],
+      decisions: [decision('送信', '委托就此完成'), decision('寻猫', '连声道谢')],
+      now: 200,
+      makeId: (() => {
+        let i = 0;
+        return () => `arc-${++i}`;
+      })(),
+    });
+    expect(records).toHaveLength(2);
+    let rid = 0;
+    const retries = buildStoryArchiveRetryRecords({
+      saveId: 's',
+      rawOutput: '{}',
+      archives: [records[0], records[1], records[0]],
+      now: 200,
+      makeId: () => `retry-${++rid}`,
+    });
+    expect(retries).toHaveLength(2);
+    expect(retries.map((r) => r.archives.map((a) => a.id))).toEqual([['arc-1'], ['arc-2']]);
+    expect(retries[0].coveredSegmentIds).toEqual(['s1', 's2']);
+    expect(retries[1].coveredSegmentIds).toEqual(['s3']);
+
+    const deduped = dedupeStoryArchiveRetries([
+      { ...retries[0], id: 'retry-later', createdAt: 300 },
+      retries[0],
+      retries[1],
+    ]);
+    expect(deduped.map((r) => r.id)).toEqual(['retry-1', 'retry-2']);
+
+    const legacyCombined = {
+      ...retries[0],
+      id: 'legacy-batch',
+      archives: [records[0], records[1]],
+      coveredSegmentIds: ['s1', 's2', 's3'],
+      coveredSources: [...(records[0].coveredSources ?? []), ...(records[1].coveredSources ?? [])],
+      coveredSegmentFingerprints: {
+        ...records[0].coveredSegmentFingerprints,
+        ...records[1].coveredSegmentFingerprints,
+      },
+    };
+    const split = splitStoryArchiveRetryRecord(legacyCombined, () => `split-${++rid}`);
+    expect(split).toHaveLength(2);
+    expect(split[0].archives.map((a) => a.id)).toEqual(['arc-1']);
+    expect(split[1].archives.map((a) => a.id)).toEqual(['arc-2']);
+  });
+
+  it('细化未完成时，召回与上下文读取器可读取简要归档及有效来源原文；改写判断回合后原文拒读', () => {
+    const turn3 = collectCompleteStoryTurns(messages)[2];
+    const seg1 = seg('s1', 'u1', '送信', '接下送信');
+    const seg3 = seg('s3', 'u3', '送信', '完成送信');
+    const { records } = buildStoryArchiveRecords({
+      saveId: 's',
+      turn: turn3,
+      openEvents: [{ eventName: '送信', segments: [seg1] }],
+      turnSegments: [seg3],
+      decisions: [
+        {
+          eventName: '送信',
+          outcome: 'completed',
+          evidence: '委托就此完成',
+          overview: '把信交给了老人',
+          detail: {
+            cause: '摘要版起因',
+            process: '',
+            ending: '摘要版结局',
+            promises: '',
+            impact: '',
+          },
+        },
+      ],
+      now: 10,
+      makeId: () => 'arc-brief',
+    });
+    const brief = records[0];
+    expect(brief.detailSource).toBe('summary');
+
+    // 加一轮后续对话让 u3 退出窗口（N=1），验证召回可直接读取简要归档与有效来源原文
+    const extended: ChatMessage[] = [
+      ...messages,
+      msg('u4', 'user', '进酒馆'),
+      msg('a4', 'assistant', '酒馆里灯火通明。'),
+    ];
+    const candidates = buildStoryRecallCandidates({
+      messages: extended,
+      windowTurns: 1,
+      segments: [seg1, seg3],
+      archives: [brief],
+    });
+    const archiveCandidate = candidates.find((c) => c.kind === 'archive');
+    expect(archiveCandidate).toBeDefined();
+    const expanded = expandStoryRecall({
+      selected: [archiveCandidate!],
+      messages: extended,
+      windowTurns: 1,
+      segments: [seg1, seg3],
+      rawMode: 'turn',
+      probe: '送信',
+    });
+    expect(expanded.text).toContain('摘要版起因');
+    expect(expanded.text).toContain('未经原文核对');
+    expect(expanded.text).toContain('你接下了送信的委托。');
+    expect(expanded.text).toContain('老人接过信，连声道谢。委托就此完成。');
+
+    // 同 ID 改写判断回合正文后，collectArchiveSourceTurns 不再返回过期原文
+    const rewrittenTurns = collectCompleteStoryTurns(
+      messages.map((m) => (m.id === 'a3' ? { ...m, content: '你把信烧掉了。' } : m)),
+    );
+    expect(collectArchiveSourceTurns(rewrittenTurns, brief, [seg1, seg3])).toEqual([]);
   });
 });

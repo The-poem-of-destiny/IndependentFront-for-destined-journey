@@ -43,6 +43,7 @@ import { normalizedBigrams, storyArchiveOutcomeLabel } from './story-archive';
 import { collectArchiveSourceTurns } from './story-archive-detail';
 import { buildEmbeddingText } from './memory-store';
 import { formatGameTime, type GameTime } from '../time/time-system';
+import { estimateTokensFromChars } from '../utils/token-estimate';
 
 /** 原文读取粒度（D32）：整回合 / 相关片段加前后文。 */
 export type StoryRecallRawMode = 'turn' | 'snippet';
@@ -82,6 +83,94 @@ const STORY_RECALL_RAW_CHAR_BUDGET = 12000;
 const SNIPPET_CONTEXT_PARAGRAPHS = 1;
 /** 查询文本里最近一回合正文的取尾长度。 */
 const QUERY_RECENT_STORY_CHARS = 600;
+/** LLM 召回候选预筛选的默认条目上限（独立于最终 topK）。 */
+export const DEFAULT_STORY_RECALL_CANDIDATE_MAX_COUNT = 40;
+/** LLM 召回候选预筛选的默认正文 token 预算（按 1.5 字/token 粗估，约 12,000 字符）。 */
+export const DEFAULT_STORY_RECALL_CANDIDATE_MAX_TOKENS = 8000;
+const STORY_RECALL_CHARS_PER_TOKEN = 1.5;
+const ARCHIVE_QUOTA_COUNT_RATIO = 0.45;
+const ARCHIVE_QUOTA_CHAR_RATIO = 0.25;
+const MAX_SOURCE_SEGMENTS_PER_ARCHIVE = 4;
+
+/** 预筛选保留候选的入选来源标记（仅诊断，不暴露原文）。 */
+type StoryRecallCandidateSource =
+  'direct' | 'scene' | 'entity' | 'clause' | 'linked-archive' | 'archive-source' | 'recent';
+
+/** 预筛选丢弃候选的原因枚举。 */
+type StoryRecallDropReason = 'count-budget' | 'char-budget';
+
+/** LLM 召回候选预算配置（独立于最终 topK 选中上限）。 */
+interface StoryRecallCandidateBudget {
+  /** 发送给召回模型的候选条目上限；缺省 40。 */
+  maxCandidates?: number;
+  /** 候选清单正文 token 上限（按 1.5 字/token 粗估）；缺省 8000。 */
+  maxTokens?: number;
+  /** 可选显式字符上限；与 maxTokens 同时给出时取更小值。 */
+  maxChars?: number;
+  /** 端点上下文窗口（token）；配置后按剩余可用窗口收紧候选预算。 */
+  contextWindowTokens?: number;
+  /** 除候选清单外的召回提示词占用（token）。 */
+  promptOverheadTokens?: number;
+  /** 召回请求的输出预留（token）。 */
+  outputReserveTokens?: number;
+}
+
+/** LLM 召回候选预筛选诊断（仅记录编号、计数、来源与体积，不含原文与凭据）。 */
+export interface StoryRecallFilterDiagnostics {
+  beforeCount: number;
+  afterCount: number;
+  beforeArchiveCount: number;
+  afterArchiveCount: number;
+  beforeSegmentCount: number;
+  afterSegmentCount: number;
+  beforeChars: number;
+  beforeEstimatedTokens: number;
+  afterChars: number;
+  afterEstimatedTokens: number;
+  budget: {
+    maxCandidates: number;
+    maxTokens: number;
+    effectiveMaxTokens: number;
+    effectiveMaxChars: number;
+    remainingWindowTokens?: number;
+  };
+  usedContinueFallback: boolean;
+  selectedSources: Array<{
+    ref: string;
+    kind: 'archive' | 'segment';
+    source: StoryRecallCandidateSource;
+  }>;
+  droppedCount: number;
+  dropReasons: Record<StoryRecallDropReason, number>;
+  /** 装配完整消息后实际发给模型的输入体积（调用 `attachStoryRecallActualInput` 写入）。 */
+  actualInputChars?: number;
+  actualInputEstimatedTokens?: number;
+}
+
+export interface StoryRecallPreFilterInput {
+  /** `buildStoryRecallCandidates` 产出的本轮全量候选（保留原始 A1… / S1… 编号）。 */
+  candidates: readonly StoryRecallCandidate[];
+  /** `buildStoryRecallQuery` 产出的查询文本。 */
+  query: string;
+  /** 可选本轮原始玩家输入；缺省时从 `query` 的「本轮：」段提取。 */
+  userInput?: string;
+  /** 可选当前在场/涉及人物名。 */
+  characters?: readonly string[];
+  /** 可选当前地点路径或名称。 */
+  locations?: readonly string[];
+  /** 可选当前主题词。 */
+  topics?: readonly string[];
+  /** 候选预算配置（独立于最终 topK）。 */
+  budget?: StoryRecallCandidateBudget;
+}
+
+export interface StoryRecallPreFilterResult {
+  /** 通过预算筛选、按原始年表顺序排列且保留原编号的候选子集。 */
+  candidates: StoryRecallCandidate[];
+  /** 直接传给 `{{STORY_RECALL_CANDIDATES}}` 的渲染文本。 */
+  rendered: string;
+  diagnostics: StoryRecallFilterDiagnostics;
+}
 
 function turnLabel(index: number): string {
   return `第${index + 1}回合`;
@@ -173,6 +262,672 @@ export function rankStoryRecallFallback(
   return [...candidates].sort(
     (a, b) => b.position - a.position || (a.kind === b.kind ? 0 : a.kind === 'archive' ? -1 : 1),
   );
+}
+
+const MINIMAL_CONTINUE_RE =
+  /^(?:继续|继续吧|继续走|继续推进|继续看|继续说|接着|接着说|接着走|往下|往下走|下一步|然后呢|然后|好|好的|嗯|行|可以|明白|明白了|知道了|收到|出发|前进|走吧|开始吧|continue|next|goon|ok|yes)?$/;
+const EARLY_CLAUSE_HINT_RE = /(?:第一|最初|最早|初次|头一回|起初|原来|当时)/;
+
+function normalizeRecallText(text: string): string {
+  return text.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+}
+
+function normalizedUnigrams(text: string): Set<string> {
+  return new Set(Array.from(normalizeRecallText(text)));
+}
+
+function splitRecallClauses(text: string): string[] {
+  return text
+    .split(/[，。；、？！：,.;?!:\n]+/)
+    .map((s) => s.trim())
+    .filter((s) => normalizeRecallText(s).length >= 2);
+}
+
+function splitEntityParts(term: string): string[] {
+  const parts = term
+    .split(/[-/·・\s（）()【】]+/)
+    .map(normalizeRecallText)
+    .filter((p) => p.length >= 2);
+  if (parts.length > 0) return [...new Set(parts)];
+  const whole = normalizeRecallText(term);
+  return whole.length >= 2 ? [whole] : [];
+}
+
+interface ParsedRecallQuery {
+  currentInput: string;
+  prevUser: string;
+  prevStory: string;
+  locatorCharacters: string[];
+  locatorLocations: string[];
+  locatorTopics: string[];
+}
+
+function parseRecallQuerySections(query: string, explicitUserInput?: string): ParsedRecallQuery {
+  type QuerySectionKey = '本轮' | '上回合玩家' | '上回合正文' | '上回合定位';
+  const sections: Partial<Record<QuerySectionKey, string>> = {};
+  const re = /(?:^|\n)(本轮|上回合玩家|上回合正文|上回合定位)：/g;
+  const hits: Array<{ key: QuerySectionKey; start: number; bodyStart: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(query)) !== null) {
+    hits.push({
+      key: match[1] as QuerySectionKey,
+      start: match.index,
+      bodyStart: match.index + match[0].length,
+    });
+  }
+  if (hits.length === 0) {
+    return {
+      currentInput: (explicitUserInput ?? query).trim(),
+      prevUser: '',
+      prevStory: '',
+      locatorCharacters: [],
+      locatorLocations: [],
+      locatorTopics: [],
+    };
+  }
+  for (let i = 0; i < hits.length; i++) {
+    const end = i + 1 < hits.length ? hits[i + 1].start : query.length;
+    sections[hits[i].key] = query.slice(hits[i].bodyStart, end).trim();
+  }
+  const locatorRaw = sections['上回合定位'] ?? '';
+  const extractLocatorList = (label: string): string[] => {
+    const out: string[] = [];
+    const listRe = new RegExp(`${label}：([^；\\n]+)`, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = listRe.exec(locatorRaw)) !== null) {
+      for (const item of m[1].split('、')) {
+        const trimmed = item.trim();
+        if (trimmed) out.push(trimmed);
+      }
+    }
+    return [...new Set(out)];
+  };
+  return {
+    currentInput: (explicitUserInput ?? sections['本轮'] ?? '').trim(),
+    prevUser: sections['上回合玩家'] ?? '',
+    prevStory: sections['上回合正文'] ?? '',
+    locatorCharacters: extractLocatorList('人物'),
+    locatorLocations: extractLocatorList('地点'),
+    locatorTopics: extractLocatorList('主题'),
+  };
+}
+
+function isMinimalContinueInput(input: string): boolean {
+  const norm = normalizeRecallText(input);
+  return norm.length === 0 || (norm.length <= 8 && MINIMAL_CONTINUE_RE.test(norm));
+}
+
+/** 计算追加一条候选后 `renderStoryRecallCandidates` 的精确字符增量。 */
+function renderedCandidateDelta(
+  candidate: StoryRecallCandidate,
+  archiveCount: number,
+  segmentCount: number,
+): number {
+  const lineLen = candidate.ref.length + 3 + candidate.text.length; // `[ref] text`
+  if (candidate.kind === 'archive') {
+    if (archiveCount === 0) {
+      return '事件档案：\n'.length + lineLen + (segmentCount > 0 ? 2 : 0);
+    }
+    return 1 + lineLen;
+  }
+  if (segmentCount === 0) {
+    return '回合摘要：\n'.length + lineLen + (archiveCount > 0 ? 2 : 0);
+  }
+  return 1 + lineLen;
+}
+
+/**
+ * LLM 召回路径的候选预筛选与预算控制（CTX-02）。
+ *
+ * 在 `buildStoryRecallCandidates` 生成的全量候选之上运行，不改动分支/来源/窗口/归档校验，
+ * 不重编当轮 `A1…/S1…` 编号，也不提前展开原文：
+ * 1. 复用 `buildStoryRecallQuery` 与 `normalizedBigrams`，结合本轮输入、上回合对话末尾、
+ *    人物/地点/主题及分句覆盖打分；「继续」类短输入回退到上轮场景与定位。
+ * 2. 双向关联归档与来源摘要（命中摘要时补入承接归档，命中归档时补入关键来源摘要），
+ *    避免丢失被归档覆盖的远期细节。
+ * 3. 去重并同时受候选条数上限与正文 token/字符预算（按端点剩余窗口取更小值）约束，
+ *    输出完整筛选诊断。
+ */
+export function filterStoryRecallCandidatesForLlm(
+  input: StoryRecallPreFilterInput,
+): StoryRecallPreFilterResult {
+  // 去重（按 ref 保留首次出现，保护调用方意外传入重复项）
+  const uniqueCandidates: StoryRecallCandidate[] = [];
+  const seenRefs = new Set<string>();
+  for (const candidate of input.candidates) {
+    if (seenRefs.has(candidate.ref)) continue;
+    seenRefs.add(candidate.ref);
+    uniqueCandidates.push(candidate);
+  }
+
+  const maxCandidates = Math.max(
+    0,
+    Math.floor(input.budget?.maxCandidates ?? DEFAULT_STORY_RECALL_CANDIDATE_MAX_COUNT),
+  );
+  const configuredMaxTokens = Math.max(
+    0,
+    Math.floor(input.budget?.maxTokens ?? DEFAULT_STORY_RECALL_CANDIDATE_MAX_TOKENS),
+  );
+  const remainingWindowTokens =
+    typeof input.budget?.contextWindowTokens === 'number' && input.budget.contextWindowTokens > 0
+      ? Math.max(
+          0,
+          Math.floor(
+            input.budget.contextWindowTokens -
+              Math.max(0, input.budget.outputReserveTokens ?? 0) -
+              Math.max(0, input.budget.promptOverheadTokens ?? 0),
+          ),
+        )
+      : undefined;
+  const effectiveMaxTokens =
+    remainingWindowTokens !== undefined
+      ? Math.min(configuredMaxTokens, remainingWindowTokens)
+      : configuredMaxTokens;
+  const tokenDerivedMaxChars = Math.floor(effectiveMaxTokens * STORY_RECALL_CHARS_PER_TOKEN);
+  const effectiveMaxChars =
+    input.budget?.maxChars !== undefined
+      ? Math.min(Math.max(0, Math.floor(input.budget.maxChars)), tokenDerivedMaxChars)
+      : tokenDerivedMaxChars;
+
+  const parsed = parseRecallQuerySections(input.query, input.userInput);
+  const usedContinueFallback = isMinimalContinueInput(parsed.currentInput);
+  const beforeRendered = renderStoryRecallCandidates(uniqueCandidates);
+  const beforeArchiveCount = uniqueCandidates.filter((c) => c.kind === 'archive').length;
+  const beforeSegmentCount = uniqueCandidates.length - beforeArchiveCount;
+
+  const budgetSummary: StoryRecallFilterDiagnostics['budget'] = {
+    maxCandidates,
+    maxTokens: configuredMaxTokens,
+    effectiveMaxTokens,
+    effectiveMaxChars,
+    ...(remainingWindowTokens !== undefined ? { remainingWindowTokens } : {}),
+  };
+
+  if (uniqueCandidates.length === 0) {
+    return {
+      candidates: [],
+      rendered: beforeRendered,
+      diagnostics: {
+        beforeCount: 0,
+        afterCount: 0,
+        beforeArchiveCount: 0,
+        afterArchiveCount: 0,
+        beforeSegmentCount: 0,
+        afterSegmentCount: 0,
+        beforeChars: beforeRendered.length,
+        beforeEstimatedTokens: estimateTokensFromChars(beforeRendered.length),
+        afterChars: beforeRendered.length,
+        afterEstimatedTokens: estimateTokensFromChars(beforeRendered.length),
+        budget: budgetSummary,
+        usedContinueFallback,
+        selectedSources: [],
+        droppedCount: 0,
+        dropReasons: { 'count-budget': 0, 'char-budget': 0 },
+      },
+    };
+  }
+
+  const N = uniqueCandidates.length;
+  const segmentById = new Map<string, StoryRecallCandidate & { kind: 'segment' }>();
+  for (const c of uniqueCandidates) {
+    if (c.kind === 'segment') segmentById.set(c.segment.id, c);
+  }
+
+  // 为每条候选提取检索文本与实体集合（归档合并 detail 与其覆盖摘要的实体定位）
+  const candidateDocs = uniqueCandidates.map((candidate) => {
+    if (candidate.kind === 'archive') {
+      const coveredSegs = candidate.archive.coveredSegmentIds
+        .map((id) => segmentById.get(id))
+        .filter((s): s is StoryRecallCandidate & { kind: 'segment' } => !!s);
+      const characters = [...new Set(coveredSegs.flatMap((s) => s.segment.characters ?? []))];
+      const locations = [...new Set(coveredSegs.flatMap((s) => s.segment.locations ?? []))];
+      const topics = [...new Set(coveredSegs.flatMap((s) => s.segment.topics ?? []))];
+      const doc = [
+        candidate.archive.eventName,
+        candidate.archive.overview,
+        candidate.archive.detail.cause,
+        candidate.archive.detail.process,
+        candidate.archive.detail.ending,
+        candidate.archive.detail.promises,
+        candidate.archive.detail.impact,
+        ...characters,
+        ...locations,
+        ...topics,
+      ]
+        .filter((s) => s.trim() !== '')
+        .join('\n');
+      return {
+        doc,
+        eventName: candidate.archive.eventName,
+        characters,
+        locations,
+        topics,
+      };
+    }
+    const seg = candidate.segment;
+    const doc = [
+      seg.eventName ?? '',
+      seg.content,
+      ...(seg.characters ?? []),
+      ...(seg.locations ?? []),
+      ...(seg.topics ?? []),
+    ]
+      .filter((s) => s.trim() !== '')
+      .join('\n');
+    return {
+      doc,
+      eventName: seg.eventName ?? '',
+      characters: seg.characters ?? [],
+      locations: seg.locations ?? [],
+      topics: seg.topics ?? [],
+    };
+  });
+
+  const docGrams = candidateDocs.map((d) => normalizedBigrams(d.doc));
+  const docChars = candidateDocs.map((d) => normalizedUnigrams(d.doc));
+  const avgDocGrams = Math.max(1, docGrams.reduce((sum, g) => sum + g.size, 0) / N);
+  const avgDocChars = Math.max(1, docChars.reduce((sum, c) => sum + c.size, 0) / N);
+
+  const gramDf = new Map<string, number>();
+  const charDf = new Map<string, number>();
+  const entityDf = new Map<string, number>();
+  for (let i = 0; i < N; i++) {
+    for (const g of docGrams[i]) gramDf.set(g, (gramDf.get(g) ?? 0) + 1);
+    for (const ch of docChars[i]) charDf.set(ch, (charDf.get(ch) ?? 0) + 1);
+    const seenEnt = new Set<string>();
+    const meta = candidateDocs[i];
+    for (const raw of [meta.eventName, ...meta.characters, ...meta.locations, ...meta.topics]) {
+      for (const part of splitEntityParts(raw)) {
+        if (seenEnt.has(part)) continue;
+        seenEnt.add(part);
+        entityDf.set(part, (entityDf.get(part) ?? 0) + 1);
+      }
+    }
+  }
+  const gramIdf = (g: string) => Math.log((N + 1) / ((gramDf.get(g) ?? 0) + 1)) + 0.5;
+  const charIdf = (ch: string) => Math.log((N + 1) / ((charDf.get(ch) ?? 0) + 1));
+  // 抑制在绝大多数回合里都出现的高频词（如主角名），突出区分度高的人物/地点/主题
+  const entityIdfScale = (part: string) => {
+    const df = entityDf.get(part) ?? 0;
+    if (N >= 6 && df / N > 0.65) return 0.15;
+    return Math.min(1.35, Math.max(0.4, Math.log((N + 1) / (df + 1)) / Math.log(N + 1) + 0.45));
+  };
+
+  const scoreBigrams = (qGrams: Set<string>, dGrams: Set<string>): number => {
+    if (qGrams.size === 0 || dGrams.size === 0) return 0;
+    let hit = 0;
+    let qWeight = 0;
+    for (const g of qGrams) {
+      const w = gramIdf(g);
+      qWeight += w;
+      if (dGrams.has(g)) hit += w;
+    }
+    if (hit === 0) return 0;
+    const normLen = 0.55 + 0.45 * (dGrams.size / avgDocGrams);
+    return hit / (Math.max(1, qWeight) * normLen);
+  };
+
+  const scoreRareChars = (qChars: Set<string>, dChars: Set<string>): number => {
+    let hit = 0;
+    let total = 0;
+    for (const ch of qChars) {
+      const w = charIdf(ch);
+      if (w < 1.1) continue;
+      total += w;
+      if (dChars.has(ch)) hit += w;
+    }
+    if (hit === 0 || total === 0) return 0;
+    const normLen = 0.65 + 0.35 * (dChars.size / avgDocChars);
+    return hit / (total * normLen);
+  };
+
+  const activeCharacters = [...new Set([...(input.characters ?? []), ...parsed.locatorCharacters])];
+  const activeLocations = [...new Set([...(input.locations ?? []), ...parsed.locatorLocations])];
+  const activeTopics = [...new Set([...(input.topics ?? []), ...parsed.locatorTopics])];
+
+  const sceneText = [
+    parsed.prevUser,
+    parsed.prevStory,
+    activeCharacters.join(' '),
+    activeLocations.join(' '),
+    activeTopics.join(' '),
+  ]
+    .filter((s) => s.trim() !== '')
+    .join('\n');
+
+  const inputGrams = usedContinueFallback
+    ? new Set<string>()
+    : normalizedBigrams(parsed.currentInput);
+  const inputChars = usedContinueFallback
+    ? new Set<string>()
+    : normalizedUnigrams(parsed.currentInput);
+  const sceneGrams = normalizedBigrams(sceneText);
+  const normInput = normalizeRecallText(parsed.currentInput);
+  const normScene = normalizeRecallText(sceneText);
+  const normQuery = usedContinueFallback ? normScene : normInput;
+
+  const activeEntityParts = new Set<string>();
+  for (const term of [...activeCharacters, ...activeLocations, ...activeTopics]) {
+    for (const part of splitEntityParts(term)) activeEntityParts.add(part);
+  }
+
+  const clauseSource = usedContinueFallback
+    ? [parsed.prevUser, ...activeTopics, ...activeLocations].filter(Boolean).join('；')
+    : parsed.currentInput;
+  const clauses = splitRecallClauses(clauseSource)
+    .slice(0, 12)
+    .map((text) => ({
+      text,
+      norm: normalizeRecallText(text),
+      grams: normalizedBigrams(text),
+      chars: normalizedUnigrams(text),
+      preferEarly: EARLY_CLAUSE_HINT_RE.test(text),
+    }));
+
+  const maxPosition = uniqueCandidates.reduce((m, c) => Math.max(m, c.position), 0);
+  const posDenom = Math.max(1, maxPosition + 1);
+
+  interface ScoredCandidate {
+    candidate: StoryRecallCandidate;
+    index: number;
+    inputScore: number;
+    sceneScore: number;
+    entityScore: number;
+    direct: number;
+    clauseBoost: number;
+    total: number;
+    source: StoryRecallCandidateSource;
+  }
+
+  const entries: ScoredCandidate[] = uniqueCandidates.map((candidate, index) => {
+    const dg = docGrams[index];
+    const dc = docChars[index];
+    const meta = candidateDocs[index];
+
+    const inputScore = usedContinueFallback
+      ? 0
+      : scoreBigrams(inputGrams, dg) * 3.0 + scoreRareChars(inputChars, dc) * 0.45;
+    const sceneScore = scoreBigrams(sceneGrams, dg) * (usedContinueFallback ? 2.6 : 0.75);
+
+    let entityScore = 0;
+    const scoreEntityList = (terms: readonly string[], weight: number) => {
+      const seen = new Set<string>();
+      for (const term of terms) {
+        for (const part of splitEntityParts(term)) {
+          if (seen.has(part)) continue;
+          seen.add(part);
+          const scale = entityIdfScale(part);
+          if (normQuery.includes(part)) {
+            entityScore += weight * scale;
+          } else if (!usedContinueFallback && normScene.includes(part)) {
+            entityScore += weight * 0.25 * scale;
+          } else if (activeEntityParts.has(part)) {
+            entityScore += weight * (usedContinueFallback ? 0.55 : 0.2) * scale;
+          }
+        }
+      }
+    };
+    if (meta.eventName) scoreEntityList([meta.eventName], 0.75);
+    scoreEntityList(meta.characters, 0.5);
+    scoreEntityList(meta.locations, 0.45);
+    scoreEntityList(meta.topics, 0.5);
+
+    const direct = inputScore + sceneScore + entityScore;
+    const recency = ((candidate.position + 1) / posDenom) * 0.04;
+
+    let source: StoryRecallCandidateSource = 'recent';
+    if (direct > 0) {
+      if (entityScore >= inputScore && entityScore >= sceneScore && entityScore > 0) {
+        source = 'entity';
+      } else if (inputScore >= sceneScore && inputScore > 0) {
+        source = 'direct';
+      } else {
+        source = 'scene';
+      }
+    }
+
+    return {
+      candidate,
+      index,
+      inputScore,
+      sceneScore,
+      entityScore,
+      direct,
+      clauseBoost: 0,
+      total: direct + recency,
+      source,
+    };
+  });
+
+  // 分句覆盖加权：同一轮玩家问到多个旧事时，防止主话题淹没其余小问题
+  for (const clause of clauses) {
+    if (clause.grams.size === 0) continue;
+    const scored = entries
+      .map((entry, idx) => {
+        const bg = scoreBigrams(clause.grams, docGrams[idx]) * 1.8;
+        const rc = scoreRareChars(clause.chars, docChars[idx]) * 0.65;
+        let ent = 0;
+        const meta = candidateDocs[idx];
+        for (const term of [
+          meta.eventName,
+          ...meta.characters,
+          ...meta.locations,
+          ...meta.topics,
+        ]) {
+          for (const part of splitEntityParts(term)) {
+            if (clause.norm.includes(part)) ent += 0.4 * entityIdfScale(part);
+          }
+        }
+        return { entry, score: bg + rc + ent };
+      })
+      .filter((x) => x.score >= 0.35)
+      .sort((a, b) => {
+        if (Math.abs(b.score - a.score) > 0.08) return b.score - a.score;
+        return clause.preferEarly ? a.entry.index - b.entry.index : b.entry.index - a.entry.index;
+      });
+    for (let k = 0; k < Math.min(3, scored.length); k++) {
+      const boost = k === 0 ? 0.55 : k === 1 ? 0.32 : 0.2;
+      if (boost > scored[k].entry.clauseBoost) {
+        scored[k].entry.clauseBoost = boost;
+        if (boost > scored[k].entry.direct) scored[k].entry.source = 'clause';
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    entry.total =
+      entry.direct + entry.clauseBoost + ((entry.candidate.position + 1) / posDenom) * 0.04;
+  }
+
+  // 归档 ↔ 来源摘要双向关联：
+  // 1) 来源摘要高相关时拉起承接归档；2) 归档高相关时补入最相关的来源摘要（保留远期细节）
+  const entryBySegmentId = new Map<string, ScoredCandidate>();
+  const segmentEntriesByEvent = new Map<string, ScoredCandidate[]>();
+  for (const entry of entries) {
+    if (entry.candidate.kind === 'segment') {
+      entryBySegmentId.set(entry.candidate.segment.id, entry);
+      const ev = entry.candidate.segment.eventName;
+      if (ev) {
+        const list = segmentEntriesByEvent.get(ev) ?? [];
+        list.push(entry);
+        segmentEntriesByEvent.set(ev, list);
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.candidate.kind !== 'archive') continue;
+    const archive = entry.candidate.archive;
+    let covered = archive.coveredSegmentIds
+      .map((id) => entryBySegmentId.get(id))
+      .filter((s): s is ScoredCandidate => !!s);
+    if (covered.length === 0 && archive.eventName) {
+      covered = segmentEntriesByEvent.get(archive.eventName) ?? [];
+    }
+    if (covered.length === 0) continue;
+
+    const archiveBase = entry.direct + entry.clauseBoost;
+    const maxSegBase = covered.reduce((m, s) => Math.max(m, s.direct + s.clauseBoost), 0);
+    if (maxSegBase > archiveBase && maxSegBase * 0.9 > entry.total) {
+      entry.total = maxSegBase * 0.9;
+      entry.source = 'linked-archive';
+    }
+    if (archiveBase >= 0.25) {
+      const rankedCovered = [...covered].sort(
+        (a, b) => b.total - a.total || b.candidate.position - a.candidate.position,
+      );
+      for (let k = 0; k < Math.min(MAX_SOURCE_SEGMENTS_PER_ARCHIVE, rankedCovered.length); k++) {
+        const seg = rankedCovered[k];
+        const boosted = Math.max(seg.total, seg.direct + seg.clauseBoost + archiveBase * 0.5);
+        if (boosted > seg.total) {
+          seg.total = boosted;
+          if (seg.direct + seg.clauseBoost < 0.2) seg.source = 'archive-source';
+        }
+      }
+    }
+  }
+
+  // 按预算筛选：
+  // 阶段 1：事件档案单条极短（约 75 字），先为高相关归档保留紧凑配额；
+  // 阶段 2：按综合得分从高到低填满剩余条数与字符预算，确保不超预算且保留远期关键摘要。
+  const pickedEntries: ScoredCandidate[] = [];
+  const pickedRefs = new Set<string>();
+  let renderedChars = 0;
+  let pickedArchives = 0;
+  let pickedSegments = 0;
+
+  const tryPick = (entry: ScoredCandidate): 'added' | StoryRecallDropReason => {
+    if (pickedRefs.has(entry.candidate.ref)) return 'added';
+    if (pickedEntries.length >= maxCandidates) return 'count-budget';
+    const delta = renderedCandidateDelta(entry.candidate, pickedArchives, pickedSegments);
+    if (renderedChars + delta > effectiveMaxChars) return 'char-budget';
+    pickedRefs.add(entry.candidate.ref);
+    pickedEntries.push(entry);
+    renderedChars += delta;
+    if (entry.candidate.kind === 'archive') pickedArchives++;
+    else pickedSegments++;
+    return 'added';
+  };
+
+  const rankEntries = (a: ScoredCandidate, b: ScoredCandidate) =>
+    b.total - a.total ||
+    b.candidate.position - a.candidate.position ||
+    (a.candidate.kind === b.candidate.kind
+      ? a.index - b.index
+      : a.candidate.kind === 'archive'
+        ? -1
+        : 1);
+
+  const archiveQuotaCount = Math.min(
+    maxCandidates,
+    Math.max(Math.min(8, maxCandidates), Math.floor(maxCandidates * ARCHIVE_QUOTA_COUNT_RATIO)),
+  );
+  const archiveQuotaChars = Math.floor(effectiveMaxChars * ARCHIVE_QUOTA_CHAR_RATIO);
+  const sortedArchives = entries.filter((e) => e.candidate.kind === 'archive').sort(rankEntries);
+  for (const entry of sortedArchives) {
+    if (pickedEntries.length >= archiveQuotaCount) break;
+    const delta = renderedCandidateDelta(entry.candidate, pickedArchives, pickedSegments);
+    if (renderedChars + delta > archiveQuotaChars && entry.total < 0.25) break;
+    tryPick(entry);
+  }
+
+  const dropReasons: Record<StoryRecallDropReason, number> = {
+    'count-budget': 0,
+    'char-budget': 0,
+  };
+  const sortedAll = [...entries].sort(rankEntries);
+  for (const entry of sortedAll) {
+    if (pickedRefs.has(entry.candidate.ref)) continue;
+    const outcome = tryPick(entry);
+    if (outcome !== 'added') dropReasons[outcome]++;
+  }
+
+  // 恢复原候选清单顺序与原始 A1…/S1… 编号
+  pickedEntries.sort((a, b) => a.index - b.index);
+  const keptCandidates = pickedEntries.map((e) => e.candidate);
+  const rendered = renderStoryRecallCandidates(keptCandidates);
+
+  return {
+    candidates: keptCandidates,
+    rendered,
+    diagnostics: {
+      beforeCount: uniqueCandidates.length,
+      afterCount: keptCandidates.length,
+      beforeArchiveCount,
+      afterArchiveCount: pickedArchives,
+      beforeSegmentCount,
+      afterSegmentCount: pickedSegments,
+      beforeChars: beforeRendered.length,
+      beforeEstimatedTokens: estimateTokensFromChars(beforeRendered.length),
+      afterChars: rendered.length,
+      afterEstimatedTokens: estimateTokensFromChars(rendered.length),
+      budget: budgetSummary,
+      usedContinueFallback,
+      selectedSources: pickedEntries.map((e) => ({
+        ref: e.candidate.ref,
+        kind: e.candidate.kind,
+        source: e.source,
+      })),
+      droppedCount: uniqueCandidates.length - keptCandidates.length,
+      dropReasons,
+    },
+  };
+}
+
+/** 记录装配完成后的完整 LLM 召回请求输入体积（字符数与粗估 token）。 */
+export function attachStoryRecallActualInput(
+  diagnostics: StoryRecallFilterDiagnostics,
+  messages: ReadonlyArray<{ content: string }>,
+): StoryRecallFilterDiagnostics {
+  const actualInputChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+  return {
+    ...diagnostics,
+    actualInputChars,
+    actualInputEstimatedTokens: estimateTokensFromChars(actualInputChars),
+  };
+}
+
+/** 整包召回请求（消息数组 + 实际输出上限）相对端点上下文窗口的预算核算结果。 */
+interface StoryRecallWindowCheck {
+  inputChars: number;
+  inputEstimatedTokens: number;
+  outputReserveTokens: number;
+  totalEstimatedTokens: number;
+  contextWindowTokens?: number;
+  exceedsWindow: boolean;
+  /** 不超过上下文窗口时允许的最大输入字符数（未配置窗口时缺席）。 */
+  maxInputChars?: number;
+}
+
+/** 核算完整召回请求（消息数组 + 实际输出上限）相对端点窗口的预算占用。 */
+export function evaluateStoryRecallWindowBudget(input: {
+  messages: ReadonlyArray<{ content: string }>;
+  outputReserveTokens: number;
+  contextWindowTokens?: number;
+}): StoryRecallWindowCheck {
+  const inputChars = input.messages.reduce((sum, m) => sum + m.content.length, 0);
+  const inputEstimatedTokens = estimateTokensFromChars(inputChars);
+  const outputReserveTokens = Math.max(0, Math.floor(input.outputReserveTokens));
+  const totalEstimatedTokens = inputEstimatedTokens + outputReserveTokens;
+  const windowTokens =
+    typeof input.contextWindowTokens === 'number' && input.contextWindowTokens > 0
+      ? Math.floor(input.contextWindowTokens)
+      : undefined;
+  return {
+    inputChars,
+    inputEstimatedTokens,
+    outputReserveTokens,
+    totalEstimatedTokens,
+    ...(windowTokens !== undefined
+      ? {
+          contextWindowTokens: windowTokens,
+          exceedsWindow: totalEstimatedTokens > windowTokens,
+          maxInputChars: Math.floor(
+            Math.max(0, windowTokens - outputReserveTokens) * STORY_RECALL_CHARS_PER_TOKEN,
+          ),
+        }
+      : { exceedsWindow: false }),
+  };
 }
 
 /** LLM failure only: keep a few query-matching memories, without filling unrelated slots. */

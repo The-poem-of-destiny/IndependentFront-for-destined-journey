@@ -20,9 +20,21 @@ import type {
   VariableZone,
   AgentContext,
   CharacterState,
+  InventoryItem,
+  Skill,
+  StatusEffect,
 } from '../types/types';
 import type { GameTime } from '../time/time-system';
 import { formatCharacterAge } from '../character/character-age';
+import {
+  parseTagAttributes,
+  scanCharDetects,
+  scanCharUpdateRequests,
+  scanCombatTriggers,
+  scanCraftGenRequests,
+  scanEntityGenRequests,
+  scanItemUpdateRequests,
+} from '../story/marker-protocol';
 
 // ═══════════════════════════════════════════════════════════
 // Group A: 可见性矩阵
@@ -332,9 +344,25 @@ export function filterZoneContent(
   zoneId: ZoneId,
   content: Record<string, any>,
   visibility: VisibilityLevel,
-  _agentId: string,
+  agentId: string,
   ctx?: AgentContext,
 ): string | null {
+  if (zoneId === 'npc' && agentId === 'vars_update' && visibility === 'FULL') {
+    const characters: CharacterState[] = content.characters ?? [];
+    const tmpl = ctx?.agentConfig?.template;
+    const options: VarsUpdateFormatOptions = tmpl
+      ? {
+          includeInventory: !/\{\{\s*INVENTORY(?::[^}]*)?\s*\}\}/.test(tmpl),
+          includeStatusEffects: !/\{\{\s*ACTIVE_EFFECTS(?::[^}]*)?\s*\}\}/.test(tmpl),
+          includeSkills: !/\{\{\s*SKILL_STATE(?::[^}]*)?\s*\}\}/.test(tmpl),
+        }
+      : {
+          includeInventory: false,
+          includeStatusEffects: true,
+          includeSkills: true,
+        };
+    return formatVarsUpdateCharacterState(characters, ctx, options);
+  }
   switch (visibility) {
     case 'NONE':
       return null;
@@ -806,6 +834,669 @@ function formatVariableKeys(content: Record<string, any>): string {
   const allKeys = [...Object.keys(sys), ...Object.keys(user)];
   if (allKeys.length === 0) return '';
   return `📦 自由变量索引: ${allKeys.join(', ')}`;
+}
+
+// ═══════════════════════════════════════════════════════════
+// Group E: CTX-05 vars_update 单源分层角色可见性与投影
+// ═══════════════════════════════════════════════════════════
+
+/**
+ * `vars_update` 分层可见性投影规则版本 —— 纳入 Delta 会话基线签名，
+ * 规则演进或从 CTX-05 之前的全员基线恢复时自动触发冷重建。
+ */
+export const VARS_UPDATE_PROJECTION_RULE_VERSION = 'vars-update-tiered-v1';
+
+/** `vars_update` 三档角色可见级别 */
+export type VarsUpdateCharacterTier = 'detail' | 'present' | 'roster';
+
+/** 单个角色在 `vars_update` 分层计划中的归属结果 */
+interface VarsUpdateCharacterScopeEntry {
+  character: CharacterState;
+  tier: VarsUpdateCharacterTier;
+  reasons: string[];
+}
+
+/** `vars_update` 角色可见性单源筛选结果（CHARACTER_STATE / INVENTORY / ACTIVE_EFFECTS / SKILL_STATE / projectPromptState 共用） */
+export interface VarsUpdateVisibilityPlan {
+  ruleVersion: string;
+  entries: VarsUpdateCharacterScopeEntry[];
+  tierByName: Map<string, VarsUpdateCharacterTier>;
+  detailNames: Set<string>;
+  presentNames: Set<string>;
+  rosterNames: Set<string>;
+}
+
+/** `formatVarsUpdateCharacterState` 的单源去重选项（避免与独立区块重复展开同一字段） */
+export interface VarsUpdateFormatOptions {
+  /** 是否在角色详情中展开背包/装备（模板无独立 `{{INVENTORY}}` 时为 true，否则 false） */
+  includeInventory?: boolean;
+  /** 是否在角色区块中展开状态效果（模板无独立 `{{ACTIVE_EFFECTS}}` 时为 true，否则 false） */
+  includeStatusEffects?: boolean;
+  /** 是否在角色详情中展开技能（模板无独立 `{{SKILL_STATE}}` 时为 true，否则 false） */
+  includeSkills?: boolean;
+}
+
+const ITEM_UPDATE_OWNER_ATTRS = ['owner', 'from'] as const;
+
+const ITEM_UPDATE_COUNTERPARTY_ATTRS = [
+  'to',
+  'recipient',
+  'buyer',
+  'seller',
+  'counterparty',
+] as const;
+
+function stringifyOutput(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return '';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '';
+  }
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 判断自由文本是否提及某角色名字或别名（单字名要求边界匹配，防止误命中） */
+function textMentionsToken(text: string, token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed || !text) return false;
+  if (trimmed.length >= 2) {
+    return text.includes(trimmed);
+  }
+  const escaped = escapeRegExp(trimmed);
+  const boundaryRe = new RegExp(
+    `(?:^|[\\s,，、:：;；。！？!?"“'‘<>()（）【】\\[\\]/])${escaped}(?:$|[\\s,，、:：;；。！？!?"”'’<>()（）【】\\[\\]/])`,
+  );
+  return boundaryRe.test(text);
+}
+
+/** 精确引用匹配（标记属性 / 归属者 / ID / 主角别名） */
+function matchCharactersByRef(
+  characters: readonly CharacterState[],
+  rawRef: string | undefined,
+): CharacterState[] {
+  const ref = rawRef?.trim();
+  if (!ref) return [];
+  if (ref === '主角' || ref === '玩家') {
+    return characters.filter((c) => c.type === 'player');
+  }
+  const matched: CharacterState[] = [];
+  for (const c of characters) {
+    if (c.name === ref || c.id === ref || c.aliases?.some((a) => a.trim() === ref)) {
+      matched.push(c);
+    }
+  }
+  return matched;
+}
+
+/** 在文本中扫描被提及的角色（按姓名与长度 ≥2 的别名） */
+function findMentionedCharacters(
+  characters: readonly CharacterState[],
+  text: string,
+): CharacterState[] {
+  if (!text || text.trim() === '') return [];
+  const matched: CharacterState[] = [];
+  for (const c of characters) {
+    const byName = c.name ? textMentionsToken(text, c.name) : false;
+    const byAlias =
+      !byName &&
+      (c.aliases ?? []).some((alias) => alias.trim().length >= 2 && text.includes(alias.trim()));
+    if (byName || byAlias) {
+      matched.push(c);
+    }
+  }
+  return matched;
+}
+
+function extractOpenTagAttrs(rawContent: string): Record<string, string> {
+  const openEnd = rawContent.indexOf('>');
+  if (openEnd < 0) return {};
+  const openTag = rawContent.slice(0, openEnd);
+  const firstSpace = openTag.search(/\s/);
+  if (firstSpace < 0) return {};
+  return parseTagAttributes(openTag.slice(firstSpace));
+}
+
+/**
+ * `vars_update` 角色分层筛选唯一真源：
+ * - `detail`: 主角、调度器显式更新/物品/交易/生成/制作/战斗目标、被提及的物品归属者与交易双方、
+ *   正文或用户输入按名提及者、活跃/本轮提及任务相关角色（含离场按名引用者）。
+ * - `present`: 普通在场角色（`present === true` 且未进 `detail`）。
+ * - `roster`: 其余离场角色，仅保留轻量名册字段以支持重名检查与离场按名寻址。
+ */
+export function resolveVarsUpdateVisibility(
+  ctx: AgentContext | undefined,
+  charactersOverride?: readonly CharacterState[],
+): VarsUpdateVisibilityPlan {
+  const characters = charactersOverride ?? ctx?.characters ?? [];
+  const reasonMap = new Map<CharacterState, Set<string>>();
+
+  const markDetail = (char: CharacterState, reason: string): void => {
+    let set = reasonMap.get(char);
+    if (!set) {
+      set = new Set<string>();
+      reasonMap.set(char, set);
+    }
+    set.add(reason);
+  };
+
+  // 1. 主角恒入 detail
+  for (const c of characters) {
+    if (c.type === 'player') {
+      markDetail(c, 'protagonist');
+    }
+  }
+
+  const dispatcherText = stringifyOutput(ctx?.agentOutputs?.get('request_dispatcher'));
+  const storyText = stringifyOutput(ctx?.agentOutputs?.get('story'));
+  const userInput = typeof ctx?.userInput === 'string' ? ctx.userInput : '';
+
+  // 2. 调度器结构化标记 + 物品归属者 + 交易对手 + 文本引用
+  if (dispatcherText) {
+    for (const m of scanCharUpdateRequests(dispatcherText)) {
+      for (const c of matchCharactersByRef(characters, m.attributes.target)) {
+        markDetail(c, 'dispatcher_char_update');
+      }
+      for (const c of findMentionedCharacters(characters, m.bodyText)) {
+        markDetail(c, 'dispatcher_char_update_ref');
+      }
+    }
+
+    for (const m of scanItemUpdateRequests(dispatcherText)) {
+      const rawAttrs = extractOpenTagAttrs(m.rawContent);
+      const resolvedOwners = new Set<CharacterState>();
+      let hasExplicitOwnerAttr = false;
+      let allOwnerRefsUnique = true;
+
+      for (const attrKey of ITEM_UPDATE_OWNER_ATTRS) {
+        const rawRef =
+          attrKey === 'owner' ? (m.attributes.owner ?? rawAttrs.owner) : rawAttrs[attrKey];
+        const ref = rawRef?.trim();
+        if (!ref) continue;
+        hasExplicitOwnerAttr = true;
+        const matched = matchCharactersByRef(characters, ref);
+        if (matched.length !== 1) {
+          allOwnerRefsUnique = false;
+        }
+        for (const c of matched) {
+          resolvedOwners.add(c);
+          markDetail(c, 'item_owner');
+        }
+      }
+
+      for (const attrKey of ITEM_UPDATE_COUNTERPARTY_ATTRS) {
+        const ref = rawAttrs[attrKey];
+        if (!ref) continue;
+        for (const c of matchCharactersByRef(characters, ref)) {
+          markDetail(c, 'trade_counterparty');
+        }
+      }
+
+      // 仅在物主缺失或无法唯一解析时按物品名全员反查持有者，避免指定物主后误展开同名物品离场角色
+      const hasUniqueOwner =
+        hasExplicitOwnerAttr && allOwnerRefsUnique && resolvedOwners.size === 1;
+      const itemName = m.attributes.target.trim();
+      if (itemName && !hasUniqueOwner) {
+        for (const c of characters) {
+          if ((c.inventory ?? []).some((item) => item.name === itemName)) {
+            markDetail(c, 'item_owner');
+          }
+        }
+      }
+      for (const c of findMentionedCharacters(characters, m.bodyText)) {
+        markDetail(c, 'trade_counterparty');
+      }
+    }
+
+    for (const m of scanEntityGenRequests(dispatcherText)) {
+      for (const c of matchCharactersByRef(characters, m.attributes.owner)) {
+        markDetail(c, 'dispatcher_entity_gen');
+      }
+      for (const c of matchCharactersByRef(characters, m.attributes.characterName)) {
+        markDetail(c, 'dispatcher_entity_gen');
+      }
+      for (const c of findMentionedCharacters(characters, m.bodyText)) {
+        markDetail(c, 'dispatcher_entity_gen_ref');
+      }
+    }
+
+    for (const m of scanCraftGenRequests(dispatcherText)) {
+      for (const c of matchCharactersByRef(characters, m.attributes.characterId)) {
+        markDetail(c, 'dispatcher_craft');
+      }
+      for (const c of findMentionedCharacters(characters, m.bodyText)) {
+        markDetail(c, 'dispatcher_craft_ref');
+      }
+    }
+
+    for (const m of scanCombatTriggers(dispatcherText)) {
+      for (const side of [m.allies, m.enemies]) {
+        if (!side) continue;
+        for (const token of side.split(/[,，、]/)) {
+          for (const c of matchCharactersByRef(characters, token)) {
+            markDetail(c, 'dispatcher_combat');
+          }
+        }
+      }
+    }
+
+    for (const m of scanCharDetects(dispatcherText)) {
+      for (const c of matchCharactersByRef(characters, m.characterName)) {
+        markDetail(c, 'dispatcher_char_detect');
+      }
+    }
+
+    for (const c of findMentionedCharacters(characters, dispatcherText)) {
+      markDetail(c, 'dispatcher_mentioned');
+    }
+  }
+
+  // 3. 正文与用户输入提及
+  if (storyText) {
+    for (const c of findMentionedCharacters(characters, storyText)) {
+      markDetail(c, 'story_mentioned');
+    }
+  }
+  if (userInput) {
+    for (const c of findMentionedCharacters(characters, userInput)) {
+      markDetail(c, 'user_input_mentioned');
+    }
+  }
+
+  // 4. 任务相关角色（活跃任务，或本轮输出/用户输入点名的任务）
+  const turnCombinedText = [dispatcherText, storyText, userInput].filter(Boolean).join('\n');
+  for (const [questName, quest] of Object.entries(ctx?.quests ?? {})) {
+    if (!quest) continue;
+    const isActive = quest.status !== '已完成' && quest.status !== '失败';
+    const isReferenced =
+      !isActive && questName.trim().length >= 2 && turnCombinedText.includes(questName.trim());
+    if (!isActive && !isReferenced) continue;
+    const questText = [questName, quest.objective, quest.progress, quest.detail, quest.reward]
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .join('\n');
+    for (const c of findMentionedCharacters(characters, questText)) {
+      markDetail(c, 'quest_related');
+    }
+  }
+
+  const entries: VarsUpdateCharacterScopeEntry[] = [];
+  const tierByName = new Map<string, VarsUpdateCharacterTier>();
+  const detailNames = new Set<string>();
+  const presentNames = new Set<string>();
+  const rosterNames = new Set<string>();
+
+  for (const c of characters) {
+    const reasons = reasonMap.get(c);
+    let tier: VarsUpdateCharacterTier;
+    let reasonList: string[];
+    if (reasons && reasons.size > 0) {
+      tier = 'detail';
+      reasonList = [...reasons];
+      if (c.name) detailNames.add(c.name);
+    } else if (c.present === true) {
+      tier = 'present';
+      reasonList = ['present'];
+      if (c.name) presentNames.add(c.name);
+    } else {
+      tier = 'roster';
+      reasonList = ['off_scene_roster'];
+      if (c.name) rosterNames.add(c.name);
+    }
+    if (c.name && !tierByName.has(c.name)) {
+      tierByName.set(c.name, tier);
+    }
+    entries.push({ character: c, tier, reasons: reasonList });
+  }
+
+  return {
+    ruleVersion: VARS_UPDATE_PROJECTION_RULE_VERSION,
+    entries,
+    tierByName,
+    detailNames,
+    presentNames,
+    rosterNames,
+  };
+}
+
+/** 名册档字段（全员保留，用于重名检查与离场按名寻址） */
+export function projectVarsUpdateRosterFields(char: CharacterState): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    type: char.type,
+    race: char.race,
+    identity: char.identity ?? [],
+    location: char.location || '',
+    present: char.present === true,
+  };
+  if (char.aliases && char.aliases.length > 0) {
+    out.aliases = char.aliases;
+  }
+  return out;
+}
+
+/** 普通在场档字段（名册 + 关键资源外的基础行动与经济状态） */
+export function projectVarsUpdatePresentFields(char: CharacterState): Record<string, unknown> {
+  return {
+    ...projectVarsUpdateRosterFields(char),
+    tier: char.tier,
+    tierName: char.tierName || '',
+    level: char.level,
+    money: char.money,
+    currentAction: char.currentAction || '',
+  };
+}
+
+/** 详情档可修改基础字段（与 `UPDATE_CHAR_WHITELIST` 对齐，剥离内部 id/saveId/customFields/未启用登神） */
+export function projectVarsUpdateDetailFields(char: CharacterState): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    type: char.type,
+    race: char.race,
+    identity: char.identity ?? [],
+    occupation: char.occupation ?? [],
+    tier: char.tier,
+    tierName: char.tierName || '',
+    level: char.level,
+    totalExp: char.totalExp,
+    expToNext: char.expToNext,
+    attributes: char.attributes,
+    freeAttrPoints: char.freeAttrPoints,
+    money: char.money,
+    location: char.location || '',
+    present: char.present === true,
+    adventurerRank: char.adventurerRank || '',
+    currentAction: char.currentAction || '',
+  };
+
+  if (char.maxHpBonus !== undefined) out.maxHpBonus = char.maxHpBonus;
+  if (char.maxMpBonus !== undefined) out.maxMpBonus = char.maxMpBonus;
+  if (char.maxSpBonus !== undefined) out.maxSpBonus = char.maxSpBonus;
+  if (char.ascension?.enabled) out.ascension = char.ascension;
+  if (char.bloodlineIds && char.bloodlineIds.length > 0) out.bloodlineIds = char.bloodlineIds;
+  if (char.quantity !== undefined) out.quantity = char.quantity;
+  if (char.aliases && char.aliases.length > 0) out.aliases = char.aliases;
+  if (char.goals) out.goals = char.goals;
+  if (char.gender) out.gender = char.gender;
+  if (char.outfit) out.outfit = char.outfit;
+  if (char.thoughts) out.thoughts = char.thoughts;
+  if (char.appearance) out.appearance = char.appearance;
+  if (char.background) out.background = char.background;
+  if (char.personality) out.personality = char.personality;
+
+  return out;
+}
+
+/** 普通在场档的状态效果紧凑摘要（单源：供 CHARACTER_STATE / ACTIVE_EFFECTS / projectPromptState 共用） */
+export function projectVarsUpdatePresentStatusSummary(
+  effect: StatusEffect,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    name: effect.name,
+    category: effect.category,
+    remainingTime: effect.remainingTime,
+    timeUnit: effect.timeUnit,
+  };
+  if (effect.durationText) out.durationText = effect.durationText;
+  return out;
+}
+
+function formatStatusDuration(effect: StatusEffect): string {
+  if (effect.durationText) return effect.durationText;
+  if (effect.remainingTime != null)
+    return `剩余${effect.remainingTime}${effect.timeUnit || '分钟'}`;
+  return '永久';
+}
+
+function formatVarsUpdateInventoryItemLine(item: InventoryItem): string {
+  const parts: string[] = [`${item.name} ×${item.quantity}`];
+  if (item.equippedSlot) parts.push(`[已装备:${item.equippedSlot}]`);
+  const meta: string[] = [];
+  if (item.type) meta.push(item.type);
+  if (item.rarity) meta.push(item.rarity);
+  if (meta.length > 0) parts.push(`(${meta.join(', ')})`);
+  if (item.durability != null) {
+    parts.push(
+      item.maxDurability != null
+        ? `耐久:${item.durability}/${item.maxDurability}`
+        : `耐久:${item.durability}`,
+    );
+  }
+  if (item.description) parts.push(`— ${item.description}`);
+  if (item.stats && Object.keys(item.stats).length > 0) {
+    parts.push(
+      `[数值:${Object.entries(item.stats)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(', ')}]`,
+    );
+  }
+  if (item.effects && Object.keys(item.effects).length > 0) {
+    parts.push(
+      `[效果:${Object.entries(item.effects)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(', ')}]`,
+    );
+  }
+  if (item.tags && item.tags.length > 0) {
+    parts.push(`[标签:${item.tags.join(',')}]`);
+  }
+  return `  ${parts.join(' ')}`;
+}
+
+function formatVarsUpdateSkillLine(skill: Skill): string {
+  const typeLabel = skill.type === 'active' ? '主动' : skill.type === 'passive' ? '被动' : '';
+  const head = typeLabel ? `[${typeLabel}] ${skill.name}` : skill.name;
+  const meta: string[] = [];
+  if (skill.level != null) meta.push(`Lv.${skill.level}`);
+  if (skill.costText) meta.push(`消耗:${skill.costText}`);
+  else if (skill.cost) meta.push(`消耗:${skill.cost.amount}${skill.cost.type}`);
+  if (skill.cooldown != null) meta.push(`冷却:${skill.cooldown}`);
+  const metaStr = meta.length > 0 ? ` (${meta.join(', ')})` : '';
+  const desc = skill.description ? ` — ${skill.description}` : '';
+  const effs =
+    skill.effects && Object.keys(skill.effects).length > 0
+      ? ` [${Object.entries(skill.effects)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(', ')}]`
+      : '';
+  return `  ${head}${metaStr}${desc}${effs}`;
+}
+
+function formatVarsUpdateStatusDetailLine(effect: StatusEffect): string {
+  const stacks = effect.stacks > 1 ? ` ×${effect.stacks}` : '';
+  const source = effect.source ? ` 来源:${effect.source}` : '';
+  const desc = effect.description ? ` — ${effect.description}` : '';
+  const effDesc =
+    effect.effectDescriptions && Object.keys(effect.effectDescriptions).length > 0
+      ? ` [${Object.entries(effect.effectDescriptions)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(', ')}]`
+      : '';
+  return `  ${effect.name}[${effect.category}]${stacks} (${formatStatusDuration(effect)})${source}${desc}${effDesc}`;
+}
+
+/**
+ * 渲染 `vars_update` 的 `{{CHARACTER_STATE}}` 三档视图：
+ * 1) 全员名册（含离场者，用于重名检查与按名寻址）
+ * 2) 普通在场角色摘要（关键资源 / 行动 / 状态摘要）
+ * 3) 本轮详情角色（完整可修改字段；若存在独立背包/状态/技能区块则不重复展开）
+ */
+export function formatVarsUpdateCharacterState(
+  characters: readonly CharacterState[],
+  ctx?: AgentContext,
+  options: VarsUpdateFormatOptions = {},
+): string {
+  if (characters.length === 0) return '';
+  const includeInventory = options.includeInventory === true;
+  const includeStatusEffects = options.includeStatusEffects !== false;
+  const includeSkills = options.includeSkills !== false;
+
+  const plan = resolveVarsUpdateVisibility(ctx, characters);
+  const lines: string[] = [];
+
+  // 1. 全员名册
+  const hasAliases = plan.entries.some((e) => (e.character.aliases?.length ?? 0) > 0);
+  lines.push('## 👥 全员名册（重名检查与离场按名寻址）');
+  if (hasAliases) {
+    lines.push('| 姓名 | 类型 | 身份 | 位置 | 在场 | 别名 |');
+    lines.push('|------|------|------|------|------|------|');
+  } else {
+    lines.push('| 姓名 | 类型 | 身份 | 位置 | 在场 |');
+    lines.push('|------|------|------|------|------|');
+  }
+  for (const { character: c } of plan.entries) {
+    const identity = c.identity?.length ? c.identity.join('、') : '—';
+    const present = c.present === true ? '在场' : '离场';
+    const loc = c.location || '未知';
+    if (hasAliases) {
+      const aliases = c.aliases?.length ? c.aliases.join('、') : '—';
+      lines.push(`| ${c.name} | ${c.type} | ${identity} | ${loc} | ${present} | ${aliases} |`);
+    } else {
+      lines.push(`| ${c.name} | ${c.type} | ${identity} | ${loc} | ${present} |`);
+    }
+  }
+
+  // 2. 普通在场角色摘要
+  const presentEntries = plan.entries.filter((e) => e.tier === 'present');
+  if (presentEntries.length > 0) {
+    lines.push('');
+    lines.push('## 📍 普通在场角色摘要');
+    for (const { character: c } of presentEntries) {
+      lines.push(
+        `[${c.name}] ${c.race} · T${c.tier} ${c.tierName || ''} · Lv.${c.level} | HP:${c.hp}/${c.maxHp} MP:${c.mp}/${c.maxMp} SP:${c.sp}/${c.maxSp} | 金钱:${c.money}G`,
+      );
+      const statusPart = includeStatusEffects
+        ? ` | 状态效果: ${
+            c.statusEffects?.length
+              ? c.statusEffects
+                  .map((s) => `${s.name}[${s.category}](${formatStatusDuration(s)})`)
+                  .join('; ')
+              : '无'
+          }`
+        : '';
+      lines.push(
+        `  位置: ${c.location || '未知'} | 行动: ${c.currentAction || '待机中'}${statusPart}`,
+      );
+    }
+  }
+
+  // 3. 本轮详情角色
+  const detailEntries = plan.entries.filter((e) => e.tier === 'detail');
+  if (detailEntries.length > 0) {
+    lines.push('');
+    lines.push('## 🎯 本轮详情角色（完整可修改状态）');
+    if (!includeInventory) {
+      lines.push(
+        '> 注：详情角色的完整背包与装备统一见 <已有物品> 区块（单一真源，此处不重复展开）。',
+      );
+    }
+    for (const { character: c } of detailEntries) {
+      const presenceLabel = c.present === true ? '在场' : '离场';
+      lines.push(
+        `### [${c.name}] (${c.type} · ${c.race} · T${c.tier} ${c.tierName || ''} · Lv.${c.level} · ${presenceLabel})`,
+      );
+      const payload: Record<string, unknown> = {
+        ...projectVarsUpdateDetailFields(c),
+        hp: c.hp,
+        maxHp: c.maxHp,
+        mp: c.mp,
+        maxMp: c.maxMp,
+        sp: c.sp,
+        maxSp: c.maxSp,
+      };
+      const affection = ctx?.affections?.[c.name] ?? ctx?.affections?.[c.id];
+      if (typeof affection === 'number') {
+        payload.affection = affection;
+      }
+      lines.push(JSON.stringify(payload));
+
+      if (includeSkills && (c.skills?.length ?? 0) > 0) {
+        lines.push('  技能:');
+        for (const sk of c.skills) lines.push(formatVarsUpdateSkillLine(sk));
+      }
+      if (includeStatusEffects && (c.statusEffects?.length ?? 0) > 0) {
+        lines.push('  状态效果:');
+        for (const se of c.statusEffects) lines.push(formatVarsUpdateStatusDetailLine(se));
+      }
+      if (includeInventory) {
+        if ((c.inventory?.length ?? 0) > 0) {
+          lines.push('  背包与装备:');
+          for (const item of c.inventory) lines.push(formatVarsUpdateInventoryItemLine(item));
+        } else {
+          lines.push('  背包与装备: (空)');
+        }
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/** 渲染 `vars_update` 独立 `{{INVENTORY}}` 区块（仅展开 detail 角色，单源权威背包与装备） */
+export function formatVarsUpdateInventory(ctx: AgentContext): string {
+  const characters = ctx.characters ?? [];
+  if (characters.length === 0) return '';
+  const plan = resolveVarsUpdateVisibility(ctx, characters);
+  const detailChars = plan.entries.filter((e) => e.tier === 'detail').map((e) => e.character);
+  if (detailChars.length === 0) return '';
+
+  const lines: string[] = [];
+  for (const char of detailChars) {
+    const inv = char.inventory ?? [];
+    if (inv.length === 0) {
+      lines.push(`[${char.name}] 背包: (空)`);
+      continue;
+    }
+    lines.push(`[${char.name}] 背包:`);
+    for (const item of inv) {
+      lines.push(formatVarsUpdateInventoryItemLine(item));
+    }
+  }
+  return lines.join('\n');
+}
+
+/** 渲染 `vars_update` 独立 `{{ACTIVE_EFFECTS}}` 区块（detail 展开详情，present 给摘要，roster 略过） */
+export function formatVarsUpdateActiveEffects(ctx: AgentContext): string {
+  const characters = ctx.characters ?? [];
+  if (characters.length === 0) return '';
+  const plan = resolveVarsUpdateVisibility(ctx, characters);
+  const lines: string[] = [];
+  for (const { character: char, tier } of plan.entries) {
+    if (tier === 'roster') continue;
+    const effects = char.statusEffects ?? [];
+    if (effects.length === 0) continue;
+    if (tier === 'detail') {
+      lines.push(`[${char.name}] 状态效果:`);
+      for (const effect of effects) {
+        lines.push(formatVarsUpdateStatusDetailLine(effect));
+      }
+    } else {
+      const summary = effects
+        .map((e) => `${e.name}[${e.category}] (${formatStatusDuration(e)})`)
+        .join('; ');
+      lines.push(`[${char.name}] 状态效果(摘要): ${summary}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+/** 渲染 `vars_update` 独立 `{{SKILL_STATE}}` 区块（仅展开 detail 角色技能） */
+export function formatVarsUpdateSkillState(ctx: AgentContext): string {
+  const characters = ctx.characters ?? [];
+  if (characters.length === 0) return '';
+  const plan = resolveVarsUpdateVisibility(ctx, characters);
+  const lines: string[] = [];
+  for (const { character: char, tier } of plan.entries) {
+    if (tier !== 'detail') continue;
+    const skills = char.skills ?? [];
+    if (skills.length === 0) continue;
+    lines.push(`[${char.name}] 技能:`);
+    for (const sk of skills) {
+      lines.push(formatVarsUpdateSkillLine(sk));
+    }
+  }
+  return lines.join('\n');
 }
 
 // 🪦 Q-04：Group E（buildZoneSection/wrapZoneSection）与 Group F（filterNpcForTarget/

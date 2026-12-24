@@ -42,6 +42,13 @@ export function storyContextSummaryFailedMessage(): string {
   return '本回合的摘要没有生成成功；正文已保存，之后的回合会以原文代替这一回合。';
 }
 
+/** 前台必要记忆（摘要 / 简要归档 / 待细化记录）落库失败 */
+export function storyContextMemorySaveFailedMessage(reason?: string): string {
+  return reason
+    ? `本回合记忆保存失败（${reason}）；正文已保存，之后的回合会以原文代替或稍后重试归档。`
+    : '本回合记忆保存失败；正文已保存，之后的回合会以原文代替或稍后重试归档。';
+}
+
 /** 整轮上下文粗估超过端点上下文窗口：报告各区用量，由玩家调小 N 或换更大窗口 */
 export function storyContextOverBudgetMessage(
   diagnostics: { zoneChars: Record<1 | 2 | 3 | 4 | 5, number> },

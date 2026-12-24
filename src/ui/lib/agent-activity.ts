@@ -31,6 +31,7 @@ const AGENT_ACTIVITY_LABELS: Record<string, string> = {
   daily_check: '结算时序流转',
   vars_update: '更新世界状态',
   memory_summary: '封存本回合记忆',
+  memory_save: '正在保存记忆',
   plot_post_check: '校准未来走向',
   craft_gen: '处理制作请求',
   entity_gen: '塑造新角色与物品',

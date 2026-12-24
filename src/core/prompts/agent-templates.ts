@@ -40,6 +40,12 @@ import {
 } from '../content/worldbook-loader';
 import { isLoreEntryVisibleTo, loreEntryKey } from '../content/lore-routing';
 import { buildLoreDefinitions } from '../content/lore-definitions';
+import {
+  filterEntityLoreForRequest,
+  inferEntityLoreFilterRequestFromLocalParams,
+  type EntityLoreFilterRequest,
+  type EntityLoreFilterResult,
+} from '../content/entity-lore-filter';
 import { getPreset, assemblePresetContent } from './preset-loader';
 import { resolveTemplateWithGlobals } from './template-resolver';
 import type { EjsCapabilityInput } from '../ejs/ejs-capabilities';
@@ -297,6 +303,53 @@ function buildCapabilityInput(
   };
 }
 
+export interface AgentMessageAssemblyOptions {
+  /** `entity_gen` 显式世界书局部筛选请求（未传时从 `localParams` 自动推断） */
+  entityLoreRequest?: EntityLoreFilterRequest;
+  /** `entity_gen` 世界书筛选完成回调（供调用方记录诊断与按需补查工具范围） */
+  onEntityLoreFiltered?: (result: EntityLoreFilterResult) => void;
+  /** 装配与渲染完成后的字符统计回调 */
+  onPostRenderStats?: (stats: {
+    loreStaticChars: number;
+    loreDynamicChars: number;
+    loreTotalChars: number;
+    promptTotalChars: number;
+  }) => void;
+  /** 内部标记：由 `buildAgentMessagesAsync` 完成收窄后传给同步装配，避免重复筛选 */
+  _entityLoreAlreadyScoped?: boolean;
+}
+
+/**
+ * 在模板装配与 EJS 求值之前，对 `entity_gen` 统一收窄世界书可见范围：
+ * - `effectiveWorldBooks`：经 `filterEntityLoreForRequest` 收窄后的副本（供模板渲染与 EJS `lore.get`/`lore.list`）
+ * - `definitionWorldBooks`：原始可读世界书（经 `buildLoreDefinitions` 的 `resolveLoreDependenciesForAgent` 校验，
+ *   仅提取字面 `setvar` 定义供已选规则条目内的 `{{getvar}}` / `destinyWiVar` 解析，不注入正文）
+ */
+function scopeWorldBooksForAgent(
+  agentId: string,
+  ctx: AgentContext,
+  worldBooks: WorldBook[] | undefined,
+  localParams: Record<string, string> | undefined,
+  options: AgentMessageAssemblyOptions | undefined,
+): {
+  effectiveWorldBooks: WorldBook[] | undefined;
+  definitionWorldBooks: WorldBook[] | undefined;
+  entityLoreResult?: EntityLoreFilterResult;
+} {
+  if (agentId !== 'entity_gen' || !worldBooks?.length || options?._entityLoreAlreadyScoped) {
+    return { effectiveWorldBooks: worldBooks, definitionWorldBooks: worldBooks };
+  }
+  const req =
+    options?.entityLoreRequest ?? inferEntityLoreFilterRequestFromLocalParams(ctx, localParams);
+  const entityLoreResult = filterEntityLoreForRequest(worldBooks, req);
+  options?.onEntityLoreFiltered?.(entityLoreResult);
+  return {
+    effectiveWorldBooks: entityLoreResult.books,
+    definitionWorldBooks: worldBooks,
+    entityLoreResult,
+  };
+}
+
 /**
  * 构造本次装配 pass 的 EJS 求值上下文（设计 D4/D5/D6）。
  *
@@ -310,6 +363,7 @@ export function buildEjsPassContext(
   config: AgentConfig | undefined,
   configs?: AgentConfig[],
   worldBooks?: WorldBook[],
+  definitionWorldBooks?: WorldBook[],
 ): NonNullable<AgentContext['ejsPass']> {
   const sysVars = (ctx.variables?.sys ?? {}) as Record<string, any>;
   const draft = deepCloneVars(sysVars);
@@ -318,11 +372,12 @@ export function buildEjsPassContext(
     ctx.ejsVarsDrafts.set(agentId, { base: deepCloneVars(sysVars), draft });
   }
 
+  const defBooks = definitionWorldBooks ?? worldBooks;
   return {
     stats: deepCloneVars(ctx.statData ?? {}),
     vars: draft,
-    stDefinitions: worldBooks?.length
-      ? buildLoreDefinitions(agentId, worldBooks, loreRecentText(ctx), ctx.loreReadContext).values
+    stDefinitions: defBooks?.length
+      ? buildLoreDefinitions(agentId, defBooks, loreRecentText(ctx), ctx.loreReadContext).values
       : {},
     historyText: buildEjsHistoryText(agentId, ctx, config),
     // 🔴 少了这一行，§3.5-§3.12 的八个 namespace 在生产里全取默认空值：
@@ -333,6 +388,37 @@ export function buildEjsPassContext(
     // 否则「战斗 Agent 与叙事 Agent 对同一事件掷出不同的数」——那是分裂，不是随机（设计 §7）。
     seed: ctx.ejsSeed,
   };
+}
+
+/**
+ * 构造只读世界书补查工具（`query_lore`）使用的 EJS 求值上下文。
+ *
+ * 与正常提示装配共用 `buildEjsPassContext`（同一套 `stats` / `vars` / `stDefinitions` /
+ * `historyText` / `capabilities` / `seed`），但剥离 `ejsVarsDrafts`，避免只读查询登记写草稿。
+ */
+export function buildReadOnlyEjsContext(
+  agentId: string,
+  ctx: AgentContext,
+  config: AgentConfig | undefined,
+  configs?: AgentConfig[],
+  worldBooks?: WorldBook[],
+  definitionWorldBooks?: WorldBook[],
+  stDefinitionsOverride?: Readonly<Record<string, string>>,
+): NonNullable<AgentContext['ejsPass']> {
+  const readOnlyCtx: AgentContext =
+    ctx.ejsVarsDrafts !== undefined ? { ...ctx, ejsVarsDrafts: undefined } : ctx;
+  const pass = buildEjsPassContext(
+    agentId,
+    readOnlyCtx,
+    config,
+    configs,
+    worldBooks,
+    definitionWorldBooks,
+  );
+  if (stDefinitionsOverride) {
+    pass.stDefinitions = stDefinitionsOverride;
+  }
+  return pass;
 }
 
 /**
@@ -699,12 +785,20 @@ export function buildAgentMessages(
   worldBooks?: WorldBook[],
   presets?: AgentPreset[],
   localParams?: Record<string, string>,
+  options?: AgentMessageAssemblyOptions,
 ): Array<{ role: string; content: string }> | null {
   const tpl = getAgentTemplate(agentId);
   if (!tpl) return null;
 
   // Phase 8.6: 提前找到本 agent 的 config (供预设/世界书/历史注入共用)
   const config = configs?.find((c) => c.agentId === agentId);
+  const { effectiveWorldBooks, definitionWorldBooks } = scopeWorldBooksForAgent(
+    agentId,
+    ctx,
+    worldBooks,
+    localParams,
+    options,
+  );
   // 关键: 不可 mutate 原 ctx (orchestrator 同 stage 多 agent 共享), 用浅拷贝注入 agentConfig
   // 工坊 P2: 同时挂本 pass 的 EJS 求值上下文（stats 克隆 + vars 草稿 + 历史检索面），
   // 供 {{LORE_BOOK}} resolver / buildFallbackMessages 消费。
@@ -714,7 +808,9 @@ export function buildAgentMessages(
   const tplCtx: AgentContext = {
     ...ctx,
     ...(config ? { agentConfig: config } : {}),
-    ejsPass: ctx.ejsPass ?? buildEjsPassContext(agentId, ctx, config, configs, worldBooks),
+    ejsPass:
+      ctx.ejsPass ??
+      buildEjsPassContext(agentId, ctx, config, configs, effectiveWorldBooks, definitionWorldBooks),
   };
 
   // Step 1: Get the template string
@@ -771,7 +867,7 @@ export function buildAgentMessages(
           agentId,
           tplCtx,
           config ?? ({ agentId } as AgentConfig),
-          worldBooks ?? [],
+          effectiveWorldBooks ?? [],
           configs ?? [],
           localParams ?? {},
         );
@@ -803,7 +899,7 @@ export function buildAgentMessages(
   }
 
   // Step 3: Set globals and resolve
-  const wbs = worldBooks ?? [];
+  const wbs = effectiveWorldBooks ?? [];
   const cfgs = configs ?? [];
 
   // Build localParams with SYS_PROMPT override (the assembled preset/systemPrompt)
@@ -901,22 +997,37 @@ export async function buildAgentMessagesAsync(
   presets?: AgentPreset[],
   localParams?: Record<string, string>,
   onRendered?: (context: AgentContext, entryTexts: ReadonlyMap<WorldBookEntry, string>) => void,
+  options?: AgentMessageAssemblyOptions,
 ): Promise<Array<{ role: string; content: string }> | null> {
   if (!getAgentTemplate(agentId)) return null;
 
   const config = configs?.find((c) => c.agentId === agentId);
-  const ejsPass = buildEjsPassContext(agentId, ctx, config, configs, worldBooks);
+  const { effectiveWorldBooks, definitionWorldBooks, entityLoreResult } = scopeWorldBooksForAgent(
+    agentId,
+    ctx,
+    worldBooks,
+    localParams,
+    options,
+  );
+  const ejsPass = buildEjsPassContext(
+    agentId,
+    ctx,
+    config,
+    configs,
+    effectiveWorldBooks,
+    definitionWorldBooks,
+  );
   let entryTexts: ReadonlyMap<WorldBookEntry, string> = new Map();
 
-  if (worldBooks) {
+  if (effectiveWorldBooks) {
     const activeEntries = filterActiveEntries(
-      getEntriesForAgent(agentId, worldBooks, loreRecentText(ctx), ctx.loreReadContext),
+      getEntriesForAgent(agentId, effectiveWorldBooks, loreRecentText(ctx), ctx.loreReadContext),
     );
     const rendered = await prerenderWorldBookEntries(activeEntries, ejsPass);
     entryTexts = rendered.entryTexts;
     ejsPass.stDefinitions = buildLoreDefinitions(
       agentId,
-      worldBooks,
+      definitionWorldBooks ?? effectiveWorldBooks,
       loreRecentText(ctx),
       ctx.loreReadContext,
       rendered.entryTexts,
@@ -927,6 +1038,20 @@ export async function buildAgentMessagesAsync(
       dynamicText: rendered.dynamicText,
       fallbackEntries: rendered.fallbackEntries,
     };
+    if (entityLoreResult) {
+      logEngine(
+        'debug',
+        'lore.entity_filter',
+        `entity_gen 世界书筛选：${entityLoreResult.diagnostics.selectedEntryCount}/${entityLoreResult.diagnostics.baselineEntryCount} 条（渲染后 ${rendered.staticText.length + rendered.dynamicText.length} 字）`,
+        () => ({
+          diagnostics: entityLoreResult.diagnostics,
+          postRenderStaticChars: rendered.staticText.length,
+          postRenderDynamicChars: rendered.dynamicText.length,
+          postRenderLoreChars: rendered.staticText.length + rendered.dynamicText.length,
+        }),
+        { agentId },
+      );
+    }
     logEngine(
       'debug',
       'lore.activation',
@@ -977,7 +1102,7 @@ export async function buildAgentMessagesAsync(
         `[LORE_BOOK] agent=${agentId} 有 ${rendered.fallbackEntries.length} 个条目 EJS 失败、已回退原文注入`,
       );
       // 同时送进诊断出口 —— console.warn 没人翻，DebugPanel 与导出 JSON 才是能被看到的地方
-      reportEjsFallback(agentId, ctx, rendered.fallbackEntries, worldBooks);
+      reportEjsFallback(agentId, ctx, rendered.fallbackEntries, effectiveWorldBooks);
     }
   }
 
@@ -986,13 +1111,27 @@ export async function buildAgentMessagesAsync(
     agentId,
     { ...ctx, ejsPass },
     configs,
-    worldBooks,
+    effectiveWorldBooks,
     presets,
     localParams,
+    options ? { ...options, _entityLoreAlreadyScoped: true } : { _entityLoreAlreadyScoped: true },
   );
   // 露骨内容开关：组装完的整份消息再过一遍（角色档案 / CHARACTER_STATE / Agent 提示词等
   // 不经世界书渲染的文本都在这里收口；调试面板看到的也是过滤后的版本）
   const messages = assembled && filterNsfwMessages(assembled, nsfwEnabled());
+  if (options?.onPostRenderStats) {
+    const loreStaticChars = ejsPass.loreRender?.staticText.length ?? 0;
+    const loreDynamicChars = ejsPass.loreRender?.dynamicText.length ?? 0;
+    const promptTotalChars = messages
+      ? messages.reduce((sum, m) => sum + (m.content?.length ?? 0), 0)
+      : 0;
+    options.onPostRenderStats({
+      loreStaticChars,
+      loreDynamicChars,
+      loreTotalChars: loreStaticChars + loreDynamicChars,
+      promptTotalChars,
+    });
+  }
   logEngine(
     'debug',
     'prompt.messages',

@@ -1,0 +1,181 @@
+--- a/tests/core/state/delivery-settlement.test.ts
++++ b/tests/core/state/delivery-settlement.test.ts
+@@ -284,8 +284,27 @@
+   expect(turn15Run.deliverySettlement?.hasFailures).toBe(true);
+ });
+
+-it.each(['正常交付', '重复写任务', '错误回执', '少扣无标记', '重复发奖', '错额'])(
+-  'recheck-交付 %s',
++const extraDeliveryCases = [
++  '报酬覆盖为零',
++  '报酬覆盖为双倍',
++  '回执描述',
++  '回执显式名称',
++  '回执重复',
++  '描述原名',
++  '先覆盖再发奖',
++  '回执显式超量',
++];
++const deliverySettlementCases = [
++  '正常交付',
++  '重复写任务',
++  '错误回执',
++  '少扣无标记',
++  '重复发奖',
++  '错额',
++  ...extraDeliveryCases,
++];
++it.each(deliverySettlementCases)(
++  'recheck-交付 %s（按交付声明核对持久化余额、物品及任务状态）',
+   async (variant) => {
+     await seedTurnState(12);
+     const receivedReports: TurnDeliverySettlementReport[] = [];
+@@ -321,6 +340,26 @@
+       });
+     if (variant === '重复发奖')
+       data.characters.delta.push({ ...data.characters.delta[0], order: 5 });
++    if (variant === '报酬覆盖为零' || variant === '报酬覆盖为双倍' || variant === '先覆盖再发奖') {
++      data.characters.replace.push({
++        name: '林远',
++        path: 'money',
++        value: variant === '报酬覆盖为双倍' ? 700 : 0,
++        deliveryId: 'delivery-herb-15',
++        order: variant === '先覆盖再发奖' ? 1 : 6,
++      });
++    }
++    if (['回执描述', '回执显式名称', '描述原名', '回执重复', '回执显式超量'].includes(variant)) {
++      responses[1] = responses[1].replace(
++        '>药铺交收回执</entity_gen_request>',
++        '>药铺掌柜签发的交收回执（任务物品），凭此领取报酬。</entity_gen_request>',
++      );
++      if (!['回执描述', '描述原名'].includes(variant))
++        responses[1] = responses[1].replace(
++          '<entity_gen_request type="item"',
++          '<entity_gen_request type="item" name="药铺交收回执" quantity="1"',
++        );
++    }
+     if (variant === '错额') data.characters.delta[0].amount = 349;
+     if (variant === '少扣无标记') {
+       responses[1] = responses[1].split(' deliveryId="delivery-herb-15"').join('');
+@@ -365,13 +404,29 @@
+                   equipment: [],
+                   inventory: [
+                     {
+-                      name: variant === '错误回执' ? '破旧木碗' : '药铺交收回执',
+-                      quantity: 1,
++                      name:
++                        variant === '错误回执'
++                          ? '破旧木碗'
++                          : variant === '描述原名'
++                            ? '药铺掌柜签发的交收回执'
++                            : '药铺交收回执',
++                      quantity: variant === '回执显式超量' ? 2 : 1,
+                       type: '任务物品',
+                       rarity: '普通',
+                       description:
+                         variant === '错误回执' ? '普通餐具' : '载明验收 20 株银叶草并付清 350 金币',
+                     },
++                    ...(variant === '回执重复'
++                      ? [
++                          {
++                            name: '药铺交收回执',
++                            quantity: 1,
++                            type: '任务物品' as const,
++                            rarity: '普通' as const,
++                            description: '载明验收 20 株银叶草并付清 350 金币',
++                          },
++                        ]
++                      : []),
+                   ],
+                   statuses: [],
+                 },
+@@ -399,14 +454,14 @@
+       task: (await getProfile(SAVE_ID)).quests['采药委托'].status,
+       settlement: turn15Run.deliverySettlement?.outcomes.map((x) => x.status),
+     };
+-    if (variant === '正常交付')
+-      expect(state, JSON.stringify(state)).toMatchObject({
++    if (['正常交付', '回执描述', '回执显式名称', '描述原名', '先覆盖再发奖'].includes(variant))
++      expect(state, JSON.stringify({ variant, ...state })).toMatchObject({
+         money: 350,
+         task: '已完成',
+-        inventory: [['药铺交收回执', 1]],
++        inventory: [[variant === '描述原名' ? '药铺掌柜签发的交收回执' : '药铺交收回执', 1]],
+       });
+     else
+-      expect(state, JSON.stringify(state)).toMatchObject({
++      expect(state, JSON.stringify({ variant, ...state })).toMatchObject({
+         money: 0,
+         task: '进行中',
+         inventory: [['银叶草', 12]],
+--- a/tests/core/turn/session.test.ts
++++ b/tests/core/turn/session.test.ts
+@@ -839,6 +839,68 @@
+         });
+     });
+
++    it.each([true, false])(
++      'recheck-分批交货 10+10 应能一次结单，第二轮显式行动 %s',
++      async (explicit) => {
++        const id = '分批交付';
++        const c = await startDeliverySave(id, 20, regularObjective);
++        const intent = { ...delivery, quantity: 10 };
++        transport.mockResolvedValueOnce({
++          raw: reply(
++            { op: 'delta', path: heroHerb + '/数量', value: -10 },
++            { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
++            {
++              op: 'replace',
++              path: '/任务列表/采药委托/进展',
++              value: '药商已收到 10 株草药，余 10 株',
++            },
++          ),
++          metrics,
++        });
++        const first = await c.localSession.generate({
++          saveId: id,
++          expected: initial,
++          client,
++          input: deliveryInput(c.opening.stat, intent),
++          delivery: intent,
++          mode: 'next',
++          signal: controller.signal,
++        });
++        expect(first.status).toBe('saved');
++        const branch = (await store.branch(id))!;
++        expect(branch.floor.data.stat).toMatchObject({
++          主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
++          关系列表: { 药商: { 背包: { 草药: { 数量: 10 } } } },
++          任务列表: { 采药委托: { 状态: '进行中' } },
++        });
++        transport.mockResolvedValueOnce({
++          raw: reply(
++            { op: 'delta', path: heroHerb + '/数量', value: -10 },
++            { op: 'delta', path: merchantHerb + '/数量', value: 10 },
++            ...rewardOps,
++          ),
++          metrics,
++        });
++        const second = await c.localSession.generate({
++          saveId: id,
++          expected: branch.head,
++          client,
++          ...(explicit
++            ? { input: deliveryInput(branch.floor.data.stat, intent), delivery: intent }
++            : { input: '交付剩余10株并领取委托报酬' }),
++          mode: 'next',
++          signal: controller.signal,
++        });
++        expect(second.status, second.status === 'draft' ? second.draft.error : undefined).toBe(
++          'saved',
++        );
++        expect((await store.branch(id))!.floor.data.stat).toMatchObject({
++          主角: { 金钱: 350, 背包: {} },
++          关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
++          任务列表: { 采药委托: { 状态: '已完成' } },
++        });
++      },
++    );
+     it.each([
+       ['交到药商手中', '将20株草药交到药商手中', true],
+       ['交至药铺', '将20株草药交至药铺', false],

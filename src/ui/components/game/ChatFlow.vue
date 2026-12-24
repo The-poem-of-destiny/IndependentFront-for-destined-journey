@@ -60,6 +60,10 @@ import StageControls from './StageControls.vue';
 import AppButton from '../shared/AppButton.vue';
 import BeautifiedNarrative from './BeautifiedNarrative.vue';
 import TurnActivityLedger from './TurnActivityLedger.vue';
+import {
+  isForegroundSavingMemory,
+  presentArchiveRefinementState,
+} from '../../lib/story-archive-status';
 import CraftSystemCard from './cards/CraftSystemCard.vue';
 import CharGenSystemCard from './cards/CharGenSystemCard.vue';
 import CombatSystemCard from './cards/CombatSystemCard.vue';
@@ -846,6 +850,15 @@ function activityRunsForMessage(messageId: string) {
  * 取最新 running step 的 label（如「书写此刻」「推演战局」）+ 最新 tool 的
  * 友好文案（presentToolActivity 的 label）。无活动时兜底「正在构思…」。
  */
+const isSavingMemory = computed(() => isForegroundSavingMemory(game.currentAgentActivityRun));
+const archiveStatus = computed(() => presentArchiveRefinementState(game.archiveRefinement));
+
+const inputLockedReason = computed(() => {
+  if (game.isRewriting) return '正在润色正文，完成后再继续…';
+  if (isSavingMemory.value) return '正在保存记忆…';
+  return undefined;
+});
+
 const thinkingText = computed(() => {
   if (props.turn) return props.turn.status || '正在处理…';
   const run = game.currentAgentActivityRun;
@@ -1600,6 +1613,50 @@ defineExpose({
       />
     </Transition>
 
+    <!-- Story v2 后台归档细化状态条（非阻塞：不影响输入框，允许玩家立即开始下一回合） -->
+    <div
+      v-if="!turn && archiveStatus.visible"
+      class="archive-bg-status"
+      :class="`is-${archiveStatus.tone}`"
+      data-testid="archive-refinement-status"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="archive-bg-icon" aria-hidden="true">
+        <i
+          :class="
+            archiveStatus.tone === 'warning'
+              ? 'fa-solid fa-triangle-exclamation'
+              : 'fa-solid fa-feather-pointed'
+          "
+        />
+      </span>
+      <span class="archive-bg-copy">
+        <span class="archive-bg-text">{{ archiveStatus.text }}</span>
+        <span v-if="archiveStatus.detail" class="archive-bg-detail">{{
+          archiveStatus.detail
+        }}</span>
+      </span>
+      <button
+        v-if="archiveStatus.canRetry"
+        type="button"
+        class="archive-bg-action"
+        data-testid="archive-refinement-retry"
+        @click="game.retryStoryArchiveRefinements()"
+      >
+        重试
+      </button>
+      <button
+        v-if="archiveStatus.canDismiss"
+        type="button"
+        class="archive-bg-action"
+        aria-label="关闭归档提示"
+        @click="game.dismissArchiveEmbeddingWarning()"
+      >
+        知道了
+      </button>
+    </div>
+
     <slot name="before-input" />
     <InputBar
       ref="inputBar"
@@ -1607,6 +1664,7 @@ defineExpose({
       :hint="turn?.hint"
       :disabled="turn ? turn.canCancel : isGenerating"
       :locked="turn?.blocked"
+      :locked-reason="turn ? undefined : inputLockedReason"
       :send-disabled="!!turn && !turn.canSend"
       :send-label="turn?.revising ? '生成新分支' : '发送'"
       :stop-label="turn ? '取消生成' : undefined"
@@ -1692,6 +1750,72 @@ defineExpose({
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.archive-bg-status {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-sm);
+  padding: var(--theme-spacing-xs) var(--theme-spacing-md);
+  border-top: 1px solid var(--theme-card-border);
+  background: color-mix(in srgb, var(--theme-primary) 6%, var(--theme-title-bar-bg));
+  color: var(--theme-text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+.archive-bg-status.is-warning {
+  background: color-mix(in srgb, var(--theme-warning) 10%, var(--theme-title-bar-bg));
+  border-top-color: color-mix(in srgb, var(--theme-warning) 35%, var(--theme-card-border));
+}
+.archive-bg-icon {
+  flex: 0 0 auto;
+  color: var(--theme-primary);
+  font-size: 0.6875rem;
+}
+.archive-bg-status.is-warning .archive-bg-icon {
+  color: var(--theme-warning);
+}
+.archive-bg-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--theme-spacing-sm);
+  overflow: hidden;
+}
+.archive-bg-text {
+  font-weight: 600;
+  color: var(--theme-text-primary);
+  white-space: nowrap;
+}
+.archive-bg-detail {
+  color: var(--theme-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.archive-bg-action {
+  flex: 0 0 auto;
+  padding: 2px var(--theme-spacing-sm);
+  border: 1px solid var(--theme-card-border);
+  border-radius: var(--theme-radius-sm, 4px);
+  background: var(--theme-card-bg);
+  color: var(--theme-primary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition:
+    background-color var(--theme-transition-fast),
+    color var(--theme-transition-fast);
+}
+.archive-bg-action:hover {
+  background: var(--theme-surface-muted);
+  color: var(--theme-text-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .archive-bg-action {
+    transition: none;
+  }
 }
 .chat-messages {
   flex: 1;
