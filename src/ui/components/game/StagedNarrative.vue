@@ -15,6 +15,7 @@
  */
 import { computed } from 'vue';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
+import { floorProse } from '../../lib/turn-chat';
 import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import type { NameIndex } from '../../lib/narrative-names';
 import type { StagePlaybackView, StageSection } from '../../lib/stage-playback';
@@ -89,12 +90,13 @@ const imageCounts = computed(() => {
   return counts;
 });
 
-const strippedNarrative = computed(() =>
-  splitSceneImageSegments(props.content)
+const strippedNarrative = computed(() => {
+  if (props.floor) return floorProse(props.content);
+  return splitSceneImageSegments(props.content)
     .map((segment) => (segment.kind === 'text' ? segment.text : ''))
     .join('')
-    .trim(),
-);
+    .trim();
+});
 
 function imageSliceOf(section: StageSection) {
   if (props.messageId === undefined) return undefined;

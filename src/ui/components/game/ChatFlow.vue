@@ -6,6 +6,7 @@ import { lookupVisualProfile } from '@engine/turn/visual-profile';
 import CharacterViewerModal from './CharacterViewerModal.vue';
 import InputBar from './InputBar.vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
+import { floorRenderableRules, useBeautify } from '@ui/composables/useBeautify';
 import {
   floorProse,
   floorStory,
@@ -373,8 +374,14 @@ function mentionsFor(msg: ChatMessage): { names: readonly string[]; index: NameI
  */
 const stagedEnabled = () =>
   props.turn ? props.turn.interactiveProgression === true : isDirectMode(game.generationMode);
+const { getBeautifierRules, isBeautifierEnabled } = useBeautify(floor);
+const stageRules = computed(() =>
+  props.turn && isBeautifierEnabled() ? floorRenderableRules(getBeautifierRules()) : undefined,
+);
 const staged = useStagedPlayback({
   enabled: stagedEnabled,
+  floorRules: () => stageRules.value,
+  messageDepth,
   messages: () => renderMessages.value,
   isGenerating: () => !!props.isGenerating,
   streamingText: () => preview.value,

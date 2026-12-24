@@ -9,7 +9,8 @@ import { ref, computed, onMounted } from 'vue';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useGameStore } from '../../stores/game-store';
 import { useBeautifierStore } from '../../stores/beautifier-store';
-import { collectActiveSignalsFromEntries } from '@engine/story/beautifier';
+import { collectActiveSignalsFromEntries, resolveAutoEnable } from '@engine/story/beautifier';
+import { floorBeautifierEntries } from '../../composables/useBeautify';
 import type { BeautifierRule } from '@engine/types/types';
 import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
@@ -37,7 +38,15 @@ const loading = ref(true);
 //    refreshPresetRules）。本分区只读 store 的响应式投影，**绝不自己 loadPresetRules
 //    + 整份覆盖 beautifier.presetRules** —— 2026-08-08 真机：设置页 onMounted 曾直接
 //    `loadPresetRules()`（占位 5 条）盖掉 pack 的 22 条，进一次设置页所有美化就没了。
-const presetRules = computed<BeautifierRule[]>(() => beautifier.presetRules);
+const floorEntries = ref<string[]>([]);
+const presetRules = computed<BeautifierRule[]>(() => {
+  // 按档自动启用只影响本页，不能把 locked 状态留给下一份存档。
+  const entries = ui.turnSaveId
+    ? floorEntries.value
+    : (game.activeSave?.metadata?.enabledWorldBookEntries ?? []);
+  const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(entries);
+  return resolveAutoEnable(beautifier.presetRules, activeWorldBookIds, activeEntryUids, new Set());
+});
 
 // 历史字段名；实际语义是相对内置 defaultEnabled 的手动翻转列表。
 const builtinDisabled = computed<string[]>(() => s.beautifierBuiltinDisabled ?? []);
@@ -47,23 +56,21 @@ const userRules = computed<BeautifierRule[]>(() => beautifier.userRules);
 
 // ===== 加载预设规则 =====
 
-/** 从当前存档的 enabledWorldBookEntries 提取激活信号（命定核心 + 启用角色）。
- *  命定核心选择走独立 uid（不改 worldBooks 条目 enabled），须以存档为准；
- *  worldBooks.enabled 是「是否注入 prompt」的开关，核心书里几乎全 enabled，不能作为 autoEnable 信号。
- *  autoEnable 绑定**启用的世界书条目 uid**，不按角色名。 */
-function getActiveWorldBookState() {
-  const entries: string[] = (game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? [];
-  return collectActiveSignalsFromEntries(entries);
-}
-
 onMounted(async () => {
   try {
     // 先确保 store 已 hydrate（迁移 + 读 Dexie），否则 userRules 还是空的
     await beautifier.init();
-    // 用当前存档信号重算 presetRules（locked/autoEnable 按存档解析）。
-    // 规则源的选择（pack vs 占位）由 store 内部决定，本分区不参与。
-    const { activeWorldBookIds, activeEntryUids } = getActiveWorldBookState();
-    await beautifier.refreshPresetRules(activeWorldBookIds, activeEntryUids, new Set());
+    await beautifier.refreshPresetRules();
+    const saveId = ui.turnSaveId;
+    if (saveId) {
+      const { FloorStore } = await import('@engine/turn/floor-store');
+      const floors = new FloorStore();
+      try {
+        floorEntries.value = floorBeautifierEntries(await floors.creation(saveId));
+      } finally {
+        floors.close();
+      }
+    }
   } catch (err) {
     // 加载失败静默，UI 空态（store 内部已有 console.warn 留痕）
     console.warn('[BeautifierSection] 加载预设规则失败:', err);
@@ -122,7 +129,7 @@ function toggleBuiltinRule(ruleId: string) {
     list.push(ruleId);
   }
   s.beautifierBuiltinDisabled = list;
-  refreshPresetRules();
+  void beautifier.refreshPresetRules();
 }
 
 function toggleUserRule(rule: BeautifierRule) {
@@ -163,11 +170,6 @@ async function deleteRule(rule: BeautifierRule) {
     return;
   }
   ui.toast(`已删除规则「${rule.name || rule.id}」`, 'warning');
-}
-
-function refreshPresetRules() {
-  const { activeWorldBookIds, activeEntryUids } = getActiveWorldBookState();
-  void beautifier.refreshPresetRules(activeWorldBookIds, activeEntryUids, new Set());
 }
 
 function exportRules() {

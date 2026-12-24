@@ -389,6 +389,8 @@ export type BeautifierSegment = BeautifierTextSegment | BeautifierMatchSegment;
 export interface BeautifierCompileOptions {
   /** Zero-based conversational depth from the newest user/assistant message. */
   depth?: number;
+  /** 楼层正文中的标签交给整块规则，禁止普通词语命中在标签属性中间截断。 */
+  protectTags?: boolean;
 }
 
 const CARD_PATTERN = /<\s*(item_info|task_info)\s*>([\s\S]*?)<\s*\/\s*\1\s*>/gi;
@@ -503,7 +505,17 @@ function findEligibleMatches(
   projection: string,
   ranges: TextRange[],
   expression: RegExp,
+  protectTags: boolean,
 ): EligibleMatch[] {
+  // 按当前投影计算，前序规则留下的占位符可能已经改变了偏移。
+  let interior: Uint8Array | undefined;
+  if (protectTags && projection.includes('<')) {
+    const tags = /<\/?[a-z][\w:-]*\b(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/gi;
+    for (const token of projection.matchAll(tags)) {
+      interior ??= new Uint8Array(projection.length);
+      interior.fill(1, token.index + 1, token.index + token[0].length);
+    }
+  }
   if (expression.sticky) {
     const found = findMatches(projection, expression);
     const eligible: EligibleMatch[] = [];
@@ -512,7 +524,7 @@ function findEligibleMatches(
       const range = ranges.find(
         ({ start, end: rangeEnd }) => match.index >= start && end <= rangeEnd,
       );
-      if (!range) continue;
+      if (!range || interior?.[match.index] || interior?.[end]) continue;
       eligible.push({
         segmentIndex: range.segmentIndex,
         localIndex: match.index - range.start,
@@ -536,7 +548,7 @@ function findEligibleMatches(
       const match = matcher.exec(projection);
       if (!match || match.index > range.end) break;
       const matchEnd = match.index + match[0].length;
-      if (matchEnd <= range.end) {
+      if (matchEnd <= range.end && !interior?.[match.index] && !interior?.[matchEnd]) {
         eligible.push({
           segmentIndex: range.segmentIndex,
           localIndex: match.index - range.start,
@@ -596,9 +608,10 @@ function applyRule(
   rule: BeautifierRule,
   expression: RegExp,
   occurrences: Map<string, number>,
+  protectTags: boolean,
 ): BeautifierSegment[] {
   const { text: projection, ranges } = projectSegments(segments);
-  const eligible = findEligibleMatches(projection, ranges, expression);
+  const eligible = findEligibleMatches(projection, ranges, expression, protectTags);
   if (eligible.length === 0) return segments;
 
   const bySegment = new Map<number, EligibleMatch[]>();
@@ -668,7 +681,13 @@ export function compileBeautifierSegments(
 
   for (const rule of active) {
     try {
-      segments = applyRule(segments, rule, new RegExp(rule.pattern, rule.flags), occurrences);
+      segments = applyRule(
+        segments,
+        rule,
+        new RegExp(rule.pattern, rule.flags),
+        occurrences,
+        !!options.protectTags,
+      );
     } catch {
       // Invalid rules are inert and do not block the remaining pipeline.
     }

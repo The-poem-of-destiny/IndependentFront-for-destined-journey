@@ -21,6 +21,7 @@ import TurnChoices from '../../../../src/ui/components/game/TurnChoices.vue';
 import ChatFlow from '../../../../src/ui/components/game/ChatFlow.vue';
 import BeautifiedNarrative from '../../../../src/ui/components/game/BeautifiedNarrative.vue';
 import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
+import { useBeautifierStore } from '@ui/stores/beautifier-store';
 import { useFxEnabled } from '../../../../src/ui/lib/fx-gate';
 import type { TimelineRestoreResult } from '../../../../src/ui/stores/game-store';
 
@@ -1234,6 +1235,51 @@ describe('ChatFlow 原卡会话', () => {
     expect(wrapper.get('.streaming-content').text()).toContain('第二段。');
     expect(wrapper.find('.staged-narrative').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it.each([
+    { enabled: true, matches: true },
+    { enabled: false, matches: true },
+    { enabled: true, matches: false },
+  ])('相邻标签只在共同命中一条规则时合为一节：%o', async ({ enabled, matches }) => {
+    useSettingsStore().settings.beautifierEnabled = enabled;
+    useBeautifierStore().presetRules = [
+      {
+        id: 'paired',
+        name: '双栏',
+        isBuiltin: true,
+        scope: 'maintext',
+        enabled: true,
+        order: 1,
+        pattern: '<row>(.*?)</row>\\s*<row>(.*?)</row>',
+        flags: 'g',
+        replacement: '<b>$1 / $2</b>',
+      },
+    ];
+    const turn = { ...session(), interactiveProgression: true, canCancel: true };
+    const wrapper = mount(ChatFlow, { props: { turn } });
+    await wrapper.setProps({ isGenerating: true });
+    const text = '<row>左</row>\n\n' + (matches ? '<row>右</row>' : '<other>右</other>');
+    const story = {
+      ...turn.history[1],
+      id: 'pair',
+      parentId: 'next',
+      kind: 'story' as const,
+      data: { ...turn.history[1].data, text },
+    };
+    await wrapper.setProps({
+      turn: { ...turn, history: [...turn.history, story] },
+      isGenerating: false,
+    });
+    const stage = wrapper.get('.staged-narrative');
+    if (enabled && matches) {
+      expect(stage.get('iframe').attributes('title')).toContain('双栏');
+      expect(wrapper.find('.stage-bar').exists()).toBe(false);
+    } else {
+      expect(stage.text()).toBe('左');
+      await wrapper.get('.chat-messages').trigger('click');
+      expect(stage.text()).toContain('右');
+    }
   });
 
   it('角色卡只跟随 char_info，打开技能不推进，草稿交接后保留已读位置和资料', async () => {

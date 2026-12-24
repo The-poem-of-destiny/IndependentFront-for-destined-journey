@@ -28,7 +28,7 @@
 | 快照、分支和记录 | 标记、分级显示或展开全部楼层，恢复快照后可切回原分支。历史记录只读 | FloorStoryPanels、GamePage.turn、TurnInspector |
 | 变量 | 搜索路径，改字段、数组和自定义对象。试算后确认，撤销只切回本次修改的父楼 | StateEditorPanel.floor、session |
 | 战斗 | 行动入口及独立战斗已暂停。本地攻击不可执行，战斗交给原卡回合 | CombatPanel.floor、TurnActions |
-| 正文、美化和更新卡 | 开关逐节演出，展开正文和更新卡，核对插画、时间、可见通知和历史楼层 | ChatFlow、BeautifiedNarrative、floor-notices、useBeautify |
+| 正文、美化和更新卡 | 选择带对话美化的核心，从游戏进入「输出美化」核对自动管理规则。整楼和逐节阅读都应显示对话卡，关闭美化后只显示台词。复制和配图不带标签属性，切档不沿用上一档规则 | ChatFlow、BeautifiedNarrative、StagedNarrative、BeautifierSection、floor-notices、useBeautify |
 | 消息操作、可选行动 | 右键编辑末楼回复，保存后主动重算变量，重复操作不叠加。重新生成先回退再组装提示。选项可回填或按玩家设置发送 | ChatFlow、turn-narrative、GamePage.turn |
 | 消息配图、图鉴 | 手动配图按钮灰显。仍可收藏、重画、导出或定位已有图片。窄屏从工具页跳回故事。旧图随楼层定位，回看不会重复生图 | ChatFlow.floor-images、CgGalleryPanel、GamePage.turn、scene-image-seams |
 | 存档 | 预览名称、种族、等级、资源与五维。改名、导出、恢复和重复导入，核对分支和原档。删除前校验备份和最新进度 | FloorLibrary、TurnSaveRemoval、floor-backup、floor-media |

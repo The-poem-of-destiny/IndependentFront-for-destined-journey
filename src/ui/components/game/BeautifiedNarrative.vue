@@ -9,8 +9,9 @@ import {
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import type { BeautifierRule } from '@engine/types/types';
 import type { ImageGenMode, ImageRating, SceneImageMarker } from '@engine/types/types-image';
-import { useBeautify } from '../../composables/useBeautify';
+import { floorRenderableRules, useBeautify } from '../../composables/useBeautify';
 import { useFloorUI } from '../../lib/floor-ui';
+import { floorProse } from '../../lib/turn-chat';
 import { beautifierHardened } from '../../lib/beautifier-hardening';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import BeautifierFrame from './BeautifierFrame.vue';
@@ -24,7 +25,7 @@ import ActionPanel from './ActionPanel.vue';
 import TurnNarrative from './TurnNarrative.vue';
 import TurnCharacterBlock from './TurnCharacterBlock.vue';
 import { parseTurnCharacterCard, type TurnCharacterCard } from '@ui/lib/turn-character-card';
-import { splitTurnNarrative, type TurnSegment } from '../../lib/turn-narrative';
+import { splitTurnNarrative, turnNarrativeText, type TurnSegment } from '../../lib/turn-narrative';
 import DialogueCard from './DialogueCard.vue';
 import { STAGGER_STEP_MS } from './action-panel/entrance-timing';
 import {
@@ -155,14 +156,16 @@ function beautify(text: string): BeautifierSegment[] {
   if (props.streaming || !beautifierActive()) {
     return [{ kind: 'text' as const, text }];
   }
-  return compileBeautifierSegments(text, 'maintext', currentRules(), {
+  return compileBeautifierSegments(text, 'maintext', currentRules.value, {
     depth: props.depth,
+    protectTags: props.floor,
   });
 }
 
-function currentRules(): BeautifierRule[] {
-  return props.rules ?? getBeautifierRules();
-}
+const currentRules = computed(() => {
+  const rules = props.rules ?? getBeautifierRules();
+  return props.floor ? floorRenderableRules(rules) : rules;
+});
 
 function beautifierActive(): boolean {
   return props.force || isBeautifierEnabled();
@@ -179,7 +182,7 @@ const panelsYieldToRules = computed(
   () =>
     !props.streaming &&
     beautifierActive() &&
-    rulesClaimActionInfo(currentRules(), props.text, 'maintext', props.depth),
+    rulesClaimActionInfo(currentRules.value, props.text, 'maintext', props.depth),
 );
 
 type RenderPart =
@@ -198,6 +201,15 @@ const parts = computed<RenderPart[]>(() => {
   if (!props.text) return [];
   const out: RenderPart[] = [];
   const yieldToRules = panelsYieldToRules.value;
+  // 仅将启用的正文规则中明确指定的标签留到匹配时。原生卡片和隐藏块仍由楼层解析器优先处理。
+  const tags = new Set<string>();
+  if (props.floor && !props.streaming && beautifierActive()) {
+    for (const rule of currentRules.value) {
+      if (!rule.enabled || (rule.scope !== 'maintext' && rule.scope !== 'global')) continue;
+      for (const match of rule.pattern.matchAll(/<([a-z][\w:-]*)/gi))
+        tags.add(match[1].toLowerCase());
+    }
+  }
   for (const segment of narrativeSegments.value) {
     if (segment.kind === 'image') {
       out.push({ kind: 'image', occurrence: segment.occurrence, marker: segment.marker });
@@ -206,7 +218,8 @@ const parts = computed<RenderPart[]>(() => {
     const text = trimAroundImages(segment.text);
     if (text === '') continue;
     if (props.floor) {
-      for (const part of splitTurnNarrative(text, props.streaming)) {
+      const ruleTags = tags.size && text.includes('<') ? tags : undefined;
+      for (const part of splitTurnNarrative(text, props.streaming, ruleTags)) {
         if (part.kind === 'card') {
           const card = part.character ? parseTurnCharacterCard(part.text) : null;
           out.push(card ? { kind: 'character', card } : part);
@@ -216,7 +229,13 @@ const parts = computed<RenderPart[]>(() => {
         } else {
           const body =
             part.kind === 'action' ? '<action_info>' + part.text + '</action_info>' : part.text;
-          out.push({ kind: 'prose', segments: beautify(body) });
+          const segments = beautify(body);
+          if (ruleTags && part.kind === 'story') {
+            for (const segment of segments) {
+              if (segment.kind === 'text') segment.text = turnNarrativeText(segment.text);
+            }
+          }
+          out.push({ kind: 'prose', segments });
         }
       }
       continue;
@@ -249,15 +268,16 @@ const parts = computed<RenderPart[]>(() => {
 });
 
 /** 喂给侧链的「所属消息正文」—— 已剥掉全部标记（§8.5 要的就是这个） */
-const strippedNarrative = computed(() =>
-  narrativeSegments.value
+const strippedNarrative = computed(() => {
+  if (props.floor) return floorProse(props.text);
+  return narrativeSegments.value
     .filter(
       (segment): segment is Extract<typeof segment, { kind: 'text' }> => segment.kind === 'text',
     )
     .map((segment) => segment.text)
     .join('')
-    .trim(),
-);
+    .trim();
+});
 
 /**
  * 消息末尾那条图带（D33 / §10.2b）。

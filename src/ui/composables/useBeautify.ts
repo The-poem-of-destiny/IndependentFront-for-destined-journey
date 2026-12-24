@@ -24,6 +24,26 @@ import { workshopBookId } from '@engine/workshop/workshop-types';
 import type { FloorUI } from '../lib/floor-ui';
 import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
 
+/** 楼层禁止脚本。若正文只供脚本读取，分节和展示都保留原文，以免只剩空壳。 */
+export function floorRenderableRules(rules: BeautifierRule[]): BeautifierRule[] {
+  const capture = /\$(?:[1-9&]|<)/;
+  return rules.filter(
+    ({ replacement }) =>
+      !/<script\b/i.test(replacement) ||
+      !capture.test(replacement) ||
+      capture.test(replacement.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')),
+  );
+}
+
+/** 游戏与设置共用第零楼的内置条目选择。工坊项目另按当前笔记处理。 */
+export function floorBeautifierEntries(creation: FloorUI['creation']): string[] {
+  const role = withoutWorkshopSnapshots(creation);
+  if (!role) return [];
+  return [...(role.core ? [role.core] : []), ...role.characters, ...role.extraEntries].map(
+    (entry) => entry.uid,
+  );
+}
+
 export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
   const settings = useSettingsStore();
   const s = settings.settings;
@@ -45,13 +65,8 @@ export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
     const preset = beautifier.presetRules;
     const user = beautifier.userRules;
 
-    const role = withoutWorkshopSnapshots(floor?.creation);
     const enabledEntries: string[] = floor
-      ? [
-          ...(role?.core ? [role.core] : []),
-          ...(role?.characters ?? []),
-          ...(role?.extraEntries ?? []),
-        ].map((entry) => entry.uid)
+      ? floorBeautifierEntries(floor.creation)
       : ((game.activeSave?.metadata as any)?.enabledWorldBookEntries ?? []);
     const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(enabledEntries);
 

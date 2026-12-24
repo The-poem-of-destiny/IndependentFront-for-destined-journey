@@ -230,8 +230,10 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <!-- 静态卡片切换右键状态时会更换通信标识。复用仍在加载的懒加载窗口可能只收到旧文档的高度。 -->
   <iframe
     v-if="storageEntries !== null"
+    :key="hardened && scripts === 'block' ? bridgeId : undefined"
     ref="frame"
     class="beautifier-frame"
     :title="title"
