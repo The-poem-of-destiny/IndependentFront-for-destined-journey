@@ -162,8 +162,10 @@ function overview({ events, reports }) {
 
   let feedbackCount = 0;
   let ratingCount = 0;
+  let surveyCount = 0;
   for (const r of reports) {
-    if (r.rating === undefined) feedbackCount += 1;
+    if (r.survey !== undefined) surveyCount += 1;
+    else if (r.rating === undefined) feedbackCount += 1;
     else ratingCount += 1;
     if (typeof r.at === 'number' && Number.isFinite(r.at)) {
       if (r.at < minAt) minAt = r.at;
@@ -186,7 +188,18 @@ function overview({ events, reports }) {
       : '-';
 
   return table(
-    ['测试者', '会话', '事件', '回合', '反馈', '评价', '时间范围', '应用版本', '内容包版本'],
+    [
+      '测试者',
+      '会话',
+      '事件',
+      '回合',
+      '反馈',
+      '评价',
+      '问卷',
+      '时间范围',
+      '应用版本',
+      '内容包版本',
+    ],
     [
       [
         testers.size,
@@ -195,6 +208,7 @@ function overview({ events, reports }) {
         turnCount,
         feedbackCount,
         ratingCount,
+        surveyCount,
         range,
         [...appVersions].join('、'),
         [...packVersions].join('、'),
@@ -335,6 +349,107 @@ function errorSection(errors, top) {
   )}`;
 }
 
+const SURVEY_ENTRY_LABEL = {
+  home: '首页入口',
+  menu: '游戏菜单',
+  prompt: '退出弹出',
+};
+
+function surveySection(surveys) {
+  if (surveys.length === 0) return '没有问卷记录。';
+  const bySurvey = new Map();
+  for (const r of surveys) {
+    const s = r.survey;
+    if (!s || typeof s.surveyId !== 'string') continue;
+    let group = bySurvey.get(s.surveyId);
+    if (!group) {
+      group = {
+        surveyId: s.surveyId,
+        title: s.surveyTitle || s.surveyId,
+        entries: new Map(),
+        testers: new Set(),
+        count: 0,
+        questions: new Map(),
+      };
+      bySurvey.set(s.surveyId, group);
+    }
+    group.count += 1;
+    group.testers.add(r.tester);
+    const entryName = SURVEY_ENTRY_LABEL[s.entry] ?? s.entry ?? '未知';
+    group.entries.set(entryName, (group.entries.get(entryName) ?? 0) + 1);
+    for (const ans of Array.isArray(s.answers) ? s.answers : []) {
+      let q = group.questions.get(ans.questionId);
+      if (!q) {
+        q = {
+          id: ans.questionId,
+          title: ans.questionTitle || ans.questionId,
+          type: ans.type,
+          ratings: [],
+          choices: new Map(),
+          choiceRespondents: 0,
+          texts: [],
+        };
+        group.questions.set(ans.questionId, q);
+      }
+      if (ans.type === 'rating' && typeof ans.value === 'number') {
+        q.ratings.push(ans.value);
+      } else if (ans.type === 'single' && typeof ans.value === 'string') {
+        q.choiceRespondents += 1;
+        const label = Array.isArray(ans.labels) && ans.labels[0] ? ans.labels[0] : ans.value;
+        q.choices.set(label, (q.choices.get(label) ?? 0) + 1);
+      } else if (ans.type === 'multi' && Array.isArray(ans.value)) {
+        q.choiceRespondents += 1;
+        for (let i = 0; i < ans.value.length; i += 1) {
+          const label =
+            Array.isArray(ans.labels) && ans.labels[i] ? ans.labels[i] : String(ans.value[i]);
+          q.choices.set(label, (q.choices.get(label) ?? 0) + 1);
+        }
+      } else if (ans.type === 'text' && typeof ans.value === 'string' && ans.value.trim()) {
+        q.texts.push({ tester: r.tester, text: oneLine(ans.value, 240) });
+      }
+    }
+  }
+
+  const blocks = [];
+  for (const group of bySurvey.values()) {
+    const lines = [
+      `### ${group.title}（\`${group.surveyId}\`）`,
+      '',
+      `- 共 ${group.count} 份，来自 ${group.testers.size} 位测试者；入口：${formatCounts(group.entries) || '-'}`,
+    ];
+    for (const q of group.questions.values()) {
+      lines.push('', `#### ${q.title}`);
+      if (q.type === 'rating') {
+        if (q.ratings.length === 0) {
+          lines.push('- 无评分记录。');
+        } else {
+          const avg = q.ratings.reduce((sum, v) => sum + v, 0) / q.ratings.length;
+          const dist = new Map();
+          for (const v of q.ratings) dist.set(v, (dist.get(v) ?? 0) + 1);
+          const distText = [...dist.entries()]
+            .sort((a, b) => b[0] - a[0])
+            .map(([score, cnt]) => `${score} 分 ${cnt}`)
+            .join('、');
+          lines.push(`- ${q.ratings.length} 份，平均 ${avg.toFixed(2)}（分布：${distText}）`);
+        }
+      } else if (q.type === 'single' || q.type === 'multi') {
+        const rows = [...q.choices.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([label, cnt]) => [label, cnt, percent(cnt, q.choiceRespondents)]);
+        lines.push(rows.length > 0 ? table(['选项', '票数', '占比'], rows) : '- 无选择记录。');
+      } else if (q.texts.length > 0) {
+        for (const item of q.texts) {
+          lines.push(`- （${shortTester(item.tester)}）：${item.text}`);
+        }
+      } else {
+        lines.push('- 无文字回复。');
+      }
+    }
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.length > 0 ? blocks.join('\n\n') : '没有问卷记录。';
+}
+
 function ratingSection(ratings) {
   if (ratings.length === 0) return '没有本局评价。';
   const avg = ratings.reduce((sum, r) => sum + r.rating, 0) / ratings.length;
@@ -418,8 +533,9 @@ export function buildPlaytestReport(files, options = {}) {
   const data = mergeFiles(files);
   const ofKind = (kind) => data.events.filter((e) => e.kind === kind);
   const turns = ofKind('turn_end');
-  const ratings = data.reports.filter((r) => r.rating !== undefined);
-  const feedback = data.reports.filter((r) => r.rating === undefined);
+  const surveys = data.reports.filter((r) => r.survey !== undefined);
+  const ratings = data.reports.filter((r) => r.survey === undefined && r.rating !== undefined);
+  const feedback = data.reports.filter((r) => r.survey === undefined && r.rating === undefined);
   return [
     '# 实机测试汇总',
     '',
@@ -449,6 +565,10 @@ export function buildPlaytestReport(files, options = {}) {
     `## 前端报错 Top ${top}`,
     '',
     errorSection(ofKind('error'), top),
+    '',
+    '## 问卷',
+    '',
+    surveySection(surveys),
     '',
     '## 本局评价',
     '',

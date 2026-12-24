@@ -928,4 +928,120 @@ describe('playtest client', () => {
     const bCohort1 = await listAllPlaytest({ ownerKey: 'user:456', cohort: 'alpha-1' });
     expect(bCohort1.reports.map((r) => r.text)).toEqual(['ACCOUNT_B_COHORT_1']);
   });
+
+  it('楼层引擎 recordFloorTurnEnd 写入 turn_end 并在累计 5 次完成回合后触发首页评价条', async () => {
+    enableServer({ cohort: 'floor-beta' });
+    client.setPlaytestConsent(true, false);
+
+    for (let i = 1; i <= 5; i++) {
+      await client.recordFloorTurnEnd(
+        {
+          turn: i,
+          status: 'completed',
+          durationMs: 1200 + i * 10,
+          protocol: 'openai-chat',
+          model: 'gpt-4o',
+          metrics: { mainRequests: 1, durationMs: 1100, usage: { totalTokens: 600 + i } },
+        },
+        'floor-save-1',
+      );
+    }
+    await client.recordFloorTurnEnd(
+      {
+        turn: 6,
+        status: 'failed',
+        durationMs: 500,
+        protocol: 'openai-chat',
+        model: 'gpt-4o',
+        error: 'Request timed out',
+      },
+      'floor-save-1',
+    );
+
+    const stored = await listAllPlaytest({ ownerKey: 'user:123', cohort: 'floor-beta' });
+    const turns = stored.events.filter((e) => e.kind === 'turn_end');
+    expect(turns).toHaveLength(6);
+    expect(turns[0]).toMatchObject({
+      kind: 'turn_end',
+      turn: 1,
+      status: 'completed',
+      storyContextV2: false,
+      agents: [
+        {
+          agentId: 'direct_main',
+          protocol: 'openai-chat',
+          model: 'gpt-4o',
+          tokensUsed: 601,
+          rounds: 1,
+          ok: true,
+        },
+      ],
+    });
+    expect(turns[5]).toMatchObject({
+      kind: 'turn_end',
+      turn: 6,
+      status: 'failed',
+      agents: [{ ok: false, errorCode: 'timeout' }],
+    });
+    expect(client.claimPlaytestRatingPrompt()).toBe(true);
+  });
+
+  it('从中心服 /config 接收问卷定义（空表单不显示），提交结构化问卷后记已填并按批次上传', async () => {
+    // 1) 空表单 -> activePlaytestSurvey 为 null
+    mocks.request.mockResolvedValueOnce({
+      ok: true,
+      enabled: true,
+      canUpload: true,
+      cohort: 'survey-c1',
+      endsAt: null,
+      survey: { id: 'empty', title: '空问卷', questions: [] },
+    });
+    await client.refreshPlaytestServerConfig();
+    expect(client.activePlaytestSurvey()).toBeNull();
+    expect(client.isPlaytestSurveyVisible()).toBe(false);
+
+    // 2) 非空表单 -> 解析生效并可提交上传
+    mocks.request.mockResolvedValueOnce({
+      ok: true,
+      enabled: true,
+      canUpload: true,
+      cohort: 'survey-c1',
+      endsAt: null,
+      survey: {
+        id: 'sv-v1',
+        title: '测试问卷',
+        questions: [{ id: 'q1', type: 'rating', title: '打分', required: true, min: 1, max: 5 }],
+      },
+    });
+    await client.refreshPlaytestServerConfig();
+    expect(client.isPlaytestSurveyVisible()).toBe(true);
+    expect(client.hasSubmittedPlaytestSurvey('sv-v1')).toBe(false);
+
+    const saved = await client.submitPlaytestReport({
+      category: 'other',
+      severity: 'minor',
+      text: '',
+      survey: {
+        surveyId: 'sv-v1',
+        surveyTitle: '测试问卷',
+        entry: 'home',
+        answers: [{ questionId: 'q1', questionTitle: '打分', type: 'rating', value: 5 }],
+      },
+    });
+    expect(saved).toBe(true);
+    expect(client.hasSubmittedPlaytestSurvey('sv-v1')).toBe(true);
+
+    mocks.request.mockResolvedValue({ ok: true });
+    await client.uploadPlaytestNow();
+    const batches = mocks.request.mock.calls
+      .filter(([p]) => p === 'playtest/batch')
+      .map(([, b]) => b as PlaytestBatch);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.reports[0]?.survey).toEqual({
+      surveyId: 'sv-v1',
+      surveyTitle: '测试问卷',
+      entry: 'home',
+      answers: [{ questionId: 'q1', questionTitle: '打分', type: 'rating', value: 5 }],
+    });
+  });
 });

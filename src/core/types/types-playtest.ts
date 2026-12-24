@@ -22,6 +22,50 @@ export type PlaytestErrorSource = 'vue' | 'window' | 'promise';
 export type PlaytestReportCategory =
   'bug' | 'narrative' | 'balance' | 'ui' | 'performance' | 'other';
 export type PlaytestReportSeverity = 'blocker' | 'major' | 'minor';
+export type PlaytestSurveyQuestionType = 'rating' | 'single' | 'multi' | 'text';
+export type PlaytestSurveyEntry = 'home' | 'menu' | 'prompt';
+
+export interface PlaytestSurveyOption {
+  value: string;
+  label: string;
+}
+
+export interface PlaytestSurveyQuestion {
+  id: string;
+  type: PlaytestSurveyQuestionType;
+  title: string;
+  description?: string;
+  required?: boolean;
+  options?: PlaytestSurveyOption[];
+  min?: number;
+  max?: number;
+  multiline?: boolean;
+  placeholder?: string;
+  maxLength?: number;
+}
+
+export interface PlaytestSurvey {
+  id: string;
+  title: string;
+  description?: string;
+  entryLabel?: string;
+  questions: PlaytestSurveyQuestion[];
+}
+
+export interface PlaytestSurveyAnswer {
+  questionId: string;
+  questionTitle: string;
+  type: PlaytestSurveyQuestionType;
+  value: number | string | string[];
+  labels?: string[];
+}
+
+export interface PlaytestSurveyResponse {
+  surveyId: string;
+  surveyTitle: string;
+  entry: PlaytestSurveyEntry;
+  answers: PlaytestSurveyAnswer[];
+}
 
 interface PlaytestEventBase {
   id: string;
@@ -82,6 +126,8 @@ export interface PlaytestReport {
   turn?: number;
   /** L2：玩家逐条勾选才有 */
   excerpt?: PlaytestExcerpt;
+  /** 结构化实机测试问卷回答（可选） */
+  survey?: PlaytestSurveyResponse;
   /** 提交时刻最近的事件 id，供分析时回放上下文 */
   recentEventIds: string[];
 }

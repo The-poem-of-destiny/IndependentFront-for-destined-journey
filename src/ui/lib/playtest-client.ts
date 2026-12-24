@@ -28,15 +28,20 @@ import type {
   PlaytestReport,
   PlaytestReportCategory,
   PlaytestReportSeverity,
+  PlaytestSurvey,
+  PlaytestSurveyResponse,
 } from '@engine/types/types-playtest';
 import {
   formatPlaytestAutoError,
   hashSaveKey,
   PLAYTEST_RECENT_EVENT_IDS,
   PLAYTEST_TEXT_LIMITS,
+  projectFloorTurnEnd,
   projectTurnEnd,
   scrubText,
+  type FloorTurnEndProjectionInput,
 } from '@engine/playtest/playtest-projection';
+import { normalizePlaytestSurvey } from '@engine/playtest/playtest-survey';
 import {
   addPlaytestEvent,
   addPlaytestReport,
@@ -87,6 +92,8 @@ export interface PlaytestServerConfig {
   canUpload?: boolean;
   cohort: string | null;
   endsAt: number | null;
+  /** 中心服下发的当前问卷定义；为空或无题目时为 null（不显示问卷入口） */
+  survey?: PlaytestSurvey | null;
 }
 
 interface PersistedServerState {
@@ -117,6 +124,8 @@ interface StoredPlaytestEnvelope {
   pendingRevocations: Record<string, number>;
   /** 按账号持久化的撤回联系授权冲突提示，防止无限重试旧决定（PT-01） */
   revocationConflicts: Record<string, PlaytestContactConflict>;
+  /** 按账号+批次记录已提交过的问卷 ID，仅用于界面显示「已填」标记 */
+  submittedSurveys?: Record<string, string[]>;
 }
 
 export interface PlaytestContext {
@@ -185,6 +194,7 @@ function readEnvelope(): StoredPlaytestEnvelope {
     serverStates: {},
     pendingRevocations: {},
     revocationConflicts: {},
+    submittedSurveys: {},
   });
   try {
     const raw = JSON.parse(localStorage.getItem(PLAYTEST_CONSENT_KEY) || 'null');
@@ -245,7 +255,23 @@ function readEnvelope(): StoredPlaytestEnvelope {
           }
         }
       }
-      return { v: 2, scopes, serverStates, pendingRevocations, revocationConflicts };
+      const submittedSurveys: Record<string, string[]> = {};
+      if (raw.submittedSurveys && typeof raw.submittedSurveys === 'object') {
+        for (const [k, val] of Object.entries(raw.submittedSurveys as Record<string, unknown>)) {
+          if (Array.isArray(val)) {
+            const ids = val.filter((id): id is string => typeof id === 'string' && id.length > 0);
+            if (ids.length > 0) submittedSurveys[k] = [...new Set(ids)];
+          }
+        }
+      }
+      return {
+        v: 2,
+        scopes,
+        serverStates,
+        pendingRevocations,
+        revocationConflicts,
+        submittedSurveys,
+      };
     }
     // 旧 v1 未绑定账号归属：只降级保留给未登录本机作用域且强制关闭 contactable，绝不挂到任何登录账号名下（PT-01）
     if (isValidConsent(raw)) {
@@ -317,6 +343,15 @@ function readScopedConsent(
   return env.scopes[consentScopeKey(accountKey, cohort)] ?? null;
 }
 
+function readScopedSubmittedSurveys(
+  accountKey: string | null,
+  cfg: PlaytestServerConfig | null,
+): string[] {
+  const env = getEnvelope();
+  const cohort = activeCohortFor(accountKey, cfg);
+  return [...(env.submittedSurveys?.[consentScopeKey(accountKey, cohort)] ?? [])];
+}
+
 function readAccountConflict(accountKey: string | null): PlaytestContactConflict | null {
   if (!accountKey) return null;
   return getEnvelope().revocationConflicts[accountKey] ?? null;
@@ -331,6 +366,9 @@ function createSessionId(): string {
 export const playtestServerConfig = shallowRef<PlaytestServerConfig | null>(null);
 export const playtestConsent = shallowRef<PlaytestConsent | null>(
   readScopedConsent(currentAccountKey(), null),
+);
+export const playtestSubmittedSurveys = shallowRef<string[]>(
+  readScopedSubmittedSurveys(currentAccountKey(), null),
 );
 export const playtestCounts = shallowRef<PlaytestCounts | null>(null);
 /** 当前账号在非当前批次留存的本机历史批次摘要（PT-05） */
@@ -440,6 +478,7 @@ function recordCloseState(cfg: PlaytestServerConfig): void {
   };
   saveEnvelope(env);
   playtestConsent.value = readScopedConsent(accountKey, cfg);
+  playtestSubmittedSurveys.value = readScopedSubmittedSurveys(accountKey, cfg);
 }
 
 function currentViewScope(): PlaytestRecordScope {
@@ -492,6 +531,7 @@ watch(
       playtestHistoryCohorts.value = [];
       playtestContactConflict.value = readAccountConflict(nextAccountKey);
       playtestConsent.value = readScopedConsent(nextAccountKey, null);
+      playtestSubmittedSurveys.value = readScopedSubmittedSurveys(nextAccountKey, null);
       void refreshPlaytestCounts();
       if (nextAccountKey && watchersInstalled) {
         void syncPendingContactRevocation(nextAccountKey);
@@ -514,6 +554,7 @@ watch(
       recordCloseState(cfg);
     } else {
       playtestConsent.value = readScopedConsent(currentAccountKey(), null);
+      playtestSubmittedSurveys.value = readScopedSubmittedSurveys(currentAccountKey(), null);
     }
     void refreshPlaytestCounts();
   },
@@ -539,6 +580,39 @@ export function shouldAskPlaytestConsent(): boolean {
 export function isPlaytestFeedbackVisible(): boolean {
   if (isPlaytestClosed()) return false;
   return isPlaytestCollecting() || playtestServerConfig.value?.enabled === true;
+}
+
+/** 当前生效的中心服问卷定义；测试关停或问卷表单为空时返回 null */
+export function activePlaytestSurvey(): PlaytestSurvey | null {
+  const cfg = playtestServerConfig.value;
+  if (!cfg || !cfg.enabled || isPlaytestClosed()) return null;
+  return normalizePlaytestSurvey(cfg.survey ?? null);
+}
+
+/** 问卷入口是否显示：仅当存在非空问卷表单时为 true */
+export function isPlaytestSurveyVisible(): boolean {
+  return activePlaytestSurvey() !== null;
+}
+
+/** 当前账号与批次是否已提交过指定问卷（仅用于界面轻提示，不阻断重新填写） */
+export function hasSubmittedPlaytestSurvey(surveyId?: string): boolean {
+  const targetId = surveyId ?? activePlaytestSurvey()?.id;
+  if (!targetId) return false;
+  return playtestSubmittedSurveys.value.includes(targetId);
+}
+
+function markPlaytestSurveySubmitted(surveyId: string): void {
+  const accountKey = currentAccountKey();
+  const cohort = activeCohortFor(accountKey, playtestServerConfig.value);
+  const scope = consentScopeKey(accountKey, cohort);
+  const env = getEnvelope();
+  const map = env.submittedSurveys ?? {};
+  const existing = new Set(map[scope] ?? []);
+  existing.add(surveyId);
+  map[scope] = [...existing];
+  env.submittedSurveys = map;
+  saveEnvelope(env);
+  playtestSubmittedSurveys.value = [...existing];
 }
 
 export function setPlaytestConsent(participate: boolean, contactable: boolean): void {
@@ -690,6 +764,17 @@ export async function recordTurnEnd(turn: DebugTurnRecord): Promise<void> {
   scheduleUpload();
 }
 
+/** 楼层引擎回合收尾（use-turn-game.generate）调用：仅记录耗时、模型、token 与状态元数据 */
+export async function recordFloorTurnEnd(
+  input: FloorTurnEndProjectionInput,
+  saveId?: string | null,
+): Promise<void> {
+  if (input.status === 'completed') sessionCompletedTurns += 1;
+  if (!isPlaytestCollecting()) return;
+  await recordPlaytestEvent(projectFloorTurnEnd(input), saveId);
+  scheduleUpload();
+}
+
 export function recordPlayerAction(action: PlaytestPlayerAction, saveId?: string | null): void {
   void recordPlaytestEvent({ kind: 'player_action', action }, saveId);
 }
@@ -734,6 +819,7 @@ export interface PlaytestReportInput {
   rating?: PlaytestReport['rating'];
   turn?: number;
   excerpt?: PlaytestExcerpt;
+  survey?: PlaytestSurveyResponse;
   saveId?: string | null;
 }
 
@@ -770,8 +856,25 @@ export async function submitPlaytestReport(input: PlaytestReportInput): Promise<
             },
           }
         : {}),
+      ...(input.survey
+        ? {
+            survey: {
+              surveyId: input.survey.surveyId,
+              surveyTitle: scrubText(input.survey.surveyTitle, 120),
+              entry: input.survey.entry,
+              answers: input.survey.answers.map((ans) => ({
+                questionId: ans.questionId,
+                questionTitle: scrubText(ans.questionTitle, 200),
+                type: ans.type,
+                value: typeof ans.value === 'string' ? scrubText(ans.value, 2000) : ans.value,
+                ...(ans.labels ? { labels: ans.labels.map((l) => scrubText(l, 120)) } : {}),
+              })),
+            },
+          }
+        : {}),
     };
     await addPlaytestReport(report, scope);
+    if (input.survey) markPlaytestSurveySubmitted(input.survey.surveyId);
     await afterWrite();
     scheduleUpload();
     return true;
@@ -925,6 +1028,7 @@ export async function refreshPlaytestServerConfig(): Promise<boolean> {
         canUpload,
         cohort: typeof result.cohort === 'string' ? result.cohort : null,
         endsAt: typeof result.endsAt === 'number' ? result.endsAt : null,
+        survey: enabled ? normalizePlaytestSurvey(result.survey) : null,
       };
       return true;
     } catch (error) {

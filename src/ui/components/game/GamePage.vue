@@ -31,6 +31,7 @@ import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import CombatPanel from './combat/CombatPanel.vue';
 import GameMenu from './GameMenu.vue';
 import PlaytestFeedbackModal from './PlaytestFeedbackModal.vue';
+import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
 import { recordPlayerAction } from '../../lib/playtest-client';
 import type { PlaytestExcerpt, PlaytestReportCategory } from '@engine/types/types-playtest';
 import FxGameLayer from '../fx/FxGameLayer.vue';
@@ -59,6 +60,7 @@ const session = useTurnControls(chatFlowRef, showStory);
 const turn = proxyRefs(session);
 const { floor, music: showMiniPlayer } = useFloorSurface(session);
 const menuOpen = ref(false);
+const surveyOpen = ref(false);
 /**
  * 实机测试反馈表单。不占 `game.activeModal` 单选位（它不是页面级信息面板），
  * 开着时 Esc 由 AppModal 经 hasOpenDialog() 让路，与其他浮层同一条路。
@@ -295,6 +297,7 @@ function onModalOpenChange(open: boolean) {
       @close="menuOpen = false"
       @navigate="turn.navigate($event)"
       @feedback="openFeedbackFromMenu"
+      @survey="surveyOpen = true"
     />
     <!-- 实机测试反馈（菜单「反馈」/ 正文右键「反馈这一段」两个入口共用） -->
     <PlaytestFeedbackModal
@@ -304,6 +307,14 @@ function onModalOpenChange(open: boolean) {
       :turn="feedback.turn"
       :save-id="currentSaveId()"
       @close="feedback.open = false"
+    />
+    <!-- 实机测试结构化问卷（中心服下发非空问卷时由游戏菜单进入） -->
+    <PlaytestSurveyModal
+      :open="surveyOpen"
+      entry="menu"
+      :turn="turnTitle.index"
+      :save-id="currentSaveId()"
+      @close="surveyOpen = false"
     />
     <TurnDialogs :session="session" />
     <template v-if="turn.ready">

@@ -4,6 +4,7 @@ import {
   classifyAgentError,
   formatPlaytestAutoError,
   hashSaveKey,
+  projectFloorTurnEnd,
   projectTurnEnd,
   scrubStack,
   scrubText,
@@ -104,6 +105,88 @@ describe('projectTurnEnd', () => {
       () => 'x',
     );
     expect(running).toMatchObject({ status: 'failed', durationMs: 0 });
+  });
+});
+
+describe('projectFloorTurnEnd', () => {
+  it('提取楼层主生成元数据并屏蔽正文与密钥，优先使用 metrics.model 与 totalTokens', () => {
+    const projected = projectFloorTurnEnd({
+      turn: 4,
+      status: 'completed',
+      durationMs: 3210.4,
+      protocol: 'openai-chat',
+      model: 'gpt-fallback',
+      metrics: {
+        mainRequests: 2,
+        durationMs: 2890.6,
+        model: 'gemini-2.5-pro',
+        usage: { inputTokens: 1000, outputTokens: 500, totalTokens: 1520 },
+        raw: SENTINEL,
+      },
+    });
+    expect(JSON.stringify(projected)).not.toContain(SENTINEL);
+    expect(projected).toEqual({
+      kind: 'turn_end',
+      turn: 4,
+      status: 'completed',
+      durationMs: 3210,
+      storyContextV2: false,
+      agents: [
+        {
+          agentId: 'direct_main',
+          protocol: 'openai-chat',
+          model: 'gemini-2.5-pro',
+          durationMs: 2891,
+          tokensUsed: 1520,
+          rounds: 2,
+          ok: true,
+        },
+      ],
+    });
+  });
+
+  it('无 totalTokens 时累加 input/output，失败与取消正确归类并钳制异常数值', () => {
+    const failed = projectFloorTurnEnd({
+      turn: -3,
+      status: 'failed',
+      durationMs: -50,
+      protocol: '',
+      model: 'claude-sonnet-4',
+      metrics: {
+        usage: { inputTokens: 300, outputTokens: 120 },
+        requests: [{}, {}, {}],
+      },
+      error: `HTTP 502 from https://${SENTINEL}.internal/v1`,
+    });
+    expect(JSON.stringify(failed)).not.toContain(SENTINEL);
+    expect(failed).toEqual({
+      kind: 'turn_end',
+      turn: 0,
+      status: 'failed',
+      durationMs: 0,
+      storyContextV2: false,
+      agents: [
+        {
+          agentId: 'direct_main',
+          protocol: 'unknown',
+          model: 'claude-sonnet-4',
+          durationMs: 0,
+          tokensUsed: 420,
+          rounds: 3,
+          ok: false,
+          errorCode: 'http_5xx',
+        },
+      ],
+    });
+
+    const cancelled = projectFloorTurnEnd({
+      turn: 2,
+      status: 'cancelled',
+      durationMs: 800,
+      protocol: 'gemini',
+      model: 'gemini-2.5-flash',
+    });
+    expect(cancelled.agents[0]).toMatchObject({ ok: false, errorCode: 'aborted', rounds: 1 });
   });
 });
 

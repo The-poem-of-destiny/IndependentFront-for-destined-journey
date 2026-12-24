@@ -7,6 +7,12 @@
 
 ---
 
+## 2026-12-24 · 实机测试结构化问卷、楼层引擎埋点与预览锁补齐｜分支 `fix/turn-preview-lock-and-playtest`
+
+- **实机测试结构化问卷（三入口 + 汇总）**：新增 `src/core/playtest/playtest-survey.ts`、`src/ui/components/shared/PlaytestSurveyModal.vue` 并扩展 `src/core/types/types-playtest.ts` 与 `src/ui/lib/playtest-client.ts`，消费中心服 `/api/v1/playtest/config` 下发的 `survey` 定义（支持 `rating` / `single` / `multi` / `text` 四种题型，允许表单为空；为空时不显示入口）。接入**首页常驻按钮**（`HomePage.vue`）、**游戏菜单项**（`GameMenu.vue` / `GamePage.vue`）与**退出游戏回首页弹出入口**（`PlaytestRatingBar.vue`：有问卷时弹出问卷替换打分条，无问卷时回退原 1-5 星评价条）；`scripts/playtest-report.mjs` 新增独立 `## 问卷` 聚合章节与概览表「问卷」列。
+- **楼层引擎实机测试埋点补接**：`src/core/playtest/playtest-projection.ts` 新增纯函数 `projectFloorTurnEnd()`、`src/ui/lib/playtest-client.ts` 新增 `recordFloorTurnEnd()`，接入 `src/ui/lib/use-turn-game.ts` 回合收尾上报（恢复满 5 回合评价/问卷弹窗计数）与 `src/ui/lib/use-turn-controls.ts` 的 `rollback` / `restore_snapshot` 埋点（与 `regenerate` 互不重复）。
+- **楼层版预览锁（`VITE_WEB_PREVIEW_LOCK=true`）补齐**：`HomePage.vue`（`startOrContinue` / `loadGame`）、`SaveManager.vue`（`:turn` 分支新建/导入备份/继续与无规则时隐藏「管理内容包」）、`use-turn-controls.ts`（`newGame`）与 `TurnComposer.vue` 统一接入预览锁拦截。
+
 ## 2026-12-24 · 前后端分离网页部署、实机测试数据收集与内容包五步强校验｜分支 `feat/web-separation`，**已实施，离线全过、待公网真机复测**
 
 - **前后端分离与受控兜底转发**：新增独立公网后端 `server/web-app.ts` / `server/web-server.ts`（单文件构建 `npm run build:web-server` → `dist-server/web-server.mjs`）、`deploy/web/`（Dockerfile / docker-compose / nginx / `.env.web.example`）与浏览器直连通道 `src/core/api/direct-transport.ts`、`src/core/api/bff-base.ts`。公网模式默认纯浏览器直连且隐藏前端转发开关、锁定写回路由与服务器本地插件目录（`pluginsDir` 禁用）；显式开启转发时强制 `X-Poem-Auth` 会话验签（`server/security/proxy-auth.ts`）、RPM/并发限流（`server/security/rate-limiter.ts`）与 DNS 级 SSRF 防护（`server/security/ssrf-guard.ts`）。详见[公网网页版部署说明](reference/web-deployment.md)。

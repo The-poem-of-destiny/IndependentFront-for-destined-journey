@@ -12,6 +12,7 @@ import GamePage from '@ui/components/game/GamePage.vue';
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import { TURN_LIST } from '@ui/lib/turn-route';
 import { useUIStore } from '@ui/stores/ui-store';
+import * as playtestClient from '@ui/lib/playtest-client';
 
 const mocks = vi.hoisted(() => ({
   dbName: '',
@@ -665,6 +666,87 @@ it('回退和分支切换更新同一聊天区，保留兄弟楼层，不调用�
   expect(mocks.generate).not.toHaveBeenCalled();
 });
 
+it('楼层引擎生成、回退与重新生成分别准确上报实机测试埋点且不重复计入回退', async () => {
+  const turnSpy = vi.spyOn(playtestClient, 'recordFloorTurnEnd').mockResolvedValue();
+  const actionSpy = vi.spyOn(playtestClient, 'recordPlayerAction').mockImplementation(() => {});
+  try {
+    const id = await start();
+    mocks.client.mockReturnValue({
+      endpointId: 'first',
+      provider: 'openai-chat',
+      model: 'gpt-4o',
+    } as never);
+    mocks.generate.mockImplementationOnce(async ({ saveId, expected, input: userAction }) => {
+      await store.commit(saveId, expected, expected.headId, 'story-pt-1', {
+        text: '夜雨初歇',
+        raw: '夜雨初歇',
+        input: userAction,
+        contentId: 'test',
+        operations: [],
+        stat: { 主角: { 生命值: { 当前: 12, 上限: 20 } } },
+        runtime: {
+          kind: 'story',
+          endpointId: 'first',
+          generationMode: 'direct',
+          metrics: { mainRequests: 1, durationMs: 950, usage: { totalTokens: 888 } },
+        },
+      });
+      return { status: 'saved', id: 'story-pt-1' };
+    });
+
+    await input().setValue('推开客栈木门');
+    await button('发送').trigger('click');
+    await vi.waitFor(() => expect(turnSpy).toHaveBeenCalledTimes(1));
+    expect(turnSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        turn: 1,
+        status: 'completed',
+        protocol: 'openai-chat',
+        model: 'gpt-4o',
+        metrics: expect.objectContaining({
+          durationMs: 950,
+          usage: { totalTokens: 888 },
+        }),
+      }),
+      id,
+    );
+
+    // 点「重新生成」只记 regenerate + 一次新 turn_end，不误记 rollback 或 restore_snapshot
+    actionSpy.mockClear();
+    turnSpy.mockClear();
+    mocks.generate.mockImplementationOnce(async ({ saveId, expected, input: userAction }) => {
+      await store.commit(saveId, expected, expected.headId, 'story-pt-2', {
+        text: '灯火摇曳',
+        raw: '灯火摇曳',
+        input: userAction,
+        contentId: 'test',
+        operations: [],
+        stat: { 主角: { 生命值: { 当前: 12, 上限: 20 } } },
+        runtime: {
+          kind: 'story',
+          endpointId: 'first',
+          generationMode: 'direct',
+          metrics: { mainRequests: 1, durationMs: 820, usage: { totalTokens: 777 } },
+        },
+      });
+      return { status: 'saved', id: 'story-pt-2' };
+    });
+    await button('重新生成').trigger('click');
+    await vi.waitFor(() => expect(turnSpy).toHaveBeenCalledTimes(1));
+    expect(actionSpy.mock.calls.map(([a]) => a)).toEqual(['regenerate']);
+
+    // 点「回退」只记 rollback，不重复记 restore_snapshot
+    actionSpy.mockClear();
+    await button('回退').trigger('click');
+    await vi.waitFor(() => expect((actionSpy.mock.calls.length ?? 0) > 0).toBe(true));
+    expect(actionSpy).toHaveBeenCalledTimes(1);
+    expect(actionSpy).toHaveBeenCalledWith('rollback', id);
+  } finally {
+    turnSpy.mockRestore();
+    actionSpy.mockRestore();
+  }
+});
+
 it.each([false, true])(
   '首轮右键回退只填回实际行动，不拼接默认开场，保留赠礼选择（赠礼 %s）',
   async (withGift) => {
@@ -747,4 +829,85 @@ it('工具页的图鉴跳转先显示故事再定位当前分支的楼层，不�
   expect(page.find('.cg-gallery').exists()).toBe(false);
   expect((await store.branch(id))?.head.headId).toBe('story-1');
   expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('楼层引擎生成、回退与重新生成分别准确上报实机测试埋点且不重复计入回退', async () => {
+  const turnSpy = vi.spyOn(playtestClient, 'recordFloorTurnEnd').mockResolvedValue();
+  const actionSpy = vi.spyOn(playtestClient, 'recordPlayerAction').mockImplementation(() => {});
+  try {
+    const id = await start();
+    mocks.client.mockReturnValue({
+      endpointId: 'first',
+      provider: 'openai-chat',
+      model: 'gpt-4o',
+    } as never);
+    mocks.generate.mockImplementationOnce(async ({ saveId, expected, input: userAction }) => {
+      await store.commit(saveId, expected, expected.headId, 'story-pt-1', {
+        text: '夜雨初歇',
+        raw: '夜雨初歇',
+        input: userAction,
+        contentId: 'test',
+        operations: [],
+        stat: { 主角: { 生命值: { 当前: 12, 上限: 20 } } },
+        runtime: {
+          kind: 'story',
+          endpointId: 'first',
+          generationMode: 'direct',
+          metrics: { mainRequests: 1, durationMs: 950, usage: { totalTokens: 888 } },
+        },
+      });
+      return { status: 'saved', id: 'story-pt-1' };
+    });
+
+    await input().setValue('推开客栈木门');
+    await button('发送').trigger('click');
+    await vi.waitFor(() => expect(turnSpy).toHaveBeenCalledTimes(1));
+    expect(turnSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        turn: 1,
+        status: 'completed',
+        protocol: 'openai-chat',
+        model: 'gpt-4o',
+        metrics: expect.objectContaining({
+          durationMs: 950,
+          usage: { totalTokens: 888 },
+        }),
+      }),
+      id,
+    );
+
+    // 点「重新生成」只记 regenerate + 一次新 turn_end，不误记 rollback 或 restore_snapshot
+    actionSpy.mockClear();
+    turnSpy.mockClear();
+    mocks.generate.mockImplementationOnce(async ({ saveId, expected, input: userAction }) => {
+      await store.commit(saveId, expected, expected.headId, 'story-pt-2', {
+        text: '灯火摇曳',
+        raw: '灯火摇曳',
+        input: userAction,
+        contentId: 'test',
+        operations: [],
+        stat: { 主角: { 生命值: { 当前: 12, 上限: 20 } } },
+        runtime: {
+          kind: 'story',
+          endpointId: 'first',
+          generationMode: 'direct',
+          metrics: { mainRequests: 1, durationMs: 820, usage: { totalTokens: 777 } },
+        },
+      });
+      return { status: 'saved', id: 'story-pt-2' };
+    });
+    await button('重新生成').trigger('click');
+    await vi.waitFor(() => expect(turnSpy).toHaveBeenCalledTimes(1));
+    expect(actionSpy.mock.calls.map(([a]) => a)).toEqual(['regenerate']);
+
+    // 点「回退」只记 rollback，不重复记 restore_snapshot
+    actionSpy.mockClear();
+    await button('回退').trigger('click');
+    await vi.waitFor(() => expect((actionSpy.mock.calls.length ?? 0) > 0).toBe(true));
+    expect(actionSpy).toHaveBeenCalledTimes(1);
+    expect(actionSpy).toHaveBeenCalledWith('rollback', id);
+  } finally {
+    turnSpy.mockRestore();
+    actionSpy.mockRestore();
+  }
 });

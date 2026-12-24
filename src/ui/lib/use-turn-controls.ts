@@ -3,9 +3,11 @@ import { row } from '@engine/turn/actions/shared';
 import type { GiftIntent } from '@engine/turn/gift';
 import { useUIStore } from '../stores/ui-store';
 import { confirmDialog } from './confirm-dialog';
+import { recordPlayerAction } from './playtest-client';
 import { useTurnGame } from './use-turn-game';
 import { useNsfwText } from '../composables/useNsfwText';
 import type { TurnChatBinding } from './turn-chat';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from './web-preview-lock';
 
 type Chat = { focusInput(): void; scrollToFloor(index: number): void };
 type TurnPanel = 'actions' | 'journal' | 'branches' | 'records' | 'preset';
@@ -251,17 +253,22 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     selection.value = endpoint;
     await generate('next');
   }
-  async function switchFloor(id: string) {
+  async function switchFloor(id: string, recordAction = true) {
     if (blocked.value || !ready.value || !(await confirmReplace('切换楼层会恢复当时的状态。')))
       return;
+    const saveId = active.value?.saveId;
+    const previousId = active.value?.id;
     await game.checkout(id);
-    if (active.value?.id === id) panel.value = undefined;
+    if (active.value?.id === id) {
+      panel.value = undefined;
+      if (recordAction && previousId !== id) recordPlayerAction('restore_snapshot', saveId);
+    }
   }
   /** 回退恢复这一轮实际提交的行动，分支和快照切换则保留目标楼自己的输入。 */
   async function restoreAction() {
     const previous = active.value;
     if (!previous?.parentId) return;
-    await switchFloor(previous.parentId);
+    await switchFloor(previous.parentId, false);
     if (
       active.value?.saveId !== previous.saveId ||
       active.value.id !== previous.parentId ||
@@ -276,7 +283,15 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     return !!input.value.trim();
   }
   async function rollback() {
+    const previous = active.value;
     await restoreAction();
+    if (
+      previous?.parentId &&
+      active.value?.saveId === previous.saveId &&
+      active.value.id === previous.parentId
+    ) {
+      recordPlayerAction('rollback', previous.saveId);
+    }
   }
   function keepComposer() {
     if (view.value) {
@@ -300,6 +315,10 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     ui.openSettings(section);
   }
   async function newGame() {
+    if (isWebPreviewLocked()) {
+      notifyWebPreviewClosed();
+      return;
+    }
     if (!canLeave.value) return;
     if ((!draft.value || stale.value) && !(await confirmReplace('开始新旅程后将切换存档。')))
       return;

@@ -36,6 +36,86 @@ export function classifyAgentError(error: string): PlaytestErrorCode {
   return 'other';
 }
 
+export interface FloorTurnEndProjectionInput {
+  turn: number;
+  status: 'completed' | 'failed' | 'cancelled';
+  durationMs: number;
+  protocol?: string;
+  model?: string;
+  metrics?: Record<string, unknown>;
+  error?: string;
+  agentId?: string;
+}
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function extractFloorTokens(metrics: Record<string, unknown> | undefined): number {
+  const usage =
+    metrics && typeof metrics.usage === 'object' && metrics.usage !== null
+      ? (metrics.usage as Record<string, unknown>)
+      : undefined;
+  if (!usage) return 0;
+  if (typeof usage.totalTokens === 'number' && Number.isFinite(usage.totalTokens)) {
+    return clampInt(usage.totalTokens, 0, 0, 1_000_000_000);
+  }
+  const input =
+    typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens)
+      ? Math.max(0, usage.inputTokens)
+      : 0;
+  const output =
+    typeof usage.outputTokens === 'number' && Number.isFinite(usage.outputTokens)
+      ? Math.max(0, usage.outputTokens)
+      : 0;
+  return clampInt(input + output, 0, 0, 1_000_000_000);
+}
+
+/**
+ * 楼层引擎回合 → `turn_end` 事件体。
+ * 与 {@link projectTurnEnd} 同样逐字段挑选元数据，绝不读取提示词、正文、原始回复或连接地址。
+ */
+export function projectFloorTurnEnd(
+  input: FloorTurnEndProjectionInput,
+): Extract<PlaytestEventBody, { kind: 'turn_end' }> {
+  const metrics = input.metrics;
+  const durationMs = clampInt(input.durationMs, 0, 0, 86_400_000);
+  const agentDurationMs = clampInt(metrics?.durationMs, durationMs, 0, 86_400_000);
+  const rawRequests = Array.isArray(metrics?.requests) ? metrics.requests.length : undefined;
+  const rounds = clampInt(metrics?.mainRequests ?? rawRequests, 1, 1, 1000);
+  const rawAgentId = typeof input.agentId === 'string' ? scrubText(input.agentId, 64).trim() : '';
+  const rawProtocol =
+    typeof input.protocol === 'string' ? scrubText(input.protocol, 32).trim() : '';
+  const metricModel =
+    typeof metrics?.model === 'string' ? scrubText(metrics.model, 128).trim() : '';
+  const fallbackModel = typeof input.model === 'string' ? scrubText(input.model, 128).trim() : '';
+  const ok = input.status === 'completed';
+
+  const call: PlaytestAgentCall = {
+    agentId: rawAgentId || 'direct_main',
+    protocol: rawProtocol || 'unknown',
+    model: metricModel || fallbackModel || 'unknown',
+    durationMs: agentDurationMs,
+    tokensUsed: extractFloorTokens(metrics),
+    rounds,
+    ok,
+  };
+  if (!ok) {
+    call.errorCode =
+      input.status === 'cancelled' ? 'aborted' : classifyAgentError(input.error ?? '');
+  }
+
+  return {
+    kind: 'turn_end',
+    turn: clampInt(input.turn, 0, 0, 1_000_000),
+    status: input.status,
+    durationMs,
+    agents: [call],
+    storyContextV2: false,
+  };
+}
+
 /**
  * 调试回合 → `turn_end` 事件体。`protocolOf` 由调用方按 endpointId 查 API 源（源可能已删，返回 unknown）。
  * 仍在 running 的回合不该被投影，调用方只在 finish 时调用。

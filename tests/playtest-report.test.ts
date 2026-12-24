@@ -311,4 +311,104 @@ describe('playtest-report', () => {
     // 测试者 3 位，会话 3 个（A 连续 2 事件 + 1 反馈合为 1 个，B 单独 1 个，C 单独 1 个）
     expect(md).toContain('| 3 | 3 | 4 | 4 | 1 | 0 |');
   });
+
+  it('结构化问卷独立汇总于「问卷」章节，统计评分均值、选项占比与脱敏文字回复且不混入本局评价/反馈', () => {
+    const md = buildPlaytestReport([
+      {
+        name: 'survey.json',
+        data: {
+          schema: 1,
+          source: 'server',
+          exportedAt: '2026-12-24T00:00:00.000Z',
+          events: [],
+          reports: [
+            {
+              ...base,
+              id: 'sv-1',
+              at: 1000,
+              testerId: 'tester_1111aaaa',
+              category: 'other',
+              severity: 'minor',
+              text: '',
+              recentEventIds: [],
+              survey: {
+                surveyId: 'beta-2026-12',
+                surveyTitle: '公测体验问卷',
+                entry: 'prompt',
+                answers: [
+                  { questionId: 'q_score', questionTitle: '总体评分', type: 'rating', value: 5 },
+                  {
+                    questionId: 'q_pace',
+                    questionTitle: '节奏感受',
+                    type: 'single',
+                    value: 'good',
+                    labels: ['正好'],
+                  },
+                  {
+                    questionId: 'q_like',
+                    questionTitle: '喜欢的部分',
+                    type: 'multi',
+                    value: ['story', 'ui'],
+                    labels: ['剧情', '界面'],
+                  },
+                  {
+                    questionId: 'q_note',
+                    questionTitle: '其他建议',
+                    type: 'text',
+                    value: '希望多加一点支线',
+                  },
+                ],
+              },
+            },
+            {
+              ...base,
+              id: 'sv-2',
+              at: 2000,
+              testerId: 'tester_2222bbbb',
+              category: 'other',
+              severity: 'minor',
+              text: '',
+              recentEventIds: [],
+              survey: {
+                surveyId: 'beta-2026-12',
+                surveyTitle: '公测体验问卷',
+                entry: 'home',
+                answers: [
+                  { questionId: 'q_score', questionTitle: '总体评分', type: 'rating', value: 3 },
+                  {
+                    questionId: 'q_pace',
+                    questionTitle: '节奏感受',
+                    type: 'single',
+                    value: 'good',
+                    labels: ['正好'],
+                  },
+                  {
+                    questionId: 'q_like',
+                    questionTitle: '喜欢的部分',
+                    type: 'multi',
+                    value: ['story'],
+                    labels: ['剧情'],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    ]);
+
+    // 概览：反馈 0、评价 0、问卷 2
+    expect(md).toContain('| 2 | 2 | 0 | 0 | 0 | 0 | 2 |');
+    expect(md).toContain('### 公测体验问卷（`beta-2026-12`）');
+    expect(md).toContain('共 2 份，来自 2 位测试者');
+    expect(md).toContain('退出弹出 1');
+    expect(md).toContain('首页入口 1');
+    expect(md).toContain('- 2 份，平均 4.00（分布：5 分 1、3 分 1）');
+    expect(md).toContain('| 正好 | 2 | 100.0% |');
+    expect(md).toContain('| 剧情 | 2 | 100.0% |');
+    expect(md).toContain('| 界面 | 1 | 50.0% |');
+    expect(md).toContain('- （tester_1）：希望多加一点支线');
+    expect(md).toContain('没有本局评价。');
+    expect(md).toContain('没有反馈。');
+  });
 });

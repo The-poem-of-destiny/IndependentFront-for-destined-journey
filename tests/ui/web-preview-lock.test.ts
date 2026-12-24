@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import HomePage from '../../src/ui/components/home/HomePage.vue';
 import SaveManager from '../../src/ui/components/shared/SaveManager.vue';
+import TurnComposer from '../../src/ui/components/game/TurnComposer.vue';
 import ContentStatusBanner from '../../src/ui/components/shared/ContentStatusBanner.vue';
 import ContentPackSection from '../../src/ui/components/settings/ContentPackSection.vue';
 import ConfirmDialogHost from '../../src/ui/components/shared/ConfirmDialogHost.vue';
@@ -184,5 +185,162 @@ describe('云端预览锁（VITE_WEB_PREVIEW_LOCK）与首字节品牌引导', (
     expect(model.steps.map((s) => s.id)).toEqual(['api', 'save']);
     expect(model.steps.map((s) => s.index)).toEqual([1, 2]);
     expect(onboardingEntryLabel(model)).toBe('开始前的准备 · 0/2');
+  });
+
+  it('开启 VITE_WEB_PREVIEW_LOCK 后，楼层版存档管理的新建、导入备份与继续均弹「还没开门哦」且隐藏管理内容包', async () => {
+    vi.stubEnv('VITE_WEB_PREVIEW_LOCK', 'true');
+    const host = mount(ConfirmDialogHost, { global: { plugins: [pinia] } });
+    const newGameSpy = vi.fn();
+    const restoreSpy = vi.fn();
+    const resumeSpy = vi.fn();
+    const settingsSpy = vi.fn();
+    const makeTurn = (hasRules: boolean, overrides: Record<string, unknown> = {}) =>
+      ({
+        rules: hasRules ? { contentId: 'c1' } : undefined,
+        canLeave: true,
+        busy: false,
+        error: '',
+        active: undefined,
+        directory: [
+          {
+            saveId: 'floor-save-1',
+            name: '旧楼层存档',
+            characterName: '旅人',
+            updatedAt: 1700000000000,
+            contentId: 'c1',
+            text: '一段旧剧情',
+            floorCount: 3,
+          },
+        ],
+        compatible: () => true,
+        newGame: newGameSpy,
+        restore: restoreSpy,
+        resume: resumeSpy,
+        settings: settingsSpy,
+        backup: vi.fn(),
+        refreshDirectory: vi.fn(),
+        confirmReplace: vi.fn().mockResolvedValue(true),
+        input: '',
+        view: undefined,
+        ready: false,
+        library: true,
+        notice: '',
+        refresh: vi.fn(),
+        endpoints: [],
+        endpointMissing: false,
+        blocked: false,
+        draft: undefined,
+        stale: false,
+        recover: vi.fn(),
+        partialDraft: false,
+        editableDraft: false,
+        editor: false,
+        generate: vi.fn(),
+        confirming: false,
+        revise: false,
+        gift: undefined,
+        openTool: vi.fn(),
+        unsaved: false,
+        openLibrary: vi.fn(),
+        ...overrides,
+      }) as never;
+
+    const stubs = {
+      AppModal: {
+        props: ['open'],
+        template: '<div v-if="open"><slot /><slot name="footer" /></div>',
+      },
+      FloorImageExport: true,
+      TurnSaveRemoval: true,
+      TurnArchiveReader: true,
+    };
+
+    // 1) 无规则时隐藏「管理内容包」，且「导入备份」弹「还没开门哦」不打开文件选择
+    const noRulesManager = mount(SaveManager, {
+      props: { turn: makeTurn(false) },
+      global: { plugins: [pinia], stubs },
+    });
+    await flushPromises();
+    expect(noRulesManager.text()).not.toContain('管理内容包');
+    const importBtn = noRulesManager.findAll('button').find((b) => b.text().trim() === '导入备份');
+    expect(importBtn).toBeTruthy();
+    const fileInput = noRulesManager.find('input[type="file"]').element as HTMLInputElement;
+    const pickerClick = vi.spyOn(fileInput, 'click');
+    await importBtn!.trigger('click');
+    expect(pickerClick).not.toHaveBeenCalled();
+    expect(restoreSpy).not.toHaveBeenCalled();
+    expect(activeConfirm.value?.options.message).toBe(WEB_PREVIEW_CLOSED_MESSAGE);
+    noRulesManager.unmount();
+
+    const currentConfirmMessage = () =>
+      (activeConfirm.value as { options: { message: string } } | null)?.options.message;
+
+    // 2) 有规则时「新建存档」与「继续」均弹「还没开门哦」
+    activeConfirm.value = null;
+    const withRulesManager = mount(SaveManager, {
+      props: { turn: makeTurn(true) },
+      global: { plugins: [pinia], stubs },
+    });
+    await flushPromises();
+    const newBtn = withRulesManager.findAll('button').find((b) => b.text().trim() === '新建存档');
+    expect(newBtn).toBeTruthy();
+    await newBtn!.trigger('click');
+    expect(newGameSpy).not.toHaveBeenCalled();
+    expect(currentConfirmMessage()).toBe(WEB_PREVIEW_CLOSED_MESSAGE);
+
+    activeConfirm.value = null;
+    const resumeBtn = withRulesManager.findAll('button').find((b) => b.text().trim() === '继续');
+    expect(resumeBtn).toBeTruthy();
+    await resumeBtn!.trigger('click');
+    expect(resumeSpy).not.toHaveBeenCalled();
+    expect(currentConfirmMessage()).toBe(WEB_PREVIEW_CLOSED_MESSAGE);
+    withRulesManager.unmount();
+
+    // 3) TurnComposer 未就绪时同样隐藏「管理内容包」按钮
+    const composer = mount(TurnComposer, {
+      props: {
+        session: makeTurn(false, { library: false, error: '需要原卡资料' }),
+      },
+      global: { plugins: [pinia] },
+    });
+    expect(composer.text()).not.toContain('管理内容包');
+    composer.unmount();
+    host.unmount();
+  });
+
+  it('开启 VITE_WEB_PREVIEW_LOCK 后，首页存在已有存档时点主按钮同样弹出「还没开门哦」而不进入游戏', async () => {
+    vi.stubEnv('VITE_WEB_PREVIEW_LOCK', 'true');
+    const host = mount(ConfirmDialogHost, { global: { plugins: [pinia] } });
+    const ui = useUIStore();
+    const navSpy = vi.spyOn(ui, 'navigate');
+    const game = useGameStore();
+    game.saves = [
+      {
+        id: 'existing-save-1',
+        name: '已有旧档',
+        createdAt: 1000,
+        updatedAt: 2000,
+      } as never,
+    ];
+    vi.spyOn(game, 'loadSaves').mockResolvedValue();
+
+    const home = mount(HomePage, {
+      global: {
+        plugins: [pinia],
+        stubs: {
+          AstralDriftBackdrop: true,
+          PlaytestConsentCard: true,
+          PlaytestRatingBar: true,
+        },
+      },
+    });
+    await flushPromises();
+    await home.find('.btn-new-game').trigger('click');
+    await flushPromises();
+
+    expect(navSpy).not.toHaveBeenCalled();
+    expect(activeConfirm.value?.options.message).toBe(WEB_PREVIEW_CLOSED_MESSAGE);
+    home.unmount();
+    host.unmount();
   });
 });
