@@ -167,6 +167,7 @@ export function serializeSettingsForLocalStorage(settings: Record<string, unknow
   const copy = detach(settings);
   // 双角色战斗会话已成为唯一模式，旧试运行开关不再持久化。
   delete copy.combatAgentSplitEnabled;
+  delete copy.stagedNarrative;
   if (copy[API_KEYS_MIGRATED_FLAG]) {
     delete copy.apiPool;
   } else if (Array.isArray(copy.apiPool)) {
@@ -326,8 +327,6 @@ function getDefaults(): UiSettings {
     // 闸门唯一写入点见 lib/fx-gate.ts。
     visualEffects: true,
 
-    // 正文演出（交互式推进）。默认开；旧设置缺这个键时由下方 `{ ...defaults, ...saved }` 补默认。
-    stagedNarrative: true,
     stagedControlsCollapsed: false,
 
     // 开发者模式 —— 默认关闭。只控制诊断入口与原始技术细节；玩家可见的回合活动账本
@@ -477,6 +476,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const merged = { ...defaults, ...saved };
   // 旧版本可能在 localStorage 留有试运行开关；新方案无条件启用，加载时主动清掉幽灵键。
   delete (merged as Record<string, unknown>).combatAgentSplitEnabled;
+  // 正文演出跟随本轮实际使用的 beat 条目，旧的全局偏好不再参与显示。
+  delete (merged as Record<string, unknown>).stagedNarrative;
 
   // Q-18：老用户那 12 张 per-Agent map → `agents`。
   //

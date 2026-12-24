@@ -93,6 +93,17 @@ async function open(lib: Library, id: string, patch?: PresetPatch, recover = fal
   return { item, base, draft, version };
 }
 
+/** 没有该独立开关的旧包和个人预设继续沿用原来的显示设置。 */
+function beatEntry(draft: PresetDraft) {
+  return draft.entries.find(
+    (entry) =>
+      entry.id === 'beat' &&
+      !entry.locked &&
+      !entry.marker &&
+      !draft.groups.some((group) => group.id === entry.group && group.kind === 'single'),
+  );
+}
+
 async function chosen(lib: Library, saveId?: string, selectId?: string, recover = false) {
   const own = await preferences.get([lib.scope, keyFor(saveId)]);
   const pref = own ?? (saveId ? await preferences.get([lib.scope, 'default']) : undefined);
@@ -104,6 +115,19 @@ async function chosen(lib: Library, saveId?: string, selectId?: string, recover 
     result.draft.warnings.push(
       '原预设已停用，现使用包内默认值。旧修改仍保存在本机，不会套用到新预设。',
     );
+  // 建档选择随根楼备份。只在跟随默认时叠加这一项，不冻结其他默认设置。
+  const beat = beatEntry(result.draft);
+  if (saveId && !own && beat && (!selectId || selectId === (pref?.patch.id ?? lib.defaultId))) {
+    const { FloorStore } = await import('@engine/turn/floor-store');
+    const floors = new FloorStore();
+    try {
+      const choice = (await floors.creation(saveId))?.interactiveProgression;
+      if (choice !== undefined) beat.enabled = choice;
+    } finally {
+      floors.close();
+    }
+    lib.ensureCurrent();
+  }
   return { ...result, independent: !!own, configured: !!pref };
 }
 
@@ -127,7 +151,13 @@ export async function loadNewGamePreset() {
   const lib = await library();
   const { draft } = await chosen(lib);
   lib.ensureCurrent();
-  return { name: draft.name, mode: draft.values.newGameMode ?? 'direct', warnings: draft.warnings };
+  const beat = beatEntry(draft);
+  return {
+    name: draft.name,
+    mode: draft.values.newGameMode ?? 'direct',
+    warnings: draft.warnings,
+    ...(beat ? { interactiveProgression: beat.enabled } : {}),
+  };
 }
 
 async function edit(input: PresetDraft) {

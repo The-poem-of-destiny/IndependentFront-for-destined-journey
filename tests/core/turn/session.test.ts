@@ -127,6 +127,29 @@ describe('原卡回合的请求、草稿与分支', () => {
     return view;
   }
 
+  it('流式内容前给出演出资料，界面改写投影不影响提交的模板状态', async () => {
+    const base = assemble.getMockImplementation()!;
+    assemble.mockImplementationOnce(async (...args) => {
+      const result = await base(...args);
+      result.state.locals.char_info = { profiles: { 甲: { 登场台词: '初见' } } };
+      return result;
+    });
+    const stages: string[] = [];
+    const outcome = await generate(initial, {
+      onStage: (s) => stages.push(s),
+      onVisualProfiles: (profiles) => {
+        expect(profiles).toEqual({ 甲: { entranceQuote: '初见' } });
+        profiles.甲.entranceQuote = '改写';
+        stages.push('演出');
+      },
+    });
+    expect(outcome.status).toBe('saved');
+    expect(stages.slice(0, 3)).toEqual(['prepare', '演出', 'generate']);
+    expect((await current()).floor.data.runtime.template).toMatchObject({
+      locals: { char_info: { profiles: { 甲: { 登场台词: '初见' } } } },
+    });
+  });
+
   it('人物、扩展变量和剧情资料跟随分支，空操作、过期表单和格式错误不改变存档', async () => {
     expect(await session.edit(saveId, initial, '空编辑', () => {})).toBe(false);
     await session.edit(saveId, initial, '调整人物', ({ stat, meta }) => {

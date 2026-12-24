@@ -27,6 +27,7 @@ const props = withDefaults(
     /** 整条正文（剥过 `<beat/>`），用于插画计数与名字首现定位 */
     content: string;
     floor?: boolean;
+    instant?: boolean;
     /** 本实例挂载前读者已看到的正文末尾偏移；起点在它之前的节静默显示 */
     settledEnd?: number;
     /** 节序号 → 该节之前要登场的人物名 */
@@ -156,7 +157,12 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
         :image-blur-by-default="imageBlurByDefault"
         :image-dialect-id="imageDialectId"
         :image-slice="imageSliceOf(section)"
-        :reveal="isSettled(section) ? 'off' : 'once'"
+        :staged-floor="floor"
+        :reveal="
+          isSettled(section) || (floor && (instant || section.index !== view.revealedCount - 1))
+            ? 'off'
+            : 'once'
+        "
         :mentions="mentionsOf(section)"
         :seal="sealOf(section)"
         @resize="emit('resize', $event)"

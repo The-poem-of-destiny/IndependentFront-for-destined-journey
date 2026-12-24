@@ -118,6 +118,35 @@ describe('原卡创建向导', () => {
       installRuntimePack(undefined, false);
     };
   });
+  it('支持 beat 的预设在准备页提供本档开关，默认关闭，重新检查保留选择', async () => {
+    vi.mocked(loadNewGamePreset).mockResolvedValue({
+      name: '测试预设',
+      mode: 'direct',
+      warnings: [],
+      interactiveProgression: false,
+    });
+    const wrapper = mountCreatePage(true);
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('.progression-choice input');
+    expect(toggle.element.checked).toBe(false);
+    await toggle.setValue(true);
+    expect(create.interactiveProgression).toBe(true);
+    expect(wrapper.get('.progression-choice').text()).toContain('自动开启正文分节和演出');
+    expect(wrapper.text()).not.toContain('设置 → 消息显示');
+    wrapper.getComponent({ name: 'CreateReadiness' }).vm.$emit('recheck');
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('.progression-choice input').element.checked).toBe(true);
+    wrapper
+      .findAllComponents({ name: 'AppButton' })
+      .find((button) => button.text() === '默认预设')!
+      .vm.$emit('click');
+    await flushPromises();
+    wrapper.getComponent({ name: 'TurnPresetPanel' }).vm.$emit('saved');
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('.progression-choice input').element.checked).toBe(true);
+    wrapper.unmount();
+  });
+
   it.each([true, false])(
     '新档使用预设的生成模式，按连接状态决定是否自动开场（已连接 %s）',
     async (connected) => {
@@ -136,6 +165,7 @@ describe('原卡创建向导', () => {
       expect(settings.loadAgentProjectDefaults).not.toHaveBeenCalled();
       expect(readiness.props('blocked')).toBe(false);
       expect(readiness.props('generationMode')).toBe('direct_cached');
+      expect(wrapper.find('.progression-choice').exists()).toBe(false);
       readiness.vm.$emit('accept');
       await flushPromises();
       expect(wrapper.get('.opening-note').text()).toContain(

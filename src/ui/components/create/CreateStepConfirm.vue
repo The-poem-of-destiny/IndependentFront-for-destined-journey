@@ -32,6 +32,9 @@ const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
       }}。创建后不可更改。
     </p>
 
+    <p v-if="store.interactiveProgression !== undefined">
+      互动式推进：{{ store.interactiveProgression ? '开启' : '关闭' }}
+    </p>
     <div class="confirm-card">
       <!-- 头像 + 基本信息 -->
       <div class="hero-row">

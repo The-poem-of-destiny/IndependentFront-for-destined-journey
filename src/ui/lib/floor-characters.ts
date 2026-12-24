@@ -79,6 +79,33 @@ function ascension(value: unknown): CharacterState['ascension'] {
   };
 }
 
+/** 楼层和原卡人物面板共用同一份装备、背包、技能与登神资料展示规则。 */
+export function floorLoadout(
+  person: Row,
+): Pick<CharacterState, 'ascension' | 'skills' | 'inventory'> {
+  return {
+    ascension: ascension(person.登神长阶),
+    skills: entries(person.技能).map(({ name, item }) => ({
+      ...detail(name, item),
+      type: item.类型 === '被动' ? 'passive' : 'active',
+      costText: text(item.消耗),
+    })),
+    inventory: [
+      ...entries(person.背包).map(({ name, item }) => ({
+        ...detail(name, item),
+        type: text(item.类型),
+        quantity: Number(item.数量),
+      })),
+      ...entries(person.装备).map(({ name, item }) => ({
+        ...detail(name, item),
+        type: text(item.类型),
+        quantity: 1,
+        equippedSlot: text(item.位置) || '未指定',
+      })),
+    ],
+  };
+}
+
 /** 只读展示投影。姓名和物品名保留原卡键，写入时按所属分区直接操作楼层副本。 */
 export function floorCharacters(active: Floor, creation = active.data.creation) {
   const { stat } = active.data;
@@ -134,25 +161,7 @@ export function floorCharacters(active: Floor, creation = active.data.creation) 
       maxMp: base.maxMp ?? 0,
       sp: base.sp ?? 0,
       maxSp: base.maxSp ?? 0,
-      ascension: ascension(person.登神长阶),
-      skills: entries(person.技能).map(({ name, item }) => ({
-        ...detail(name, item),
-        type: item.类型 === '被动' ? 'passive' : 'active',
-        costText: text(item.消耗),
-      })),
-      inventory: [
-        ...entries(person.背包).map(({ name, item }) => ({
-          ...detail(name, item),
-          type: text(item.类型),
-          quantity: Number(item.数量),
-        })),
-        ...entries(person.装备).map(({ name, item }) => ({
-          ...detail(name, item),
-          type: text(item.类型),
-          quantity: 1,
-          equippedSlot: text(item.位置) || '未指定',
-        })),
-      ],
+      ...floorLoadout(person),
       statusEffects: base.statusEffects.map((effect) => ({
         ...effect,
         category:

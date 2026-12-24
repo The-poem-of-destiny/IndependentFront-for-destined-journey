@@ -462,6 +462,35 @@ it('填写赠礼后仍可执行本地操作，未发文字继续保留，改写�
   expect(request.gift).toBeUndefined();
 });
 
+it.each([true, false])(
+  '游戏页按请求的 beat 条目自动决定是否逐节演出（开启 %s）',
+  async (enabled) => {
+    await start();
+    mocks.client.mockImplementationOnce((_pool, endpointId) => ({
+      endpointId,
+      preset: { snapshot: { enabled: enabled ? ['beat'] : [] } },
+    }));
+    mocks.generate.mockImplementationOnce(
+      ({ signal, onText }) =>
+        new Promise((resolve) => {
+          onText?.('<gametxt>门外响起敲门声。<beat/>旅人推门进来。<beat/>他放下行囊。');
+          signal.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+        }),
+    );
+    await input().setValue('走到门边');
+    await button('发送').trigger('click');
+    await vi.waitFor(() => expect(page.text()).toContain('门外响起敲门声。'));
+    expect(page.find('.staged-narrative').exists()).toBe(enabled);
+    if (enabled) {
+      expect(page.text()).not.toContain('旅人推门进来。');
+      await page.get('.chat-messages').trigger('click');
+    }
+    expect(page.text()).toContain('旅人推门进来。');
+    await button('取消生成').trigger('click');
+    await vi.waitFor(() => expect(page.text()).toContain('已取消'));
+  },
+);
+
 it('同一时刻快捷键和发送按钮只提交一次，取消后保留行动', async () => {
   const id = await start();
   mocks.generate.mockImplementationOnce(

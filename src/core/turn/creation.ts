@@ -32,6 +32,7 @@ export type CreationEntry = z.infer<typeof entry>;
 export const createdRole = z.strictObject({
   name: z.string().trim().min(1),
   remainingPoints: z.number().optional(),
+  interactiveProgression: z.boolean().optional(),
   persona: z.string(),
   plot: z.string().optional(),
   openingPrompt: z.string().refine((text) => !!text.trim()),

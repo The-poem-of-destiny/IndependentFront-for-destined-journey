@@ -23,7 +23,6 @@ it('手动配图按钮禁用，保留自动配图和图鉴，读档不重复生�
   setActivePinia(pinia);
   const settings = useSettingsStore().settings;
   settings.imageGenMode = 'auto';
-  settings.stagedNarrative = false;
   const saveId = 'floor-chat-images';
   const scene = useSceneImageStore();
   await scene.load(saveId);

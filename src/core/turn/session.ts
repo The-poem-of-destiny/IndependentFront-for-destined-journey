@@ -1,4 +1,5 @@
 import type { FloorData, FloorDraft, FloorStore, Head } from './floor-store';
+import { promptVisualProfiles, type TurnVisualProfile } from './visual-profile';
 import type { TurnRequest, TurnTransport } from './transport';
 import type { PromptTrace, TemplateState } from './prompt/types';
 import { assemblePrompt } from './prompt';
@@ -68,6 +69,7 @@ type TurnInput = {
   signal: AbortSignal;
   retry?: FloorDraft;
   onStage?: (stage: TurnStage) => void;
+  onVisualProfiles?: (profiles: Record<string, TurnVisualProfile>) => void;
   onText?: (raw: string) => void;
 };
 type Prepared = {
@@ -427,6 +429,7 @@ export class TurnSession {
     if (!signal.aborted) await this.store.checkedDraft(saveId, draft.expected, draftTarget(draft));
     if (signal.aborted) return { status: 'cancelled' };
     draft.stage = 'generate';
+    args.onVisualProfiles?.(promptVisualProfiles(prompt.template.locals));
     onStage?.('generate');
     try {
       const response = await args.client.transport(

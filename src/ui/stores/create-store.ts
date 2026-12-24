@@ -119,6 +119,7 @@ type CreateTurnSave = (saveId: string, input: TurnCreationData) => Promise<void>
 export interface TurnCreationData {
   character: CharacterState;
   generationMode: 'direct' | 'direct_cached';
+  interactiveProgression?: boolean;
   difficulty: DifficultyPreset;
   experienceMode: ExperienceMode;
   destinyPoints: number;
@@ -184,6 +185,7 @@ interface WizardDraft {
   savedAt: number;
   currentStep: number;
   generationMode: string;
+  interactiveProgression?: boolean;
   difficultyId: string | null;
   character: Record<string, unknown>;
   equipments: unknown;
@@ -287,6 +289,7 @@ function backgroundTemplate(v: unknown): BackgroundTemplate | null {
 
 export const useCreateStore = defineStore('create', () => {
   const generationMode = ref<'' | GenerationMode>('');
+  const interactiveProgression = ref<boolean>();
   // ═══════════════════════════════════════════════════════
   // 步骤控制
   // ═══════════════════════════════════════════════════════
@@ -2485,6 +2488,7 @@ export const useCreateStore = defineStore('create', () => {
     const result: TurnCreationData = {
       character: buildCharacterState(saveId),
       generationMode: mode,
+      interactiveProgression: interactiveProgression.value,
       difficulty: difficulty.value!,
       experienceMode: experienceMode.value,
       destinyPoints: destinyPoints.value,
@@ -2628,6 +2632,7 @@ export const useCreateStore = defineStore('create', () => {
     savedAt: 0,
     currentStep: currentStep.value,
     generationMode: generationMode.value,
+    interactiveProgression: interactiveProgression.value,
     difficultyId: difficulty.value?.id ?? null,
     character: {
       name: name.value,
@@ -2782,6 +2787,8 @@ export const useCreateStore = defineStore('create', () => {
     draftId.value = d.draftId;
     // 旧向导只需重新选择生成模式，角色、开场、大纲和进度仍按原样恢复。
     generationMode.value = isDirectMode(d.generationMode) ? d.generationMode : '';
+    interactiveProgression.value =
+      typeof d.interactiveProgression === 'boolean' ? d.interactiveProgression : undefined;
     difficulty.value = null;
     reincarnationPoints.value = 1000;
     if (typeof d.difficultyId === 'string') selectDifficulty(d.difficultyId);
@@ -3138,6 +3145,7 @@ export const useCreateStore = defineStore('create', () => {
     age.value = 18;
     birthday.value = null;
     generationMode.value = '';
+    interactiveProgression.value = undefined;
     experienceMode.value = 'normal';
     race.value = '人类';
     customRace.value = '';
@@ -3215,6 +3223,7 @@ export const useCreateStore = defineStore('create', () => {
 
   return {
     generationMode,
+    interactiveProgression,
     // 内容加载门（D16/D24）
     contentStatus,
     initContent,

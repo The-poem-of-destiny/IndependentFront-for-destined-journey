@@ -1,3 +1,4 @@
+import type { TurnVisualProfile } from '@engine/turn/visual-profile';
 import type { TurnView } from '@engine/turn/session';
 import type { FloorNotice } from '@engine/turn/floor-notices';
 import { row } from '@engine/turn/actions/shared';
@@ -19,6 +20,8 @@ export interface TurnChatBinding {
   status?: string;
   rewrites?: Record<string, string>;
   generatedFloorId?: string;
+  interactiveProgression?: boolean;
+  draftProfiles?: Record<string, TurnVisualProfile>;
 }
 
 type ChatLine = ChatMessage & {
@@ -79,7 +82,9 @@ function pluginMessages(source: unknown, filter: (text?: string) => string) {
 }
 
 export function floorStory(text: string, streaming = false) {
-  return extractStoryBeats(turnNarrativeMarkup(text, streaming));
+  // 楼层模式的角色卡在 char_info 原位渲染，旧 enter 属性只保留分节作用。
+  const { content, breaks } = extractStoryBeats(turnNarrativeMarkup(text, streaming));
+  return { content, breaks, enters: [] };
 }
 
 /** 复制和配图只拿读者能看到的文字，不带插画意图或内部标记。 */

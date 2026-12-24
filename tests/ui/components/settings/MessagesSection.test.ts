@@ -16,7 +16,6 @@ vi.mock('../../../../src/ui/stores/settings-store', () => ({
 beforeEach(() => {
   for (const k of Object.keys(mockSettings)) delete mockSettings[k];
   Object.assign(mockSettings, {
-    stagedNarrative: true,
     systemEventsVisible: true,
     systemEventFilters: { craft: true },
   });
@@ -30,6 +29,7 @@ describe('MessagesSection 行动面板样式', () => {
   it('列出五种样式，缺键时选中对决条', () => {
     const wrapper = mount(MessagesSection);
     expect(wrapper.text()).toContain('行动面板样式');
+    expect(wrapper.text()).not.toMatch(/正文演出|逐节演出正文/);
     const select = styleSelect(wrapper);
     expect(select.findAll('option').map((o) => o.text())).toEqual([
       '对决条',

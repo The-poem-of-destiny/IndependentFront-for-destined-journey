@@ -2101,6 +2101,7 @@ describe('原卡楼层建档', () => {
     fillRequiredChoices(store);
     allocateBasePoints(store);
     store.generationMode = 'direct_cached';
+    store.interactiveProgression = true;
     store.name = '  旅人  ';
     store.birthday = { month: 4, day: 12 };
     store.experienceMode = 'easy';
@@ -2120,6 +2121,7 @@ describe('原卡楼层建档', () => {
     expect(structuredClone(data)).toEqual(data);
     expect(data).toMatchObject({
       generationMode: 'direct_cached',
+      interactiveProgression: true,
       experienceMode: 'easy',
       difficulty: { id: 'normal' },
       destinyPoints: 10,
@@ -2137,6 +2139,7 @@ describe('原卡楼层建档', () => {
     expect(data.loadout.equipments).toEqual(FIXTURE_EQUIPMENT_POOL.slice(0, 2));
     expect(data.character.inventory).toHaveLength(2);
     store.resetAll();
+    expect(store.interactiveProgression).toBeUndefined();
     expect(store.experienceMode).toBe('normal');
     expect(data.loadout.equipments).toHaveLength(2);
     expect(await getSaves()).toEqual(saves);
