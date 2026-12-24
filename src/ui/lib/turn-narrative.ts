@@ -19,6 +19,8 @@ const hidden = new Set([
   'updatevariable',
   'jsonpatch',
   'think',
+  'charthink',
+  'charsheet',
   'thinking',
   'analysis',
   'reasoning',
@@ -87,11 +89,11 @@ function project(source: string, streaming: boolean, markup: boolean): TurnSegme
   const result: TurnSegment[] = [];
   let card = '';
   let buffer = '';
-  const flush = () => {
+  const flush = (closed = false) => {
     if (card) {
       const text = readable(buffer);
       if (text) {
-        const character = card === 'char_info';
+        const character = closed && card === 'char_info';
         const name = character && /^(?:姓名|名字|名称)\s*[:：]\s*([^\r\n]+)/m.exec(text)?.[1];
         const title = labels.get(card) + (name ? ' · ' + name : '');
         result.push({ kind: 'card', title, text, character });
@@ -130,13 +132,13 @@ function project(source: string, streaming: boolean, markup: boolean): TurnSegme
         cursor = tags.lastIndex = stop.exec(source) ? stop.lastIndex : source.length;
       }
     } else if (markup && (name === 'beat' || name === 'scene_image')) {
-      // 只由专用解析器读取登场人物和配图属性，不交给 DOM。
+      // 只由专用解析器读取分节和配图属性，不交给 DOM。
       buffer += source.slice(token.index, cursor);
     } else if (markup && labels.has(name)) {
       if (source[end - 1] !== '/') buffer += close ? '</' + name + '>' : '<' + name + '>';
     } else if (labels.has(name)) {
       if (!close || card === name) {
-        flush();
+        flush(close);
         card = close || source[end - 1] === '/' ? '' : name;
       }
     } else if (name === 'action_info') {
@@ -150,7 +152,8 @@ function project(source: string, streaming: boolean, markup: boolean): TurnSegme
   buffer += source.slice(cursor);
   if (streaming) buffer = buffer.replace(/<(?:!-{0,2}|\/?)$/, '');
   if (markup) return [{ kind: 'story', text: buffer }];
-  flush();
+  // 流式阶段不把半份 YAML 当作可交互的角色卡。
+  if (!(streaming && card === 'char_info')) flush();
   return result;
 }
 

@@ -3,7 +3,7 @@
  *
  * 纯状态机在 `lib/stage-playback.ts`；本文件只管「哪几条消息在演、进度存哪、草稿怎么交接」：
  *
- * - 只演**本次会话新到**的直出正文（`useFreshMessages` 的判定）；历史与设置关闭时一条记录都不建，
+ * - 只演**本次会话新到**的直出正文（`useFreshMessages` 的判定）；历史消息和未启用互动式推进的楼层不建记录，
  *   ChatFlow 走原渲染。
  * - 流式草稿另有一份进度（`draft`）。草稿在提交之前就会被清空（流结束即清预览），
  *   所以草稿进度**不随 streamingText 清空而丢**，一直留到正式消息到来领走、或这一代生成结束。
@@ -61,7 +61,7 @@ function createEntranceBook(): EntranceBook {
 }
 
 export interface StagedPlaybackOptions {
-  /** 演出开关 × 直出模式 */
+  /** 本轮是否启用逐节演出 */
   enabled: () => boolean;
   messages: () => readonly ChatMessage[] | undefined;
   isGenerating: () => boolean;
@@ -74,7 +74,7 @@ export interface StagedPlaybackOptions {
 export type StageTarget = { kind: 'draft' } | { kind: 'message'; id: string };
 
 export interface StagedPlayback {
-  /** 这条消息有演出记录（且开关开着）→ ChatFlow 用 StagedNarrative 渲染 */
+  /** 本轮启用逐节演出且这条消息有演出记录→ ChatFlow 用 StagedNarrative 渲染 */
   recordFor: (msg: ChatMessage) => PlaybackRecord | null;
   viewFor: (msg: ChatMessage) => StagePlaybackView | null;
   draft: Readonly<Ref<PlaybackRecord | null>>;

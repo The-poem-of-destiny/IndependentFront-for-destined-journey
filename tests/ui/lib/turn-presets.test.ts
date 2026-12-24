@@ -12,6 +12,7 @@ import {
   savePreset,
   validatePresetRequest,
   resolveArchivedTurnPreset,
+  resolveTurnPreset,
 } from '@ui/lib/turn-presets';
 
 vi.mock('@ui/stores/content-store', () => ({
@@ -84,6 +85,83 @@ function library() {
 afterEach(() => installRuntimePack(undefined, false));
 
 describe('预设库按实际内容来源分隔', () => {
+  it('建档仅覆盖 beat，跟随其余默认值，手动应用本档优先，恢复跟随后重用建档选择', async () => {
+    const { pack, preset } = library();
+    preset.prompts.push({
+      role: 'system',
+      identifier: 'beat',
+      name: '互动式推进',
+      content: '分节指令',
+    });
+    preset.prompt_order[0].order.push({ identifier: 'beat', enabled: false });
+    pack.turnPresets = {
+      defaultId: 'test',
+      items: [{ id: 'test', name: '测试', adapter: 'st', preset }],
+    };
+    installRuntimePack(pack, false);
+    expect((await loadNewGamePreset()).interactiveProgression).toBe(false);
+    const { FloorStore } = await import('@engine/turn/floor-store');
+    const db = new FloorStore();
+    const on = crypto.randomUUID();
+    const off = crypto.randomUUID();
+    try {
+      for (const saveId of [on, off]) {
+        await db.start(saveId, {
+          stat: {},
+          runtime: { generationMode: saveId === on ? 'direct_cached' : 'direct' },
+          creation: {
+            name: '旅人',
+            persona: '',
+            openingPrompt: '出发',
+            characters: [],
+            disabledCharacters: [],
+            extraEntries: [],
+            interactiveProgression: saveId === on,
+          },
+          input: '',
+          raw: '',
+          text: '',
+          operations: [],
+          contentId: 'demo',
+        });
+      }
+      const base = {
+        user: '甲',
+        character: '乙',
+        preset: '测试',
+        blocks: [],
+        context: 1024,
+        lore: [],
+        regex: [],
+        projection: 1,
+        sampling: { maxTokens: 128 },
+      };
+      const request = (id: string) => resolveTurnPreset(base, id, 'model');
+      const expected = await request(on);
+      expect(expected.snapshot.enabled).toContain('beat');
+      expect(expected.prompt.blocks.filter((b) => b.id === 'beat')).toHaveLength(1);
+      expect((await request(off)).snapshot.enabled).not.toContain('beat');
+      const global = (await loadPresetEditor()).draft;
+      const entry = (d: typeof global) => d.entries.find((e) => e.id === 'beat')!;
+      expect(entry(global).enabled).toBe(false);
+      global.values.temperature = 0.33;
+      entry(global).enabled = true;
+      await savePreset(global);
+      expect((await request(off)).snapshot.enabled).not.toContain('beat');
+      const editor = await loadPresetEditor(on);
+      expect(editor.independent).toBe(false);
+      expect(editor.draft.values.temperature).toBe(0.33);
+      expect(entry(editor.draft).enabled).toBe(true);
+      entry(editor.draft).enabled = false;
+      await savePreset(editor.draft, on);
+      expect((await request(on)).snapshot.enabled).not.toContain('beat');
+      await followPresetDefault(on);
+      expect((await request(on)).snapshot.enabled).toContain('beat');
+    } finally {
+      db.close();
+    }
+  });
+
   it('无档校验使用创角所选的连接，失效选择不退回默认', async () => {
     const { pack, preset } = library();
     pack.turnPresets = {

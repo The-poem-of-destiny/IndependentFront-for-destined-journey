@@ -4,6 +4,9 @@ import { parseCharacterUpdates } from '@engine/character/character-updates';
 import type { CharacterState } from '@engine/types/types';
 import type { CharacterChronicleEntry } from '@engine/types/types-character';
 import type { FloorUI } from './floor-ui';
+import { splitSceneImageSegments } from '@engine/image/image-segments';
+import { floorStory } from './turn-chat';
+import { splitTurnNarrative } from './turn-narrative';
 import { turnScene } from './turn-overview';
 
 export type ChronicleRow = CharacterChronicleEntry & { excerpt?: boolean };
@@ -14,16 +17,23 @@ export async function floorChronicle(
   character: CharacterState,
   filter: (text: string) => string,
   cancelled: () => boolean,
+  beforeIndex = Infinity,
 ) {
   const entries: ChronicleRow[] = authorChronicle(toRaw(character));
   const names = [character.name, ...(character.aliases ?? [])].filter(Boolean);
   for (const [index, message] of (floor.view?.history ?? []).entries()) {
-    if (cancelled()) break;
+    if (index >= beforeIndex || cancelled()) break;
     if (message.kind === 'local') continue;
     const update = parseCharacterUpdates(message.data.raw).updates.find(
       (u) => u.name === character.name,
     );
-    const sourceText = filter(message.data.text);
+    const body = splitSceneImageSegments(floorStory(filter(message.data.text)).content)
+      .map((part) => (part.kind === 'text' ? part.text : ''))
+      .join('');
+    const sourceText = splitTurnNarrative(body)
+      .filter((part) => part.kind === 'story')
+      .map((part) => part.text)
+      .join('\n');
     const excerpt = sourceText
       .split(/\n+/)
       .find((line) => names.some((name) => line.includes(name)))

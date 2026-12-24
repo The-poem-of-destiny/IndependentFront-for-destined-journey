@@ -14,7 +14,7 @@ import {
 const nsfw = useNsfwText();
 const floor = useFloorUI();
 
-const props = defineProps<{ character: CharacterState }>();
+const props = defineProps<{ character: CharacterState; beforeIndex?: number }>();
 const entries = ref<ChronicleRow[]>([]);
 const query = ref('');
 const importantOnly = ref(false);
@@ -23,7 +23,8 @@ const loading = ref(true);
 const error = ref('');
 let subscription: { unsubscribe(): void } | undefined;
 watch(
-  () => [props.character.saveId, props.character.id, floor?.floorId ?? ''],
+  () =>
+    [props.character.saveId, props.character.id, props.beforeIndex, floor?.floorId ?? ''] as const,
   async ([saveId, characterId], _, onCleanup) => {
     subscription?.unsubscribe();
     entries.value = [];
@@ -38,7 +39,13 @@ watch(
         cancelled = true;
       });
       try {
-        const history = await floorChronicle(floor, props.character, nsfw, () => cancelled);
+        const history = await floorChronicle(
+          floor,
+          props.character,
+          nsfw,
+          () => cancelled,
+          props.beforeIndex,
+        );
         if (!cancelled) entries.value = history;
       } catch {
         if (!cancelled) error.value = '经历暂时读取失败，请关闭角色界面后重试。';

@@ -26,6 +26,7 @@ export function useTurnCreation() {
   const settings = useSettingsStore();
   const presetName = ref('');
   const presetAvailable = ref(false);
+  let defaultProgression: boolean | undefined;
   const warnings = ref<string[]>([]);
   const changed = ref(false);
   let pack = getActivePackPayload();
@@ -100,6 +101,13 @@ export function useTurnCreation() {
     ensureCurrent();
     presetName.value = defaults?.name ?? rules.plan.version;
     warnings.value = defaults?.warnings ?? [];
+    if (
+      defaults?.interactiveProgression === undefined ||
+      store.interactiveProgression === undefined ||
+      (resetMode && defaultProgression !== defaults.interactiveProgression)
+    )
+      store.interactiveProgression = defaults?.interactiveProgression;
+    defaultProgression = defaults?.interactiveProgression;
     if (!store.generationMode || resetMode) store.generationMode = defaults?.mode ?? 'direct';
   }
   async function save(saveId: string, data: TurnCreationData) {
@@ -109,7 +117,11 @@ export function useTurnCreation() {
     const rules = await loadReferenceRules();
     const defaults = rules.presetFromPack ? await loadNewGamePreset() : undefined;
     ensureCurrent();
-    if (defaults && defaults.name !== presetName.value)
+    if (
+      (defaults && defaults.name !== presetName.value) ||
+      (defaults?.interactiveProgression === undefined) !==
+        (data.interactiveProgression === undefined)
+    )
       throw new Error('默认预设已更改，请重新检查。');
     const floor = createStartingFloor(rules, data, endpoint.id);
     floor.runtime.createdAt = Date.now();

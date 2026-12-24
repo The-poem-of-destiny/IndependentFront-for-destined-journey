@@ -1058,7 +1058,6 @@ describe('ChatFlow 原卡会话', () => {
     game.isRewriting = true;
     useSettingsStore().settings.nsfwContent = false;
     useSettingsStore().settings.imageGenMode = 'off';
-    useSettingsStore().settings.stagedNarrative = true;
   });
 
   afterEach(() => {
@@ -1125,7 +1124,7 @@ describe('ChatFlow 原卡会话', () => {
     expect(row.text()).toContain('第 1 楼 · 本地行动');
     expect(row.text()).toContain('窗边');
     expect(row.get('.narrative-body.beautified-narrative').text()).toContain('看见一本书');
-    expect(row.get('.sheet summary').text()).toContain('来客');
+    expect(row.get('.turn-character-entrance').text()).toContain('来客');
     expect(row.get('.floor-summary').text()).toContain('拿到了书');
     expect(wrapper.text()).not.toMatch(/私有|旧档|隐藏|变量原文|不要展示|润色/);
     expect(wrapper.get('.chat-flow').text()).toContain('场外讨论');
@@ -1217,7 +1216,6 @@ describe('ChatFlow 原卡会话', () => {
   });
 
   it('演出关闭时流式预览沿用原卡过滤，活动和隐藏信息不会进正文', async () => {
-    useSettingsStore().settings.stagedNarrative = false;
     const turn = { ...session(), status: '正在书写', blocked: true, canCancel: true };
     const wrapper = mount(ChatFlow, { props: { turn, isGenerating: true } });
     expect(wrapper.get('.thinking-text').text()).toBe('正在书写');
@@ -1228,8 +1226,62 @@ describe('ChatFlow 原卡会话', () => {
     expect(wrapper.get('.streaming-content').text()).toBe('屋外下雨。');
   });
 
+  it('关闭互动式推进时直接显示全文，忽略旧版全局开启设置', async () => {
+    Object.assign(useSettingsStore().settings, { stagedNarrative: true });
+    const turn = { ...session(), interactiveProgression: false, canCancel: true };
+    const wrapper = mount(ChatFlow, { props: { turn, isGenerating: true } });
+    await wrapper.setProps({ streamingText: '第一段。\n\n第二段。' });
+    expect(wrapper.get('.streaming-content').text()).toContain('第二段。');
+    expect(wrapper.find('.staged-narrative').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('角色卡只跟随 char_info，打开技能不推进，草稿交接后保留已读位置和资料', async () => {
+    const turn = {
+      ...session(),
+      interactiveProgression: true,
+      draftProfiles: { 来者: { entranceQuote: '霜落无声。', raceColor: '#A9DBC3' } },
+    };
+    const wrapper = mount(ChatFlow, { props: { turn } });
+    await wrapper.setProps({ isGenerating: true });
+    const before =
+      '门开了。<beat enter="多余名字"/><!--charThink: 隐藏--><char_info>\n姓名: 来者\n等级: 16\n\n技能:\n  - 名称: 碎雪七势\n    类型: 主动\n    消耗: 20 SP\n';
+    await wrapper.setProps({ streamingText: before });
+    expect(wrapper.get('.staged-narrative').text()).not.toMatch(/来者|技能|隐藏/);
+    const text = before + '</char_info>一枚银币滚来。<beat/>灯光暗了。';
+    await wrapper.setProps({ streamingText: text });
+    await wrapper.get('.chat-messages').trigger('click');
+    const stage = wrapper.get('.staged-narrative');
+    expect(stage.findAll('.stage-entrance')).toHaveLength(1);
+    expect(stage.text()).toContain('霜落无声。');
+    expect(stage.text()).not.toMatch(/多余名字|灯光暗了|碎雪七势/);
+    await stage.get('[data-show="skills"]').trigger('click');
+    await flushPromises();
+    expect(document.body.querySelector('.viewer-scroll')?.textContent).toContain('碎雪七势');
+    const story = {
+      ...turn.history[1],
+      id: 'story',
+      kind: 'story' as const,
+      data: { ...turn.history[1].data, text },
+      presentation: { visualProfiles: turn.draftProfiles },
+    };
+    await wrapper.setProps({
+      turn: { ...turn, history: [...turn.history, story] },
+      isGenerating: false,
+      streamingText: '',
+    });
+    expect(document.body.querySelector('.viewer-scroll')?.textContent).toContain('碎雪七势');
+    expect(wrapper.get('[data-floor="2"]').text()).not.toContain('灯光暗了');
+    document.body.querySelector<HTMLButtonElement>('.viewer .head-close')?.click();
+    await flushPromises();
+    expect(wrapper.get('[data-floor="2"] .stage-entrance').classes()).not.toContain('is-drawing');
+    await wrapper.get('.chat-messages').trigger('click');
+    expect(wrapper.get('[data-floor="2"]').text()).toContain('灯光暗了');
+  });
+
   it('演出交接只播放刚生成的楼，读完再给行动、摘要与更新，换支不重播', async () => {
-    const turn = session();
+    Object.assign(useSettingsStore().settings, { stagedNarrative: false });
+    const turn = { ...session(), interactiveProgression: true };
     const wrapper = mount(ChatFlow, {
       props: { turn, systemEventsVisible: true },
       slots: { 'after-messages': '<button>选项</button>' },
@@ -1381,16 +1433,15 @@ describe('ChatFlow 原卡会话', () => {
         'blob:图2',
       ]);
       expect(body.get('.action-panel-card').text()).toContain('查看路标');
-      expect(body.get('.sheet summary').text()).toContain('小陆');
+      expect(body.get('.turn-character-entrance').text()).toContain('小陆');
       expect(body.text()).not.toMatch(/图意|【第|scene_image/);
       expect(body.text()).toContain(rewritten ? '暮色中归来。' : '回家。');
       expect(body.html()).toMatch(
-        /出发。[^]*blob:图0[^]*(驻足|停步)。[^]*查看路标[^]*人物 · 小陆[^]*blob:图1[^]*(归来|回家)。[^]*blob:图2/,
+        /出发。[^]*blob:图0[^]*(驻足|停步)。[^]*查看路标[^]*小陆[^]*blob:图1[^]*(归来|回家)。[^]*blob:图2/,
       );
       const line = turnChatMessages(turn.history, (s) => s ?? '', turn.rewrites).pop()!;
-      expect(line.stage?.enters).toEqual([
-        { name: '小陆', at: line.content.indexOf(rewritten ? '驻足' : '停步') },
-      ]);
+      expect(line.stage?.enters).toEqual([]);
+      expect(line.stage?.breaks).toEqual([line.content.indexOf(rewritten ? '驻足' : '停步')]);
       expect(row.text()).not.toMatch(/润色|还原/);
       wrapper.unmount();
     };

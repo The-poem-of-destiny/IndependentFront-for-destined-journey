@@ -33,6 +33,18 @@ describe('原卡正文只读展示', () => {
   ])('未收到闭合的 %s 不闪现', (suffix) => {
     expect(splitTurnNarrative('正文' + suffix, true)).toEqual([{ kind: 'story', text: '正文' }]);
   });
+  it('角色面板内部的空行、分节标记都不会拆卡或生成登场锚点', () => {
+    const story = floorStory(
+      '甲<beat enter="路人"/><char_info>姓名: 乙\n\n<beat/>技能: []</char_info>丙',
+    );
+    expect(story.enters).toEqual([]);
+    expect(story.breaks).toEqual([3]);
+    expect(story.content).not.toContain('<beat');
+    expect(splitTurnNarrative('<char_info>姓名: 乙', true)).toEqual([]);
+    expect(splitTurnNarrative('<char_info>姓名: 乙')).toMatchObject([
+      { kind: 'card', character: false },
+    ]);
+  });
   it('转义的标签保持字面量，纯文本比较符与换行保留', () => {
     expect(turnNarrativeText('A < B，1 < 2\n&lt;style&gt; &#x7532;')).toBe(
       'A < B，1 < 2\n<style> 甲',

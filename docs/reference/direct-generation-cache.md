@@ -17,7 +17,7 @@
 
 📌 2026-11-17 补充（分支 `feat/direct-prose-combat`，未真机验证）：直出战斗默认改为正文战斗，由全局设置 `directStructuredCombat`（默认关）控制；本页「战斗」卡里的「结构化战斗」开关目前置灰，提示「暂未开放」。关闭时缓存帧的分区里不再有 `combat` 键，协议文字随之改变，已有的 `direct_cached` 会话会自动冷建一次。规则与后果见[直出模式 · 正文战斗](direct-generation.md#正文战斗2026-11-17)。
 
-📌 2026-11-19 补充（分支 `feat/interactive-progression`，未真机验证）：直出协议新增「正文分节」（`<beat/>`）与正文战斗的「战斗逐拍」，`DIRECT_CACHE_PROTOCOL` 补一句「历史正文里的 `<beat/>` 已移除，每轮仍须照常分节」。固定前缀的协议文字因此改变，每个 `direct_cached` 存档会自动冷建一次会话；会话协议标识仍是 `direct-cache-v1`，无需改写存档。之后前端的「全文 / 演出」切换（设置 `stagedNarrative`）是纯前端开关，不进提示词，不再触发重建。会话里的 assistant 历史只含剥过标记的正文。规则见[直出模式 · 正文分节与逐节演出](direct-generation.md#正文分节与逐节演出2026-11-19)。
+📌 2026-11-19 补充（分支 `feat/interactive-progression`，未真机验证）：直出协议新增「正文分节」（`<beat/>`）与正文战斗的「战斗逐拍」，`DIRECT_CACHE_PROTOCOL` 补一句「历史正文里的 `<beat/>` 已移除，每轮仍须照常分节」。固定前缀的协议文字因此改变，每个 `direct_cached` 存档会自动冷建一次会话；会话协议标识仍是 `direct-cache-v1`，无需改写存档。2026-12-23 更新，原卡楼层档的[互动式推进](turn-replay.md#互动式推进)随预设条目切换，缓存按实际预设区分。会话里的 assistant 历史只含剥过标记的正文。规则见[直出模式 · 正文分节与逐节演出](direct-generation.md#正文分节与逐节演出2026-11-19)。
 
 📌 2026-11-21 补充（分支 `fix/ai-output-format-contracts`，未真机验证）：`buildDirectProtocol` 补齐了登神条目、状态、loadout 登神、装备槽、物品修改键、效果、剧情开关等形状说明，`CHARACTER_UPDATE_PROTOCOL` 也补了角色项与经历字段；`DIRECT_CACHE_PROTOCOL` 未改（它只描述输入帧）。固定前缀因此改变，每个 `direct_cached` 存档会自动冷建一次会话，会话协议标识仍是 `direct-cache-v1`。校验前的无损纠正（warn `direct.output_normalized`）与缓存直出同样适用。规则见[直出模式 · 格式容错与协议补全](direct-generation.md#格式容错与协议补全2026-11-21)。
 

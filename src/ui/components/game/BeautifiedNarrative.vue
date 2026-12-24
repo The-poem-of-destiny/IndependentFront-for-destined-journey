@@ -22,6 +22,8 @@ import SceneImageSegment from './SceneImageSegment.vue';
 import TurnSeal from './TurnSeal.vue';
 import ActionPanel from './ActionPanel.vue';
 import TurnNarrative from './TurnNarrative.vue';
+import TurnCharacterBlock from './TurnCharacterBlock.vue';
+import { parseTurnCharacterCard, type TurnCharacterCard } from '@ui/lib/turn-character-card';
 import { splitTurnNarrative, type TurnSegment } from '../../lib/turn-narrative';
 import DialogueCard from './DialogueCard.vue';
 import { STAGGER_STEP_MS } from './action-panel/entrance-timing';
@@ -37,6 +39,7 @@ const props = withDefaults(
     text: string;
     /** 楼层消息里的模型标记必须先转成纯文本或原生卡片。 */
     floor?: boolean;
+    stagedFloor?: boolean;
     rules?: BeautifierRule[];
     force?: boolean;
     streaming?: boolean;
@@ -180,6 +183,7 @@ const panelsYieldToRules = computed(
 );
 
 type RenderPart =
+  | { kind: 'character'; card: TurnCharacterCard }
   | Extract<TurnSegment, { kind: 'card' }>
   | { kind: 'panel'; panel: ActionPanelData }
   | { kind: 'prose'; segments: BeautifierSegment[] }
@@ -203,8 +207,10 @@ const parts = computed<RenderPart[]>(() => {
     if (text === '') continue;
     if (props.floor) {
       for (const part of splitTurnNarrative(text, props.streaming)) {
-        if (part.kind === 'card') out.push(part);
-        else if (part.kind === 'action' && !yieldToRules) {
+        if (part.kind === 'card') {
+          const card = part.character ? parseTurnCharacterCard(part.text) : null;
+          out.push(card ? { kind: 'character', card } : part);
+        } else if (part.kind === 'action' && !yieldToRules) {
           const panel = parseActionPanel(part.text);
           if (panel.sections.length) out.push({ kind: 'panel', panel });
         } else {
@@ -283,6 +289,10 @@ const effectiveReveal = computed<'off' | 'stream' | 'once'>(() => {
 
 /** 交错上限：第 8 块之后不再往后排（与 --motion-stagger-step 相乘；步长取 entrance-timing.ts 的 STAGGER_STEP_MS） */
 const INK_ORDER_CAP = 8;
+// 逐段上浮，角色扫光后再放出紧接着的正文。
+const RISE_MS = 490;
+const RISE_STAGGER_MS = 240;
+const CHARACTER_LEAD_MS = 920;
 /**
  * `once` 只在挂载时生效一次：动画放完就撤掉类名，落定后的 DOM 与不开特效时相同。
  * 之后 props 再变（润色、重渲染）也不重播。
@@ -295,7 +305,9 @@ if (onceActive.value) {
       onceActive.value = false;
       onceTimer = null;
     },
-    REVEAL_MS + INK_ORDER_CAP * STAGGER_STEP_MS + 120,
+    props.stagedFloor
+      ? RISE_MS + INK_ORDER_CAP * RISE_STAGGER_MS + CHARACTER_LEAD_MS + 120
+      : REVEAL_MS + INK_ORDER_CAP * STAGGER_STEP_MS + 120,
   );
 }
 onBeforeUnmount(() => {
@@ -311,6 +323,7 @@ function paragraphKey(partIndex: number, segmentIndex: number, paragraphIndex: n
 
 interface ParagraphPlan {
   order: number;
+  afterCharacter: boolean;
   marks: TextRange[];
 }
 
@@ -326,7 +339,9 @@ const paragraphPlan = computed(() => {
   const pending = new Set(props.mentions?.names ?? []);
   const index = props.mentions?.index;
   let order = 0;
+  let afterCharacter = false;
   parts.value.forEach((part, partIndex) => {
+    if (part.kind === 'character') afterCharacter = true;
     if (part.kind !== 'prose') {
       lastIsParagraph = false;
       return;
@@ -346,7 +361,7 @@ const paragraphPlan = computed(() => {
             marks.push({ start: match.start, end: match.end });
           }
         }
-        plans.set(key, { order: Math.min(order++, INK_ORDER_CAP), marks });
+        plans.set(key, { order: Math.min(order++, INK_ORDER_CAP), afterCharacter, marks });
         lastKey = key;
         lastIsParagraph = true;
       });
@@ -371,6 +386,15 @@ function paragraphMode(): ParagraphMode {
   if (effectiveReveal.value === 'stream') return 'stream';
   if (effectiveReveal.value === 'once' && onceActive.value) return 'ink';
   return 'plain';
+}
+
+function riseStyle(key: string) {
+  if (!props.stagedFloor || paragraphMode() !== 'ink') return;
+  const plan = planOf(key);
+  return {
+    '--stage-delay':
+      (plan?.order ?? 0) * RISE_STAGGER_MS + (plan?.afterCharacter ? CHARACTER_LEAD_MS : 0) + 'ms',
+  };
 }
 
 function planOf(key: string): ParagraphPlan | undefined {
@@ -420,9 +444,15 @@ function paragraphs(text: string): string[] {
 </script>
 
 <template>
-  <div class="beautified-narrative">
+  <div class="beautified-narrative" :class="{ 'stage-rise': stagedFloor }">
     <template v-for="(part, partIndex) in parts" :key="partIndex">
-      <TurnNarrative v-if="part.kind === 'card'" :card="part" />
+      <TurnCharacterBlock
+        v-if="part.kind === 'character'"
+        :card="part.card"
+        :message-id="messageId"
+        :animate="!!stagedFloor && effectiveReveal === 'once' && onceActive"
+      />
+      <TurnNarrative v-else-if="part.kind === 'card'" :card="part" />
       <!-- `<action_info>` 行动面板：once 档交给面板自己的样式入场（不叠 fx-ink-block，两段动画会互相覆盖） -->
       <ActionPanel
         v-if="part.kind === 'panel'"
@@ -453,6 +483,7 @@ function paragraphs(text: string): string[] {
               v-if="paragraphNeedsFx(paragraphKey(partIndex, index, paragraphIndex))"
               :text="paragraph"
               :mode="paragraphMode()"
+              :style="riseStyle(paragraphKey(partIndex, index, paragraphIndex))"
               :order="planOf(paragraphKey(partIndex, index, paragraphIndex))?.order ?? 0"
               :marks="planOf(paragraphKey(partIndex, index, paragraphIndex))?.marks"
               :memory="revealMemory"
@@ -522,6 +553,20 @@ function paragraphs(text: string): string[] {
 <style scoped>
 .beautified-narrative {
   min-width: 0;
+}
+
+.beautified-narrative.stage-rise > .fx-ink-para {
+  animation: stage-rise 490ms cubic-bezier(0.2, 0.78, 0.28, 1) var(--stage-delay, 0ms) backwards;
+}
+@keyframes stage-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .narrative-end {

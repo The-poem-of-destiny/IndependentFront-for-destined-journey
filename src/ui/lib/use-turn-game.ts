@@ -4,6 +4,7 @@ import { activeRole, scopedCardPrompt } from '@engine/turn/creation';
 import { FloorStore, type FloorDraft, type JournalEntry } from '@engine/turn/floor-store';
 import { exportFloorBackup, importFloorBackup } from '@engine/turn/floor-backup';
 import type { ReplayRules } from '@engine/turn/replay';
+import type { TurnVisualProfile } from '@engine/turn/visual-profile';
 import { storyPreview } from '@engine/turn/settle';
 import { row } from '@engine/turn/actions/shared';
 import { giftInput, type GiftIntent } from '@engine/turn/gift';
@@ -87,8 +88,10 @@ export function useTurnGame() {
     { flush: 'sync' },
   );
   const correction = ref('');
+  const draftProfiles = shallowRef<Record<string, TurnVisualProfile>>();
   const preview = ref('');
   const generatedFloorId = ref('');
+  const interactiveProgression = ref(false);
   const mediaSaveId = ref('');
   const selection = ref(ui.turnEndpointId || '');
   watch(selection, (value) => {
@@ -157,6 +160,7 @@ export function useTurnGame() {
     } finally {
       stage.value = undefined;
       preview.value = '';
+      draftProfiles.value = undefined;
       controller = undefined;
       busy.value = false;
       if (disposed && !background) store.close();
@@ -474,6 +478,9 @@ export function useTurnGame() {
         resuming && snapshot.protected !== true,
       );
       if (signal.aborted) return;
+      // 正文演出和分节使用同一份请求快照，重抽沿用原请求的条目。
+      const enabled = resuming ? snapshot.enabled : client.preset?.snapshot.enabled;
+      interactiveProgression.value = Array.isArray(enabled) && enabled.includes('beat');
       if (
         Array.isArray(view.value?.notes?.enabledPluginIds) &&
         view.value.notes.enabledPluginIds.length
@@ -495,6 +502,9 @@ export function useTurnGame() {
           retry: previous,
           onStage: (value) => {
             stage.value = value;
+          },
+          onVisualProfiles: (profiles) => {
+            if (!signal.aborted && !disposed) draftProfiles.value = profiles;
           },
           onText: (text) => {
             const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
@@ -798,6 +808,8 @@ export function useTurnGame() {
   return {
     rules,
     generatedFloorId,
+    draftProfiles,
+    interactiveProgression,
     mediaSaveId,
     compatible,
     question,

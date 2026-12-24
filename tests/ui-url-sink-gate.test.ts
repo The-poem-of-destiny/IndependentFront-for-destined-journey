@@ -153,7 +153,13 @@ const ALLOWLIST: readonly SinkEntry[] = [
   {
     file: 'src/ui/components/game/CharacterViewerModal.vue',
     snippet: ':src="portraitUrl"',
-    note: '本地 blob URL，useAssetImage 按角色名从素材库解析',
+    count: 2,
+    note: '查看器与相册复用素材库或原卡安全下载的本地 blob URL',
+  },
+  {
+    file: 'src/ui/components/game/TurnCharacterEntrance.vue',
+    snippet: ':src="portraitUrl"',
+    note: '原卡登场立绘仅接收素材库或下载校验后的本地 blob URL',
   },
   {
     file: 'src/ui/components/game/StatusOverview.vue',

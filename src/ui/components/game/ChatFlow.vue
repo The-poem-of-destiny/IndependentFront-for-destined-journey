@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { clampRating, effectiveMaxRating } from '@engine/image/image-prompt';
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, shallowRef, provide, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { turnEntranceKey, type EntranceSelection } from '@ui/lib/turn-entrance';
+import { lookupVisualProfile } from '@engine/turn/visual-profile';
+import CharacterViewerModal from './CharacterViewerModal.vue';
 import InputBar from './InputBar.vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import {
@@ -109,6 +112,29 @@ const inputBar = ref<InstanceType<typeof InputBar>>();
 const filter = useNsfwText();
 // 单独依赖 history，原卡的按键、赠礼、流式帧均不重新投影整段历史。
 const history = computed(() => props.turn?.history);
+const selectedEntrance = shallowRef<EntranceSelection>();
+const visualProfiles = computed(
+  () => new Map(history.value?.map((entry) => [entry.id, entry.presentation?.visualProfiles])),
+);
+provide(turnEntranceKey, {
+  profileFor(id, name) {
+    return lookupVisualProfile(id ? visualProfiles.value.get(id) : props.turn?.draftProfiles, name);
+  },
+  open(selection) {
+    stopFastForward();
+    // 编年史的原文按整楼保存，读完前不要透出本楼后续段落。
+    const unread = renderMessages.value.find(
+      (m) => m.role === 'assistant' && staged.viewFor(m)?.finished === false,
+    );
+    selectedEntrance.value = { ...selection, chronicleEnd: unread?.turn ?? history.value?.length };
+  },
+});
+watch(
+  () => history.value?.[0]?.saveId,
+  () => {
+    selectedEntrance.value = undefined;
+  },
+);
 const rewrites = computed(() => props.turn?.rewrites);
 const renderMessages = computed<ReturnType<typeof turnChatMessages>>(() =>
   history.value
@@ -342,11 +368,11 @@ function mentionsFor(msg: ChatMessage): { names: readonly string[]; index: NameI
 
 // ===== 逐节演出（交互式推进 T6）=====
 /**
- * 只对「开关开 × 直出模式 × 本次会话新到的故事正文」演出；其余一律原渲染（关掉开关时 DOM 与引入前一致）。
- * 进度簿在 `useStagedPlayback`，这里只管名册、输入与快进节拍。
+ * 楼层模式跟随本轮预设的 beat 条目。旧版直出自带分节协议。
+ * 进度簿在 useStagedPlayback，只演本次会话新到的正文。
  */
 const stagedEnabled = () =>
-  s.stagedNarrative !== false && (!!props.turn || isDirectMode(game.generationMode));
+  props.turn ? props.turn.interactiveProgression === true : isDirectMode(game.generationMode);
 const staged = useStagedPlayback({
   enabled: stagedEnabled,
   messages: () => renderMessages.value,
@@ -501,6 +527,7 @@ const entranceCache = new WeakMap<
 >();
 
 function messageEntrances(msg: ChatMessage): StageEntrances {
+  if (props.turn) return NO_ENTRANCES;
   const record = staged.recordFor(msg);
   const view = staged.viewFor(msg);
   if (!record || !view) return NO_ENTRANCES;
@@ -516,6 +543,7 @@ function messageEntrances(msg: ChatMessage): StageEntrances {
 }
 
 const draftEntrances = computed<StageEntrances>(() => {
+  if (props.turn) return NO_ENTRANCES;
   const record = stagedDraft.value;
   const view = draftView.value;
   return record && view ? entrancesFor(record, view, null) : NO_ENTRANCES;
@@ -533,13 +561,6 @@ function skipStage(target?: StageTarget) {
   handleNarrativeResize();
 }
 
-/** 「全文」：关掉演出（全局设置），所有消息回到整段显示 */
-function showFullText() {
-  stopFastForward();
-  s.stagedNarrative = false;
-  ui.toast('已切换为全文显示，可在「设置 → 消息显示」重新开启演出', 'info');
-}
-
 /** 发送新输入：先把还在演的全部放完，再交给 GamePage */
 function sendInput(content: string) {
   stopFastForward();
@@ -553,6 +574,10 @@ const fastForwarding = ref<'key' | 'button' | null>(null);
 let fastForwardTimer: ReturnType<typeof setInterval> | null = null;
 
 function stepFastForward() {
+  if (hasOpenDialog()) {
+    stopFastForward();
+    return;
+  }
   const current = staged.active.value;
   if (!current) {
     stopFastForward();
@@ -1336,6 +1361,7 @@ defineExpose({
               :view="stagedViewOf(msg)!"
               :content="msg.content"
               :settled-end="stagedSettledEnd(msg)"
+              :instant="!!fastForwarding || staged.recordFor(msg)?.state.showAll"
               :entrances="messageEntrances(msg).bySection"
               :still-entrances="messageEntrances(msg).still"
               :depth="messageDepth(msg.id)"
@@ -1538,6 +1564,7 @@ defineExpose({
             :floor="!!turn"
             class="narrative-body"
             :view="draftView"
+            :instant="!!fastForwarding || stagedDraft.state.showAll"
             :content="stagedDraft.state.input.content"
             :entrances="draftEntrances.bySection"
             :still-entrances="draftEntrances.still"
@@ -1561,7 +1588,6 @@ defineExpose({
         :fast-forwarding="fastForwarding !== null"
         :collapsed="s.stagedControlsCollapsed"
         @update:collapsed="s.stagedControlsCollapsed = $event"
-        @show-full="showFullText"
         @fast-forward="toggleFastForward"
         @skip-all="skipStage()"
       />
@@ -1585,6 +1611,13 @@ defineExpose({
     >
       <template v-if="$slots['after-messages']" #options><slot name="after-messages" /></template>
     </InputBar>
+
+    <CharacterViewerModal
+      v-if="selectedEntrance"
+      :name="selectedEntrance.card.name"
+      :entrance="selectedEntrance"
+      @close="selectedEntrance = undefined"
+    />
 
     <!-- 消息右键菜单 -->
     <Teleport to="body">

@@ -157,7 +157,8 @@ describe('从原创建向导交接楼层存档', () => {
     const floors = new FloorStore(db);
     try {
       const rules = fixture();
-      const root = createStartingFloor(rules, input());
+      const root = createStartingFloor(rules, { ...input(), interactiveProgression: true });
+      expect(root.creation?.interactiveProgression).toBe(true);
       await floors.start('原档', root);
       const first = replay(
         rules,

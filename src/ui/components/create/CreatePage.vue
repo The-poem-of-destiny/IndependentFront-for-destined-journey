@@ -307,6 +307,13 @@ onMounted(() => {
               >管理内容包</AppButton
             >
           </div>
+          <label v-if="store.interactiveProgression !== undefined" class="progression-choice">
+            <input v-model="store.interactiveProgression" type="checkbox" :disabled="checking" />
+            <span>
+              互动式推进
+              <small>自动开启正文分节和演出。点击正文或按空格逐节阅读，读完后显示行动选项。</small>
+            </span>
+          </label>
         </div>
       </CreateReadiness>
       <p v-if="creationError" class="creation-error" role="alert">{{ creationError }}</p>
@@ -377,6 +384,21 @@ onMounted(() => {
   grid-template-columns: minmax(0, 1fr);
   gap: var(--theme-spacing-sm);
   margin-top: var(--theme-spacing-lg);
+}
+.progression-choice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--theme-spacing-sm);
+  padding-block: var(--theme-spacing-sm);
+  cursor: pointer;
+}
+.progression-choice input {
+  accent-color: var(--theme-primary);
+}
+.progression-choice small {
+  display: block;
+  color: var(--theme-text-secondary);
+  line-height: 1.6;
 }
 .turn-preset {
   display: flex;

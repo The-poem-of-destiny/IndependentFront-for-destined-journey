@@ -13,6 +13,7 @@ import { floorDiagnostics, journalDiagnostics } from './diagnostics';
 import { row as fields } from './actions/shared';
 import { floorNotices, type FloorNotice } from './floor-notices';
 import { floorWorkshopSelection } from './creation';
+import { storyVisualProfiles, type TurnVisualProfile } from './visual-profile';
 
 /** 已结算的完整快照。运行状态与正文一起恢复，切换分支时不重放操作。 */
 export type FloorData = {
@@ -89,6 +90,7 @@ type Message = FloorSummary & {
   presentation?: {
     choices?: unknown[];
     notices?: FloorNotice[];
+    visualProfiles?: Record<string, TurnVisualProfile>;
     location?: string;
     summary?: string;
     createdAt?: number;
@@ -156,6 +158,9 @@ function message(row: Floor | Message): Message {
   const kind =
     parentId === null ? 'opening' : row.data.runtime.kind === 'local' ? 'local' : 'story';
   let presentation = presentationOf(row);
+  if (kind === 'story' && /<char_info\b/i.test(text)) {
+    presentation = { ...presentation, visualProfiles: storyVisualProfiles(row.data.runtime, text) };
+  }
   const { createdAt, changes, correction, report, choices } = row.data.runtime;
   const options = (!correction && fields(report).choices) || choices;
   if (kind !== 'local' && Array.isArray(options) && options.length)
@@ -515,6 +520,24 @@ export class FloorStore {
           current = parent;
         }
         if (current.id !== ROOT_ID) throw new Error('存档缺少开局');
+        // 旧版轻量行没有视觉投影。仅补读包含人物卡的本分支旧楼，绝不回写档案。
+        const missing = history.filter(
+          (m) =>
+            m.kind === 'story' &&
+            !m.presentation?.visualProfiles &&
+            /<char_info\b/i.test(m.data.text),
+        );
+        if (missing.length) {
+          const stored = await this.snapshots.bulkGet(missing.map((m) => [saveId, m.id]));
+          missing.forEach((m, index) => {
+            const snapshot = stored[index];
+            if (snapshot)
+              m.presentation = {
+                ...m.presentation,
+                visualProfiles: storyVisualProfiles(snapshot.runtime, m.data.text),
+              };
+          });
+        }
         return {
           head: pointer(head),
           ...(head.notes ? { notes: head.notes } : {}),
