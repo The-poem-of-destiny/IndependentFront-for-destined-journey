@@ -14,6 +14,13 @@ import {
   storySegmentFingerprint,
   storyArchiveCoverageMatches,
 } from '../memory/story-memory-source';
+import {
+  dedupeStoryArchiveRetries,
+  splitStoryArchiveRetryRecord,
+  storyArchiveRetryKey,
+  type StoryArchiveRecordWithMeta,
+  type StoryArchiveRetryRecordWithMeta,
+} from '../memory/story-archive';
 import { isStoryContextV2Save } from '../story/story-context-mode';
 import type {
   Lorebook,
@@ -1863,15 +1870,39 @@ async function invalidateStoryCoverage(saveId: string, removed: readonly string[
   }
 }
 
+function sanitizeSummaryEmbedding(summary: StoryTurnSummaryRecord): StoryTurnSummaryRecord {
+  const next = { ...summary };
+  if (!(Array.isArray(next.embedding) && next.embedding.length > 0 && next.embeddingMeta)) {
+    delete next.embedding;
+    delete next.embeddingMeta;
+  }
+  return next;
+}
+
+function sanitizeArchiveEmbedding(archive: StoryArchiveRecordWithMeta): StoryArchiveRecordWithMeta {
+  const next: StoryArchiveRecordWithMeta = { ...archive, detail: { ...archive.detail } };
+  if (Array.isArray(next.embedding) && next.embedding.length > 0 && next.embeddingMeta) {
+    delete next.embeddingError;
+  } else {
+    // 原子替换：详情更新但没有匹配的新向量时，清除旧向量，避免保留陈旧向量。
+    delete next.embedding;
+    delete next.embeddingMeta;
+    if (typeof next.embeddingError !== 'string' || next.embeddingError.trim() === '') {
+      delete next.embeddingError;
+    }
+  }
+  return next;
+}
+
 /** False means cancelled/stale; previous rows stay intact. No LLM calls inside lock. */
 export async function commitStoryTurnMemory(
   saveId: string,
   sourceTurnKey: string,
   summaries: readonly StoryTurnSummaryRecord[],
-  archives: readonly StoryArchiveRecord[],
+  archives: readonly StoryArchiveRecordWithMeta[],
   options: StoryMemoryCommitOptions = {},
 ): Promise<boolean> {
-  const retries = options.retries ?? [];
+  const retries = dedupeStoryArchiveRetries(options.retries ?? []);
   const records = [...summaries, ...archives, ...retries];
   if (records.some((r) => r.saveId !== saveId || r.sourceTurnKey !== sourceTurnKey)) {
     throw new Error('commitStoryTurnMemory: 记录的 saveId / sourceTurnKey 与参数不一致');
@@ -1923,8 +1954,12 @@ export async function commitStoryTurnMemory(
               .filter((r) => r.sourceTurnKey === sourceTurnKey && !r.invalidatedReason)
               .delete();
           }
-          if (summaries.length) await db.storyTurnSummaries.bulkPut([...summaries]);
-          if (archives.length) await db.storyArchives.bulkPut([...archives]);
+          if (summaries.length) {
+            await db.storyTurnSummaries.bulkPut(summaries.map(sanitizeSummaryEmbedding));
+          }
+          if (archives.length) {
+            await db.storyArchives.bulkPut(archives.map(sanitizeArchiveEmbedding));
+          }
           if (retries.length) await db.storyArchiveRetries.bulkPut([...retries]);
           checkStoryMemoryCurrent(options);
           return true;
@@ -1937,7 +1972,9 @@ export async function commitStoryTurnMemory(
   });
 }
 
-export async function getStoryArchiveRetries(saveId: string): Promise<StoryArchiveRetryRecord[]> {
+export async function getStoryArchiveRetries(
+  saveId: string,
+): Promise<StoryArchiveRetryRecordWithMeta[]> {
   return getDatabase().storyArchiveRetries.where('saveId').equals(saveId).toArray();
 }
 
@@ -1947,8 +1984,9 @@ export async function queueStoryArchiveRetries(
   retries: readonly StoryArchiveRetryRecord[],
   options: Pick<StoryMemoryCommitOptions, 'isCurrent'> = {},
 ): Promise<boolean> {
+  const unique = dedupeStoryArchiveRetries(retries);
   if (
-    retries.some(
+    unique.some(
       (r) =>
         r.saveId !== saveId ||
         r.archives.some((a) => a.saveId !== saveId || a.sourceTurnKey !== r.sourceTurnKey),
@@ -1964,10 +2002,10 @@ export async function queueStoryArchiveRetries(
         [db.saves, db.messages, db.storyTurnSummaries, db.storyArchiveRetries],
         async () => {
           checkStoryMemoryCurrent(options);
-          const turns = await readStoryMemoryBranch(saveId, retries);
+          const turns = await readStoryMemoryBranch(saveId, unique);
           if (!turns) return false;
           const existing = await getStoryTurnSummaries(saveId);
-          for (const retry of retries) {
+          for (const retry of unique) {
             const draft = retry.summaries ?? [];
             if (
               draft.some((s) => s.saveId !== saveId || s.sourceTurnKey !== retry.sourceTurnKey) ||
@@ -1979,7 +2017,12 @@ export async function queueStoryArchiveRetries(
             )
               return false;
           }
-          await db.storyArchiveRetries.bulkPut([...retries]);
+          const activeExisting = (
+            await db.storyArchiveRetries.where('saveId').equals(saveId).toArray()
+          ).filter((row) => !row.invalidatedReason);
+          const existingKeys = new Set(activeExisting.map((row) => storyArchiveRetryKey(row)));
+          const toInsert = unique.filter((retry) => !existingKeys.has(storyArchiveRetryKey(retry)));
+          if (toInsert.length) await db.storyArchiveRetries.bulkPut(toInsert);
           checkStoryMemoryCurrent(options);
           return true;
         },
@@ -1995,7 +2038,7 @@ export async function queueStoryArchiveRetries(
 export async function commitStoryArchiveRetry(
   saveId: string,
   retryId: string,
-  archives: readonly StoryArchiveRecord[],
+  archives: readonly StoryArchiveRecordWithMeta[],
   options: Pick<StoryMemoryCommitOptions, 'isCurrent'> = {},
 ): Promise<boolean> {
   return withSaveWriteLock(saveId, async () => {
@@ -2048,14 +2091,32 @@ export async function commitStoryArchiveRetry(
                     d.eventName === a.eventName &&
                     d.outcome === a.outcome &&
                     d.evidence === a.evidence &&
-                    JSON.stringify(d.coveredSegmentIds) === JSON.stringify(a.coveredSegmentIds),
+                    JSON.stringify(d.coveredSegmentIds) === JSON.stringify(a.coveredSegmentIds) &&
+                    JSON.stringify(d.coveredSegmentFingerprints ?? {}) ===
+                      JSON.stringify(a.coveredSegmentFingerprints ?? {}),
                 ),
             )
           )
             return false;
+          for (const a of archives) {
+            const currentArchive = await db.storyArchives.get(a.id);
+            if (
+              currentArchive &&
+              (currentArchive.saveId !== saveId ||
+                currentArchive.invalidatedReason ||
+                currentArchive.sourceTurnKey !== a.sourceTurnKey ||
+                currentArchive.sourceFingerprint !== a.sourceFingerprint)
+            ) {
+              return false;
+            }
+          }
           checkStoryMemoryCurrent(options);
-          if (missing.length) await db.storyTurnSummaries.bulkPut(missing);
-          if (archives.length) await db.storyArchives.bulkPut([...archives]);
+          if (missing.length) {
+            await db.storyTurnSummaries.bulkPut(missing.map(sanitizeSummaryEmbedding));
+          }
+          if (archives.length) {
+            await db.storyArchives.bulkPut(archives.map(sanitizeArchiveEmbedding));
+          }
           await db.storyArchiveRetries.delete(retryId);
           checkStoryMemoryCurrent(options);
           return true;
@@ -2065,6 +2126,73 @@ export async function commitStoryArchiveRetry(
       if (error instanceof StoryMemoryCommitCancelled) return false;
       throw error;
     }
+  });
+}
+
+/** 记录单条归档重试任务的失败原因与次数，供刷新后恢复展示失败/重试状态。 */
+export async function recordStoryArchiveRetryFailure(
+  saveId: string,
+  retryId: string,
+  errorReason: string,
+  attemptedAt = Date.now(),
+): Promise<boolean> {
+  return withSaveWriteLock(saveId, async () => {
+    const db = getDatabase();
+    return db.transaction('rw', [db.storyArchiveRetries], async () => {
+      const retry = (await db.storyArchiveRetries.get(retryId)) as
+        StoryArchiveRetryRecordWithMeta | undefined;
+      if (!retry || retry.saveId !== saveId || retry.invalidatedReason) return false;
+      const next: StoryArchiveRetryRecordWithMeta = {
+        ...retry,
+        lastError: errorReason,
+        attemptCount: (retry.attemptCount ?? 0) + 1,
+        lastAttemptAt: attemptedAt,
+      };
+      await db.storyArchiveRetries.put(next);
+      return true;
+    });
+  });
+}
+
+/** 将同一行打包多条归档的旧重试记录拆分为逐条任务，避免单条失败拖累兄弟归档重复生成。 */
+export async function splitLegacyStoryArchiveRetries(saveId: string): Promise<number> {
+  return withSaveWriteLock(saveId, async () => {
+    const db = getDatabase();
+    return db.transaction('rw', [db.storyArchiveRetries], async () => {
+      const rows = (await db.storyArchiveRetries
+        .where('saveId')
+        .equals(saveId)
+        .toArray()) as StoryArchiveRetryRecordWithMeta[];
+      const activeKeys = new Set(
+        rows
+          .filter((row) => !row.invalidatedReason && row.archives.length === 1)
+          .map((row) => storyArchiveRetryKey(row)),
+      );
+      let splitCount = 0;
+      for (const row of rows) {
+        if (row.invalidatedReason || row.archives.length <= 1) continue;
+        const pieces = splitStoryArchiveRetryRecord(row, () => crypto.randomUUID()).filter(
+          (piece) => !activeKeys.has(storyArchiveRetryKey(piece)),
+        );
+        for (const piece of pieces) activeKeys.add(storyArchiveRetryKey(piece));
+        await db.storyArchiveRetries.delete(row.id);
+        if (pieces.length > 0) await db.storyArchiveRetries.bulkPut(pieces);
+        splitCount++;
+      }
+      return splitCount;
+    });
+  });
+}
+
+/** 持存档写锁清理已经与当前分支不符的孤儿摘要/归档/重试记录。 */
+export async function pruneStoryContextOrphans(saveId: string): Promise<number> {
+  return withSaveWriteLock(saveId, async () => {
+    const db = getDatabase();
+    return db.transaction(
+      'rw',
+      [db.messages, db.storyTurnSummaries, db.storyArchives, db.storyArchiveRetries],
+      async () => pruneOrphanStoryContextRecords(saveId),
+    );
   });
 }
 

@@ -33,8 +33,12 @@ import type {
   EntityGenOutput,
   EntityGenRequestMarker,
   ApiEndpoint,
+  AgentConfig,
   AgentContext,
+  WorldBook,
 } from '../../../src/core/types/types';
+import { callItemGenForCraft } from '../../../src/core/crafting/craft-gen-chain';
+import { ENTITY_LORE_QUERY_TOOL_NAME } from '../../../src/core/content/entity-lore-filter';
 
 // ========== Factory Helpers ==========
 
@@ -734,5 +738,709 @@ describe('$chargen', () => {
   it('暴露 generate / assemble', () => {
     expect($chargen.generate).toBe(runEntityGenChain);
     expect($chargen.assemble).toBe(assembleCharacterState);
+  });
+});
+
+// ========== CTX-04: 世界书局部筛选、工具门控与诊断 ==========
+
+describe('CTX-04: entity_gen 入口统一世界书筛选、工具门控与诊断', () => {
+  function makeAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
+    return {
+      agentId: 'entity_gen',
+      enabled: true,
+      apiEndpointId: 'ep-test',
+      model: 'deepseek-chat',
+      temperature: 0.7,
+      maxTokens: 2048,
+      topP: 1,
+      frequencyPenalty: 0,
+      presencePenalty: 0,
+      retryOnFail: false,
+      timeout: 60000,
+      userId: 'u-test',
+      promptTemplate: { fixedSystem: '', fixedExamples: '' },
+      systemPrompt: '你是实体生成代理。',
+      toolsEnabled: true,
+      ...overrides,
+    };
+  }
+
+  function makeTestWorldBooks(): WorldBook[] {
+    return [
+      {
+        id: 'wb-rules',
+        name: '规则书',
+        partition: 'combat_extra',
+        entries: [
+          {
+            uid: 't:combat_extra/core_stats',
+            name: '核心数值表',
+            content: '核心数值规则正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 1,
+            position: 0,
+            extra: { lore: { audiences: ['entity_gen'], section: 'turn' } },
+          },
+          {
+            uid: 't:combat_extra/quality_effect_limits',
+            name: '品质效果限定',
+            content: '品质词条上限正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 2,
+            position: 0,
+            extra: { lore: { audiences: ['entity_gen'], section: 'turn' } },
+          },
+          {
+            uid: 't:combat_extra/skill_equipment_item_generation',
+            name: '技能装备道具生成规则',
+            content: '技能装备道具生成正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 3,
+            position: 0,
+            extra: { lore: { audiences: ['entity_gen'], section: 'turn' } },
+          },
+          {
+            uid: 't:combat_extra/status_rules',
+            name: '状态规则',
+            content: '状态持续时间规则正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 4,
+            position: 0,
+            extra: { lore: { audiences: ['entity_gen'], section: 'turn' } },
+          },
+        ],
+      },
+      {
+        id: 'wb-extra',
+        name: '价格与命名书',
+        partition: 'extra_setting',
+        entries: [
+          {
+            uid: 't:extra_setting/economic_price_guide',
+            name: '[经济价格指南]',
+            content: '物价基准正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 5,
+            position: 0,
+            extra: { lore: { audiences: ['entity_gen'], section: 'fixed' } },
+          },
+          {
+            uid: 't:extra_setting/character_naming',
+            name: '[角色命名指导]',
+            content: '命名规则正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 6,
+            position: 0,
+            extra: { lore: { audiences: ['entity_gen'], section: 'fixed' } },
+          },
+        ],
+      },
+      {
+        id: 'wb-faction',
+        name: '势力名录',
+        partition: 'faction',
+        entries: [
+          {
+            uid: 't:faction/distant_city',
+            name: '[遥远城邦]',
+            content: '无关遥远城邦名录正文',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 10,
+            position: 0,
+            extra: {
+              lore: {
+                audiences: ['entity_gen'],
+                section: 'turn',
+                activation: { locations: ['遥远城邦'], keywords: ['遥远城邦'] },
+              },
+            },
+          },
+          {
+            uid: 't:faction/disabled_city',
+            name: '[停用城邦]',
+            content: '停用城邦绝密正文',
+            enabled: false,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 11,
+            position: 0,
+            extra: {
+              lore: {
+                audiences: ['entity_gen'],
+                section: 'turn',
+                activation: { locations: ['停用城邦'], keywords: ['停用城邦'] },
+              },
+            },
+          },
+        ],
+      },
+      {
+        id: 'wb-industry',
+        name: '产业书',
+        partition: 'industry',
+        entries: [
+          {
+            uid: 't:industry/smithing_and_equipment',
+            name: '[锻造与装备]',
+            content: '铁匠锻造工艺规范',
+            enabled: true,
+            key: [],
+            keysecondary: [],
+            selectiveLogic: 0,
+            order: 12,
+            position: 0,
+            extra: {
+              lore: {
+                audiences: ['entity_gen'],
+                section: 'turn',
+                activation: { keywords: ['锻造', '铁匠', '装备'] },
+              },
+            },
+          },
+        ],
+      },
+    ];
+  }
+
+  it('批量装备生成、重铸与制作链均应用同一世界书筛选，记录完整诊断且排除无关城邦', async () => {
+    const books = makeTestWorldBooks();
+    const cfg = makeAgentConfig();
+    const capturedPrompts: string[] = [];
+
+    const clientFactory = (): EntityGenClient => ({
+      chatWithTools: async (req) => {
+        capturedPrompts.push(req.messages.map((m) => m.content).join('\n'));
+        return {
+          output:
+            '<entity_result><equipment><equip slot="武器" name="普通铁剑" replace="旧铁剑" quality="普通">锋利</equip></equipment></entity_result>',
+          rawResponse: '',
+          tokensUsed: 1200,
+          cacheHit: false,
+          duration: 50,
+          providerRounds: [
+            { round: 1, tokensUsed: 900, promptTokens: 820, cacheHit: false, duration: 25 },
+            { round: 2, tokensUsed: 1100, promptTokens: 980, cacheHit: true, duration: 25 },
+          ],
+        };
+      },
+    });
+
+    const ctx = makeContext({
+      characters: [{ name: '主角', type: 'player', skills: [], inventory: [] } as never],
+    });
+
+    // 1. 普通铁剑批量路径
+    const itemRes = await runEntityGenChain(
+      {
+        saveId: 's-ctx04',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      { clientFactory },
+    );
+    expect(capturedPrompts[0]).toContain('品质词条上限正文');
+    expect(capturedPrompts[0]).toContain('铁匠锻造工艺规范');
+    expect(capturedPrompts[0]).not.toContain('无关遥远城邦名录正文');
+    expect(capturedPrompts[0]).not.toContain('停用城邦绝密正文');
+    expect(itemRes.diagnostics).toBeDefined();
+    expect(itemRes.diagnostics!.lore.countsByCategory.faction ?? 0).toBe(0);
+    expect(itemRes.diagnostics!.postRenderLoreChars).toBeGreaterThan(0);
+    expect(itemRes.diagnostics!.providerRounds).toBe(2);
+    expect(itemRes.diagnostics!.peakRoundTokens).toBe(980);
+    expect(itemRes.diagnostics!.peakRoundChars).toBeGreaterThan(0);
+
+    // 2. 重铸路径
+    const rewriteRes = await rewriteLoadoutItem(
+      {
+        saveId: 's-ctx04',
+        characterId: '主角',
+        target: {
+          kind: 'equipment',
+          entry: { name: '旧铁剑', description: '普通铁剑', slot: '武器', stats: {} },
+        },
+        userDescription: '补全普通铁剑数值',
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      { clientFactory },
+    );
+    expect(rewriteRes.ok).toBe(true);
+    expect(capturedPrompts[1]).not.toContain('无关遥远城邦名录正文');
+    expect(rewriteRes.diagnostics!.lore.countsByCategory.faction ?? 0).toBe(0);
+
+    // 3. 制作链 → entity_gen 路径
+    const craftOut = await callItemGenForCraft(
+      {
+        success: true,
+        productName: '普通铁剑',
+        quality: '普通',
+        rating: '成功',
+        checkSummary: '锻造成功',
+        itemRequests: [
+          { type: 'equipment', slot: '武器', quality: '普通', description: '刚出炉的普通铁剑' },
+        ],
+        narrative: '锻造完成',
+        craftParams: {
+          industry: '锻造',
+          targetQuality: '普通',
+          stage: '成品',
+          quantity: 1,
+          materials: '精铁锭x2',
+          expGained: 10,
+          fpGained: 0,
+        },
+      },
+      {
+        saveId: 's-ctx04',
+        marker: {
+          type: 'craft_gen_request',
+          rawContent: '',
+          position: 0,
+          attributes: { characterId: '主角', industry: '锻造' },
+          bodyText: '锻造铁剑',
+        } as never,
+        storyOutput: '',
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chat: async () => ({
+            output: '',
+            rawResponse: '',
+            tokensUsed: 0,
+            cacheHit: false,
+            duration: 0,
+          }),
+          chatWithTools: clientFactory().chatWithTools,
+        }),
+      },
+    );
+    expect(craftOut.equipment[0].name).toBe('普通铁剑');
+    expect(capturedPrompts[2]).toContain('铁匠锻造工艺规范');
+    expect(capturedPrompts[2]).not.toContain('无关遥远城邦名录正文');
+  });
+
+  it('review-仅允许 get_inventory 时不得挂载 query_lore', async () => {
+    const books = makeTestWorldBooks();
+    const cfg = makeAgentConfig({ toolsEnabled: true, allowedToolIds: ['get_inventory'] });
+    const ctx = makeContext({
+      characters: [{ name: '主角', type: 'player', skills: [], inventory: [] } as never],
+    });
+
+    let seenToolNames: string[] = [];
+    const toolRes = await runEntityGenChain(
+      {
+        saveId: 's-tool',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (req) => {
+            seenToolNames = req.tools.map((t) => t.function.name);
+            return {
+              output:
+                '<entity_result><equipment><equip slot="武器" name="普通铁剑">x</equip></equipment></entity_result>',
+              rawResponse: '',
+              tokensUsed: 500,
+              cacheHit: false,
+              duration: 10,
+            };
+          },
+        }),
+      },
+    );
+
+    expect(seenToolNames).not.toContain(ENTITY_LORE_QUERY_TOOL_NAME);
+    expect(toolRes.diagnostics?.loreQueryToolEnabled).toBe(false);
+  });
+
+  it('allowedToolIds 白名单在注册与执行两处统一生效（空列表 / 显式排除 / 显式允许 / undefined + craft 链）', async () => {
+    const books = makeTestWorldBooks();
+    const ctx = makeContext({
+      characters: [
+        {
+          name: '主角',
+          type: 'player',
+          skills: [],
+          inventory: [{ name: '精铁锭', quantity: 2, type: '材料', rarity: '普通' }],
+        } as never,
+      ],
+    });
+    const okReply = {
+      output:
+        '<entity_result><equipment><equip slot="武器" name="普通铁剑">x</equip></equipment></entity_result>',
+      rawResponse: '',
+      tokensUsed: 300,
+      cacheHit: false,
+      duration: 5,
+    };
+
+    // 1. allowedToolIds: []（空数组）→ 不挂载任何工具，且拦截所有工具执行（含 query_lore 与 get_inventory）
+    let emptySeenTools: string[] = ['sentinel'];
+    let emptyToolChoice = '';
+    const emptyRes = await runEntityGenChain(
+      {
+        saveId: 's-wl-empty',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [makeAgentConfig({ toolsEnabled: true, allowedToolIds: [] })],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (req, executor) => {
+            emptySeenTools = req.tools.map((t) => t.function.name);
+            emptyToolChoice = req.tool_choice;
+            await expect(
+              executor(ENTITY_LORE_QUERY_TOOL_NAME, { query: '遥远城邦' }),
+            ).rejects.toThrow(/白名单/);
+            await expect(executor('get_inventory', { characterId: '主角' })).rejects.toThrow(
+              /白名单/,
+            );
+            return okReply;
+          },
+        }),
+      },
+    );
+    expect(emptySeenTools).toEqual([]);
+    expect(emptyToolChoice).toBe('none');
+    expect(emptyRes.diagnostics?.toolsEnabled).toBe(false);
+    expect(emptyRes.diagnostics?.loreQueryToolEnabled).toBe(false);
+
+    // 2. allowedToolIds: ['get_inventory'] → 仅注册/允许 get_inventory，拒绝越权调用 query_lore 和 roll_d20
+    let onlyInvTools: string[] = [];
+    const onlyInvRes = await runEntityGenChain(
+      {
+        saveId: 's-wl-excl',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [makeAgentConfig({ toolsEnabled: true, allowedToolIds: ['get_inventory'] })],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (req, executor) => {
+            onlyInvTools = req.tools.map((t) => t.function.name);
+            const invResult = await executor('get_inventory', { characterId: '主角' });
+            expect(invResult.itemCount).toBe(1);
+            await expect(
+              executor(ENTITY_LORE_QUERY_TOOL_NAME, { query: '遥远城邦' }),
+            ).rejects.toThrow(/白名单/);
+            await expect(executor('roll_d20', {})).rejects.toThrow(/白名单/);
+            return okReply;
+          },
+        }),
+      },
+    );
+    expect(onlyInvTools).toEqual(['get_inventory']);
+    expect(onlyInvRes.diagnostics?.toolsEnabled).toBe(true);
+    expect(onlyInvRes.diagnostics?.loreQueryToolEnabled).toBe(false);
+
+    // 3. allowedToolIds: ['get_inventory', 'query_lore'] → 仅注册并允许这两项，仍拒绝 roll_d20
+    let explicitTools: string[] = [];
+    const explicitRes = await runEntityGenChain(
+      {
+        saveId: 's-wl-incl',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [
+          makeAgentConfig({
+            toolsEnabled: true,
+            allowedToolIds: ['get_inventory', ENTITY_LORE_QUERY_TOOL_NAME],
+          }),
+        ],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (req, executor) => {
+            explicitTools = req.tools.map((t) => t.function.name);
+            const invResult = await executor('get_inventory', { characterId: '主角' });
+            expect(invResult.itemCount).toBe(1);
+            const loreResult = await executor(ENTITY_LORE_QUERY_TOOL_NAME, { query: '遥远城邦' });
+            expect(loreResult.found).toBe(true);
+            await expect(executor('roll_d20', {})).rejects.toThrow(/白名单/);
+            return okReply;
+          },
+        }),
+      },
+    );
+    expect(explicitTools).toEqual(['get_inventory', ENTITY_LORE_QUERY_TOOL_NAME]);
+    expect(explicitRes.diagnostics?.toolsEnabled).toBe(true);
+    expect(explicitRes.diagnostics?.loreQueryToolEnabled).toBe(true);
+
+    // 4. craft → entity_gen 链同样严格遵守 allowedToolIds（注册与执行一致）
+    let craftSeenTools: string[] = [];
+    await callEntityGenForCraft(
+      '<request type="equipment" slot="武器" quality="普通">普通铁剑</request>',
+      '<craft_output><product_name>普通铁剑</product_name></craft_output>',
+      {
+        saveId: 's-wl-craft',
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [makeAgentConfig({ toolsEnabled: true, allowedToolIds: ['get_inventory'] })],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (req, executor) => {
+            craftSeenTools = req.tools.map((t) => t.function.name);
+            await expect(
+              executor(ENTITY_LORE_QUERY_TOOL_NAME, { query: '遥远城邦' }),
+            ).rejects.toThrow(/白名单/);
+            return okReply;
+          },
+        }),
+      },
+    );
+    expect(craftSeenTools).toEqual(['get_inventory']);
+  });
+
+  it('query_lore 在 entity_gen 工具调用中渲染有效 EJS 并抑制失败模板源码，绝不返回 <% 或 %>', async () => {
+    const books = makeTestWorldBooks();
+    const factionBook = books.find((b) => b.partition === 'faction')!;
+    factionBook.entries.push(
+      {
+        uid: 't:faction/ejs_ok_city',
+        name: '[动态可渲染城邦]',
+        content: '城邦当前领主：<%- stats.领主名 %>',
+        enabled: true,
+        key: ['动态可渲染城邦'],
+        keysecondary: [],
+        selectiveLogic: 0,
+        order: 23,
+        position: 0,
+        extra: { lore: { audiences: ['story', 'entity_gen'], section: 'turn' } },
+      },
+      {
+        uid: 't:faction/ejs_fail_city',
+        name: '[动态报错城邦]',
+        content: '内部模板：<%- nonexistentRuntimeHelper("secret") %>',
+        enabled: true,
+        key: ['动态报错城邦'],
+        keysecondary: [],
+        selectiveLogic: 0,
+        order: 24,
+        position: 0,
+        extra: {
+          lore: {
+            audiences: ['story', 'entity_gen'],
+            section: 'turn',
+            summary: '动态报错城邦摘要',
+          },
+        },
+      },
+    );
+
+    const cfg = makeAgentConfig({ toolsEnabled: true });
+    const ctx = makeContext({
+      statData: { 领主名: '莱昂' },
+      characters: [{ name: '主角', type: 'player', skills: [], inventory: [] } as never],
+    });
+
+    let okQueryResult: any;
+    let failQueryResult: any;
+    await runEntityGenChain(
+      {
+        saveId: 's-ejs-query',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (_req, executor) => {
+            okQueryResult = await executor(ENTITY_LORE_QUERY_TOOL_NAME, {
+              query: 't:faction/ejs_ok_city',
+            });
+            failQueryResult = await executor(ENTITY_LORE_QUERY_TOOL_NAME, {
+              query: 't:faction/ejs_fail_city',
+            });
+            return {
+              output:
+                '<entity_result><equipment><equip slot="武器" name="普通铁剑">x</equip></equipment></entity_result>',
+              rawResponse: '',
+              tokensUsed: 400,
+              cacheHit: false,
+              duration: 5,
+            };
+          },
+        }),
+      },
+    );
+
+    expect(okQueryResult.found).toBe(true);
+    expect(okQueryResult.matches[0].content).toContain('城邦当前领主：莱昂');
+    expect(okQueryResult.matches[0].content).not.toContain('<%');
+    expect(okQueryResult.matches[0].content).not.toContain('%>');
+
+    expect(failQueryResult.found).toBe(true);
+    expect(failQueryResult.matches[0].templateSuppressed).toBe(true);
+    expect(failQueryResult.matches[0].content).toContain('动态报错城邦摘要');
+    expect(failQueryResult.matches[0].content).not.toContain('nonexistentRuntimeHelper');
+    expect(JSON.stringify(failQueryResult)).not.toContain('<%');
+    expect(JSON.stringify(failQueryResult)).not.toContain('%>');
+  });
+
+  it('端点支持工具时按需挂载只读 query_lore 并严格拦截停用条目；不支持工具时关闭工具调用并回落 chat', async () => {
+    const books = makeTestWorldBooks();
+    const cfg = makeAgentConfig({ toolsEnabled: true });
+    const ctx = makeContext({
+      characters: [{ name: '主角', type: 'player', skills: [], inventory: [] } as never],
+    });
+
+    // A. 支持工具：query_lore 可补查被省略的合法条目，但绝不返回停用条目
+    let seenToolNames: string[] = [];
+    let validQueryResult: any;
+    let disabledQueryResult: any;
+
+    const toolRes = await runEntityGenChain(
+      {
+        saveId: 's-tool',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint(),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: async (req, executor) => {
+            seenToolNames = req.tools.map((t) => t.function.name);
+            validQueryResult = await executor(ENTITY_LORE_QUERY_TOOL_NAME, { query: '遥远城邦' });
+            disabledQueryResult = await executor(ENTITY_LORE_QUERY_TOOL_NAME, {
+              query: '停用城邦',
+            });
+            return {
+              output:
+                '<entity_result><equipment><equip slot="武器" name="普通铁剑">x</equip></equipment></entity_result>',
+              rawResponse: '',
+              tokensUsed: 500,
+              cacheHit: false,
+              duration: 10,
+            };
+          },
+        }),
+      },
+    );
+
+    expect(toolRes.diagnostics?.toolsEnabled).toBe(true);
+    expect(toolRes.diagnostics?.loreQueryToolEnabled).toBe(true);
+    expect(seenToolNames).toContain(ENTITY_LORE_QUERY_TOOL_NAME);
+    expect(validQueryResult.found).toBe(true);
+    expect(validQueryResult.matches[0].uid).toBe('t:faction/distant_city');
+    expect(disabledQueryResult.found).toBe(false);
+
+    // B. 端点禁用工具（bodyOmitPaths 剔除 /tools）：绝不调 chatWithTools，不启用 query_lore，回落 chat
+    const chatWithToolsSpy = vi.fn();
+    const chatSpy = vi.fn(async () => ({
+      output:
+        '<entity_result><equipment><equip slot="武器" name="普通铁剑">x</equip></equipment></entity_result>',
+      rawResponse: '',
+      tokensUsed: 400,
+      cacheHit: false,
+      duration: 10,
+    }));
+
+    const noToolRes = await runEntityGenChain(
+      {
+        saveId: 's-notool',
+        markers: [
+          makeMarker({
+            attributes: { entityType: 'equipment', owner: '主角' },
+            bodyText: '普通铁剑',
+          }),
+        ],
+        context: ctx,
+        endpoint: makeEndpoint({ bodyOmitPaths: ['/tools'] }),
+        configs: [cfg],
+        worldBooks: books,
+      },
+      {
+        clientFactory: () => ({
+          chatWithTools: chatWithToolsSpy,
+          chat: chatSpy,
+        }),
+      },
+    );
+
+    expect(chatWithToolsSpy).not.toHaveBeenCalled();
+    expect(chatSpy).toHaveBeenCalledTimes(1);
+    expect(noToolRes.diagnostics?.toolsEnabled).toBe(false);
+    expect(noToolRes.diagnostics?.loreQueryToolEnabled).toBe(false);
   });
 });

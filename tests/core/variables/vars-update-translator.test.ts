@@ -13,6 +13,7 @@ import {
   buildDispatcherPatches,
   buildQuestPatches,
   buildVarsUpdatePatches,
+  buildVarsUpdatePatchesWithIssues,
 } from '../../../src/core/variables/vars-update-translator';
 
 describe('buildDispatcherPatches', () => {
@@ -220,5 +221,114 @@ describe('buildQuestPatches', () => {
 
   it('空对象 → 空数组', () => {
     expect(buildQuestPatches({})).toEqual([]);
+  });
+
+  it('透传 deliveryId 与 order 到 metadata，且不污染任务正文属性', () => {
+    const patches = buildQuestPatches({
+      upsert: [{ name: '采药委托', status: '已完成', deliveryId: 'deliv-1', order: 4 }],
+    });
+    expect(patches).toHaveLength(1);
+    expect(patches[0].value).toEqual({ name: '采药委托', status: '已完成' });
+    expect(patches[0].metadata).toMatchObject({ deliveryId: 'deliv-1', order: 4 });
+  });
+});
+
+describe('CTX-01: 已有物品正整数增量映射与防双入库校验', () => {
+  it('characters.add.inventory 唯一映射为 add_item 并保留 deliveryId/order', () => {
+    const { patches, issues } = buildVarsUpdatePatchesWithIssues({
+      characters: {
+        add: [
+          {
+            name: '林远',
+            path: 'inventory',
+            value: { name: '银叶草', quantity: 4 },
+            deliveryId: 'deliv-1',
+            order: 1,
+          },
+        ],
+      },
+    });
+    expect(issues).toEqual([]);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).toMatchObject({
+      op: 'add_item',
+      target: 'characters.林远',
+      value: { name: '银叶草', quantity: 4 },
+      metadata: {
+        source: 'vars_update',
+        path: 'inventory',
+        add: true,
+        deliveryId: 'deliv-1',
+        order: 1,
+      },
+    });
+  });
+
+  it('characters.add.inventory 非法数量（0 / 负数 / 小数 / 非数字）拒绝且记入 issues', () => {
+    const { patches, issues } = buildVarsUpdatePatchesWithIssues({
+      characters: {
+        add: [
+          { name: '林远', path: 'inventory', value: { name: '银叶草', quantity: 0 } },
+          { name: '林远', path: 'inventory', value: { name: '银叶草', quantity: -3 } },
+          { name: '林远', path: 'inventory', value: { name: '银叶草', quantity: 1.5 } },
+          { name: '林远', path: 'inventory', value: { name: '银叶草', quantity: '四' } },
+        ],
+      },
+    });
+    expect(patches).toEqual([]);
+    expect(issues).toHaveLength(4);
+    expect(issues.every((i) => i.code === 'invalid_quantity')).toBe(true);
+  });
+
+  it('禁止 items.add（记入 forbidden_items_add，绝不产 add_item）', () => {
+    const { patches, issues } = buildVarsUpdatePatchesWithIssues({
+      items: {
+        add: [{ owner: '林远', target: '银叶草', quantity: 4, deliveryId: 'deliv-1' }],
+      },
+    });
+    expect(patches).toEqual([]);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatchObject({
+      code: 'forbidden_items_add',
+      deliveryId: 'deliv-1',
+      itemName: '银叶草',
+    });
+  });
+
+  it('items.modify 剥离 quantity 并记告警，且绝不从 description 推测增量', () => {
+    const { patches, issues } = buildVarsUpdatePatchesWithIssues({
+      items: {
+        modify: [
+          {
+            owner: '林远',
+            target: '银叶草',
+            changes: { description: '前后共采集 12 株，粗布包裹完好', quantity: 12 },
+          },
+        ],
+      },
+    });
+    expect(patches).toHaveLength(1);
+    expect(patches[0]).toMatchObject({
+      op: 'update_item',
+      target: 'characters.林远',
+      value: {
+        name: '银叶草',
+        changes: { description: '前后共采集 12 株，粗布包裹完好' },
+      },
+    });
+    expect(patches.some((p) => p.op === 'add_item')).toBe(false);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].code).toBe('forbidden_modify_quantity');
+  });
+
+  it('buildDispatcherPatches 透传 deliveryId，供 Stage 2 暂存交付相关变量补丁', () => {
+    const { patches } = buildDispatcherPatches({
+      replace: [
+        { path: '天气', value: '小雨' },
+        { path: '交付标记', value: 'done', deliveryId: 'deliv-1' },
+      ],
+    });
+    expect(patches[0].metadata?.deliveryId).toBeUndefined();
+    expect(patches[1].metadata?.deliveryId).toBe('deliv-1');
   });
 });

@@ -36,7 +36,7 @@
 - 代理请求使用独立头 `X-Poem-Auth: Bearer <dps1>`，不占用上游模型 `Authorization`；
 - 按账号 / IP 施加 RPM 速率限制与单账号并发上限（超限返回 `429` + `Retry-After`），并施加请求体大小与上游超时上限；
 - 建连期自定义 DNS `lookup`（`server/security/ssrf-guard.ts`）对全部 A/AAAA 记录校验私有、回环、链路本地、CGNAT 与云元数据 IP 段（含 IPv4-mapped IPv6），封堵 DNS Rebinding，同时保持 `redirect: 'manual'` 拒绝 3xx；
-- 强制锁定写回接口（`contentDir: null`，`/api/worldbooks/*` 与 `/api/defaults/*` 恒回 `501`）；
+- 强制锁定写回接口（`contentDir: null`，`/api/worldbooks/*` 与 `/api/defaults/*` 恒回 `501`）与服务器本地插件目录（`pluginsDir` 禁用，`GET /api/plugins` 返回 `enabled: false`）；
 - CORS 严格按 `CORS_ALLOWED_ORIGINS` 白名单放行（公网模式禁止 `*`；即使在同域 HTTPS 反向代理终止 TLS 的部署下，也应在环境变量中显式填写前端公开 HTTPS origin，例如 `CORS_ALLOWED_ORIGINS=https://play.example.com`）。
 - 中心服地址联动：若同域反代由 Nginx 直接将 `/api/v1/*` 转发给 `fate-content-pack-server`，前端构建期可设置 `VITE_PACK_SERVER_URL=https://play.example.com`；若留空 `VITE_PACK_SERVER_URL` 改由 `poem-web-server` 透传 `/api/content-pack/*` 与 `/api/playtest/*`，则后端必须设置 `POEM_PACK_SERVER_URL`（如 `https://play.example.com`、`https://packs.example.com` 或同宿主机回环 `http://127.0.0.1:8787`）。
 

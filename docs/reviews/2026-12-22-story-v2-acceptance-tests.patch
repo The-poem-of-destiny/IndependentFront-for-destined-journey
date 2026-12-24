@@ -1,0 +1,277 @@
+--- a/tests/core/state/delivery-settlement.test.ts
++++ b/tests/core/state/delivery-settlement.test.ts
+@@ -181,6 +181,108 @@
+   await seedTurnState(8, 0);
+ });
+
++it.each([
++  ['少扣', 1, 'delivery-herb-15', ''],
++  ['库存不足对照', 21, 'delivery-herb-15', ''],
++  ['错绑奖励', 21, 'other', ''],
++  ['漏发奖励', 20, 'delivery-herb-15', 'delta'],
++  ['漏结任务', 20, 'delivery-herb-15', 'upsert'],
++] as const)('review-交付异常应整笔回滚 %s', async (_label, quantity, paymentId, omit) => {
++  await seedTurnState(12);
++  const receivedReports: TurnDeliverySettlementReport[] = [];
++  globalThis.fetch = mockSequentialResponses([
++    '林远再采 8 株银叶草，携满 20 株交予药铺，收款 350 金币并取得交收回执。',
++    `<json>{"delta_time": 40, "replace": [{"path": "天气", "value": "微雨"}]}</json>
++<item_update_request target="银叶草" operation="add" quantity="8" owner="林远" deliveryId="delivery-herb-15">补采 8 株</item_update_request>
++<item_update_request target="银叶草" operation="consume" quantity="20" owner="林远" deliveryId="delivery-herb-15">交付 20 株</item_update_request>
++<char_update_request target="林远" deliveryId="delivery-herb-15">收到报酬 350 金币</char_update_request>
++<entity_gen_request type="item" source="story" owner="林远" deliveryId="delivery-herb-15">药铺交收回执</entity_gen_request>
++<quest_update_request operation="upsert" name="采药委托" deliveryId="delivery-herb-15">已完成</quest_update_request>`,
++    `<json>{
++  "characters": {
++    "replace": [{"name": "林远", "path": "hp", "value": 92}],
++    "delta": ${omit === 'delta' ? '[]' : `[{"name": "林远", "path": "money", "amount": 350, "deliveryId": "${paymentId}", "order": 3}]`},
++    "add": [{"name": "林远", "path": "inventory", "value": {"name": "银叶草", "quantity": 8}, "deliveryId": "delivery-herb-15", "order": 1}]
++  },
++  "items": {
++    "consume": [{"owner": "林远", "target": "银叶草", "quantity": ${quantity}, "deliveryId": "delivery-herb-15", "order": 2}]
++  },
++  "quests": {
++    "upsert": ${omit === 'upsert' ? '[]' : `[{"name": "采药委托", "status": "已完成", "progress": "已交清 20 株并领款 350 金币", "deliveryId": "delivery-herb-15", "order": 4}]`}
++  }
++}</json>`,
++  ]);
++
++  const turn15Orch = new AgentOrchestrator(
++    {
++      pipeline: THREE_STAGE_PIPELINE,
++      context: {
++        userInput: '补采并交付',
++        history: [],
++        worldBooks: [],
++        characters: await getCharacters(SAVE_ID),
++        variables: {},
++        plotEvents: [],
++        memories: [],
++        agentOutputs: new Map(),
++      },
++      agentConfigs: [
++        makeConfig('story'),
++        makeConfig('request_dispatcher'),
++        makeConfig('vars_update'),
++      ],
++      endpoints: [makeEndpoint()],
++      saveId: SAVE_ID,
++      sourceTurnKey: 'turn-15',
++    },
++    {
++      onEntityGenRequest: async (markers, _varsOut, ctx) => {
++        const collector = ctx.deliverySettlementCollector!;
++        const { byDelivery } = collector.splitEntityGenMarkersForDelivery(markers);
++        for (const [deliveryId] of byDelivery) {
++          const staging = collector.createStagingStateManager(deliveryId);
++          // 暂存回执补丁，验证此时尚未落库
++          await staging.commitDomainCommand(
++            buildEntityGenPatches(
++              {
++                skills: [],
++                equipment: [],
++                inventory: [
++                  {
++                    name: '药铺交收回执',
++                    quantity: 1,
++                    type: '任务物品',
++                    rarity: '普通',
++                    description: '载明验收 20 株银叶草并付清 350 金币',
++                  },
++                ],
++                statuses: [],
++              },
++              '林远',
++            ),
++          );
++          // 侧链运行结束但 Stage 3 尚未结算时，库里绝不可提前出现回执
++          const midChars = await getCharacters(SAVE_ID);
++          expect(midChars[0].inventory.some((i) => i.name === '药铺交收回执')).toBe(false);
++        }
++      },
++      onDeliverySettlement: (report) => {
++        receivedReports.push(report);
++      },
++    },
++  );
++
++  const turn15Run = await turn15Orch.run();
++
++  const hero = (await getCharacters(SAVE_ID))[0];
++  expect({
++    money: hero.money,
++    qty: hero.inventory.find((i) => i.name === '银叶草')?.quantity ?? 0,
++    receipt: hero.inventory.some((i) => i.name === '药铺交收回执'),
++    quest: (await getProfile(SAVE_ID)).quests['采药委托'].status,
++  }).toEqual({ money: 0, qty: 12, receipt: false, quest: '进行中' });
++  expect(turn15Run.deliverySettlement?.hasFailures).toBe(true);
++});
+ describe('CTX-01: 第 12 → 14 → 15 回合完整路径与防双入库', () => {
+   it('第 12 回合首建 8 株 → 第 14 回合 add 4（modify 不改数）= 12 株 → 第 15 回合先 +8 后 -20 = 0 株 + 350 金币 + 回执 + 任务完成', async () => {
+     // 1. 第 12 回合：从空背包经 entity_gen 首次入库 8 株
+--- a/tests/core/turn/session.test.ts
++++ b/tests/core/turn/session.test.ts
+@@ -735,6 +735,33 @@
+       return { localSession: new TurnSession(store, localRules), localRules, opening };
+     }
+
++    it.each([
++      '将二十株草药送至药铺，由药商亲手点数验收',
++      '将20株草药送至药铺，由药商亲手点数验收',
++      '向药商交付20株草药',
++      '将20株草药交给药商',
++      '交付「草药」×20 和「药瓶」×1',
++      '交付20株草药给药商',
++    ])('review-交付未扣货时保留草稿 %s', async (objective) => {
++      const c6 = await startDeliverySave('用例6', 8, objective);
++      transport.mockResolvedValueOnce({
++        raw: reply(...rewardOps),
++        metrics,
++      });
++      const r6 = await c6.localSession.generate({
++        saveId: '用例6',
++        expected: initial,
++        client,
++        input: '直接领取草药委托报酬',
++        mode: 'next',
++        signal: controller.signal,
++      });
++      expect(r6.status).toBe('draft');
++      expect((await store.branch('用例6'))!.floor.data.stat).toMatchObject({
++        主角: { 金钱: 0, 背包: { 草药: { 数量: 8 } } },
++        任务列表: { 采药委托: { 状态: '进行中' } },
++      });
++    });
+     it('通过完整 TurnSession 重放全部六组表格用例并核对持久化楼层、背包、金钱与任务状态', async () => {
+       // 用例 1：初始 8，发奖 → 扣 20 → 报库存不足，拒绝落盘，原始金钱仍为 0
+       const c1 = await startDeliverySave('用例1', 8);
+--- a/tests/core/agents/agent-orchestrator.test.ts
++++ b/tests/core/agents/agent-orchestrator.test.ts
+@@ -3246,6 +3246,7 @@
+       mode?: 'llm' | 'embedding';
+       userInput?: string;
+       signal?: AbortSignal;
++      window?: number;
+     }) {
+       const fetchMock = vi.fn();
+       for (const r of opts.responses) {
+@@ -3262,6 +3263,7 @@
+         agentConfigs: [
+           makeAgentConfig({
+             agentId: 'memory_recall',
++            ...(opts.window ? { maxTokens: 1024 } : {}),
+             systemPrompt: STORY_RECALL_SYSTEM_PROMPT,
+             template: STORY_RECALL_TEMPLATE,
+             abortSignal: opts.signal,
+@@ -3269,7 +3271,7 @@
+           }),
+           makeAgentConfig({ agentId: 'story' }),
+         ],
+-        endpoints: [makeEndpoint()],
++        endpoints: [makeEndpoint(opts.window ? { contextWindowTokens: opts.window } : {})],
+         saveId: 'save_v2',
+         memoryRetrieval: { mode: opts.mode ?? 'llm', candidateCount: 20, resultCount: 5 },
+         storyContext: {
+@@ -3283,6 +3285,22 @@
+       return { run, orch, onRecall, fetchMock };
+     }
+
++    it.each([800, 2000])('review-召回请求输入与实际输出上限不能超过窗口 %i', async (repeat) => {
++      const { fetchMock } = await runRecall({
++        window: 2048,
++        responses: ['<json>{"memories":[]}</json>', '正文'],
++        userInput: '继续'.repeat(repeat),
++      });
++      for (const call of fetchMock.mock.calls) {
++        const req = JSON.parse(call[1].body);
++        if (!req.messages[0]?.content?.includes('记忆召回系统')) continue;
++        const estimate = Math.ceil(
++          req.messages.reduce((sum: number, m: { content: string }) => sum + m.content.length, 0) /
++            1.5,
++        );
++        expect(estimate + req.max_tokens).toBeLessThanOrEqual(2048);
++      }
++    });
+     it('LLM 模式：按编号挑候选，展开成摘要 + 原文，进前置资料与 Story 第 5 区', async () => {
+       const { run, orch, onRecall, fetchMock } = await runRecall({
+         responses: ['<json>{"memories":[{"id":"S1","reason":"归还期限"}]}</json>', '正文'],
+--- a/tests/core/agents/entity-gen-agent.test.ts
++++ b/tests/core/agents/entity-gen-agent.test.ts
+@@ -1055,6 +1055,48 @@
+     expect(capturedPrompts[2]).not.toContain('无关遥远城邦名录正文');
+   });
+
++  it('review-仅允许 get_inventory 时不得挂载 query_lore', async () => {
++    const books = makeTestWorldBooks();
++    const cfg = makeAgentConfig({ toolsEnabled: true, allowedToolIds: ['get_inventory'] });
++    const ctx = makeContext({
++      characters: [{ name: '主角', type: 'player', skills: [], inventory: [] } as never],
++    });
++
++    let seenToolNames: string[] = [];
++    const toolRes = await runEntityGenChain(
++      {
++        saveId: 's-tool',
++        markers: [
++          makeMarker({
++            attributes: { entityType: 'equipment', owner: '主角' },
++            bodyText: '普通铁剑',
++          }),
++        ],
++        context: ctx,
++        endpoint: makeEndpoint(),
++        configs: [cfg],
++        worldBooks: books,
++      },
++      {
++        clientFactory: () => ({
++          chatWithTools: async (req) => {
++            seenToolNames = req.tools.map((t) => t.function.name);
++            return {
++              output:
++                '<entity_result><equipment><equip slot="武器" name="普通铁剑">x</equip></equipment></entity_result>',
++              rawResponse: '',
++              tokensUsed: 500,
++              cacheHit: false,
++              duration: 10,
++            };
++          },
++        }),
++      },
++    );
++
++    expect(seenToolNames).not.toContain(ENTITY_LORE_QUERY_TOOL_NAME);
++    expect(toolRes.diagnostics?.loreQueryToolEnabled).toBe(false);
++  });
+   it('端点支持工具时按需挂载只读 query_lore 并严格拦截停用条目；不支持工具时关闭工具调用并回落 chat', async () => {
+     const books = makeTestWorldBooks();
+     const cfg = makeAgentConfig({ toolsEnabled: true });
+--- a/tests/core/prompts/vars-update-visibility.test.ts
++++ b/tests/core/prompts/vars-update-visibility.test.ts
+@@ -1085,3 +1085,26 @@
+     expect(afterTiered.profile.affections[merchantAfter.name]).toBe(35);
+   });
+ });
++
++it('review-指明持有者时不展开其他持有同一物品的离场角色', () => {
++  const { player } = buildRosterFixture();
++  const others = Array.from({ length: 20 }, (_, i) =>
++    makeChar({
++      id: 'npc_' + i,
++      name: '远处路人' + i,
++      present: false,
++      location: '异地',
++      inventory: [{ ...player.inventory[0], id: 'herb_' + i }],
++    }),
++  );
++  const ctx = makeCtx({
++    characters: [player, ...others],
++    agentOutputs: new Map([
++      [
++        'request_dispatcher',
++        '<item_update_request target="止血草" owner="林彻" operation="consume" quantity="5">消耗</item_update_request>',
++      ],
++    ]),
++  });
++  expect([...resolveVarsUpdateVisibility(ctx).detailNames]).toEqual(['林彻']);
++});

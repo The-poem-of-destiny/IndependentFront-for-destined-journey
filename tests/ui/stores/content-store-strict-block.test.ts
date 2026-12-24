@@ -700,10 +700,11 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
     await installSignedProtectedPack('123');
 
     // 3a. lore.ejs trace 日志与 exportEngineLogs 不泄露原始 EJS 源码与受保护正文
+    // 注：CTX-04 收窄了 entity_gen 的世界书可读范围，此处使用 story 触发 system_core/ejs_entry 求值以验证脱敏。
     installEngineLogSink(createDexieEngineLogSink());
     configureEngineLogger({ enabled: true, level: 'trace' });
     await buildAgentMessagesAsync(
-      'entity_gen',
+      'story',
       {
         userInput: '测试输入',
         history: [],
@@ -716,7 +717,7 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
       },
       [
         {
-          agentId: 'entity_gen',
+          agentId: 'story',
           enabled: true,
           systemPrompt: `官方系统提示：${PRIVATE_TEXT}`,
           template: '{{WORLD_BOOK}}\n{{USER_INPUT}}',

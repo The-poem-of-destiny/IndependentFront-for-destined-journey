@@ -199,6 +199,9 @@ docs/
 │   ├── portable-release.md             # 🆕 Windows 便携版 zip（✅ 2026-11-16 已实施，测试版未发布、未真机双击）
 │                                       #    ← 改 server/standalone*.ts / scripts/portable/ / 打包脚本必读
 │                                       #    🔴 源固定 http://127.0.0.1:15173，永远不许改（IndexedDB 存档按源隔离）
+│   ├── web-deployment.md               # 🆕 公网网页版前后端分离部署说明（✅ 已实施，离线全过、待公网真机复测）
+│                                       #    ← 改 server/web-*.ts / direct-transport / pack-policy / deploy/web/ 必读
+│                                       #    纯浏览器直连优先、受控转发默认关闭且隐藏、内容包五步强校验与双块物理隔离
 ├── planning/2026-07-29-asset-management-system-design.md
 │                                       # 🆕 素材管理系统设计 v1.0（D1-D23 决策表）← 改素材必读
 │                                       #    已实现；渲染面接通（§15.9）；大画像/裁剪台 §15.10
@@ -304,6 +307,9 @@ docs/
 │                                       # ✅ 已实施（2026-11-15）P1a/P1b/P2 自动化部分；人工矩阵未跑，
 │                                       #    Chromium 上 S7 待人工验证（在那之前插件在 Chromium 上保持禁用）
 │                                       # 红线 A/C/D + 双层牢笼帧 + 金丝雀自检；Dexie v36 三张新表
+├── planning/2026-11-11-playtest-feedback-design.md
+│                                       # 🆕 实机测试数据收集与反馈设计（✅ 已实施，离线全过、待真机复测）
+│                                       # Dexie v37 设备本地表 `playtestEvents`/`playtestReports`（不进备份），支持按账号与批次隔离
 └── 《命定之诗》内容二创与素材使用授权协议.md  # 项目需遵守的外部授权
 ```
 

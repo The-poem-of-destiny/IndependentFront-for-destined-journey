@@ -6,6 +6,7 @@ import type { ReplayRules } from '../replay';
 import { applyPatches, normalizeVariables } from '../patch';
 import { checkFloorValues } from '../floor-backup';
 import { changesBetween } from '../changes';
+import { parseQuestDeliveryLedger } from '../delivery';
 import { attackPlan, LOCAL_COMBAT_ENABLED } from './combat';
 import { discardPlan, equipPlan, linkPlan, unequipPlan, usePlan } from './inventory';
 import { integer, key, lookup, row, safeKey, type Plan, type Row } from './shared';
@@ -157,9 +158,17 @@ export function applyLocalAction(
     true,
   );
   verify(current.stat, operations);
+  const preservedDeliveries = parseQuestDeliveryLedger(parent.runtime.questDeliveries);
+  const { questDeliveries: _ignoredParentDeliveries, ...parentRuntime } = structuredClone(
+    parent.runtime,
+  );
+  const { questDeliveries: _ignoredCurrentDeliveries, ...currentRuntime } = current.runtime;
   const runtime: Row = {
-    ...structuredClone(parent.runtime),
-    ...current.runtime,
+    ...parentRuntime,
+    ...currentRuntime,
+    ...(Object.keys(preservedDeliveries).length > 0
+      ? { questDeliveries: preservedDeliveries }
+      : {}),
     messageId: parent.runtime.messageId,
     kind: 'local',
     localAction: parsed.data.kind,
@@ -200,6 +209,7 @@ function clearReply(runtime: Row) {
     'prepared',
     'giftExample',
     'gift',
+    'delivery',
     'correction',
     'originalRaw',
     'choices',
@@ -238,9 +248,17 @@ export function applyFloorEdit(
       )
     : { stat: normalized, runtime: {}, warnings: [] };
   delete next.stat.$internal;
+  const preservedDeliveries = parseQuestDeliveryLedger(parent.runtime.questDeliveries);
+  const { questDeliveries: _ignoredParentDeliveries, ...parentRuntime } = structuredClone(
+    parent.runtime,
+  );
+  const { questDeliveries: _ignoredNextDeliveries, ...nextRuntime } = next.runtime;
   const runtime: Row = {
-    ...structuredClone(parent.runtime),
-    ...next.runtime,
+    ...parentRuntime,
+    ...nextRuntime,
+    ...(Object.keys(preservedDeliveries).length > 0
+      ? { questDeliveries: preservedDeliveries }
+      : {}),
     kind: 'local',
     localAction: 'edit',
     meta,

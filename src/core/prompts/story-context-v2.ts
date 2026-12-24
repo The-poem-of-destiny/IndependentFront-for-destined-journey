@@ -362,6 +362,10 @@ export async function buildStoryContextV2Messages(
       selection.zones[zone] = selection.zones[zone].filter((r) => keep.has(r.key));
     }
     selection.diagnostics.selectedKeys = selection.zones[5].map((r) => r.key);
+    selection.diagnostics.zone5LoreChars = selection.zones[5].reduce(
+      (sum, r) => sum + r.entry.content.length,
+      0,
+    );
     selection.diagnostics.budgetDroppedKeys = budgetDroppedLoreKeys;
     for (const decision of selection.diagnostics.decisions ?? []) {
       if (budgetDroppedLoreKeys.includes(decision.key)) {

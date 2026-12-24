@@ -1,0 +1,240 @@
+--- a/tests/core/turn/session.test.ts
++++ b/tests/core/turn/session.test.ts
+@@ -838,6 +838,145 @@
+           主角: { 金钱: 0, 背包: { 草药: { 数量: 20 } } },
+           任务列表: { 采药委托: { 状态: '进行中' } },
+         });
++    });
++
++    it.each([
++      ['未指定接收方自用', '将20株草药交至药铺', false, false],
++      ['已指定接收方自用', regularObjective, false, false],
++      ['给药商的私下赠礼', regularObjective, true, false],
++      ['正常分批交至药铺', '将20株草药交至药铺', false, true],
++      ['正常分批交给药商', regularObjective, true, true],
++    ] as const)('round4-分批入账须关联任务 %s', async (id, objective, transfer, related) => {
++      const c = await startDeliverySave(id, 20, objective);
++      const debit = { op: 'delta', path: heroHerb + '/数量', value: -10 };
++      const firstOps = [
++        debit,
++        ...(transfer
++          ? [
++              {
++                op: 'insert',
++                path: merchantHerb,
++                value: { 数量: 10, 品质: '普通', 标签: ['材料'] },
++              },
++            ]
++          : []),
++        ...(related
++          ? [
++              {
++                op: 'replace',
++                path: '/任务列表/采药委托/进展',
++                value: '任务已交 10 株，还差 10 株',
++              },
++            ]
++          : []),
++      ];
++      transport.mockResolvedValueOnce({
++        raw: reply(...firstOps).replace(
++          '正文',
++          related
++            ? '药铺登记首批委托交货。'
++            : transfer
++              ? '药商收下私人赠礼，不计委托。'
++              : '自用十株草药熬制药汤，委托尚未交货。',
++        ),
++        metrics,
++      });
++      const first = await c.localSession.generate({
++        saveId: id,
++        expected: initial,
++        client,
++        input: related
++          ? '交付首批10株委托草药'
++          : transfer
++            ? '自费送药商10株草药作私人谢礼，不抵委托'
++            : '用10株草药煎药自用，不交委托',
++        mode: 'next',
++        signal: controller.signal,
++      });
++      expect(first.status).toBe('saved');
++      const branch = (await store.branch(id))!;
++      const secondOps = [
++        debit,
++        ...(transfer ? [{ op: 'delta', path: merchantHerb + '/数量', value: 10 }] : []),
++        ...rewardOps,
++      ];
++      transport.mockResolvedValueOnce({ raw: reply(...secondOps), metrics });
++      const second = await c.localSession.generate({
++        saveId: id,
++        expected: branch.head,
++        client,
++        input: '把最后10株草药交付委托并领款',
++        mode: 'next',
++        signal: controller.signal,
++      });
++      const final = (await store.branch(id))!.floor.data.stat;
++      const evidence = JSON.stringify({
++        id,
++        ledger: branch.floor.data.runtime.questDeliveries,
++        hero: final.主角,
++        quest: final.任务列表,
++      });
++      expect(second.status, evidence).toBe(related ? 'saved' : 'draft');
++      expect(final).toMatchObject(
++        related
++          ? { 主角: { 金钱: 350 }, 任务列表: { 采药委托: { 状态: '已完成' } } }
++          : {
++              主角: { 金钱: 0, 背包: { 草药: { 数量: 10 } } },
++              任务列表: { 采药委托: { 状态: '进行中' } },
++            },
++      );
++    });
++
++    it('round4-指定赠礼不能抵消同物品同接收方的委托', async () => {
++      const id = '指定赠礼和交付';
++      const c = await startDeliverySave(id, 20, regularObjective);
++      const gift = { item: '草药', recipient: '药商', quantity: 20 };
++      transport.mockResolvedValueOnce({
++        raw: reply({ op: 'move', from: heroHerb, to: merchantHerb }).replace(
++          '正文',
++          '药商收下私人赠礼，委托仍需另行交付。',
++        ),
++        metrics,
++      });
++      const first = await c.localSession.generate({
++        saveId: id,
++        expected: initial,
++        client,
++        gift,
++        input: giftInput(c.opening.stat, gift),
++        mode: 'next',
++        signal: controller.signal,
++      });
++      expect(first.status, first.status === 'draft' ? first.draft.error : undefined).toBe('saved');
++      const branch = (await store.branch(id))!;
++      expect(branch.floor.data.runtime.gift).toEqual(gift);
++      expect(branch.floor.data.stat).toMatchObject({
++        主角: { 金钱: 0 },
++        关系列表: { 药商: { 背包: { 草药: { 数量: 20 } } } },
++        任务列表: { 采药委托: { 状态: '进行中' } },
++      });
++      transport.mockResolvedValueOnce({ raw: reply(...rewardOps), metrics });
++      const second = await c.localSession.generate({
++        saveId: id,
++        expected: branch.head,
++        client,
++        input: '直接领取草药委托报酬',
++        mode: 'next',
++        signal: controller.signal,
++      });
++      const final = (await store.branch(id))!.floor.data.stat;
++      const evidence = JSON.stringify({
++        gift: branch.floor.data.runtime.gift,
++        ledger: branch.floor.data.runtime.questDeliveries,
++        hero: final.主角,
++        quest: final.任务列表,
++      });
++      expect(second.status, evidence).toBe('draft');
++      expect(branch.floor.data.runtime.questDeliveries).toBeUndefined();
++      expect(final).toMatchObject({
++        主角: { 金钱: 0 },
++        任务列表: { 采药委托: { 状态: '进行中' } },
++      });
+     });
+
+     it.each([true, false])(
+--- a/tests/core/state/delivery-settlement.test.ts
++++ b/tests/core/state/delivery-settlement.test.ts
+@@ -469,6 +469,89 @@
+   },
+ );
+
++it.each([false, true])(
++  'round4-两笔交付各自核对本笔开始时的余额，第二笔覆写 %s',
++  async (replace) => {
++    await seedTurnState(20, 100);
++    const a = 'order-a',
++      b = 'order-b';
++    const changes = {
++      characters: {
++        replace: replace
++          ? [{ name: '林远', path: 'money', value: 100, deliveryId: b, order: 1 }]
++          : [],
++        delta: [
++          { name: '林远', path: 'money', amount: 350, deliveryId: a, order: 3 },
++          { name: '林远', path: 'money', amount: 50, deliveryId: b, order: 3 },
++        ],
++      },
++      items: {
++        consume: [a, b].map((deliveryId) => ({
++          owner: '林远',
++          target: '银叶草',
++          quantity: 10,
++          deliveryId,
++          order: 2,
++        })),
++      },
++    };
++    globalThis.fetch = mockSequentialResponses([
++      '林远分两笔各交付10株银叶草，分别收到350和50金币。',
++      [
++        '<json>{"delta_time":30}</json>',
++        '<item_update_request target="银叶草" operation="consume" quantity="10" owner="林远" deliveryId="order-a">交付 10 株</item_update_request>',
++        '<char_update_request target="林远" deliveryId="order-a">收到报酬 350 金币</char_update_request>',
++        '<item_update_request target="银叶草" operation="consume" quantity="10" owner="林远" deliveryId="order-b">交付 10 株</item_update_request>',
++        '<char_update_request target="林远" deliveryId="order-b">收到报酬 50 金币</char_update_request>',
++      ].join('\n'),
++      '<json>' + JSON.stringify(changes) + '</json>',
++    ]);
++    const orch = new AgentOrchestrator({
++      pipeline: THREE_STAGE_PIPELINE,
++      context: {
++        userInput: '分两笔各交付10株银叶草',
++        history: [],
++        worldBooks: [],
++        characters: await getCharacters(SAVE_ID),
++        variables: {},
++        plotEvents: [],
++        memories: [],
++        agentOutputs: new Map(),
++      },
++      agentConfigs: ['story', 'request_dispatcher', 'vars_update'].map(makeConfig),
++      endpoints: [makeEndpoint()],
++      saveId: SAVE_ID,
++      sourceTurnKey: 'two-orders',
++    });
++    const run = await orch.run();
++    const hero = (await getCharacters(SAVE_ID))[0];
++    const actual = {
++      money: hero.money,
++      herbs: hero.inventory.find((i) => i.name === '银叶草')?.quantity ?? 0,
++      orders: run.deliverySettlement?.outcomes.map((x) => [x.deliveryId, x.status]),
++    };
++    expect(actual, JSON.stringify(actual)).toEqual(
++      replace
++        ? {
++            money: 450,
++            herbs: 10,
++            orders: [
++              [a, 'committed'],
++              [b, 'failed'],
++            ],
++          }
++        : {
++            money: 500,
++            herbs: 0,
++            orders: [
++              [a, 'committed'],
++              [b, 'committed'],
++            ],
++          },
++    );
++  },
++);
++
+ describe('CTX-01: 第 12 → 14 → 15 回合完整路径与防双入库', () => {
+   it('第 12 回合首建 8 株 → 第 14 回合 add 4（modify 不改数）= 12 株 → 第 15 回合先 +8 后 -20 = 0 株 + 350 金币 + 回执 + 任务完成', async () => {
+     // 1. 第 12 回合：从空背包经 entity_gen 首次入库 8 株

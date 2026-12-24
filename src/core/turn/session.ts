@@ -6,6 +6,7 @@ import { assemblePrompt } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
 import { giftInput, type GiftIntent } from './gift';
+import { deliveryInput, type DeliveryIntent } from './delivery';
 import { discussionText, editedReply, historyText } from './settle';
 import { TransportError } from './transport';
 import { runPresetPlugin } from './preset-plugin';
@@ -54,6 +55,7 @@ type SavedPrompt = {
   eventState?: EventState;
   selection?: TurnSelection;
   gift?: GiftIntent;
+  delivery?: DeliveryIntent;
   request: TurnRequest;
   sources: PromptTrace;
   template: TemplateState;
@@ -61,6 +63,7 @@ type SavedPrompt = {
 };
 type TurnInput = {
   gift?: GiftIntent;
+  delivery?: DeliveryIntent;
   saveId: string;
   expected: Head;
   client: TurnClient;
@@ -105,8 +108,8 @@ function attempt(expected: Head, parent: string, input: string, retry?: FloorDra
 }
 
 function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt {
-  const { request, sources, template, presetSnapshot, gift, eventState, selection } = (runtime ??
-    {}) as Partial<SavedPrompt>;
+  const { request, sources, template, presetSnapshot, gift, delivery, eventState, selection } =
+    (runtime ?? {}) as Partial<SavedPrompt>;
   if (
     !request ||
     !sources ||
@@ -128,6 +131,7 @@ function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt 
     ...(presetSnapshot ? { presetSnapshot } : {}),
     ...(eventState ? { eventState } : {}),
     ...(gift ? { gift } : {}),
+    ...(delivery ? { delivery } : {}),
     ...(saved.data ? { selection: saved.data } : {}),
   };
 }
@@ -199,6 +203,9 @@ export class TurnSession {
     };
     const sampling: Record<string, unknown> = { ...card.sampling, ...connection };
     const context = Math.min(card.context, client.context ?? card.context);
+    if (!original && args.gift && args.delivery) throw new Error('不能同时指定赠礼和交付目标');
+    if (!original && args.delivery && deliveryInput(base.stat, args.delivery) !== draft.input)
+      throw new Error('交付行动已修改，请重新选择交付目标或改为自由输入');
     let prompt: SavedPrompt;
     if (original) {
       prompt = structuredClone(savedPrompt(retry ? retry.runtime : reply.data.runtime));
@@ -303,6 +310,7 @@ export class TurnSession {
         ...(extra?.selection ? { selection: extra.selection } : {}),
         ...(extra?.eventState ? { eventState: extra.eventState } : {}),
         ...(args.gift ? { gift: structuredClone(args.gift) } : {}),
+        ...(args.delivery ? { delivery: structuredClone(args.delivery) } : {}),
         request: {
           model: client.model,
           provider: client.provider,
@@ -330,6 +338,8 @@ export class TurnSession {
     }
     // 赠礼标记仅用于恢复输入栏。玩家改写行动后按实际文字处理。
     if (prompt.gift && giftInput(prompt.gift) !== draft.input) delete prompt.gift;
+    if (original && prompt.delivery && deliveryInput(base.stat, prompt.delivery) !== draft.input)
+      throw new Error('原始交付行动与父楼不一致，请重新组装');
     if (client.transport.plan) {
       const wire = await client.transport.plan(prompt.request);
       if (original && !deepEqualVars(wire, prompt.request.wire))
@@ -348,7 +358,15 @@ export class TurnSession {
   private settle(prepared: Prepared) {
     const { draft, base, prompt } = prepared;
     draft.stage = 'settle';
-    const data = replay(this.rules, base, draft.input, draft.raw, prompt.sources.seed);
+    const data = replay(
+      this.rules,
+      base,
+      draft.input,
+      draft.raw,
+      prompt.sources.seed,
+      prompt.delivery,
+      prompt.gift,
+    );
     data.runtime = {
       ...data.runtime,
       ...forStorage(prompt),

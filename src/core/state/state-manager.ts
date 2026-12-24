@@ -16,6 +16,8 @@ import type {
   StatePatch,
   StatePatchOp,
   StateCommitResult,
+  DeliveryNetContract,
+  DeliverySettlementOutcome,
   GameEvent,
   CharacterState,
   MemoryRecord,
@@ -86,6 +88,16 @@ import {
   type PlayerEditUndoToken,
 } from '../variables/state-tree-edit';
 import { resolveCharacterByName, validateStatePatch } from './patch-rules';
+import {
+  clearDeliveryConflictInPlace,
+  formatDeliveryConflictNotice,
+  isDeliveryAlreadySettled,
+  makeDeliverySettlementKey,
+  recordDeliveryConflictInPlace,
+  recordDeliverySettledInPlace,
+  rehearseAndVerifyDeliveryBundle,
+  verifyDeliveryNetContract,
+} from './delivery-settlement';
 import type { CharacterDefinition, CharacterNarrativeUpdate } from '../types/types-character';
 import type {
   PluginErrorCode,
@@ -181,6 +193,21 @@ import type { EjsVarsDiff } from '../ejs/ejs-vars-diff';
 export interface StateManagerConfig {
   saveId: string;
   onMaintenanceWarning?: (message: string) => void;
+}
+
+/** `StateManager.commitDeliverySettlement` 入参（CTX-01 第 3/4 步） */
+export interface DeliverySettlementCommitRequest {
+  sourceTurnKey: string;
+  deliveryId: string;
+  patches: readonly StatePatch[];
+  questNames?: readonly string[];
+  itemNames?: readonly string[];
+  receiptNames?: readonly string[];
+  /** 前置校验失败（如回执生成失败、缺少必需扣货、非法数量）；非空时直接记冲突拒绝提交 */
+  preflightErrors?: readonly string[];
+  /** 锁内事务按最新实际状态复核的预期净变更契约（金钱/FP/物品与回执/任务终态与反矛盾） */
+  netContract?: DeliveryNetContract;
+  isCurrent?: () => boolean;
 }
 
 /** 玩家在游玩中主动修订的叙事人设；只开放三个玩家可写正式字段。 */
@@ -671,6 +698,244 @@ export class StateManager {
       );
       this.events.push(...events);
       return events;
+    });
+  }
+
+  /**
+   * 交付原子结算（CTX-01 第 3/4 步）：
+   * - 进本存档写锁 + 单 Dexie 事务（与 `commitDomainCommand` 相同事务语义）；
+   * - 锁内按 `(saveId, sourceTurnKey, deliveryId)` 检查幂等去重：已结算直接返回 `duplicate`；
+   * - 锁内对新鲜角色快照再用 `PatchRehearsal` 复核，随后 `applyPatchesAtomic` 全量原子执行
+   *   （覆盖角色、物品、金钱、命运点、回执与任务等档案字段，任一失败全事务回滚）；
+   * - 成功时在同一事务写入已结算账本并清理同回合旧冲突；失败时保留状态原样，仅记冲突待核供后续补建约束。
+   */
+  async commitDeliverySettlement(
+    request: DeliverySettlementCommitRequest,
+  ): Promise<DeliverySettlementOutcome> {
+    const questNames = [...(request.questNames ?? [])];
+    const itemNames = [...(request.itemNames ?? [])];
+    const receiptNames = [...(request.receiptNames ?? [])];
+    const preflightErrors = [...(request.preflightErrors ?? [])].filter(Boolean);
+
+    return withSaveWriteLock(this.saveId, async () => {
+      assertCurrentTurn(request.isCurrent);
+      const db = getDatabase();
+      const key = makeDeliverySettlementKey(this.saveId, request.sourceTurnKey, request.deliveryId);
+
+      // 1. 先检查幂等去重：即使本轮重复调用带有 preflightErrors，已结算的同键也按 duplicate 处理，绝不重发
+      const existingProfile = await getProfile(this.saveId);
+      if (
+        isDeliveryAlreadySettled(
+          existingProfile,
+          this.saveId,
+          request.sourceTurnKey,
+          request.deliveryId,
+        )
+      ) {
+        return {
+          deliveryId: request.deliveryId,
+          saveId: this.saveId,
+          sourceTurnKey: request.sourceTurnKey,
+          status: 'duplicate',
+          questNames,
+          itemNames,
+          receiptNames,
+          errors: [],
+          patchesApplied: 0,
+        };
+      }
+
+      const failAndRecordConflict = async (
+        errors: string[],
+      ): Promise<DeliverySettlementOutcome> => {
+        const conflictNotice = formatDeliveryConflictNotice({
+          deliveryId: request.deliveryId,
+          questNames,
+          itemNames,
+          errors,
+        });
+        // 仅记录冲突账本（供后续摘要补建约束），绝不修改角色、库存、金钱、任务或已结算账本
+        try {
+          const freshProfile = await getProfile(this.saveId);
+          recordDeliveryConflictInPlace(freshProfile, {
+            deliveryId: request.deliveryId,
+            sourceTurnKey: request.sourceTurnKey,
+            questNames,
+            itemNames,
+            receiptNames,
+            errors,
+            conflictNotice,
+            recordedAt: Date.now(),
+          });
+          await updateProfile(freshProfile);
+        } catch (conflictErr) {
+          console.warn('[StateManager] 交付冲突记录写入失败（不影响回滚判定）:', conflictErr);
+        }
+        return {
+          deliveryId: request.deliveryId,
+          saveId: this.saveId,
+          sourceTurnKey: request.sourceTurnKey,
+          status: 'failed',
+          questNames,
+          itemNames,
+          receiptNames,
+          errors,
+          conflictNotice,
+          patchesApplied: 0,
+        };
+      };
+
+      if (preflightErrors.length > 0) {
+        return failAndRecordConflict(preflightErrors);
+      }
+      if (request.patches.length === 0) {
+        return failAndRecordConflict([`交付「${request.deliveryId}」无可提交的状态变更`]);
+      }
+
+      try {
+        const txResult = await db.transaction(
+          'rw',
+          [db.characters, db.saveProfiles, db.saves, db.memories, db.plotEvents],
+          async () => {
+            assertCurrentTurn(request.isCurrent);
+            const scope = createCommitScope();
+            this.commitScope = scope;
+            try {
+              const profile = await this.readProfile();
+              if (
+                isDeliveryAlreadySettled(
+                  profile,
+                  this.saveId,
+                  request.sourceTurnKey,
+                  request.deliveryId,
+                )
+              ) {
+                return { status: 'duplicate' as const, events: [] as GameEvent[] };
+              }
+
+              // 锁内冻结本笔执行前的权威快照（深拷贝，避免被 applyPatchesAtomic 就地修改）
+              const beforeProfile = structuredClone(profile);
+              const beforeChars = structuredClone(await this.readCharacters());
+
+              // 1) 提交前：按锁内最新权威状态预演并核验整笔净变更契约（金钱/FP/物品与回执/任务终态与反矛盾）
+              const rehearsal = rehearseAndVerifyDeliveryBundle({
+                deliveryId: request.deliveryId,
+                patches: request.patches,
+                beforeCharacters: beforeChars,
+                beforeProfile,
+                contract: request.netContract,
+              });
+              if (!rehearsal.ok) {
+                throw new Error(rehearsal.errors.join('；'));
+              }
+
+              const events = await this.applyPatchesAtomic(request.patches, {
+                fpReason: '交付结算',
+                clampFpSpend: false,
+                checkItemStock: true,
+              });
+
+              // 2) 提交后（同事务内、落库刷盘前）：用实际执行结果 (afterChars, afterProfile) 再次核对净变更契约；
+              //    任一偏离直接抛错，由 Dexie 事务整笔回滚本笔交付（保留先前已提交交付）
+              const afterChars = await this.readCharacters();
+              const afterProfile = await this.readProfile();
+              if (request.netContract) {
+                const postErrors = verifyDeliveryNetContract({
+                  deliveryId: request.deliveryId,
+                  contract: request.netContract,
+                  patches: request.patches,
+                  beforeCharacters: beforeChars,
+                  afterCharacters: afterChars,
+                  beforeProfile,
+                  afterProfile,
+                });
+                if (postErrors.length > 0) {
+                  throw new Error(postErrors.join('；'));
+                }
+              }
+
+              recordDeliverySettledInPlace(afterProfile, {
+                key,
+                saveId: this.saveId,
+                sourceTurnKey: request.sourceTurnKey,
+                deliveryId: request.deliveryId,
+                settledAt: Date.now(),
+                questNames,
+                itemNames,
+                receiptNames,
+              });
+              clearDeliveryConflictInPlace(afterProfile, request.sourceTurnKey, request.deliveryId);
+              await this.persistProfile(afterProfile);
+
+              await this.flushCommitScope(scope);
+              const save = await getSave(this.saveId);
+              if (save) await saveSaveSlot(save);
+              return { status: 'committed' as const, events };
+            } finally {
+              this.commitScope = null;
+            }
+          },
+        );
+
+        if (txResult.status === 'duplicate') {
+          return {
+            deliveryId: request.deliveryId,
+            saveId: this.saveId,
+            sourceTurnKey: request.sourceTurnKey,
+            status: 'duplicate',
+            questNames,
+            itemNames,
+            receiptNames,
+            errors: [],
+            patchesApplied: 0,
+          };
+        }
+
+        this.events.push(...txResult.events);
+        logEngine(
+          'info',
+          'state.delivery_settlement',
+          `交付「${request.deliveryId}」原子结算成功（${request.patches.length} 条补丁）`,
+          () => ({
+            deliveryId: request.deliveryId,
+            sourceTurnKey: request.sourceTurnKey,
+            questNames,
+            itemNames,
+            receiptNames,
+            patchesApplied: request.patches.length,
+          }),
+          { saveId: this.saveId },
+        );
+        return {
+          deliveryId: request.deliveryId,
+          saveId: this.saveId,
+          sourceTurnKey: request.sourceTurnKey,
+          status: 'committed',
+          questNames,
+          itemNames,
+          receiptNames,
+          errors: [],
+          patchesApplied: request.patches.length,
+        };
+      } catch (err) {
+        if (request.isCurrent && !request.isCurrent()) throw err;
+        const message = err instanceof Error ? err.message : String(err);
+        logEngine(
+          'warn',
+          'state.delivery_settlement',
+          `交付「${request.deliveryId}」原子结算失败并已回滚`,
+          () => ({
+            deliveryId: request.deliveryId,
+            sourceTurnKey: request.sourceTurnKey,
+            questNames,
+            itemNames,
+            receiptNames,
+            error: message,
+          }),
+          { saveId: this.saveId },
+        );
+        return failAndRecordConflict([message]);
+      }
     });
   }
 

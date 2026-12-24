@@ -225,6 +225,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   🔴 checkQuota 在 image_prompt 侧链**之前**（D32）；限额拒绝时
 │   │                                      **绝不丢弃标记** —— 什么都不做，让它落到「无记录」格渲染成
 │   │                                      手动按钮（D21）。off 档标记照扫（否则会漏成文本）但不建记录
+│   ├── story-archive-status.ts      ← 🆕 [2026-12-22 / CTX-03] 后台归档细化状态汇总与 ChatFlow 进度/重试提示视图模型
 │   ├── endpoint-resolver.ts          ← [F10] Agent API 池绑定的 fail-closed 纯解析器（pool id → ApiEndpoint）：
 │   │                                   「未设置（可走默认）」与「显式绑定但解析不到（stale，**绝不 reroute**）」
 │   │                                   语义拆分的**唯一实现**（game-pipeline buildAgentConfigs / 侧链

@@ -7,11 +7,211 @@ type Stat = Record<string, unknown>;
 type Normalize = (value: Stat) => Stat;
 type Path = string[];
 
+type BagEntry = {
+  path: Path;
+  owner: string;
+  item: string;
+  count: number;
+  signature: Stat;
+};
+
+type Touch = {
+  path: Path;
+  owner: string;
+  item: string;
+  count: number;
+  debit: boolean;
+  credit: boolean;
+  creditAfterDebit: boolean;
+  preDebitAcquire: number;
+  debited: number;
+  credited: number;
+  snapshots: Stat[];
+};
+
+export type InventoryFlow = {
+  path: Path;
+  owner: string;
+  item: string;
+  before: number;
+  after: number;
+  acquired: number;
+  debited: number;
+  credited: number;
+  creditAfterDebit?: boolean;
+  snapshots: Stat[];
+};
+
 // 只有单条命令自身不适用时才继续。内容包失效、运行时异常和宿主安全错误仍交给草稿处理。
 class SkippedOperation extends Error {}
 
 function record(value: unknown): value is Stat {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function itemSignature(item: Stat): Stat {
+  const copy: Stat = { ...item, 数量: 0 };
+  if (copy._隐藏 === false) delete copy._隐藏;
+  return copy;
+}
+
+function bagQty(value: unknown): number {
+  if (!record(value) || typeof value.数量 !== 'number' || !Number.isFinite(value.数量)) return 0;
+  return value.数量 > 0 ? value.数量 : 0;
+}
+
+function readBags(state: Stat): Map<string, BagEntry> {
+  const entries = new Map<string, BagEntry>();
+  const addBag = (owner: string, pathPrefix: Path, bag: unknown) => {
+    if (!record(bag)) return;
+    for (const [item, value] of Object.entries(bag)) {
+      if (!record(value)) continue;
+      const path = [...pathPrefix, item];
+      entries.set(JSON.stringify(path), {
+        path,
+        owner,
+        item,
+        count: bagQty(value),
+        signature: itemSignature(value),
+      });
+    }
+  };
+  if (record(state.主角)) addBag('主角', ['主角', '背包'], state.主角.背包);
+  if (record(state.关系列表)) {
+    for (const [actor, value] of Object.entries(state.关系列表)) {
+      if (record(value)) addBag(actor, ['关系列表', actor, '背包'], value.背包);
+    }
+  }
+  return entries;
+}
+
+// 逐条记录背包物品的采集、扣减与入账轨迹，供交付一致性校验核算，不干预原卡常规写入。
+function recordInventoryStep(
+  touched: Map<string, Touch>,
+  openDebits: Map<string, number>,
+  initialBags: Map<string, BagEntry>,
+  beforeBags: Map<string, BagEntry>,
+  afterBags: Map<string, BagEntry>,
+) {
+  const keys = new Set<string>([...beforeBags.keys(), ...afterBags.keys()]);
+  const diffs: Array<{
+    key: string;
+    path: Path;
+    owner: string;
+    item: string;
+    before: BagEntry | undefined;
+    after: BagEntry | undefined;
+    delta: number;
+  }> = [];
+
+  for (const key of keys) {
+    const before = beforeBags.get(key);
+    const after = afterBags.get(key);
+    const prevCount = before?.count ?? 0;
+    const nextCount = after?.count ?? 0;
+    const delta = nextCount - prevCount;
+    const sigChanged =
+      before !== undefined &&
+      after !== undefined &&
+      !deepEqualVars(before.signature, after.signature);
+    if (delta === 0 && !sigChanged) continue;
+    const sample = after ?? before!;
+    diffs.push({
+      key,
+      path: sample.path,
+      owner: sample.owner,
+      item: sample.item,
+      before,
+      after,
+      delta,
+    });
+  }
+
+  // 同一步 move 等跨人转移先计扣减再计入账，避免把转入误记为独立采集。
+  diffs.sort((a, b) => (a.delta < 0 ? 0 : 1) - (b.delta < 0 ? 0 : 1));
+
+  for (const diff of diffs) {
+    const { key, path, owner, item, before, after, delta } = diff;
+    const prior = touched.get(key);
+    const snapshots = prior ? prior.snapshots : [];
+    if (!prior) {
+      const init = initialBags.get(key);
+      if (init) snapshots.push(init.signature);
+      else if (before) snapshots.push(before.signature);
+    }
+    if (after) snapshots.push(after.signature);
+
+    let open = openDebits.get(item) ?? 0;
+    let preDebitAcquire = prior?.preDebitAcquire ?? 0;
+    let creditAfterDebit = prior?.creditAfterDebit ?? false;
+    let debited = prior?.debited ?? 0;
+    let credited = prior?.credited ?? 0;
+
+    if (delta < 0) {
+      const amount = -delta;
+      debited += amount;
+      open += amount;
+    } else if (delta > 0) {
+      credited += delta;
+      if (prior?.debit) {
+        creditAfterDebit = true;
+        open = Math.max(0, open - delta);
+      } else {
+        const matched = Math.min(open, delta);
+        open -= matched;
+        preDebitAcquire += delta - matched;
+      }
+    }
+    openDebits.set(item, open);
+
+    touched.set(key, {
+      path,
+      owner,
+      item,
+      count: after?.count ?? 0,
+      debit: prior?.debit || delta < 0,
+      credit: prior?.credit || delta > 0,
+      creditAfterDebit,
+      preDebitAcquire,
+      debited,
+      credited,
+      snapshots,
+    });
+  }
+}
+
+function summarizeInventory(
+  initialBags: Map<string, BagEntry>,
+  finalBags: Map<string, BagEntry>,
+  touched: Map<string, Touch>,
+): InventoryFlow[] {
+  const flows: InventoryFlow[] = [];
+  for (const [key, entry] of touched.entries()) {
+    const {
+      path,
+      owner,
+      item,
+      debit,
+      creditAfterDebit,
+      preDebitAcquire,
+      debited,
+      credited,
+      snapshots,
+    } = entry;
+    flows.push({
+      path: [...path],
+      owner,
+      item,
+      before: initialBags.get(key)?.count ?? 0,
+      after: finalBags.get(key)?.count ?? 0,
+      acquired: debit ? preDebitAcquire : credited,
+      debited,
+      credited,
+      ...(creditAfterDebit ? { creditAfterDebit: true } : {}),
+      snapshots: structuredClone(snapshots),
+    });
+  }
+  return flows;
 }
 
 function pointer(value: unknown): Path {
@@ -209,6 +409,10 @@ export function applyPatches(initial: Stat, operations: unknown[], normalize: No
   let stat = structuredClone(initial);
   const warnings: string[] = [];
   const conversions: { operation: number; changes: TurnChange[] }[] = [];
+  const initialBags = readBags(initial);
+  let currentBags = initialBags;
+  const touched = new Map<string, Touch>();
+  const openDebits = new Map<string, number>();
   for (const [index, row] of operations.entries()) {
     const operation = index + 1;
     const paths = record(row)
@@ -221,6 +425,9 @@ export function applyPatches(initial: Stat, operations: unknown[], normalize: No
       const { next, changes, converted } = applyOne(stat, row, normalize);
       if (changes.length) conversions.push({ operation, changes });
       if (converted) warnings.push(label + '：原卡已转换变量');
+      const nextBags = readBags(next);
+      recordInventoryStep(touched, openDebits, initialBags, currentBags, nextBags);
+      currentBags = nextBags;
       stat = next;
     } catch (error) {
       if (error instanceof SkippedOperation)
@@ -229,5 +436,11 @@ export function applyPatches(initial: Stat, operations: unknown[], normalize: No
       else throw error;
     }
   }
-  return { stat, warnings, ...(conversions.length ? { conversions } : {}) };
+  const inventory = summarizeInventory(initialBags, currentBags, touched);
+  return {
+    stat,
+    warnings,
+    ...(conversions.length ? { conversions } : {}),
+    ...(inventory.length ? { inventory } : {}),
+  };
 }

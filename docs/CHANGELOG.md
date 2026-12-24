@@ -7,11 +7,28 @@
 
 ---
 
+## 2026-12-24 · 前后端分离网页部署、实机测试数据收集与内容包五步强校验｜分支 `feat/web-separation`，**已实施，离线全过、待公网真机复测**
+
+- **前后端分离与受控兜底转发**：新增独立公网后端 `server/web-app.ts` / `server/web-server.ts`（单文件构建 `npm run build:web-server` → `dist-server/web-server.mjs`）、`deploy/web/`（Dockerfile / docker-compose / nginx / `.env.web.example`）与浏览器直连通道 `src/core/api/direct-transport.ts`、`src/core/api/bff-base.ts`。公网模式默认纯浏览器直连且隐藏前端转发开关、锁定写回路由与服务器本地插件目录（`pluginsDir` 禁用）；显式开启转发时强制 `X-Poem-Auth` 会话验签（`server/security/proxy-auth.ts`）、RPM/并发限流（`server/security/rate-limiter.ts`）与 DNS 级 SSRF 防护（`server/security/ssrf-guard.ts`）。详见[公网网页版部署说明](reference/web-deployment.md)。
+- **实机测试数据收集与反馈**：新增 `src/core/types/types-playtest.ts`、`src/core/playtest/playtest-projection.ts`、`src/core/persistence/playtest-records.ts`、`src/ui/lib/playtest-client.ts`、`server/routes/playtest.ts`、`scripts/playtest-report.mjs` 及前端同意/评价/反馈/管理组件（接入楼层游戏页菜单「反馈」与消息右键「反馈这一段」）。Dexie **保留 v36 给插件系统三表**，将设备本地表 `playtestEvents` / `playtestReports` 顺延至 **v37**（`DB_VERSION = 37`，不进 FullBackup 与单存档导出，补齐 `v36 → v37` 升版单测），支持按账号与批次隔离。
+- **官方内容包五步强校验、双块物理隔离与预览锁**：新增 `src/core/content/pack-policy-runtime.ts`、`src/ui/lib/pack-policy.ts`、`src/ui/lib/web-preview-lock.ts` 与 `vite.config.ts` 构建期 ECDSA P-256 公钥校验（`npm run build:web` 缺公钥即阻断）；严格模式下解密前完成格式、密文 SHA-256、官方签名与 Discord 账号强绑定校验，世界书与预设落实双块物理隔离，保护区不落盘明文且全库/单档导入导出与调试导出剥离受保护内容。
+- **战斗协议排序修复**：`src/core/combat/sandbox/protocol.ts` 同序战斗协议条目改为按声明顺序稳定排列。
+
 ## 2026-12-23 互动式推进与角色登场
 
 - 新档可选择互动式推进，默认关闭。开启后正文逐节、逐段浮现，读完再显示行动选项。设置页不再单独控制正文演出。
 - 楼层正文用 `<beat/>` 分节。完整的 `<char_info>` 在原位显示角色卡，首次揭晓时播放扫光和粒子动画，重读历史时静态显示。
 - 登场卡沿用原卡立绘、配色和台词，支持直接打开档案、状态、装备、技能和背包。查看时暂停推进，编年史不显示尚未读完的楼层。详见[互动式推进](reference/turn-replay.md#互动式推进)。
+
+## 2026-12-22 · Story v2 交付一致性与上下文优化（CTX-01 至 CTX-06）｜分支 `fix/story-v2-ctx-01-06`，**已实施，离线全过、待真机复测**
+
+- **CTX-01 交付一致性（旧 Agent + 原卡）**：旧 Agent 新增显式 `add` 增量、结构化净额契约 `DeliveryNetContract` 与 `state/delivery-settlement.ts`、`StateManager.commitDeliverySettlement` 事务级写锁复核（按调度顺序演进工作态，防重放、余额覆盖、多余回执与矛盾终态，冲突仅回滚本笔并保留先提交交付与独立收入，结算冲突阻断虚假成功归档）；原卡在保留逐条结算规则的前提下接入 `turn/delivery.ts` 与 `InventoryFlow` 轨迹采集，支持同回合先采后交与分支本地跨回合已验证账本 `questDeliveries`（含复合委托按物品核算分批进度），预扣除显式赠礼并拦截自用、扣后回补、私人转交及遗漏扣货（保留可修正草稿）。同步内容仓 `request_dispatcher` / `vars_update` 提示词与示例。
+- **CTX-02 记忆召回预筛选与窗口预算**：`memory/story-recall.ts` 与 `agents/agent-orchestrator.ts` 引入默认 40 条 / 8,000 token 候选预筛选（「继续」场景回退、归档与来源双向关联），首轮及格式重试均按实际外发输出上限核算整包预算，超窗时跳过模型调用并回退本地补取。
+- **CTX-03 归档详情后台细化**：`memory/story-archive*.ts`、`persistence/database.ts`、`ui/lib/game-pipeline.ts` 与 `ui/lib/story-archive-status.ts` 将归档详情细化移出前台等待，简要归档先落库后恢复输入，后台按条串行细化并支持前台优先、锁内指纹复核与跨刷新恢复。
+- **CTX-04 实体生成世界书收窄与安全补查**：新增 `content/entity-lore-filter.ts`，在模板装配与 EJS 求值前按实体类型与场景裁剪可读世界书；统一注册与执行侧 `allowedToolIds` 白名单（`[]` 禁用全部、`undefined` 默认允许），`query_lore` 复用只读 EJS 渲染并抑制未安全展开的模板源码。
+- **CTX-05 状态更新分层投影**：`prompts/context-visibility.ts`、`placeholder-registry.ts`、`prompt-state-projection.ts` 与 `prompt-session-assembler.ts` 保留全员简表并按更新对象、物主与在场状态分层提供详情，统一去重背包与 `detailScope` 生命周期。
+- **CTX-06 资料选择稳定前缀与目录触发**：`content/lore-activation.ts`、`content/lore-selection.ts`、`prompts/story-context-v2.ts` 精简情境并将固定指令与稳定目录置前，同步内容仓炼金、材料采集与贸易等 4 条世界书触发与摘要。
+- 验证：引擎全量测试、53/53 专项验收用例（`round4-` / `recheck-` / `review-` / `round5-`）与静态检查全部通过；真实供应商计费/缓存命中、模型生成质量、真机恢复输入延迟与完整原卡长程对照仍待实机验证。详见[52 回合实测复核](reviews/2026-12-21-story-v2-52-turn-review.md)与[独立验收报告](reviews/2026-12-22-story-v2-acceptance.md)。
 
 ## 2026-12-22 恢复创意工坊
 

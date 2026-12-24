@@ -8,7 +8,7 @@
  * 🔴 格式定义与解析器同源（同 story-turn-summary.ts）。
  * 纯函数、无 I/O：请求由调用方发出。
  */
-import type { StoryArchiveDetail, StoryArchiveRecord } from '../types/types';
+import type { StoryArchiveDetail, StoryArchiveRecord, StoryMemorySource } from '../types/types';
 import { parseModelJson } from '../utils/model-json';
 import type { StoryTurn } from './memory-context';
 import { storyArchiveOutcomeLabel } from './story-archive';
@@ -36,7 +36,12 @@ const STORY_ARCHIVE_DETAIL_SYSTEM_PROMPT = [
 export function collectArchiveSourceTurns(
   turns: readonly StoryTurn[],
   archive: Pick<StoryArchiveRecord, 'coveredSegmentIds' | 'sourceTurnKey'> &
-    Partial<Pick<StoryArchiveRecord, 'coveredSources' | 'invalidatedReason'>>,
+    Partial<
+      Pick<
+        StoryArchiveRecord,
+        'coveredSources' | 'invalidatedReason' | 'sourceMessageIds' | 'sourceFingerprint'
+      >
+    >,
   segments: ReadonlyArray<{ id: string; sourceTurnKey: string }>,
 ): StoryTurn[] {
   const covered = new Set(archive.coveredSegmentIds);
@@ -45,6 +50,12 @@ export function collectArchiveSourceTurns(
   if (
     archive.invalidatedReason ||
     archive.coveredSegmentIds.some((id) => !selected.some((s) => s.id === id))
+  )
+    return [];
+  if (
+    archive.sourceFingerprint &&
+    archive.sourceMessageIds &&
+    !storyMemorySourcesMatch([archive as StoryMemorySource], turns)
   )
     return [];
   if (archive.coveredSources && !storyMemorySourcesMatch(archive.coveredSources, turns)) return [];

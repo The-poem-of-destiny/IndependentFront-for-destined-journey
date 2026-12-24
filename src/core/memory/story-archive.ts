@@ -16,8 +16,22 @@
 import type {
   StoryArchiveOutcome,
   StoryArchiveRecord,
+  StoryArchiveRetryRecord,
   StoryTurnSummaryRecord,
 } from '../types/types';
+
+/** 归档记录的后台细化扩展元数据（与 types.ts 兼容，不依赖 schema 升版）。 */
+export type StoryArchiveRecordWithMeta = StoryArchiveRecord & {
+  /** 后台写回时向量生成失败的原因（旧向量已清除，避免保留陈旧向量）。 */
+  embeddingError?: string;
+};
+
+/** 归档重试任务的后台状态元数据（跨刷新保留失败原因与重试次数）。 */
+export type StoryArchiveRetryRecordWithMeta = StoryArchiveRetryRecord & {
+  lastError?: string;
+  attemptCount?: number;
+  lastAttemptAt?: number;
+};
 import {
   type OpenStoryEvent,
   type StoryTurn,
@@ -167,6 +181,117 @@ export function buildStoryArchiveRecords(input: {
     });
   }
   return { records, rejected };
+}
+
+/** 单条归档重试任务的去重键：按归档 id 归一化，避免同一归档重复排队。 */
+export function storyArchiveRetryKey(
+  retry: Pick<StoryArchiveRetryRecord, 'sourceTurnKey' | 'archives'>,
+): string {
+  const ids = retry.archives
+    .map((archive) => archive.id)
+    .filter((id) => id !== '')
+    .sort();
+  return `${retry.sourceTurnKey}\u0000${ids.join(',')}`;
+}
+
+/**
+ * 按归档拆分成逐条持久化待细化任务：
+ * 同一回合产生多条归档时，一条失败不会让已完成的同批兄弟归档重复生成详情。
+ */
+export function buildStoryArchiveRetryRecords(input: {
+  saveId: string;
+  rawOutput: string;
+  archives: readonly StoryArchiveRecord[];
+  /** 仅当摘要本身未能在前台原子落库时附带，供后续原子重放。 */
+  summaries?: readonly StoryTurnSummaryRecord[];
+  now: number;
+  makeId: () => string;
+}): StoryArchiveRetryRecord[] {
+  const seenArchiveIds = new Set<string>();
+  const retries: StoryArchiveRetryRecord[] = [];
+  for (const archive of input.archives) {
+    if (seenArchiveIds.has(archive.id)) continue;
+    seenArchiveIds.add(archive.id);
+    retries.push({
+      id: input.makeId(),
+      saveId: input.saveId,
+      sourceTurnKey: archive.sourceTurnKey,
+      sourceMessageIds: [...archive.sourceMessageIds],
+      ...(archive.sourceFingerprint ? { sourceFingerprint: archive.sourceFingerprint } : {}),
+      rawOutput: input.rawOutput,
+      archives: [{ ...archive, detail: { ...archive.detail } }],
+      ...(input.summaries && input.summaries.length > 0
+        ? { summaries: input.summaries.map((s) => ({ ...s })) }
+        : {}),
+      coveredSegmentIds: [...archive.coveredSegmentIds],
+      coveredSources: [...(archive.coveredSources ?? [])],
+      coveredSegmentFingerprints: { ...(archive.coveredSegmentFingerprints ?? {}) },
+      createdAt: input.now,
+    });
+  }
+  return retries;
+}
+
+/** 将旧版把多条归档打包在同一行的重试记录拆分为逐条任务；单条任务原样返回。 */
+export function splitStoryArchiveRetryRecord(
+  retry: StoryArchiveRetryRecordWithMeta,
+  makeId: () => string,
+): StoryArchiveRetryRecordWithMeta[] {
+  if (retry.archives.length <= 1 || retry.invalidatedReason) return [retry];
+  return retry.archives.map((archive) => {
+    const coveredSet = new Set(archive.coveredSegmentIds);
+    const coveredSources =
+      archive.coveredSources ??
+      retry.coveredSources.filter((src) =>
+        archive.coveredSegmentIds.some((id) => id !== '') ? Boolean(src.sourceTurnKey) : false,
+      );
+    const coveredSegmentFingerprints =
+      archive.coveredSegmentFingerprints ??
+      Object.fromEntries(
+        Object.entries(retry.coveredSegmentFingerprints).filter(([id]) => coveredSet.has(id)),
+      );
+    return {
+      id: makeId(),
+      saveId: retry.saveId,
+      sourceTurnKey: archive.sourceTurnKey,
+      sourceMessageIds: [...archive.sourceMessageIds],
+      ...(archive.sourceFingerprint
+        ? { sourceFingerprint: archive.sourceFingerprint }
+        : retry.sourceFingerprint
+          ? { sourceFingerprint: retry.sourceFingerprint }
+          : {}),
+      rawOutput: retry.rawOutput,
+      archives: [{ ...archive, detail: { ...archive.detail } }],
+      ...(retry.summaries && retry.summaries.length > 0
+        ? { summaries: retry.summaries.map((s) => ({ ...s })) }
+        : {}),
+      coveredSegmentIds: [...archive.coveredSegmentIds],
+      coveredSources: [...coveredSources],
+      coveredSegmentFingerprints: { ...coveredSegmentFingerprints },
+      createdAt: retry.createdAt,
+      ...(retry.lastError ? { lastError: retry.lastError } : {}),
+      ...(retry.attemptCount !== undefined ? { attemptCount: retry.attemptCount } : {}),
+      ...(retry.lastAttemptAt !== undefined ? { lastAttemptAt: retry.lastAttemptAt } : {}),
+    };
+  });
+}
+
+/** 按归档去重待细化任务，保留最早的有效任务，避免重复调用模型。 */
+export function dedupeStoryArchiveRetries<T extends StoryArchiveRetryRecord>(
+  retries: readonly T[],
+): T[] {
+  const ordered = [...retries].sort(
+    (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
+  );
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const retry of ordered) {
+    const key = storyArchiveRetryKey(retry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(retry);
+  }
+  return result;
 }
 
 /** 第 2 区：全部有效归档的概括记录，形如历史年表（不按本轮话题筛选，计划 D20/D21）。 */

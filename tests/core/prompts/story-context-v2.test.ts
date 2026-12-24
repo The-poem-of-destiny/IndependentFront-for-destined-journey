@@ -569,6 +569,31 @@ describe('A14 完整预算分类与逐项预算移除', () => {
     expect(assessStoryContextBudget(d, 1).overBudget).toBe(true);
   });
 
+  it('onLore 回调记录选择器输入与预算裁剪后的下游第 5 区资料字数', async () => {
+    let loreDiag: import('../../../src/core/types/types').StoryLoreSelectionDiagnostics | undefined;
+    const ctx = makeContext(turns(2), '出售药剂');
+    ctx.characters = [
+      createDefaultCharacterState({ type: 'player', name: '玩家', location: '北城' }),
+    ];
+    const result = await buildStoryContextV2Messages({
+      ctx,
+      configs: [storyConfig],
+      worldBooks: [loreBook()],
+      presets: [makePreset([entry('固定模板', '固定模板规则', 0)])],
+      windowTurns: 1,
+      segments: [],
+      archives: [],
+      budgetChars: 0,
+      onLore: (diag) => {
+        loreDiag = diag;
+      },
+      selectLore: async () => '{"keep":["C1"],"extra":[]}',
+    });
+    expect(loreDiag?.selectorInputChars).toBeGreaterThan(0);
+    expect(loreDiag?.zone5LoreChars).toBe(0);
+    expect(result.diagnostics.budgetCategories?.turnLore.chars).toBe(0);
+  });
+
   it('同ID覆盖摘要语义修订，旧归档退出长期总览，改写摘要恢复第4区', async () => {
     const result = await budgetFixture(undefined, '', true);
     expect(result.diagnostics.archiveIds).toEqual([]);

@@ -39,7 +39,15 @@ import {
 } from '../content/worldbook-loader';
 import { parseSetvars, resolveGetvars, resolveRandoms } from './preset-loader';
 import { buildLoreDefinitions } from '../content/lore-definitions';
-import { buildZoneContext, filterZoneContent, getAgentZoneVisibility } from './context-visibility';
+import {
+  buildZoneContext,
+  filterZoneContent,
+  formatVarsUpdateActiveEffects,
+  formatVarsUpdateCharacterState,
+  formatVarsUpdateInventory,
+  formatVarsUpdateSkillState,
+  getAgentZoneVisibility,
+} from './context-visibility';
 import { defaultHistoryLayers } from './agent-templates';
 import { parseStoryTurnSummaryOutput } from '../memory/story-turn-summary';
 import { formatGameTime, getSeason, toGameDay, type GameTime } from '../time/time-system';
@@ -758,6 +766,11 @@ const PLUGIN_CONTEXT_HEADER =
 // Placeholder Registry
 // ═══════════════════════════════════════════════════════════
 
+function templateHasPlaceholder(template: string, name: string): boolean {
+  const re = new RegExp(`\\{\\{\\s*${name}(?::[^}]*)?\\s*\\}\\}`);
+  return re.test(template);
+}
+
 export const PLACEHOLDER_REGISTRY: Record<string, PlaceholderResolver> = {
   // ---- Global Placeholders (12) ----
 
@@ -820,7 +833,17 @@ export const PLACEHOLDER_REGISTRY: Record<string, PlaceholderResolver> = {
     if (!npcZone) return '';
     const visibility = getAgentZoneVisibility(agentId).npc;
     if (visibility === 'NONE') return '';
-    const body = filterZoneContent('npc', npcZone.content, visibility, agentId, ctx) || '';
+    let body: string;
+    if (agentId === 'vars_update') {
+      const effectiveTmpl = config.template || getDefaultTemplate(agentId);
+      body = formatVarsUpdateCharacterState(ctx.characters ?? [], ctx, {
+        includeInventory: !templateHasPlaceholder(effectiveTmpl, 'INVENTORY'),
+        includeStatusEffects: !templateHasPlaceholder(effectiveTmpl, 'ACTIVE_EFFECTS'),
+        includeSkills: !templateHasPlaceholder(effectiveTmpl, 'SKILL_STATE'),
+      });
+    } else {
+      body = filterZoneContent('npc', npcZone.content, visibility, agentId, ctx) || '';
+    }
     if (body === '') return '';
     // 🆕 2026-09-26：主角命运点数（FP，SaveProfile.fp 经 `statData.命运点数` 投影）。
     //    FP 不在 CharacterState 上，此前正文读不到；这里只给主角追加一行。
@@ -831,8 +854,11 @@ export const PLACEHOLDER_REGISTRY: Record<string, PlaceholderResolver> = {
     return `${body}\n命运点数(FP): ${fp}`;
   },
 
-  /** {{INVENTORY}} — 遍历所有角色的背包物品 */
-  INVENTORY: (ctx, _config, _params) => {
+  /** {{INVENTORY}} — 遍历所有角色的背包物品（vars_update 按 CTX-05 单源筛选仅展开详情角色） */
+  INVENTORY: (ctx, config, _params) => {
+    if (config.agentId === 'vars_update') {
+      return formatVarsUpdateInventory(ctx);
+    }
     const characters = ctx.characters ?? [];
     if (characters.length === 0) return '';
     const lines: string[] = [];
@@ -850,8 +876,11 @@ export const PLACEHOLDER_REGISTRY: Record<string, PlaceholderResolver> = {
     return lines.join('\n');
   },
 
-  /** {{SKILL_STATE}} — 主角/在场角色的技能清单（含开局初始技能声明） */
-  SKILL_STATE: (ctx, _config, _params) => {
+  /** {{SKILL_STATE}} — 主角/在场角色的技能清单（含开局初始技能声明；vars_update 按 CTX-05 单源筛选） */
+  SKILL_STATE: (ctx, config, _params) => {
+    if (config.agentId === 'vars_update') {
+      return formatVarsUpdateSkillState(ctx);
+    }
     const lines: string[] = [];
 
     // ① 落库技能（entity_gen 已生成的 / 已有角色的技能）
@@ -1089,8 +1118,11 @@ export const PLACEHOLDER_REGISTRY: Record<string, PlaceholderResolver> = {
     return `<recent_combat>\n${lines.join('\n')}\n</recent_combat>`;
   },
 
-  /** {{ACTIVE_EFFECTS}} — 提取所有角色的状态效果 */
-  ACTIVE_EFFECTS: (ctx, _config, _params) => {
+  /** {{ACTIVE_EFFECTS}} — 提取角色的状态效果（vars_update 按 CTX-05 单源分层筛选） */
+  ACTIVE_EFFECTS: (ctx, config, _params) => {
+    if (config.agentId === 'vars_update') {
+      return formatVarsUpdateActiveEffects(ctx);
+    }
     const characters = ctx.characters ?? [];
     if (characters.length === 0) return '';
     const lines: string[] = [];

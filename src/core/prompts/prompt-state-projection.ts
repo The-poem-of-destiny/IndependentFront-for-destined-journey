@@ -37,6 +37,15 @@ import type {
   StatusEffect,
 } from '../types/types';
 import { buildPlotThreadSnapshot } from '../plot/plot-threads';
+import {
+  VARS_UPDATE_PROJECTION_RULE_VERSION,
+  projectVarsUpdateDetailFields,
+  projectVarsUpdatePresentFields,
+  projectVarsUpdatePresentStatusSummary,
+  projectVarsUpdateRosterFields,
+  resolveVarsUpdateVisibility,
+  type VarsUpdateCharacterTier,
+} from './context-visibility';
 
 // ═══════════════════════════════════════════════════════════
 // 封闭 scope 联合
@@ -105,7 +114,8 @@ export type PromptDeltaOp =
   | { op: 'rebase'; reason: PromptRebaseReason };
 
 /** rebase 的控制原因（机器可读 token，供 T2 记日志 / 判据用） */
-export type PromptRebaseReason = 'narrative_changed' | 'narrative_truncated' | 'agent_changed';
+export type PromptRebaseReason =
+  'narrative_changed' | 'narrative_truncated' | 'agent_changed' | 'projection_rule_changed';
 
 /**
  * 读取型、幂等的状态投影 —— session assembler 保存的 diff 起点（设计 §5.2）。
@@ -116,6 +126,10 @@ export type PromptRebaseReason = 'narrative_changed' | 'narrative_truncated' | '
 export interface PromptStateProjection {
   /** 投影所属 Agent id（自校验：跨 Agent 的 diff 是调用方 bug → rebase） */
   agentId: string;
+  /** 投影规则版本（CTX-05：`vars_update` 写入规则版本，防旧会话复用全员基线） */
+  projectionRuleVersion?: string;
+  /** `vars_update` 角色分层归属（角色名 → detail / present / roster；非 vars_update 缺席） */
+  characterTiers?: Record<string, VarsUpdateCharacterTier>;
   /** 角色基础字段：角色名 → 字段名 → 值（不含资源 / 集合 / customFields） */
   characters: Record<string, Record<string, unknown>>;
   /** 角色资源：角色名 → 资源字段名 → 数值（hp/maxHp/mp/maxMp/sp/maxSp） */
@@ -388,10 +402,55 @@ export function projectPromptState(
 
   // characterId → 角色名（affections 的键是 id，AI 只认名字 —— 设计不变量 8）
   const nameById = new Map<string, string>();
+  const isVarsUpdate = agentId === 'vars_update';
+  const visibilityPlan = isVarsUpdate ? resolveVarsUpdateVisibility(context) : null;
+  const characterTiers: Record<string, VarsUpdateCharacterTier> | undefined = isVarsUpdate
+    ? {}
+    : undefined;
 
   for (const character of context.characters ?? []) {
     if (character.name === '') continue;
     if (!nameById.has(character.id)) nameById.set(character.id, character.name);
+
+    if (visibilityPlan && characterTiers) {
+      const tier = visibilityPlan.tierByName.get(character.name) ?? 'roster';
+      characterTiers[character.name] = tier;
+      if (tier === 'detail') {
+        characters[character.name] = projectVarsUpdateDetailFields(character);
+        resources[character.name] = {
+          hp: character.hp,
+          maxHp: character.maxHp,
+          mp: character.mp,
+          maxMp: character.maxMp,
+          sp: character.sp,
+          maxSp: character.maxSp,
+        };
+        inventory[character.name] = toNameMap(character.inventory ?? [], projectInventoryItem);
+        skills[character.name] = toNameMap(character.skills ?? [], projectSkill);
+        statusEffects[character.name] = toNameMap(
+          character.statusEffects ?? [],
+          projectStatusEffect,
+        );
+      } else if (tier === 'present') {
+        characters[character.name] = projectVarsUpdatePresentFields(character);
+        resources[character.name] = {
+          hp: character.hp,
+          maxHp: character.maxHp,
+          mp: character.mp,
+          maxMp: character.maxMp,
+          sp: character.sp,
+          maxSp: character.maxSp,
+        };
+        statusEffects[character.name] = toNameMap(
+          character.statusEffects ?? [],
+          projectVarsUpdatePresentStatusSummary,
+        );
+      } else {
+        characters[character.name] = projectVarsUpdateRosterFields(character);
+      }
+      continue;
+    }
+
     characters[character.name] = projectCharacterBase(character);
     resources[character.name] = {
       hp: character.hp,
@@ -413,9 +472,12 @@ export function projectPromptState(
   }
 
   const affections: Record<string, number> = {};
-  for (const [characterId, value] of Object.entries(context.affections ?? {})) {
-    const name = nameById.get(characterId);
-    if (name !== undefined) affections[name] = value;
+  for (const [characterKey, value] of Object.entries(context.affections ?? {})) {
+    const name =
+      nameById.get(characterKey) ?? (hasOwn(characters, characterKey) ? characterKey : undefined);
+    if (name === undefined) continue;
+    if (characterTiers && characterTiers[name] !== 'detail') continue;
+    affections[name] = value;
   }
 
   // 剧情进度快照：active/pending 事件按 order 排序的 `{title, status}` 摘要（标量 set 的 value）
@@ -474,6 +536,12 @@ export function projectPromptState(
 
   return {
     agentId,
+    ...(isVarsUpdate
+      ? {
+          projectionRuleVersion: VARS_UPDATE_PROJECTION_RULE_VERSION,
+          characterTiers,
+        }
+      : {}),
     characters,
     resources,
     inventory,
@@ -689,6 +757,301 @@ function diffTime(
  * 5. 好感度 / 变量 / 时间 → set。
  * 6. 剧情进度 → 标量 set；地图 / 动态世界书 → 整块 upsert/remove。
  */
+/** 将状态效果投影收敛为 present 摘要形态（用于 detail → present 过渡比对，避免无变化误发） */
+function toPresentStatusSummaryView(
+  effects: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, raw] of Object.entries(effects ?? {})) {
+    if (!isPlainObject(raw)) continue;
+    const summary: Record<string, unknown> = {
+      name: raw.name ?? name,
+      category: raw.category,
+      remainingTime: raw.remainingTime,
+      timeUnit: raw.timeUnit,
+    };
+    if (raw.durationText) summary.durationText = raw.durationText;
+    out[name] = summary;
+  }
+  return out;
+}
+
+/**
+ * CTX-05 分层角色 diff（仅用于带 `characterTiers` 的 `vars_update` 投影）：
+ * - 角色消失/改名：对旧名发 `remove(scope='character')`，新名走全量下发，不留幽灵角色。
+ * - 首次进入或重返 `detail`：下发 `detailScope(status='entered')` + 当前全部可修改字段/资源/背包/技能/状态/好感快照。
+ * - 退出 `detail`（降为 `present` 或 `roster`）：显式下发 `detailScope(status='revoked')` 撤销旧详情有效性，
+ *   不发伪 `remove` 误导模型以为物品/技能被删除，同时继续 diff 保留档位的字段变化。
+ * - `present` ↔ `roster` 切换：入场补发在场字段与资源，离场发降级撤销声明。
+ * - 同档位保持：正常最小字段/集合 diff。
+ */
+function diffTieredCharacterState(
+  previous: PromptStateProjection,
+  current: PromptStateProjection,
+  out: PromptDeltaOp[],
+): void {
+  const prevTiers = previous.characterTiers ?? {};
+  const curTiers = current.characterTiers ?? {};
+
+  const emitFullDetailSnapshot = (
+    name: string,
+    previousTier: VarsUpdateCharacterTier | undefined,
+  ): void => {
+    const curFields = current.characters[name] ?? {};
+    const curRes = current.resources[name];
+    const curInv = current.inventory[name] ?? {};
+    const curSkills = current.skills[name] ?? {};
+    const curEffects = current.statusEffects[name] ?? {};
+    const curAffection = current.affections[name];
+
+    out.push({
+      op: 'set',
+      scope: 'character',
+      owner: name,
+      field: 'detailScope',
+      value: {
+        tier: 'detail',
+        status: 'entered',
+        ...(previousTier ? { previousTier } : {}),
+        inventoryCount: Object.keys(curInv).length,
+        skillCount: Object.keys(curSkills).length,
+        statusEffectCount: Object.keys(curEffects).length,
+        note: '角色进入详情范围，以下为最新完整可修改状态快照',
+      },
+    });
+
+    out.push({
+      op: 'upsert',
+      scope: 'character',
+      name,
+      value: curFields,
+    });
+    if (curRes) {
+      out.push({
+        op: 'upsert',
+        scope: 'resource',
+        name,
+        value: curRes,
+      });
+    }
+    for (const itemName of Object.keys(curInv)) {
+      out.push({
+        op: 'upsert',
+        scope: 'inventory',
+        owner: name,
+        name: itemName,
+        value: curInv[itemName],
+      });
+    }
+    for (const skillName of Object.keys(curSkills)) {
+      out.push({
+        op: 'upsert',
+        scope: 'skill',
+        owner: name,
+        name: skillName,
+        value: curSkills[skillName],
+      });
+    }
+    for (const effectName of Object.keys(curEffects)) {
+      out.push({
+        op: 'upsert',
+        scope: 'status_effect',
+        owner: name,
+        name: effectName,
+        value: curEffects[effectName],
+      });
+    }
+    if (curAffection !== undefined) {
+      out.push({ op: 'set', scope: 'affection', owner: name, field: 'value', value: curAffection });
+    }
+  };
+
+  for (const name of union(Object.keys(prevTiers), Object.keys(curTiers))) {
+    const prevTier = prevTiers[name];
+    const curTier = curTiers[name];
+
+    // Case 1: 角色消失或已改名（旧名移除）
+    if (prevTier !== undefined && curTier === undefined) {
+      out.push({ op: 'remove', scope: 'character', name });
+      continue;
+    }
+
+    // Case 2: 新角色或改名后的新名
+    if (prevTier === undefined && curTier !== undefined) {
+      if (curTier === 'detail') {
+        emitFullDetailSnapshot(name, undefined);
+      } else {
+        const curFields = current.characters[name] ?? {};
+        for (const field of Object.keys(curFields)) {
+          out.push({ op: 'set', scope: 'character', owner: name, field, value: curFields[field] });
+        }
+        if (curTier === 'present') {
+          const curRes = current.resources[name];
+          if (curRes) {
+            for (const field of RESOURCE_FIELDS) {
+              out.push({ op: 'set', scope: 'resource', owner: name, field, value: curRes[field] });
+            }
+          }
+          diffNameKeyedElements('status_effect', {}, current.statusEffects[name] ?? {}, name, out);
+        }
+      }
+      continue;
+    }
+
+    if (prevTier === undefined || curTier === undefined) continue;
+
+    // Case 3: 进入或重返 detail 范围 → 完整下发最新可修改快照
+    if (prevTier !== 'detail' && curTier === 'detail') {
+      emitFullDetailSnapshot(name, prevTier);
+      continue;
+    }
+
+    // Case 4: 退出 detail 范围（detail → present 或 detail → roster）→ 显式撤销旧详情
+    if (prevTier === 'detail' && curTier !== 'detail') {
+      const revokedScopes =
+        curTier === 'roster'
+          ? ['character_detail', 'resource', 'inventory', 'skill', 'status_effect', 'affection']
+          : ['character_detail', 'inventory', 'skill', 'status_effect_detail', 'affection'];
+      out.push({
+        op: 'set',
+        scope: 'character',
+        owner: name,
+        field: 'detailScope',
+        value: {
+          tier: curTier,
+          status: 'revoked',
+          previousTier: 'detail',
+          revokedScopes,
+          note: '角色已退出详情范围：此前会话中该角色的详情字段、背包、技能、状态详情与好感度快照均已失效，请勿继续视为当前值；再次进入详情范围时将重新下发最新快照。',
+        },
+      });
+
+      const prevFields = previous.characters[name] ?? {};
+      const curFields = current.characters[name] ?? {};
+      for (const field of Object.keys(curFields)) {
+        if (!hasOwn(prevFields, field) || !deepEqualValues(prevFields[field], curFields[field])) {
+          out.push({ op: 'set', scope: 'character', owner: name, field, value: curFields[field] });
+        }
+      }
+      if (curTier === 'present') {
+        const prevRes = previous.resources[name];
+        const curRes = current.resources[name];
+        if (prevRes && curRes) {
+          for (const field of RESOURCE_FIELDS) {
+            if (curRes[field] !== prevRes[field]) {
+              out.push({ op: 'set', scope: 'resource', owner: name, field, value: curRes[field] });
+            }
+          }
+        }
+        diffNameKeyedElements(
+          'status_effect',
+          toPresentStatusSummaryView(previous.statusEffects[name]),
+          current.statusEffects[name] ?? {},
+          name,
+          out,
+        );
+      }
+      continue;
+    }
+
+    // Case 5: 普通离场角色进入在场摘要（roster → present）
+    if (prevTier === 'roster' && curTier === 'present') {
+      const prevFields = previous.characters[name] ?? {};
+      const curFields = current.characters[name] ?? {};
+      for (const field of Object.keys(curFields)) {
+        if (!hasOwn(prevFields, field) || !deepEqualValues(prevFields[field], curFields[field])) {
+          out.push({ op: 'set', scope: 'character', owner: name, field, value: curFields[field] });
+        }
+      }
+      const curRes = current.resources[name];
+      if (curRes) {
+        for (const field of RESOURCE_FIELDS) {
+          out.push({ op: 'set', scope: 'resource', owner: name, field, value: curRes[field] });
+        }
+      }
+      diffNameKeyedElements('status_effect', {}, current.statusEffects[name] ?? {}, name, out);
+      continue;
+    }
+
+    // Case 6: 普通在场角色离场降为名册（present → roster）
+    if (prevTier === 'present' && curTier === 'roster') {
+      out.push({
+        op: 'set',
+        scope: 'character',
+        owner: name,
+        field: 'detailScope',
+        value: {
+          tier: 'roster',
+          status: 'revoked',
+          previousTier: 'present',
+          revokedScopes: ['present_summary', 'resource', 'status_effect'],
+          note: '角色已离场降为名册摘要：此前在场资源与状态摘要已失效，请勿继续视为当前值。',
+        },
+      });
+      const prevFields = previous.characters[name] ?? {};
+      const curFields = current.characters[name] ?? {};
+      for (const field of Object.keys(curFields)) {
+        if (!hasOwn(prevFields, field) || !deepEqualValues(prevFields[field], curFields[field])) {
+          out.push({ op: 'set', scope: 'character', owner: name, field, value: curFields[field] });
+        }
+      }
+      continue;
+    }
+
+    // Case 7: 档位未变（detail→detail / present→present / roster→roster），正常最小 diff
+    const prevFields = previous.characters[name] ?? {};
+    const curFields = current.characters[name] ?? {};
+    for (const field of Object.keys(curFields)) {
+      if (!hasOwn(prevFields, field) || !deepEqualValues(prevFields[field], curFields[field])) {
+        out.push({ op: 'set', scope: 'character', owner: name, field, value: curFields[field] });
+      }
+    }
+    if (curTier === 'detail' || curTier === 'present') {
+      const prevRes = previous.resources[name];
+      const curRes = current.resources[name];
+      if (prevRes === undefined && curRes !== undefined) {
+        for (const field of RESOURCE_FIELDS) {
+          out.push({ op: 'set', scope: 'resource', owner: name, field, value: curRes[field] });
+        }
+      } else if (prevRes !== undefined && curRes !== undefined) {
+        for (const field of RESOURCE_FIELDS) {
+          if (curRes[field] !== prevRes[field]) {
+            out.push({ op: 'set', scope: 'resource', owner: name, field, value: curRes[field] });
+          }
+        }
+      }
+      diffNameKeyedElements(
+        'status_effect',
+        previous.statusEffects[name] ?? {},
+        current.statusEffects[name] ?? {},
+        name,
+        out,
+      );
+    }
+    if (curTier === 'detail') {
+      diffNameKeyedElements(
+        'inventory',
+        previous.inventory[name] ?? {},
+        current.inventory[name] ?? {},
+        name,
+        out,
+      );
+      diffNameKeyedElements(
+        'skill',
+        previous.skills[name] ?? {},
+        current.skills[name] ?? {},
+        name,
+        out,
+      );
+      const prevAff = previous.affections[name];
+      const curAff = current.affections[name];
+      if (curAff !== undefined && curAff !== prevAff) {
+        out.push({ op: 'set', scope: 'affection', owner: name, field: 'value', value: curAff });
+      }
+    }
+  }
+}
+
 export function diffPromptState(
   previous: PromptStateProjection,
   current: PromptStateProjection,
@@ -699,42 +1062,55 @@ export function diffPromptState(
     return [{ op: 'rebase', reason: 'agent_changed' }];
   }
 
+  if (
+    (previous.projectionRuleVersion ?? '') !== (current.projectionRuleVersion ?? '') ||
+    (previous.characterTiers !== undefined) !== (current.characterTiers !== undefined)
+  ) {
+    return [{ op: 'rebase', reason: 'projection_rule_changed' }];
+  }
+
   if (!diffNarrative(previous.narrative, current.narrative, out)) {
     return out; // 只含 rebase 信号，不继续产伪 delta
   }
 
-  diffCharacterFields(previous.characters, current.characters, out);
-  diffResources(previous.resources, current.resources, out);
+  if (previous.characterTiers !== undefined && current.characterTiers !== undefined) {
+    diffTieredCharacterState(previous, current, out);
+  } else {
+    diffCharacterFields(previous.characters, current.characters, out);
+    diffResources(previous.resources, current.resources, out);
 
-  for (const owner of union(Object.keys(previous.inventory), Object.keys(current.inventory))) {
-    diffNameKeyedElements(
-      'inventory',
-      previous.inventory[owner] ?? {},
-      current.inventory[owner] ?? {},
-      owner,
-      out,
-    );
-  }
-  for (const owner of union(Object.keys(previous.skills), Object.keys(current.skills))) {
-    diffNameKeyedElements(
-      'skill',
-      previous.skills[owner] ?? {},
-      current.skills[owner] ?? {},
-      owner,
-      out,
-    );
-  }
-  for (const owner of union(
-    Object.keys(previous.statusEffects),
-    Object.keys(current.statusEffects),
-  )) {
-    diffNameKeyedElements(
-      'status_effect',
-      previous.statusEffects[owner] ?? {},
-      current.statusEffects[owner] ?? {},
-      owner,
-      out,
-    );
+    for (const owner of union(Object.keys(previous.inventory), Object.keys(current.inventory))) {
+      diffNameKeyedElements(
+        'inventory',
+        previous.inventory[owner] ?? {},
+        current.inventory[owner] ?? {},
+        owner,
+        out,
+      );
+    }
+    for (const owner of union(Object.keys(previous.skills), Object.keys(current.skills))) {
+      diffNameKeyedElements(
+        'skill',
+        previous.skills[owner] ?? {},
+        current.skills[owner] ?? {},
+        owner,
+        out,
+      );
+    }
+    for (const owner of union(
+      Object.keys(previous.statusEffects),
+      Object.keys(current.statusEffects),
+    )) {
+      diffNameKeyedElements(
+        'status_effect',
+        previous.statusEffects[owner] ?? {},
+        current.statusEffects[owner] ?? {},
+        owner,
+        out,
+      );
+    }
+
+    diffAffections(previous.affections, current.affections, out);
   }
 
   diffNameKeyedElements('quest', previous.quests, current.quests, undefined, out);
@@ -742,7 +1118,6 @@ export function diffPromptState(
   // 记忆是一层结构（name=记忆 id，无 owner 维度）—— 与 quest 同形，不做两层遍历
   diffNameKeyedElements('memory', previous.memories, current.memories, undefined, out);
 
-  diffAffections(previous.affections, current.affections, out);
   diffVariables(previous.variables, current.variables, out);
   diffTime(previous.time, current.time, out);
 
