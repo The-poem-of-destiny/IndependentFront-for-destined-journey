@@ -77,15 +77,28 @@ function tagEnd(text: string, from: number): number {
 
 /** 先在整楼上去掉隐藏片段，再做分节和配图。否则跨段的思考块会在下节重新露出。 */
 export function turnNarrativeMarkup(source: string, streaming = false): string {
-  return project(source, streaming, true)[0]?.text ?? '';
+  // 分节时尚未选择美化规则。只保留有闭合标记的候选标签，避免把图片等单标签带进正文。
+  const paired = new Set<string>();
+  for (const match of source.matchAll(/<\/([a-z][\w:-]*)\s*>/gi))
+    paired.add(match[1].toLowerCase());
+  return project(source, streaming, true, paired)[0]?.text ?? '';
 }
 
 /** 只读投影。无 DOM、外链或样式解释器，消息原文和历史输入不受影响。 */
-export function splitTurnNarrative(source: string, streaming = false): TurnSegment[] {
-  return project(source, streaming, false);
+export function splitTurnNarrative(
+  source: string,
+  streaming = false,
+  ruleTags?: ReadonlySet<string>,
+): TurnSegment[] {
+  return project(source, streaming, false, ruleTags);
 }
 
-function project(source: string, streaming: boolean, markup: boolean): TurnSegment[] {
+function project(
+  source: string,
+  streaming: boolean,
+  markup: boolean,
+  keepTags?: ReadonlySet<string>,
+): TurnSegment[] {
   const result: TurnSegment[] = [];
   let card = '';
   let buffer = '';
@@ -100,7 +113,9 @@ function project(source: string, streaming: boolean, markup: boolean): TurnSegme
       }
     } else {
       for (const part of splitActionInfo(buffer, { partial: streaming })) {
-        const text = readable(part.kind === 'panel' ? part.raw : part.text);
+        // 规则匹配前保留实体原文。未命中片段在去标签后只解码一次。
+        const text =
+          part.kind === 'panel' ? readable(part.raw) : keepTags ? part.text : readable(part.text);
         if (text) result.push({ kind: part.kind === 'panel' ? 'action' : 'story', text });
       }
     }
@@ -147,6 +162,8 @@ function project(source: string, streaming: boolean, markup: boolean): TurnSegme
       if (!buffer.endsWith('\n')) buffer += '\n';
     } else if (close && (name === 'th' || name === 'td' || name === 'span')) {
       buffer += ' ';
+    } else if (!card && keepTags?.has(name) && !source.slice(token.index + 1, end).includes('<')) {
+      buffer += source.slice(token.index, cursor);
     }
   }
   buffer += source.slice(cursor);

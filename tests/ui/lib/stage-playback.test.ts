@@ -10,6 +10,7 @@ import {
   createStagePlayback,
   deriveStagePlayback,
   paragraphBreaks,
+  protectStageCards,
   splitStageSections,
   stepStagePlayback,
   type StagePlaybackInput,
@@ -61,6 +62,29 @@ describe('splitStageSections', () => {
     const at = content.indexOf(C);
     const sections = splitStageSections(input(content, { breaks: [at, at, 0, 9999] }));
     expect(sections.map((s) => s.text)).toEqual([`${A}\n\n${B}`, C]);
+  });
+
+  it('跨段美化按原始字符定位，保留卡外断点和超出深度限制的分节', () => {
+    const left = '<row>第一行</row>';
+    const right = '<row>第二行</row>';
+    const pair = left + '\n\n' + right;
+    const content = [A, pair, B, pair, C].join('\n\n');
+    const stage = input(content, { breaks: paragraphBreaks(content), closed: true });
+    const rule = {
+      id: 'pair',
+      name: '并排',
+      isBuiltin: false,
+      scope: 'maintext' as const,
+      enabled: true,
+      order: 1,
+      pattern: '<row>(.*?)</row>\\s*<row>(.*?)</row>',
+      flags: 'g',
+      replacement: '<b>$1 / $2</b>',
+      maxDepth: 0,
+    };
+    const grouped = protectStageCards(stage, [rule], 0);
+    expect(splitStageSections(grouped).map((s) => s.text)).toEqual([A, pair, B, pair, C]);
+    expect(protectStageCards(stage, [rule], 1)).toBe(stage);
   });
 
   it('空正文没有节', () => {
