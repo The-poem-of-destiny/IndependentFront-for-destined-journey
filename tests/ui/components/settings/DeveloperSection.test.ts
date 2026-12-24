@@ -5,6 +5,8 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
+import { ref } from 'vue';
+import { cardSettingsKey } from '@ui/components/settings/card-settings';
 import type { ConfirmDialogOptions } from '../../../../src/ui/lib/confirm-dialog';
 
 const confirmDialogMock = vi.fn<(o: ConfirmDialogOptions) => Promise<boolean>>(async () => true);
@@ -64,6 +66,17 @@ describe('DeveloperSection', () => {
 
     await toggle.setValue(false);
     expect(settings.settings.stateProtocol).toBe('legacy');
+  });
+
+  it('原卡设置隐藏旧版 Story 上下文与实验性变量协议卡片，且不改写已存值', () => {
+    settings.settings.stateProtocol = 'tree';
+    const wrapper = mount(DeveloperSection, {
+      global: { provide: { [cardSettingsKey]: ref(true) } },
+    });
+    expect(wrapper.find('[data-testid="state-protocol-card"]').exists()).toBe(false);
+    expect(wrapper.find('input[aria-label="Story 上下文与记忆新模式"]').exists()).toBe(false);
+    expect(wrapper.get('.section-desc').text()).toBe('查看诊断信息和原始运行数据。');
+    expect(settings.settings.stateProtocol).toBe('tree');
   });
 
   it('关闭新模式时退出当前打开的测试档，并从返回历史里拿掉游戏页', async () => {

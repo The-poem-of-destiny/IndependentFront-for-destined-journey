@@ -222,7 +222,8 @@ async function onClearEngineLogs() {
 <template>
   <section class="section centered">
     <h3>开发者模式</h3>
-    <p class="section-desc">
+    <p v-if="cardSettings" class="section-desc">查看诊断信息和原始运行数据。</p>
+    <p v-else class="section-desc">
       查看诊断信息和原始运行数据。下方的 Story
       上下文与实验性变量协议只用于旧版存档，原卡存档始终沿用卡内变量规则。
     </p>
@@ -379,6 +380,7 @@ async function onClearEngineLogs() {
     </AppCard>
 
     <AppCard
+      v-if="!cardSettings"
       padding="md"
       class="developer-mode-card"
       :class="{ 'is-enabled': stateTreeEnabled }"
