@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmLeaveGame } from '../../lib/leave-game-guard';
 import AppModal from '../shared/AppModal.vue';
+import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
 import {
   usePluginContributions,
   type PluginContributionEntry,
@@ -23,7 +24,8 @@ import {
 const props = defineProps<{ open: boolean; turn?: boolean; locked?: boolean }>();
 const emit = defineEmits<{
   close: [];
-  navigate: [id: Exclude<MenuAction, 'help'>];
+  navigate: [id: Exclude<MenuAction, 'help' | 'feedback'>];
+  feedback: [];
 }>();
 
 const ui = useUIStore();
@@ -37,7 +39,7 @@ watch(
   },
 );
 
-type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'help';
+type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'feedback' | 'help';
 
 /**
  * 顺序即**屏上顺序**。
@@ -45,7 +47,7 @@ type MenuAction = 'settings' | 'saves' | 'home' | 'extensions' | 'help';
  * 🔴 「扩展」和设置一样是**跨页面导航**，会卸载 GamePage（在飞的生成由 COR-02 那道
  *    abort 收掉）；存档管理则是唯一留在当前页面上方的应用级窗口。
  */
-const items: { id: MenuAction; label: string; icon: string; hint: string }[] = [
+const allItems: { id: MenuAction; label: string; icon: string; hint: string }[] = [
   { id: 'settings', label: '设置', icon: 'fa-solid fa-gear', hint: 'API / Agent / 主题 / 音频…' },
   {
     id: 'extensions',
@@ -61,6 +63,12 @@ const items: { id: MenuAction; label: string; icon: string; hint: string }[] = [
   },
   { id: 'home', label: '返回首页', icon: 'fa-solid fa-house', hint: '回到标题画面' },
   {
+    id: 'feedback',
+    label: '反馈',
+    icon: 'fa-solid fa-comment-dots',
+    hint: '实机测试：报告问题或建议',
+  },
+  {
     id: 'help',
     label: '帮助说明',
     icon: 'fa-solid fa-circle-question',
@@ -68,14 +76,19 @@ const items: { id: MenuAction; label: string; icon: string; hint: string }[] = [
   },
 ];
 
+/** 「反馈」只在实机测试期间出现（参与中或中心服开着测试），正式发行时不占位置 */
+const items = computed(() =>
+  allItems.filter((item) => item.id !== 'feedback' || isPlaytestFeedbackVisible()),
+);
+
 const menuItems = computed(() =>
   props.turn
-    ? items.map((item) => {
+    ? items.value.map((item) => {
         if (item.id === 'settings') return { ...item, hint: '对话连接 / 预设助手 / 主题 / 音频' };
         if (item.id === 'saves') return { ...item, hint: '继续游戏 / 新建存档 / 导出与恢复' };
         return item;
       })
-    : items,
+    : items.value,
 );
 
 function close() {
@@ -93,6 +106,11 @@ async function leaveTo(view: 'settings' | 'home' | 'extensions', destination: st
 }
 
 function run(id: MenuAction) {
+  if (id === 'feedback') {
+    close();
+    emit('feedback');
+    return;
+  }
   if (props.turn && id !== 'help') {
     if (props.locked) return;
     close();

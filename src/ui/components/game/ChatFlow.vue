@@ -35,6 +35,8 @@ import TurnRecoveryPanel from './TurnRecoveryPanel.vue';
 import { useUIStore } from '../../stores/ui-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import { computeConversationalDepths } from '../../lib/chat-depth';
+import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
+import type { PlaytestExcerpt } from '@engine/types/types-playtest';
 import { useFxEnabled } from '../../lib/fx-gate';
 import {
   buildNameIndex,
@@ -96,6 +98,8 @@ const emit = defineEmits<{
   stop: [];
   'retry-turn': [messageId: string];
   'edit-reply': [];
+  /** 实机测试「反馈这一段」：宿主打开反馈表单，excerpt 是候选（玩家勾选才会附带） */
+  feedback: [payload: { messageId: string; turn?: number; excerpt: PlaytestExcerpt }];
 }>();
 
 const settings = useSettingsStore();
@@ -808,6 +812,7 @@ const ctxMenu = ref<{
   canRollback: boolean;
   canImage: boolean;
   canEdit: boolean;
+  canFeedback: boolean;
 } | null>(null);
 const toolsLocked = computed(() => !!props.turn?.blocked || !!props.isGenerating);
 watch([() => head.value?.saveId, () => head.value?.id], closeCtxMenu);
@@ -954,14 +959,19 @@ function menuFor(msg: ChatMessage) {
         (!props.turn || msg.id === 'input:' + head.value?.id),
       canImage: false,
       canEdit: false,
+      canFeedback: false,
     };
   }
-  if (isDiscardedAttempt(msg)) return { canRollback: false, canImage: false, canEdit: false };
+  if (isDiscardedAttempt(msg)) {
+    return { canRollback: false, canImage: false, canEdit: false, canFeedback: false };
+  }
   const isLatest = latestAssistantMsg.value?.id === msg.id;
   return {
     canRollback: isLatest && latestTurnRollbackable.value,
     canImage: s.imageGenMode !== 'off',
     canEdit: !props.turn?.hasChildren && head.value?.kind === 'story' && head.value.id === msg.id,
+    // 实机测试期间任一正文都可反馈（正式发行时不出现）
+    canFeedback: isPlaytestFeedbackVisible() && msg.content.trim().length > 0,
   };
 }
 
@@ -970,7 +980,7 @@ function canOpenMenu(msg: ChatMessage): boolean {
   if (props.turn) return !toolsLocked.value && !holdStageOptions.value;
   if (game.isAgentCombat || props.isGenerating) return false;
   const can = menuFor(msg);
-  return can.canRollback || can.canImage;
+  return can.canRollback || can.canImage || can.canFeedback;
 }
 
 const ctxMenuEl = ref<HTMLElement | null>(null);
@@ -1126,6 +1136,28 @@ function ctxEditReply() {
   const msg = findMessage(ctxMenu.value?.msgId);
   closeCtxMenu();
   if (msg && canOpenMenu(msg) && menuFor(msg).canEdit) emit('edit-reply');
+}
+
+/** 反馈这一段：带上这段正文与它之前那条玩家输入作为摘录候选（是否附带由玩家在表单里勾） */
+function ctxFeedback() {
+  const msgId = ctxMenu.value?.msgId;
+  closeCtxMenu();
+  const list = renderMessages.value;
+  const index = list.findIndex((m) => m.id === msgId);
+  const msg = list[index];
+  if (!msg) return;
+  let playerInput = '';
+  for (let i = index - 1; i >= 0; i--) {
+    if (list[i].role === 'user') {
+      playerInput = list[i].content;
+      break;
+    }
+  }
+  emit('feedback', {
+    messageId: msg.id,
+    turn: msg.turn,
+    excerpt: { playerInput, narrative: floorProse(msg.content) },
+  });
 }
 
 // 只消费新引擎报告的成功生成。载入旧楼、检出分支、浏览图鉴和切换设置都不能触发收费。
@@ -1718,6 +1750,15 @@ defineExpose({
         </button>
         <button v-if="ctxMenu.canImage" type="button" role="menuitem" class="ctx-item" disabled>
           <i class="fa-solid fa-image" aria-hidden="true" /> 为这一段配图
+        </button>
+        <button
+          v-if="ctxMenu.canFeedback"
+          type="button"
+          role="menuitem"
+          class="ctx-item"
+          @click.stop="ctxFeedback"
+        >
+          <i class="fa-solid fa-comment-dots" aria-hidden="true" /> 反馈这一段
         </button>
         <button type="button" role="menuitem" class="ctx-item" @click.stop="ctxCopy">
           <i class="fa-solid fa-copy" aria-hidden="true" /> 复制

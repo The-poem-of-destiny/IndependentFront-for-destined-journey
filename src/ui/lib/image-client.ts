@@ -52,6 +52,13 @@ import {
 } from '@engine/image/providers/comfyui';
 import { IMAGE_BAD_RESPONSE_MESSAGE, IMAGE_FAILURE_RETRYABLE } from '@engine/image/image-defaults';
 import { scheduleApiRequest } from '@engine/api/api-rpm-limiter';
+import { resolveBffUrl } from '@engine/api/bff-base';
+import {
+  attachBffAuthHeader,
+  executeWithTransportFallback,
+  formatDirectTransportHint,
+} from '@engine/api/direct-transport';
+import type { ApiTransportMode } from '@engine/types/types-api';
 import type { ImageGenFailure, ImageGenFailureKind } from '@engine/types/types-image';
 
 // ═══════════════════════════════════════════════════════════
@@ -419,6 +426,8 @@ export interface NaiGenerateOptions {
   baseUrl?: string;
   /** API 池里的玩家可读名称；仅用于 RPM 等待提示。 */
   endpointLabel?: string;
+  /** 可选传输模式覆写（公网默认纯直连且前端隐藏，仅开启兜底转发开关时生效）。 */
+  transportMode?: ApiTransportMode;
   /** 调用方主动取消（切存档 / 离开页面 / 用户点了取消，§8.2） */
   signal?: AbortSignal;
   /** 覆盖 {@link IMAGE_REQUEST_TIMEOUT_MS}，仅测试与特殊网络环境用 */
@@ -484,24 +493,44 @@ export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGen
         () => {
           // 网络 timeout 从拿到 RPM 名额后才开始，排队一分钟本身不算上游超时。
           guard = armTimeout(timeoutMs, opts.signal);
-          const init: ImageFetchInit = {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              // §12.1 第 3 条: 由前端设置，`forward()` 已透传
-              Accept: NAI_ZIP_ACCEPT,
-              Authorization: `Bearer ${token}`,
-              // `forward()` 从这个 header 取上游 base（SSRF 黑名单在那边，本层不重复判）
-              'X-Target-Base-URL': base,
-            },
-            body: JSON.stringify(opts.body),
-            ...(guard.signal ? { signal: guard.signal } : {}),
-          };
-          return impl(IMAGE_BFF_ENDPOINT, init);
+          const body = JSON.stringify(opts.body);
+          const signalOpt = guard.signal ? { signal: guard.signal } : {};
+          return executeWithTransportFallback({
+            baseUrl: base,
+            channel: 'image-nai',
+            transportMode: opts.transportMode,
+            signal: guard.signal,
+            direct: () =>
+              impl(`${base}/ai/generate-image`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: NAI_ZIP_ACCEPT,
+                  Authorization: `Bearer ${token}`,
+                },
+                body,
+                ...signalOpt,
+              }),
+            proxy: () =>
+              impl(resolveBffUrl(IMAGE_BFF_ENDPOINT), {
+                method: 'POST',
+                headers: attachBffAuthHeader({
+                  'Content-Type': 'application/json',
+                  // §12.1 第 3 条: 由前端设置，`forward()` 已透传
+                  Accept: NAI_ZIP_ACCEPT,
+                  Authorization: `Bearer ${token}`,
+                  // `forward()` 从这个 header 取上游 base（SSRF 黑名单在那边，本层不重复判）
+                  'X-Target-Base-URL': base,
+                }),
+                body,
+                ...signalOpt,
+              }),
+          });
         },
       );
     } catch (err) {
-      return abortFailure() ?? fail('network', describeError(err));
+      const hint = formatDirectTransportHint(base, err);
+      return abortFailure() ?? fail('network', describeError(err), hint ?? undefined);
     }
 
     if (!res || typeof res.arrayBuffer !== 'function') {
@@ -686,6 +715,8 @@ export interface ComfyGenerateOptions {
   timeoutMs?: number;
   /** 覆盖 {@link COMFY_POLL_INTERVAL_MS}。测试传 0 让轮询不真的等 */
   pollIntervalMs?: number;
+  /** 可选传输模式覆写（公网默认纯直连且前端隐藏，仅开启兜底转发开关时生效）。 */
+  transportMode?: ApiTransportMode;
 }
 
 /** 与 NAI 同形状的成功产物 —— 上层（seams / store）对两家 provider 一视同仁 */
@@ -791,22 +822,26 @@ function oversizeMessage(filename: string): string {
  */
 async function cancelComfyPrompt(
   impl: ImageFetchLike,
+  via: 'direct' | 'proxy',
+  base: string,
   headers: Record<string, string>,
   promptId: string,
 ): Promise<void> {
+  const queueUrl = via === 'direct' ? `${base}/queue` : resolveBffUrl(COMFY_BFF_QUEUE);
+  const interruptUrl = via === 'direct' ? `${base}/interrupt` : resolveBffUrl(COMFY_BFF_INTERRUPT);
   try {
-    await impl(COMFY_BFF_QUEUE, {
+    await impl(queueUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify({ delete: [promptId] }),
     });
 
-    const res = await impl(COMFY_BFF_QUEUE, { method: 'GET', headers });
+    const res = await impl(queueUrl, { method: 'GET', headers });
     if (!res?.ok) return;
     const queue = await readJsonBody(res);
     if (!isComfyPromptRunning(queue.value, promptId)) return;
 
-    await impl(COMFY_BFF_INTERRUPT, { method: 'POST', headers, body: '{}' });
+    await impl(interruptUrl, { method: 'POST', headers, body: '{}' });
   } catch {
     // 见上：善后失败不许冒成用户看见的错误
   }
@@ -848,12 +883,21 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
   const pollIntervalMs = opts.pollIntervalMs ?? COMFY_POLL_INTERVAL_MS;
   const guard = armTimeout(timeoutMs, opts.signal);
 
-  const jsonHeaders: Record<string, string> = {
+  const directJsonHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  const proxyJsonHeaders: Record<string, string> = attachBffAuthHeader({
     'Content-Type': 'application/json',
     Accept: 'application/json',
     // `forward()` 从这个 header 取上游 base（SSRF 名单在那边，本层不重复判）
     'X-Target-Base-URL': base,
-  };
+  });
+
+  /** 本次 ComfyUI 链实际选定的通道（由首次 /prompt 决定，后续轮询 / 取图 / 取消保持一致） */
+  const transportState: { via: 'direct' | 'proxy' } = { via: 'proxy' };
+  const activeJsonHeaders = () =>
+    transportState.via === 'direct' ? directJsonHeaders : proxyJsonHeaders;
 
   /** 排上队之后才有值 —— 取消善后要靠它点名（见 {@link cancelComfyPrompt}） */
   let acceptedPromptId: string | undefined;
@@ -885,7 +929,13 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
   const interruptedFailure = async (): Promise<ImageGenFailure | undefined> => {
     const failure = abortFailure();
     if (failure?.kind === 'aborted' && acceptedPromptId) {
-      await cancelComfyPrompt(impl, jsonHeaders, acceptedPromptId);
+      await cancelComfyPrompt(
+        impl,
+        transportState.via,
+        base,
+        activeJsonHeaders(),
+        acceptedPromptId,
+      );
     }
     return failure;
   };
@@ -894,17 +944,40 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
     // ── 1. 排队 ──
     let queueRes: ImageResponseLike;
     try {
-      queueRes = await impl(COMFY_BFF_PROMPT, {
-        method: 'POST',
-        headers: jsonHeaders,
-        body: JSON.stringify({
-          prompt,
-          ...(opts.clientId ? { client_id: opts.clientId } : {}),
-        }),
-        ...(guard.signal ? { signal: guard.signal } : {}),
+      const promptBody = JSON.stringify({
+        prompt,
+        ...(opts.clientId ? { client_id: opts.clientId } : {}),
+      });
+      const signalOpt = guard.signal ? { signal: guard.signal } : {};
+      queueRes = await executeWithTransportFallback({
+        baseUrl: base,
+        channel: 'image-comfy',
+        transportMode: opts.transportMode,
+        signal: guard.signal,
+        direct: async () => {
+          transportState.via = 'direct';
+          return impl(`${base}/prompt`, {
+            method: 'POST',
+            headers: directJsonHeaders,
+            body: promptBody,
+            ...signalOpt,
+          });
+        },
+        proxy: async () => {
+          transportState.via = 'proxy';
+          return impl(resolveBffUrl(COMFY_BFF_PROMPT), {
+            method: 'POST',
+            headers: proxyJsonHeaders,
+            body: promptBody,
+            ...signalOpt,
+          });
+        },
       });
     } catch (err) {
-      return (await interruptedFailure()) ?? comfyFail('network', describeError(err));
+      const hint = formatDirectTransportHint(base, err);
+      return (
+        (await interruptedFailure()) ?? comfyFail('network', describeError(err), hint ?? undefined)
+      );
     }
 
     // 响应对象本身不可读（fetch 替身兑现了 undefined 之类）—— 早退成一条失败，
@@ -927,7 +1000,11 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
     // 🔴 这个 `for(;;)` 的**唯一**出口是下面那次 `interruptedFailure()`（外加 done/failed）。
     //    所以 `armTimeout` 在没有 AbortController 的环境里也必须给得出一个会变 true 的
     //    `timedOut()`（那边用墙上时钟兜底）—— 恒 false 会让这个循环永远转下去。
-    const historyUrl = `${COMFY_BFF_HISTORY}/${encodeURIComponent(queued.promptId)}`;
+    const encodedId = encodeURIComponent(queued.promptId);
+    const historyUrl =
+      transportState.via === 'direct'
+        ? `${base}/history/${encodedId}`
+        : resolveBffUrl(`${COMFY_BFF_HISTORY}/${encodedId}`);
     let images: ComfyImageRef[] | undefined;
 
     for (;;) {
@@ -938,7 +1015,7 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
       try {
         res = await impl(historyUrl, {
           method: 'GET',
-          headers: jsonHeaders,
+          headers: activeJsonHeaders(),
           ...(guard.signal ? { signal: guard.signal } : {}),
         });
       } catch (err) {
@@ -977,11 +1054,20 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
         type: ref.type,
       });
 
+      const viewUrl =
+        transportState.via === 'direct'
+          ? `${base}/view?${query.toString()}`
+          : resolveBffUrl(`${COMFY_BFF_VIEW}?${query.toString()}`);
+      const viewHeaders =
+        transportState.via === 'direct'
+          ? { Accept: 'image/*' }
+          : attachBffAuthHeader({ Accept: 'image/*', 'X-Target-Base-URL': base });
+
       let res: ImageResponseLike;
       try {
-        res = await impl(`${COMFY_BFF_VIEW}?${query.toString()}`, {
+        res = await impl(viewUrl, {
           method: 'GET',
-          headers: { Accept: 'image/*', 'X-Target-Base-URL': base },
+          headers: viewHeaders,
           ...(guard.signal ? { signal: guard.signal } : {}),
         });
       } catch (err) {

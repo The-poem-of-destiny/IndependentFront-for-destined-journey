@@ -6,6 +6,7 @@ import type {
   EncryptedPackEnvelope,
   PackKeyLease,
 } from '@engine/types/types-pack-auth';
+import { getOfficialPackSigningPublicKeyB64, isStrictPackVerificationEnabled } from './pack-policy';
 
 export class PackCryptoError extends Error {
   constructor(
@@ -16,7 +17,14 @@ export class PackCryptoError extends Error {
   }
 }
 
+export interface EnvelopePreVerifyOptions {
+  strict?: boolean;
+  publicKeyB64?: string;
+}
+
 const utf8 = new TextEncoder();
+const publicKeyCache = new Map<string, Promise<CryptoKey>>();
+
 function bytes(value: string, length?: number): Uint8Array<ArrayBuffer> {
   if (
     typeof value !== 'string' ||
@@ -28,6 +36,50 @@ function bytes(value: string, length?: number): Uint8Array<ArrayBuffer> {
   const result = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
   if (length !== undefined && result.length !== length) throw new Error('Invalid key/nonce size');
   return result;
+}
+
+function sha256HexFromBuffer(buffer: ArrayBuffer): string {
+  return [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function constantTimeEqualAscii(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+function formatPackBodySignaturePayload(fields: {
+  packId: string;
+  packVersion: string;
+  boundUserId: string;
+  bodyNonceB64: string;
+  ciphertextSha256: string;
+  plainSha256: string;
+}): string {
+  return `dps-pack-body-sig-v1|${fields.packId}|${fields.packVersion}|${fields.boundUserId}|${fields.bodyNonceB64}|${fields.ciphertextSha256}|${fields.plainSha256}`;
+}
+
+function importOfficialSigningKey(spkiB64: string): Promise<CryptoKey> {
+  const cached = publicKeyCache.get(spkiB64);
+  if (cached) return cached;
+  const pending = (async () => {
+    const spkiBytes = bytes(spkiB64);
+    return crypto.subtle.importKey(
+      'spki',
+      spkiBytes,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+  })();
+  pending.catch(() => {
+    if (publicKeyCache.get(spkiB64) === pending) publicKeyCache.delete(spkiB64);
+  });
+  publicKeyCache.set(spkiB64, pending);
+  return pending;
 }
 
 export function validateEncryptedEnvelope(value: unknown): asserts value is EncryptedPackEnvelope {
@@ -61,18 +113,116 @@ export function validateEncryptedEnvelope(value: unknown): asserts value is Encr
   }
 }
 
+/**
+ * 解密前第 2 步与第 3 步强校验：
+ * - Step 2：现算 `SHA-256(ciphertextBytes)` 恒定时间比对 `envelope.ciphertextSha256`
+ * - Step 3：以内置官方 ECDSA P-256 公钥校验 `envelope.bodySignatureB64`
+ * 任一步骤失败立即抛出 `PackCryptoError`，绝不进入 AES-GCM 解密。
+ */
+export async function verifyEnvelopeCiphertextAndSignature(
+  envelope: EncryptedPackEnvelope,
+  options: EnvelopePreVerifyOptions = {},
+): Promise<void> {
+  const strict = options.strict ?? isStrictPackVerificationEnabled();
+  const publicKeyB64 = (options.publicKeyB64 ?? getOfficialPackSigningPublicKeyB64()).trim();
+  if (strict && publicKeyB64.length === 0) {
+    throw new PackCryptoError(
+      'MISSING_SIGNING_PUBLIC_KEY',
+      '严格内容包校验已开启，但缺少官方验签公钥（VITE_OFFICIAL_PACK_SIGNING_PUBKEY），已拒绝导入与解密',
+    );
+  }
+  const mustVerifySignature =
+    strict || (publicKeyB64.length > 0 && envelope.bodySignatureB64 !== undefined);
+  const mustVerifyCipherHash =
+    strict || envelope.ciphertextSha256 !== undefined || mustVerifySignature;
+
+  let verifiedCiphertextSha256 = envelope.ciphertextSha256;
+
+  if (mustVerifyCipherHash) {
+    if (
+      typeof envelope.ciphertextSha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(envelope.ciphertextSha256)
+    ) {
+      throw new PackCryptoError(
+        'CIPHERTEXT_HASH_MISMATCH',
+        '内容包缺少有效的密文 SHA-256 摘要，已拒绝导入与解密',
+      );
+    }
+    let ciphertextBytes: Uint8Array<ArrayBuffer>;
+    try {
+      ciphertextBytes = bytes(envelope.ciphertextB64);
+    } catch {
+      throw new PackCryptoError('INVALID_ENVELOPE', '内容包密文编码无效');
+    }
+    const actualSha256 = sha256HexFromBuffer(
+      await crypto.subtle.digest('SHA-256', ciphertextBytes),
+    );
+    if (!constantTimeEqualAscii(actualSha256, envelope.ciphertextSha256)) {
+      throw new PackCryptoError(
+        'CIPHERTEXT_HASH_MISMATCH',
+        '内容包密文哈希与加密体不匹配，已拒绝导入与解密',
+      );
+    }
+    verifiedCiphertextSha256 = actualSha256;
+  }
+
+  if (mustVerifySignature) {
+    if (typeof envelope.bodySignatureB64 !== 'string' || envelope.bodySignatureB64.length === 0) {
+      throw new PackCryptoError('INVALID_SIGNATURE', '内容包缺少官方服务端签名，已拒绝导入与解密');
+    }
+    let verified = false;
+    try {
+      const pubKey = await importOfficialSigningKey(publicKeyB64);
+      const signatureBytes = bytes(envelope.bodySignatureB64, 64);
+      const payload = formatPackBodySignaturePayload({
+        packId: envelope.packId,
+        packVersion: envelope.packVersion,
+        boundUserId: envelope.boundUserId,
+        bodyNonceB64: envelope.bodyNonceB64,
+        ciphertextSha256: verifiedCiphertextSha256!,
+        plainSha256: envelope.plainSha256,
+      });
+      verified = await crypto.subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        pubKey,
+        signatureBytes,
+        utf8.encode(payload),
+      );
+    } catch {
+      throw new PackCryptoError(
+        'INVALID_SIGNATURE',
+        '内容包官方签名格式无效或验签失败，已拒绝导入与解密',
+      );
+    }
+    if (!verified) {
+      throw new PackCryptoError('INVALID_SIGNATURE', '内容包官方签名校验未通过，已拒绝导入与解密');
+    }
+  }
+}
+
+/**
+ * 解密前第 4 步账号强绑定校验（不依赖 PackKeyLease，供加密包文件导入在请求租约前先验账号）。
+ */
+export function verifyEnvelopeAccountBinding(
+  envelope: EncryptedPackEnvelope,
+  session: DiscordAuthSession | null,
+  effectiveNow: number,
+): asserts session is DiscordAuthSession {
+  if (!session || session.expiresAt <= effectiveNow)
+    throw new PackCryptoError('NOT_LOGGED_IN', '请先登录绑定的 Discord 账号');
+  if (!session.access.eligible)
+    throw new PackCryptoError('ACCESS_REVOKED', 'Discord 社区资格未通过验证');
+  if (session.user.id !== envelope.boundUserId)
+    throw new PackCryptoError('ACCOUNT_MISMATCH', '此内容包绑定于另一 Discord 账号，已拒绝解密');
+}
+
 export function verifyEnvelopeBinding(
   envelope: EncryptedPackEnvelope,
   lease: PackKeyLease | null,
   session: DiscordAuthSession | null,
   effectiveNow: number,
 ): asserts lease is PackKeyLease {
-  if (!session || session.expiresAt <= effectiveNow)
-    throw new PackCryptoError('NOT_LOGGED_IN', '请登录绑定的 Discord 账号');
-  if (!session.access.eligible)
-    throw new PackCryptoError('ACCESS_REVOKED', 'Discord 社区资格未通过验证');
-  if (session.user.id !== envelope.boundUserId)
-    throw new PackCryptoError('ACCOUNT_MISMATCH', '此内容包绑定于另一 Discord 账号');
+  verifyEnvelopeAccountBinding(envelope, session, effectiveNow);
   if (
     !lease ||
     lease.boundUserId !== session.user.id ||
@@ -129,8 +279,11 @@ export async function decryptContentPackAtRuntime(
   lease: PackKeyLease | null,
   session: DiscordAuthSession | null,
   effectiveNow: number,
+  verifyOptions?: EnvelopePreVerifyOptions,
 ): Promise<ContentPack> {
+  // 严格先验后解：1. 格式闸 -> 2. 密文哈希闸 -> 3. 官方签名闸 -> 4. 登录账号/租约绑定闸
   validateEncryptedEnvelope(envelope);
+  await verifyEnvelopeCiphertextAndSignature(envelope, verifyOptions);
   verifyEnvelopeBinding(envelope, lease, session, effectiveNow);
   try {
     const dek = await unwrapPackDek(envelope, lease, session!.user.id);
@@ -145,10 +298,8 @@ export async function decryptContentPackAtRuntime(
       dek,
       bytes(envelope.ciphertextB64),
     );
-    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', compressed))]
-      .map((byte) => byte.toString(16).padStart(2, '0'))
-      .join('');
-    if (digest !== envelope.plainSha256) throw new Error('Hash mismatch');
+    const digest = sha256HexFromBuffer(await crypto.subtle.digest('SHA-256', compressed));
+    if (!constantTimeEqualAscii(digest, envelope.plainSha256)) throw new Error('Hash mismatch');
     const pack: unknown = JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(gunzipSync(new Uint8Array(compressed))),
     );

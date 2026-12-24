@@ -1,7 +1,9 @@
 import { scheduleApiRequest } from './api-rpm-limiter';
 import type { JsonObject, RerankerApiSource } from '../types/types-api';
 import { applyBodyParameters } from './body-parameters';
-import { buildCustomHeadersValue } from './header-overrides';
+import { resolveBffUrl } from './bff-base';
+import { attachBffAuthHeader, executeWithTransportFallback } from './direct-transport';
+import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
 import { asObject } from './adapter-utils';
 import { logEngine, registerLogSecret } from '../runtime/engine-logger';
 import { redactSecrets } from '../utils/redact-secrets';
@@ -88,20 +90,40 @@ export async function requestRerank(
     topN,
     body,
   }));
+  const payload = JSON.stringify(body);
   const response = await scheduleApiRequest(
     { baseUrl, apiKey: source.apiKey, label: source.name },
     signal,
     () =>
-      fetch('/api/rerank', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Target-Base-URL': baseUrl,
-          Authorization: `Bearer ${source.apiKey}`,
-          ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-        },
-        body: JSON.stringify(body),
+      executeWithTransportFallback({
+        baseUrl,
+        channel: 'rerank',
+        transportMode: source.transportMode,
         signal,
+        direct: () =>
+          fetch(`${baseUrl}/rerank`, {
+            method: 'POST',
+            headers: {
+              ...collectSafeCustomHeaders(source.headerOverrides),
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${source.apiKey}`,
+            },
+            body: payload,
+            signal,
+          }),
+        proxy: () =>
+          fetch(resolveBffUrl('/api/rerank'), {
+            method: 'POST',
+            headers: attachBffAuthHeader({
+              'Content-Type': 'application/json',
+              'X-Target-Base-URL': baseUrl,
+              Authorization: `Bearer ${source.apiKey}`,
+              ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+            }),
+            body: payload,
+            signal,
+          }),
       }),
   );
   if (!response.ok) {

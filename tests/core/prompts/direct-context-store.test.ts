@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  DB_VERSION,
   clearAllData,
   deleteSaveSlot,
   exportAllData,
@@ -60,8 +61,8 @@ describe('direct cache persistence', () => {
     await createDirectCacheStore().save(record);
     const full = await exportAllData();
     const single = await exportSessionSave(saveId);
-    expect(full.version).toBe(36);
-    expect(single.version).toBe(36);
+    expect(full.version).toBe(DB_VERSION);
+    expect(single.version).toBe(DB_VERSION);
     expect(JSON.stringify(full)).not.toContain('local lore');
     expect(JSON.stringify(single)).not.toContain('local lore');
     await deleteSaveSlot(saveId);

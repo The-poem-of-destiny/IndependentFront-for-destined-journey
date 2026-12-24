@@ -4,6 +4,7 @@
     "index.html",
     "server/app.ts",
     "server/standalone.ts",
+    "server/web-server.ts",
     "scripts/*.{mjs,cjs}",
     "scripts/turn-lab/main.mjs",
     "scripts/turn-lab/play-rules.mjs",

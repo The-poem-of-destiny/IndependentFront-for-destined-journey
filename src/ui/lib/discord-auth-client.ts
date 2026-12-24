@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue';
+import { resolveBffUrl } from '@engine/api/bff-base';
 import type { DiscordAuthSession, PackKeyLease } from '@engine/types/types-pack-auth';
 
 const SESSION_KEY = 'poem_discord_auth_v1';
@@ -187,7 +188,7 @@ export function initializeDiscordAuthClient(): void {
 async function resolvePackServerUrl(fetchImpl: PackClientFetch = fetch): Promise<string> {
   const configured = import.meta.env.VITE_PACK_SERVER_URL as string | undefined;
   if (configured?.trim()) return serverOrigin(configured.trim());
-  const response = await fetchImpl('/api/content-pack/config', {
+  const response = await fetchImpl(resolveBffUrl('/api/content-pack/config'), {
     cache: 'no-store',
     signal: AbortSignal.timeout(10000),
   });
@@ -201,7 +202,15 @@ async function resolvePackServerUrl(fetchImpl: PackClientFetch = fetch): Promise
 
 /** Serialize token-carrying calls so concurrent endpoints cannot rotate the same OAuth refresh token. */
 export function authenticatedPackRequest(
-  path: 'latest' | 'blob' | 'renew' | 'verify' | 'logout',
+  path:
+    | 'latest'
+    | 'blob'
+    | 'renew'
+    | 'verify'
+    | 'logout'
+    | 'playtest/config'
+    | 'playtest/batch'
+    | 'playtest/contact',
   body?: unknown,
   fetchImpl: PackClientFetch = fetch,
 ): Promise<Record<string, unknown>> {
@@ -231,12 +240,19 @@ export function authenticatedPackRequest(
     const direct = !!import.meta.env.VITE_PACK_SERVER_URL;
     if (direct && serverOrigin(String(import.meta.env.VITE_PACK_SERVER_URL)) !== session.serverUrl)
       throw new PackApiError(401, 'SERVER_CHANGED', '中心服地址已变化，请重新登录');
+    // 实机测试端点与内容包同用一份会话，但本地 BFF 另开前缀（请求体上限不同，见 server/routes/playtest.ts）
+    const playtest = path.startsWith('playtest/');
     const remotePath = ['verify', 'logout'].includes(path)
       ? `auth/discord/${path}`
-      : `pack/${path}`;
-    const url = direct ? `${session.serverUrl}/api/v1/${remotePath}` : `/api/content-pack/${path}`;
+      : playtest
+        ? path
+        : `pack/${path}`;
+    const url = direct
+      ? `${session.serverUrl}/api/v1/${remotePath}`
+      : resolveBffUrl(playtest ? `/api/${path}` : `/api/content-pack/${path}`);
     const response = await fetchImpl(url, {
-      method: body === undefined && ['latest', 'blob'].includes(path) ? 'GET' : 'POST',
+      method:
+        body === undefined && ['latest', 'blob', 'playtest/config'].includes(path) ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store',
@@ -250,6 +266,9 @@ export function authenticatedPackRequest(
         clearDiscordSession();
         throw new PackApiError(401, 'AUTH_REQUIRED', 'Discord 登录已失效，请重新登录');
       }
+      if (response.status === 413) {
+        throw new PackApiError(413, 'REQUEST_TOO_LARGE', '请求体超过大小限制');
+      }
       throw new PackApiError(502, 'INVALID_RESPONSE', '内容中心服返回无效响应');
     }
     if (requestedRevision !== discordAuthRevision.value)
@@ -259,6 +278,20 @@ export function authenticatedPackRequest(
       observePackServerTime(Number(result.serverTime));
     if (!response.ok || result.ok !== true) {
       const code = typeof result.code === 'string' ? result.code : 'REQUEST_FAILED';
+      let currentSession = session;
+      // Preserve rotated session credentials even when a request is rejected after upstream refresh (CP-07).
+      if (response.status !== 401 && typeof result.token === 'string') {
+        const rotated = parseSession({
+          ...session,
+          token: result.token,
+          expiresAt:
+            typeof result.expiresAt === 'number' ? result.expiresAt : sessionExpiry(result.token),
+        });
+        if (rotated) {
+          currentSession = rotated;
+          saveDiscordSession(rotated);
+        }
+      }
       if (response.status === 401) clearDiscordSession();
       else if (
         response.status === 403 &&
@@ -266,9 +299,9 @@ export function authenticatedPackRequest(
       ) {
         savePackKeyLease(null);
         saveDiscordSession({
-          ...session,
+          ...currentSession,
           access: {
-            ...session.access,
+            ...currentSession.access,
             eligible: false,
             code,
             message: String(result.error || 'Discord 资格已撤销'),
@@ -440,7 +473,9 @@ export async function logoutDiscord(): Promise<void> {
   const direct = !!import.meta.env.VITE_PACK_SERVER_URL;
   try {
     await fetch(
-      direct ? `${session.serverUrl}/api/v1/auth/discord/logout` : '/api/content-pack/logout',
+      direct
+        ? `${session.serverUrl}/api/v1/auth/discord/logout`
+        : resolveBffUrl('/api/content-pack/logout'),
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${session.token}` },

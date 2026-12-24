@@ -221,6 +221,17 @@ export function stripIgnoredPublicFiles(webDir, gitOutput) {
   return removed;
 }
 
+/** 便携版绝不能烧进前端产物的公网网页部署环境变量 */
+const FORBIDDEN_PORTABLE_VITE_ENVS = [
+  'VITE_PACK_SERVER_URL',
+  'VITE_BFF_BASE_URL',
+  'VITE_WEB_DEPLOY',
+  'VITE_ENABLE_PROXY_FALLBACK',
+  'VITE_WEB_PREVIEW_LOCK',
+  'VITE_STRICT_PACK_VERIFICATION',
+  'VITE_OFFICIAL_PACK_SIGNING_PUBKEY',
+];
+
 /**
  * 用 Vite 自己的 `loadEnv` 找出各 mode 下会被注入前端的 `VITE_PACK_SERVER_URL`。
  * 与 Vite 读 `.env` / `.env.local` / `.env.[mode]` / `.env.[mode].local` 与 `process.env`
@@ -236,6 +247,26 @@ export async function findPackServerEnv(root, modes) {
   for (const mode of modes) {
     const value = loadEnv(mode, root, 'VITE_').VITE_PACK_SERVER_URL;
     if (typeof value === 'string' && value.trim() !== '') found.push({ mode, value });
+  }
+  return found;
+}
+
+/**
+ * 检查各 mode 下是否定义了任一禁止烧进便携版前端产物的公网构建变量。
+ *
+ * @param {string} root
+ * @param {string[]} modes
+ * @returns {Promise<Array<{ mode: string; key: string; value: string }>>}
+ */
+async function findForbiddenPortableEnv(root, modes) {
+  const { loadEnv } = await import('vite');
+  const found = [];
+  for (const mode of modes) {
+    const env = loadEnv(mode, root, 'VITE_');
+    for (const key of FORBIDDEN_PORTABLE_VITE_ENVS) {
+      const value = env[key];
+      if (typeof value === 'string' && value.trim() !== '') found.push({ mode, key, value });
+    }
   }
   return found;
 }
@@ -559,23 +590,27 @@ async function main() {
   const licensesDir = join(appDir, 'licenses');
   for (const dir of [appDir, runtimeDir, licensesDir]) mkdirSync(dir, { recursive: true });
 
-  // 开发期 overlay 与前端直连地址都不许漏进发行包（vite.config.ts 加载时读这两个变量）
-  const shellPackServerEnv = process.env.VITE_PACK_SERVER_URL;
+  // 开发期 overlay 与公网网页构建变量都不许漏进便携发行包
+  const shellLeakValues = FORBIDDEN_PORTABLE_VITE_ENVS.map((key) => process.env[key]).filter(
+    (v) => typeof v === 'string' && v.trim() !== '',
+  );
   delete process.env.POEM_CONTENT_DIR;
-  delete process.env.VITE_PACK_SERVER_URL;
+  for (const key of FORBIDDEN_PORTABLE_VITE_ENVS) delete process.env[key];
 
-  // Vite 会把 .env* 里的 VITE_PACK_SERVER_URL 烧进前端产物：用 Vite 自己的 loadEnv 判，
+  // Vite 会把 .env* 里的公网构建变量烧进前端产物：用 Vite 自己的 loadEnv 判，
   // 前端构建用的是 production mode —— 这个 mode 下读得到就拒绝打包。
-  const envHits = await findPackServerEnv(REPO, [WEB_BUILD_MODE]);
+  const envHits = await findForbiddenPortableEnv(REPO, [WEB_BUILD_MODE]);
   if (envHits.length > 0) {
     fail(
-      `仓库根的 .env* 在 ${envHits.map((h) => h.mode).join(', ')} mode 下定义了 VITE_PACK_SERVER_URL，会被烧进前端产物。便携版的中心服地址只走 app/config.json，请先移除该定义。`,
+      `仓库根的 .env* 在 ${envHits.map((h) => `${h.mode}(${h.key})`).join(', ')} 下定义了公网网页变量，会被烧进前端产物。便携版只走本地同源 BFF 与 app/config.json，请先移除该定义。`,
     );
   }
   // 其他 mode（.env.development 等）与 shell 里的值本不该进 production 产物；构建后再扫一遍产物兜底
   const leakNeedles = [
-    ...(await findPackServerEnv(REPO, ['development'])).map((h) => h.value),
-    ...(shellPackServerEnv ? [shellPackServerEnv] : []),
+    ...(await findForbiddenPortableEnv(REPO, ['development']))
+      .filter((h) => h.key === 'VITE_PACK_SERVER_URL' || h.key === 'VITE_BFF_BASE_URL')
+      .map((h) => h.value),
+    ...shellLeakValues.filter((v) => v !== 'true' && v !== 'false'),
   ];
 
   log('构建前端…');

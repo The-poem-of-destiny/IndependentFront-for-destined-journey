@@ -18,8 +18,14 @@ import {
 } from '@engine/runtime/engine-logger';
 import { createDexieEngineLogSink } from '@engine/persistence/engine-log-store';
 import { useSettingsStore } from './stores/settings-store';
+import { useContentStore } from './stores/content-store';
+import { useApiSourceStore } from './stores/api-source-store';
 import { handleEngineLogStorageFull } from './lib/engine-log-storage-full';
 import { installDiagHooks } from './lib/diag-log';
+import { installPlaytestContext, recordPlaytestError } from './lib/playtest-client';
+import { configureBffRuntime, setBffAuthHeaderProvider } from '@engine/api/bff-base';
+import { initPackPolicyFromEnv } from './lib/pack-policy';
+import { discordSession } from './lib/discord-auth-client';
 // 字体与图标 —— **自托管**，零外部请求（2026-08-05，替掉 index.html 里的两个 CDN）。
 //
 // 🔴 必须排在所有样式表**之前**：`@font-face` 得先登记，否则首屏那一瞬按兜底字体排版，
@@ -80,6 +86,31 @@ const pinia = createPinia();
 
 app.use(pinia);
 
+// 前后端分离运行态配置：
+// - 公网网页构建（VITE_WEB_DEPLOY=true 或配置了 VITE_BFF_BASE_URL / VITE_PACK_SERVER_URL）：
+//   默认纯浏览器直连、不开启兜底转发且前端隐藏传输方式选项；仅当显式开启
+//   VITE_ENABLE_PROXY_FALLBACK=true 时才启用自动回退转发与设置页控件。
+// - 本地开发（npm run dev）与 Windows 便携版（127.0.0.1:15173）：
+//   保持同源本地 BFF 行为，零回归。
+const configuredBffBaseUrl = String(import.meta.env.VITE_BFF_BASE_URL ?? '').trim();
+const configuredPackServerUrl = String(import.meta.env.VITE_PACK_SERVER_URL ?? '').trim();
+const isWebDeploy =
+  String(import.meta.env.VITE_WEB_DEPLOY ?? '').trim() === 'true' ||
+  Boolean(configuredBffBaseUrl) ||
+  Boolean(configuredPackServerUrl);
+const enableProxyFallback =
+  String(import.meta.env.VITE_ENABLE_PROXY_FALLBACK ?? '').trim() === 'true';
+
+configureBffRuntime({
+  baseUrl: configuredBffBaseUrl,
+  isWebDeploy,
+  defaultTransportMode: isWebDeploy ? (enableProxyFallback ? 'auto' : 'direct') : 'proxy',
+  proxyFallbackEnabled: isWebDeploy ? enableProxyFallback : true,
+  showTransportModeUi: enableProxyFallback,
+});
+initPackPolicyFromEnv();
+setBffAuthHeaderProvider(() => discordSession.value?.token ?? null);
+
 // 初始化主题（在 app 挂载前）
 const themeStore = useThemeStore();
 themeStore.init();
@@ -125,6 +156,31 @@ setEngineSettingsProvider(() => {
 // `deleteSaveSlot` 清理（引擎侧 `prompt-session-store.ts` / database v26）。
 installPromptSessionStore(createDexiePromptSessionStore());
 installDirectCacheStore(createDirectCacheStore());
+
+// 实机测试数据收集（docs/planning/2026-11-11-playtest-feedback-design.md）。
+//
+// 采集模块刻意不碰 Pinia（game-store 在回合收尾处直接调它），它要的几样上下文从这里注入。
+// 每次调用现读，与 setEngineSettingsProvider 同一条理由。
+installPlaytestContext({
+  packVersion: () => useContentStore().activePackVersion,
+  theme: () => themeStore.current,
+  protocolOf: (endpointId) =>
+    useApiSourceStore().sources.find((source) => source.id === endpointId)?.protocol ?? 'unknown',
+  view: () => useUIStore().currentView,
+});
+// 串联已有 Vue errorHandler（installDiagHooks 已接管 console 日志与诊断缓冲），不覆盖它。
+const prevVueErrorHandler = app.config.errorHandler;
+app.config.errorHandler = (error, instance, info) => {
+  if (prevVueErrorHandler) prevVueErrorHandler(error, instance, info);
+  else console.error(`[Vue] ${info}`, error);
+  recordPlaytestError('vue', error);
+};
+window.addEventListener('error', (event) =>
+  recordPlaytestError('window', event.error ?? event.message),
+);
+window.addEventListener('unhandledrejection', (event) =>
+  recordPlaytestError('promise', event.reason),
+);
 
 // 完整运行日志（引擎日志器，2026-11-16）。
 //

@@ -50,6 +50,7 @@ import {
   overlayRows,
 } from '@engine/content/pack-runtime';
 import type {
+  EncryptedPackEnvelope,
   PackLeaseState,
   ProtectedPackDownload,
   PackKeyLease,
@@ -69,8 +70,14 @@ import {
   decryptContentPackAtRuntime,
   PackCryptoError,
   validateEncryptedEnvelope,
+  verifyEnvelopeAccountBinding,
   verifyEnvelopeBinding,
+  verifyEnvelopeCiphertextAndSignature,
 } from '../lib/pack-crypto';
+import {
+  extractEncryptedEnvelopeCandidate,
+  isStrictPackVerificationEnabled,
+} from '../lib/pack-policy';
 import {
   createPackLeaseScheduler,
   isPackAccessDenied,
@@ -961,7 +968,13 @@ export const useContentStore = defineStore('content', () => {
         if (isPackAccessDenied(error)) lockActivePack();
         else if (
           error instanceof PackCryptoError &&
-          ['INVALID_ENVELOPE', 'DECRYPT_FAILED'].includes(error.code)
+          [
+            'INVALID_ENVELOPE',
+            'CIPHERTEXT_HASH_MISMATCH',
+            'INVALID_SIGNATURE',
+            'MISSING_SIGNING_PUBLIC_KEY',
+            'DECRYPT_FAILED',
+          ].includes(error.code)
         )
           lockActivePack('LOCKED_CORRUPT');
         else if (
@@ -989,6 +1002,7 @@ export const useContentStore = defineStore('content', () => {
     const row = activePackRecord;
     try {
       if (!row?.encryptedEnvelope || !getActivePackPayload()) return false;
+      await verifyEnvelopeCiphertextAndSignature(row.encryptedEnvelope);
       verifyEnvelopeBinding(
         row.encryptedEnvelope,
         discordKeyLease.value,
@@ -1206,6 +1220,10 @@ export const useContentStore = defineStore('content', () => {
           return;
         }
         if (!row.encryptedEnvelope) {
+          if (isStrictPackVerificationEnabled()) {
+            lockActivePack('LOCKED_LEGACY');
+            return;
+          }
           leaseState.value = 'LOCAL';
           contentStatus.value = 'pack';
           try {
@@ -1228,12 +1246,19 @@ export const useContentStore = defineStore('content', () => {
           scheduler.check();
         } catch (error) {
           if (epoch !== generation || revision !== discordAuthRevision.value) return;
-          lockActivePack(
+          const corrupt =
             error instanceof PackCryptoError &&
-              ['INVALID_ENVELOPE', 'DECRYPT_FAILED'].includes(error.code)
-              ? 'LOCKED_CORRUPT'
-              : currentLockReason(),
-          );
+            [
+              'INVALID_ENVELOPE',
+              'CIPHERTEXT_HASH_MISMATCH',
+              'INVALID_SIGNATURE',
+              'MISSING_SIGNING_PUBLIC_KEY',
+              'DECRYPT_FAILED',
+            ].includes(error.code);
+          if (corrupt) {
+            leaseError.value = error.message;
+          }
+          lockActivePack(corrupt ? 'LOCKED_CORRUPT' : currentLockReason());
           if (
             leaseState.value !== 'LOCKED_CORRUPT' &&
             discordSession.value?.access.eligible &&
@@ -1769,11 +1794,130 @@ export const useContentStore = defineStore('content', () => {
    *
    * `validatePackOrThrow` 出 error 级 note → 直接返回 `ok:false, status:'invalid'`，**零写入**。
    */
+  async function importEncryptedPackFile(
+    rawInput: unknown,
+    opts: { confirmConflicts?: boolean } = {},
+  ): Promise<PackInstallOutcome> {
+    assertPackOpsAllowed();
+    const candidate = extractEncryptedEnvelopeCandidate(rawInput);
+    if (!candidate) {
+      return {
+        ok: false,
+        status: 'rejected_plaintext',
+        packId: String((rawInput as { packId?: unknown } | null)?.packId ?? ''),
+        packVersion: String((rawInput as { packVersion?: unknown } | null)?.packVersion ?? ''),
+        errorCode: 'REJECTED_PLAINTEXT',
+        errorMessage:
+          '官方内容包区拒绝导入明文内容包；请先登录绑定的 Discord 账号在线获取，或导入该账号对应的官方加密内容包。自定义世界书与预设请前往各自自定义区导入。',
+        validationErrors: [],
+      };
+    }
+
+    let envelope: EncryptedPackEnvelope;
+    try {
+      // 严格先验后解（Steps 1–4 全部在请求租约与 AES-GCM 解密前完成）：
+      // 1. 格式闸 -> 2. 密文哈希闸 -> 3. 官方签名闸 -> 4. 登录账号绑定闸
+      validateEncryptedEnvelope(candidate);
+      envelope = candidate;
+      await verifyEnvelopeCiphertextAndSignature(envelope);
+      verifyEnvelopeAccountBinding(envelope, discordSession.value, effectivePackNow());
+    } catch (error) {
+      const packId = String((candidate as { packId?: unknown } | null)?.packId ?? '');
+      const packVersion = String(
+        (candidate as { packVersion?: unknown } | null)?.packVersion ?? '',
+      );
+      if (error instanceof PackCryptoError) {
+        return {
+          ok: false,
+          status: 'verification_failed',
+          packId,
+          packVersion,
+          errorCode: error.code,
+          errorMessage: error.message,
+          validationErrors: [],
+        };
+      }
+      return {
+        ok: false,
+        status: 'verification_failed',
+        packId,
+        packVersion,
+        errorCode: 'INVALID_ENVELOPE',
+        errorMessage: error instanceof Error ? error.message : '加密内容包校验未通过',
+        validationErrors: [],
+      };
+    }
+
+    // Step 5：前 4 步强校验全部通过后，向官方服申请当前登录账号的最新租约与密钥再执行运行时解密
+    try {
+      const result = await authenticatedPackRequest('renew', {
+        packId: envelope.packId,
+        packVersion: envelope.packVersion,
+      });
+      const renewal = result.renewal as PackRenewal | undefined;
+      const keyLease = result.keyLease as PackKeyLease | undefined;
+      if (
+        !renewal ||
+        !keyLease ||
+        renewal.packId !== envelope.packId ||
+        renewal.packVersion !== envelope.packVersion ||
+        renewal.boundUserId !== envelope.boundUserId
+      ) {
+        throw new PackCryptoError('LEASE_REQUIRED', '官方服务端返回的租约与该加密包不匹配');
+      }
+      const renewedEnvelope: EncryptedPackEnvelope = {
+        ...envelope,
+        issuedAt: renewal.issuedAt,
+        expiresAt: renewal.expiresAt,
+        wrapNonceB64: renewal.wrapNonceB64,
+        wrappedDekB64: renewal.wrappedDekB64,
+      };
+      const download: ProtectedPackDownload = {
+        envelope: renewedEnvelope,
+        keyLease,
+      };
+      const outcome = await installProtectedPack(download, opts);
+      if (outcome.status === 'needs_confirmation') {
+        return { ...outcome, protectedDownload: download };
+      }
+      return outcome;
+    } catch (error) {
+      const code =
+        error instanceof PackCryptoError || error instanceof PackApiError
+          ? error.code
+          : 'LEASE_REQUIRED';
+      return {
+        ok: false,
+        status: 'verification_failed',
+        packId: envelope.packId,
+        packVersion: envelope.packVersion,
+        errorCode: code,
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : '无法从官方服务获取解密租约，请检查网络或重新登录',
+        validationErrors: [],
+      };
+    }
+  }
+
   async function installPack(
     rawPack: unknown,
     opts: { confirmConflicts?: boolean } = {},
   ): Promise<PackInstallOutcome> {
     assertPackOpsAllowed();
+    if (isStrictPackVerificationEnabled()) {
+      return {
+        ok: false,
+        status: 'rejected_plaintext',
+        packId: String((rawPack as ContentPack | null)?.packId ?? ''),
+        packVersion: String((rawPack as ContentPack | null)?.packVersion ?? ''),
+        errorCode: 'REJECTED_PLAINTEXT',
+        errorMessage:
+          '严格安全模式下官方内容包区拒绝导入明文内容包；请登录绑定的 Discord 账号获取或导入官方签名加密内容包。自定义世界书与预设请前往各自自定义区导入。',
+        validationErrors: [],
+      };
+    }
     const validationErrors = validatePackOrThrow(rawPack);
     if (validationErrors.some((n) => n.level === 'error')) {
       return {
@@ -1925,6 +2069,18 @@ export const useContentStore = defineStore('content', () => {
     opts: { confirmConflicts?: boolean } = {},
   ): Promise<PackInstallOutcome> {
     assertPackOpsAllowed();
+    if (isStrictPackVerificationEnabled()) {
+      return {
+        ok: false,
+        status: 'rejected_plaintext',
+        packId: String((rawPack as ContentPack | null)?.packId ?? ''),
+        packVersion: String((rawPack as ContentPack | null)?.packVersion ?? ''),
+        errorCode: 'REJECTED_PLAINTEXT',
+        errorMessage:
+          '严格安全模式下官方内容包区拒绝导入明文内容包；请登录绑定的 Discord 账号获取或导入官方签名加密内容包。',
+        validationErrors: [],
+      };
+    }
     const validationErrors = validatePackOrThrow(rawPack);
     if (validationErrors.some((n) => n.level === 'error')) {
       return {
@@ -2178,6 +2334,7 @@ export const useContentStore = defineStore('content', () => {
     protectedPack,
     devContentSource,
     installProtectedPack,
+    importEncryptedPackFile,
     renewPackLease,
     ensurePackLeaseActive,
     installPack,
@@ -2190,8 +2347,19 @@ export const useContentStore = defineStore('content', () => {
 /** 安装/升级结果（两阶段提交各段共用） */
 export interface PackInstallOutcome {
   ok: boolean;
-  /** `saves_in_use`：有存档被别的标签页占着（2026-11-27，L2），零写入拒绝 */
-  status: 'invalid' | 'needs_confirmation' | 'busy' | 'saves_in_use' | 'installed';
+  /**
+   * - `saves_in_use`：有存档被别的标签页占着（2026-11-27，L2），零写入拒绝
+   * - `rejected_plaintext`：严格模式下官方区拒绝明文包导入
+   * - `verification_failed`：加密信封格式、密文哈希、官方签名、绑定账号或租约校验失败（未解密、零写入）
+   */
+  status:
+    | 'invalid'
+    | 'needs_confirmation'
+    | 'busy'
+    | 'saves_in_use'
+    | 'installed'
+    | 'rejected_plaintext'
+    | 'verification_failed';
   packId: string;
   packVersion: string;
   plan?: PackInstallPlan;
@@ -2199,6 +2367,10 @@ export interface PackInstallOutcome {
   upgradeDiff?: PackUpgradeDiff;
   notes?: WorkshopNote[];
   validationErrors?: PackValidationNote[];
+  errorCode?: string;
+  errorMessage?: string;
+  /** 加密包本地导入遇冲突确认时缓存已换好最新租约的下载包裹，确认重入时直接交给 installProtectedPack */
+  protectedDownload?: ProtectedPackDownload;
 }
 
 /** 卸载结果 */

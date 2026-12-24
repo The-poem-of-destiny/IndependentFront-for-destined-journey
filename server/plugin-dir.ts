@@ -79,7 +79,8 @@ export type ResolvePluginsDirResult =
   | {
       ok: false;
       dir: string;
-      reason: 'inside-public' | 'inside-dist-ui' | 'inside-root' | 'contains-root';
+      reason:
+        'inside-public' | 'inside-dist-ui' | 'inside-root' | 'contains-root' | 'public-deploy';
       message: string;
     };
 
@@ -112,6 +113,7 @@ export function resolvePluginsDir(
       'inside-dist-ui': `插件目录 ${dir} 位于 dist-ui/ 之内，会被预览服务器按同源直接返回，已拒绝启用`,
       'inside-root': `插件目录 ${dir} 位于仓库根目录之内，会被开发服务器按同源直接返回，已拒绝启用`,
       'contains-root': `插件目录 ${dir} 包含仓库根目录，已拒绝启用`,
+      'public-deploy': '公网模式已禁用服务器本地插件目录',
     };
     return { ok: false as const, dir, reason, message: messages[reason] };
   };

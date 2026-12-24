@@ -7,6 +7,13 @@
 
 ---
 
+## 2026-12-24 · 前后端分离网页部署、实机测试数据收集与内容包五步强校验｜分支 `feat/web-separation`，**已实施，离线全过、待公网真机复测**
+
+- **前后端分离与受控兜底转发**：新增独立公网后端 `server/web-app.ts` / `server/web-server.ts`（单文件构建 `npm run build:web-server` → `dist-server/web-server.mjs`）、`deploy/web/`（Dockerfile / docker-compose / nginx / `.env.web.example`）与浏览器直连通道 `src/core/api/direct-transport.ts`、`src/core/api/bff-base.ts`。公网模式默认纯浏览器直连且隐藏前端转发开关、锁定写回路由与服务器本地插件目录（`pluginsDir` 禁用）；显式开启转发时强制 `X-Poem-Auth` 会话验签（`server/security/proxy-auth.ts`）、RPM/并发限流（`server/security/rate-limiter.ts`）与 DNS 级 SSRF 防护（`server/security/ssrf-guard.ts`）。详见[公网网页版部署说明](reference/web-deployment.md)。
+- **实机测试数据收集与反馈**：新增 `src/core/types/types-playtest.ts`、`src/core/playtest/playtest-projection.ts`、`src/core/persistence/playtest-records.ts`、`src/ui/lib/playtest-client.ts`、`server/routes/playtest.ts`、`scripts/playtest-report.mjs` 及前端同意/评价/反馈/管理组件（接入楼层游戏页菜单「反馈」与消息右键「反馈这一段」）。Dexie **保留 v36 给插件系统三表**，将设备本地表 `playtestEvents` / `playtestReports` 顺延至 **v37**（`DB_VERSION = 37`，不进 FullBackup 与单存档导出，补齐 `v36 → v37` 升版单测），支持按账号与批次隔离。
+- **官方内容包五步强校验、双块物理隔离与预览锁**：新增 `src/core/content/pack-policy-runtime.ts`、`src/ui/lib/pack-policy.ts`、`src/ui/lib/web-preview-lock.ts` 与 `vite.config.ts` 构建期 ECDSA P-256 公钥校验（`npm run build:web` 缺公钥即阻断）；严格模式下解密前完成格式、密文 SHA-256、官方签名与 Discord 账号强绑定校验，世界书与预设落实双块物理隔离，保护区不落盘明文且全库/单档导入导出与调试导出剥离受保护内容。
+- **战斗协议排序修复**：`src/core/combat/sandbox/protocol.ts` 同序战斗协议条目改为按声明顺序稳定排列。
+
 ## 2026-12-23 互动式推进与角色登场
 
 - 新档可选择互动式推进，默认关闭。开启后正文逐节、逐段浮现，读完再显示行动选项。设置页不再单独控制正文演出。

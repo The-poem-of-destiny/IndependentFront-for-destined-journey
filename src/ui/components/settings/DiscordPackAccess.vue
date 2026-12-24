@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import AppButton from '../shared/AppButton.vue';
 import { useContentStore } from '../../stores/content-store';
+import { isWebPreviewLocked } from '../../lib/web-preview-lock';
 import {
   discordSession,
   loginDiscord,
@@ -10,6 +11,7 @@ import {
 } from '../../lib/discord-auth-client';
 
 const content = useContentStore();
+const webPreviewLocked = computed(() => isWebPreviewLocked());
 const busy = ref(false);
 const error = ref('');
 const expiry = computed(() =>
@@ -80,8 +82,10 @@ async function revalidate() {
       {{ error || content.leaseError }}
     </p>
     <p class="text-muted text-sm">
-      授权有效期内可离线使用；联网时自动复验并续期。退出、切换账号或资格撤销会立即锁定。授权内容的编辑仅在本次会话保留，不写入备份；本地
-      JSON 导入仍是离线模式。
+      授权有效期内可离线使用；联网时自动复验并续期。退出、切换账号或资格撤销会立即锁定。授权内容的编辑仅在本次会话保留，不写入备份<template
+        v-if="!webPreviewLocked"
+        >；本地 JSON 导入仍是离线模式</template
+      >。
     </p>
   </div>
 </template>

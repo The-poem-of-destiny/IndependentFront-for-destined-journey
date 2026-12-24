@@ -35,6 +35,8 @@ import {
   profileScope,
   type PresetCatalogEntry,
 } from '@engine/prompts/preset-resolution';
+import { isProtectedPackPresetId } from '@engine/content/pack-runtime';
+import { validateCustomPresetImport } from '../../../lib/pack-policy';
 import type { ChatPreset } from '@engine/types/types';
 
 const props = defineProps<{ agentId: string }>();
@@ -126,6 +128,9 @@ const originLabel = computed(() => {
   return origin === 'builtin' ? '引擎内置' : '我的';
 });
 const isUserPreset = computed(() => effectiveEntry.value?.origin === 'user');
+const isProtectedEffectivePreset = computed(() =>
+  Boolean(effective.value?.presetId && isProtectedPackPresetId(effective.value.presetId)),
+);
 const canRestore = computed(() => {
   const eff = effective.value;
   return !!eff && (!eff.followsDefault || eff.staleSelection);
@@ -152,6 +157,10 @@ async function duplicateEffective(): Promise<void> {
   const p = profile.value;
   const id = effective.value?.presetId;
   if (!p || !id) return;
+  if (isProtectedPackPresetId(id)) {
+    ui.toast('受保护内容包的官方预设不可复制为本地预设，可直接调整下方条目开关', 'warning');
+    return;
+  }
   try {
     // 来源钉死在单一直出方式时副本保持原 scope；其余按当前生成方式
     const source = catalog.value.find((e) => e.preset.id === id);
@@ -159,8 +168,8 @@ async function duplicateEffective(): Promise<void> {
     if (!copy) return;
     selectPreset(p, copy.id);
     ui.toast(`已复制为我的预设「${copy.name}」并切换`, 'success');
-  } catch {
-    ui.toast('复制失败，请稍后重试', 'error');
+  } catch (err) {
+    ui.toast(err instanceof Error ? err.message : '复制失败，请稍后重试', 'error');
   }
 }
 
@@ -175,21 +184,31 @@ function importPreset(): void {
     if (!f) return;
     try {
       const raw = JSON.parse(await f.text());
+      const check = validateCustomPresetImport(raw);
+      if (!check.ok) {
+        ui.toast(`导入被拒绝：${check.reason}`, 'error');
+        return;
+      }
       const presetName = f.name.replace(/\.json$/i, '');
       const now = Date.now();
+      const cleanedSettings = { ...(raw as Record<string, unknown>) };
+      delete cleanedSettings.factorySeedHash;
       const preset: ChatPreset = {
         id: crypto.randomUUID(),
         name: presetName,
-        description: raw.description || '',
-        settings: raw,
-        // 导入的预设只属于当前这种生成方式
+        description: typeof raw.description === 'string' ? raw.description : '',
+        settings: cleanedSettings as ChatPreset['settings'],
+        // 导入的预设只属于当前这种生成方式，且仅落入玩家自定义块
         scope: profileScope(p),
         createdAt: now,
         updatedAt: now,
       };
       await upsertPreset(preset);
       selectPreset(p, preset.id);
-      ui.toast(`已导入预设「${presetName}」(${raw.prompts?.length || 0} 个子提示词)`, 'success');
+      ui.toast(
+        `已导入自定义预设「${presetName}」(${raw.prompts?.length || 0} 个子提示词)`,
+        'success',
+      );
     } catch {
       ui.toast('导入失败，请检查文件格式', 'error');
     }
@@ -200,6 +219,10 @@ function importPreset(): void {
 function exportEffective(): void {
   const preset = effective.value?.preset;
   if (!preset) return;
+  if (isProtectedPackPresetId(preset.id)) {
+    ui.toast('受保护内容包的官方预设不可导出', 'warning');
+    return;
+  }
   const data = { ...preset.settings, name: preset.name, description: preset.description };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -331,6 +354,7 @@ async function confirmDelete(): Promise<void> {
 
       <div class="preset-bar-actions">
         <AppButton
+          v-if="!isProtectedEffectivePreset"
           variant="ghost"
           size="sm"
           data-testid="preset-duplicate"
@@ -342,6 +366,7 @@ async function confirmDelete(): Promise<void> {
           >导入</AppButton
         >
         <AppButton
+          v-if="!isProtectedEffectivePreset"
           variant="ghost"
           size="sm"
           data-testid="preset-export"
@@ -366,7 +391,10 @@ async function confirmDelete(): Promise<void> {
           >恢复默认</AppButton
         >
       </div>
-      <p class="form-hint">
+      <p v-if="isProtectedEffectivePreset" class="form-hint" data-testid="protected-preset-hint">
+        当前为受保护内容包预设（只读）：可直接拨动下方条目开关与互斥组选项，不可复制或导出为本地预设；通过「导入」读入的预设仅存入「我的预设」自定义区。
+      </p>
+      <p v-else class="form-hint">
         内容包与引擎内置的预设是只读的：条目开关可以直接拨，不会复制；改条目文本、增删或排序时会自动复制一份到「我的预设」。
       </p>
     </template>

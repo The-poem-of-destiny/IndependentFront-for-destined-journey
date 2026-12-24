@@ -33,6 +33,7 @@ import {
   isSaveLockedElsewhere,
 } from '../../lib/save-tab-lock';
 import { findLatestSave } from '../home/latest-save';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 import AppButton from './AppButton.vue';
 import AppModal from './AppModal.vue';
 
@@ -298,6 +299,10 @@ function continuePlaying() {
 }
 
 function newGame() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   close();
   ui.navigate('create');
 }
@@ -463,6 +468,10 @@ const showSessionWarnModal = ref(false);
 const showFullBackupModal = ref(false);
 
 async function importSave() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json';

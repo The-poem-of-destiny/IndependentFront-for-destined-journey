@@ -21,7 +21,8 @@
 import type { EmbeddingMetadata, MemoryRecord } from '../types/types';
 export type { EmbeddingMetadata } from '../types/types';
 import { getMemories, saveMemory, deleteMemories } from '../persistence/database';
-import type { JsonObject } from '../types/types-api';
+import type { ApiTransportMode, JsonObject } from '../types/types-api';
+import { coerceTransportMode } from '../api/source-config';
 import { requestEmbedding } from '../api/embedding';
 
 // ========== 常量与空间指纹 (F09) ==========
@@ -47,6 +48,7 @@ export interface EmbeddingEndpoint {
   bodyOmitPaths?: string[];
   /** 源级自定义请求头（透传给上游；受保护头名由 header-overrides 层拒绝）。 */
   headerOverrides?: Record<string, string>;
+  transportMode?: ApiTransportMode;
   revision?: number;
 }
 
@@ -307,6 +309,7 @@ export async function computeEmbeddingWithMeta(
         bodyOverrides: endpoint.bodyOverrides ?? {},
         bodyOmitPaths: endpoint.bodyOmitPaths ?? [],
         headerOverrides: endpoint.headerOverrides ?? {},
+        transportMode: coerceTransportMode(endpoint.transportMode),
         revision: endpoint.revision,
       },
       text,

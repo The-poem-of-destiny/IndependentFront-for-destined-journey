@@ -47,6 +47,7 @@ export const PROTECTED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   'x-goog-api-key',
   'anthropic-version',
   'anthropic-beta',
+  'anthropic-dangerous-direct-browser-access',
   'content-type',
   'content-length',
   'host',
@@ -58,6 +59,7 @@ export const PROTECTED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
   'x-model-id',
   'x-llm-stream',
   'x-custom-headers',
+  'x-poem-auth',
 ]);
 
 /** 校验并归一化一个自定义头名；非法或受保护时抛 `HeaderOverridesError`。 */
@@ -120,4 +122,14 @@ export function buildCustomHeadersValue(
   const normalized = normalizeHeaderOverrides(headers ?? {});
   if (Object.keys(normalized).length === 0) return undefined;
   return encodeURIComponent(JSON.stringify(normalized));
+}
+
+/**
+ * 浏览器直连模式使用的自定义头清洗：与 `buildCustomHeadersValue` 共用同一份受保护头名与值校验，
+ * 返回可直接并入上游 `fetch` headers 的安全键值对象。
+ */
+export function collectSafeCustomHeaders(
+  headers: Record<string, string> | undefined,
+): Record<string, string> {
+  return normalizeHeaderOverrides(headers ?? {});
 }

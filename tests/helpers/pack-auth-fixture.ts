@@ -1,10 +1,50 @@
-import { createCipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import {
+  createCipheriv,
+  createHash,
+  generateKeyPairSync,
+  hkdfSync,
+  randomBytes,
+  sign,
+  type KeyObject,
+} from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import type { ContentPack } from '../../src/core/types/types-content';
 import type {
   DiscordAuthSession,
+  EncryptedPackEnvelope,
   ProtectedPackDownload,
 } from '../../src/core/types/types-pack-auth';
+
+export function createTestPackSigningKeyPair(): {
+  privateKey: KeyObject;
+  publicKeyB64: string;
+} {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const spkiDer = publicKey.export({ format: 'der', type: 'spki' });
+  return {
+    privateKey,
+    publicKeyB64: Buffer.from(spkiDer).toString('base64'),
+  };
+}
+
+export function signTestPackEnvelope(
+  envelope: EncryptedPackEnvelope,
+  privateKey: KeyObject,
+): EncryptedPackEnvelope {
+  const ciphertextSha256 =
+    envelope.ciphertextSha256 ??
+    createHash('sha256').update(Buffer.from(envelope.ciphertextB64, 'base64')).digest('hex');
+  const payload = `dps-pack-body-sig-v1|${envelope.packId}|${envelope.packVersion}|${envelope.boundUserId}|${envelope.bodyNonceB64}|${ciphertextSha256}|${envelope.plainSha256}`;
+  const bodySignatureB64 = sign('sha256', Buffer.from(payload, 'utf8'), {
+    key: privateKey,
+    dsaEncoding: 'ieee-p1363',
+  }).toString('base64');
+  return {
+    ...envelope,
+    ciphertextSha256,
+    bodySignatureB64,
+  };
+}
 
 export const PRIVATE_TEXT = 'private-pack-fixture-仅供测试';
 export function makePrivatePack(): ContentPack {
@@ -117,6 +157,9 @@ export function encryptPrivatePack(
       wrappedDekB64: wrap.ciphertext,
       bodyNonceB64: body.nonce,
       ciphertextB64: body.ciphertext,
+      ciphertextSha256: createHash('sha256')
+        .update(Buffer.from(body.ciphertext, 'base64'))
+        .digest('hex'),
       plainSha256: createHash('sha256').update(compressed).digest('hex'),
     },
     keyLease: {

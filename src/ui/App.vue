@@ -13,6 +13,7 @@ import { applyReducedMotion } from './lib/reduced-motion';
 import { syncFxGate, useFxEnabled } from './lib/fx-gate';
 import { runContentStartupChain } from './lib/content-startup-chain';
 import { createViewRegistry } from './lib/view-loader';
+import { initPlaytest } from './lib/playtest-client';
 import { turnCardEnabled } from './lib/turn-route';
 import ViewLoading from './components/shared/ViewLoading.vue';
 import ToastContainer from './components/shared/ToastContainer.vue';
@@ -140,6 +141,13 @@ void audio.init().catch(() => {
 // init() 幂等（内部 `initialized` 闸），AssetSection 照旧再调一次即空转。
 void assets.init().catch(() => {
   /* 素材库装不起来不该影响应用启动 */
+});
+
+// ═══ 实机测试数据收集 ═══════════════════════════════════════
+//
+// 取中心服开关 + 补传积压。未登录 Discord / 测试未开时什么都不做；任何失败都不许拦住启动。
+void initPlaytest().catch(() => {
+  /* 测试数据收集是旁路 */
 });
 
 watch(

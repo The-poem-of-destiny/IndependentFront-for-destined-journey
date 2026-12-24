@@ -366,6 +366,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '导出下载：triggerDownload 对本地生成的 JSONL 日志 Blob 创建 object URL',
   },
   {
+    file: 'src/ui/lib/playtest-client.ts',
+    snippet: 'a.href = url;',
+    note: '导出下载：宿主自己 JSON.stringify 的实机测试本地数据 Blob 的 object URL',
+  },
+  {
     file: 'src/ui/lib/use-turn-game.ts',
     snippet: 'link.href = url;',
     note: '原卡单档备份和诊断报告：downloadJson 为本机生成的 JSON Blob 创建 object URL',

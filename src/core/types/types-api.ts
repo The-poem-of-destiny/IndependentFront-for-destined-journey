@@ -17,6 +17,8 @@ export type LlmProtocol = 'openai-chat' | 'gemini' | 'anthropic-messages';
 export type DirectCachePolicy = 'prefix' | 'anthropic' | 'openai';
 export type RetrievalProtocol = 'openai-embeddings' | 'openai-rerank';
 export type ApiProtocol = LlmProtocol | RetrievalProtocol;
+/** API 传输方式：浏览器直连、服务端兜底转发、或直连优先自动回退。 */
+export type ApiTransportMode = 'auto' | 'direct' | 'proxy';
 
 /**
  * 源级自定义请求头（name → value）。
@@ -58,6 +60,8 @@ export interface ApiSourceBase {
   bodyOmitPaths: string[];
   /** User-defined request headers forwarded to the provider (protected names rejected). */
   headerOverrides: HeaderOverrides;
+  /** 可选传输模式覆写；缺省时由当前部署形态决定（公网默认纯直连，本地/便携版走同源 BFF）。 */
+  transportMode?: ApiTransportMode;
   /** Incremented by the persistence layer whenever connection semantics change. */
   revision?: number;
 }
@@ -96,6 +100,8 @@ export interface ImageApiConnection {
   baseUrl: string;
   apiKey: string;
   timeoutMs: number;
+  /** 可选传输模式覆写；公网默认隐藏转发，仅在显式开启兜底转发开关时生效。 */
+  transportMode?: ApiTransportMode;
   revision?: number;
 }
 

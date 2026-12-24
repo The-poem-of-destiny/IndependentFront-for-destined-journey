@@ -36,6 +36,11 @@ import {
   getRuntimePackPresets,
   overlayRows,
 } from '../content/pack-runtime';
+import {
+  isStrictPackVerificationEnabled,
+  sanitizeSaveFixedLore,
+  stripProtectedFixedLore,
+} from '../content/pack-policy-runtime';
 // 记忆编号分配器与 generateMemoryId() **共用同一个实现**（两处各写一份就是漂移的来路：
 // 一边补齐到 6 位、另一边截断到 6 位，撞号了也不会有任何报错）。
 import { allocateMemoryIds } from '../memory/memory-summarizer';
@@ -445,11 +450,15 @@ export async function exportSessionSave(
     ...(plugins.length > 0 ? { plugins } : {}),
   };
 
+  const exportedSave = isStrictPackVerificationEnabled()
+    ? sanitizeSaveFixedLore(structuredClone(save))
+    : structuredClone(save);
+
   return {
     kind: SESSION_BACKUP_KIND,
     version: DB_VERSION,
     exportedAt: Date.now(),
-    save: structuredClone(save),
+    save: exportedSave,
     profile: profile ? structuredClone(profile) : null,
     characters: structuredClone(characters),
     characterChronicle: structuredClone(characterChronicle),
@@ -813,6 +822,11 @@ export async function importSessionSave(backup: SessionBackup): Promise<{ saveId
       localBooks,
       nextMetadata.enabledWorldBookEntries,
     );
+  }
+  if (nextMetadata.fixedLore && isStrictPackVerificationEnabled()) {
+    const cleanedFixed = stripProtectedFixedLore(nextMetadata.fixedLore);
+    if (cleanedFixed === undefined) delete nextMetadata.fixedLore;
+    else nextMetadata.fixedLore = cleanedFixed;
   }
 
   const nextSave: SaveSlot = {

@@ -269,13 +269,19 @@ describe('FullBackup', () => {
 });
 
 describe('Dexie v36 升版', () => {
-  it('v35 升到 v36 不丢既有数据，三张新表就位且为空', async () => {
+  it('v35 升到当前版（经 v36 插件表）不丢既有数据，三张插件表就位且为空', async () => {
     const db = getDatabase();
-    const NEW_TABLES = new Set(['plugins', 'pluginFiles', 'pluginKv']);
-    // 从当前 schema 去掉三张新表，还原出 v35 的表册
+    const POST_V35_TABLES = new Set([
+      'plugins',
+      'pluginFiles',
+      'pluginKv',
+      'playtestEvents',
+      'playtestReports',
+    ]);
+    // 从当前 schema 去掉 v35 之后新增的表，还原出 v35 的表册
     const v35Stores: Record<string, string> = {};
     for (const table of db.tables) {
-      if (NEW_TABLES.has(table.name)) continue;
+      if (POST_V35_TABLES.has(table.name)) continue;
       const { primKey, indexes } = table.schema;
       v35Stores[table.name] = [primKey.src, ...indexes.map((i) => i.src)].join(', ');
     }
@@ -292,7 +298,7 @@ describe('Dexie v36 升版', () => {
     await initializeDatabase();
     const upgraded = getDatabase();
     expect(upgraded.verno).toBe(DB_VERSION);
-    expect(DB_VERSION).toBe(36);
+    expect(DB_VERSION).toBe(37);
     expect((await upgraded.saves.get('save_a'))?.metadata.enabledPluginIds).toEqual(['shop']);
     expect(await upgraded.saveCalendars.count()).toBe(1);
     expect(await upgraded.plugins.count()).toBe(0);

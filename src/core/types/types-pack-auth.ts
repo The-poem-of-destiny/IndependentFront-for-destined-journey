@@ -13,6 +13,10 @@ export interface EncryptedPackEnvelope {
   bodyNonceB64: string;
   ciphertextB64: string;
   plainSha256: string;
+  /** 密文字节（ciphertextB64 解码后）的 SHA-256 十六进制摘要（解密前先验） */
+  ciphertextSha256?: string;
+  /** 服务端 ECDSA P-256 (SHA-256) 对不可变密文体的签名（base64，IEEE P1363 64 字节 raw 格式） */
+  bodySignatureB64?: string;
 }
 
 export interface PackKeyLease {

@@ -15,6 +15,7 @@ import AppCard from '../shared/AppCard.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import FormSelect from '../shared/form/FormSelect.vue';
+import PlaytestDataPanel from './PlaytestDataPanel.vue';
 import { turnCardEnabled } from '@ui/lib/turn-route';
 import { turnSettingsScope } from './turn-settings-scope';
 import { getPersona } from '@ui/lib/floor-characters';
@@ -37,10 +38,12 @@ import {
 // Vitest 的 vi.mock 对同一模块的多次动态 import 有竞态（挂起到环境拆除、dexie 加载失败），
 // 静态 import 由 vi.mock 稳定拦截，规避之（2026-08-24）。
 import { getSaveProfile } from '@engine/persistence/database';
+import { getBffRuntimeConfig } from '@engine/api/bff-base';
 
 const cfg = useSettingsStore();
 const ui = useUIStore();
 const game = useGameStore();
+const isWebDeploy = computed(() => getBffRuntimeConfig().isWebDeploy);
 
 onMounted(() => {
   // void：用量与经验档位互不依赖，不必串成一条链；失败已在各自函数内自吞，
@@ -379,6 +382,10 @@ async function clearAll() {
   <section class="section centered">
     <h3>数据与备份</h3>
     <p v-if="!turnCardEnabled" class="section-desc">原卡存档独立保存。请按存档类型分别备份。</p>
+    <p v-if="isWebDeploy" class="data-note">
+      网页版存档与 API 配置保存在当前浏览器的本地存储（IndexedDB，按站点域名隔离）。
+      清空浏览器站点数据、使用无痕窗口或更换设备都会丢失本地进度，请定期导出备份。
+    </p>
     <details class="archive-access" :open="turnCardEnabled">
       <summary>原卡存档 · 查阅、备份与恢复</summary>
       <TurnArchivePanel />
@@ -519,6 +526,8 @@ async function clearAll() {
           未载入存档 —— 插画用量按存档统计，进入游戏后可在此查看与清理。
         </p></AppCard
       >
+      <!-- 实机测试数据（设备本地，不进上面的导出备份）；测试未开且无数据时整卡不渲染 -->
+      <PlaytestDataPanel />
     </div>
     <!--
       危险区（S-01）：全应用破坏力最大的那个按钮单独放到分区底部，用分隔线与红色描边

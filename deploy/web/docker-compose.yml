@@ -1,0 +1,33 @@
+services:
+  poem-web:
+    build:
+      context: ../..
+      dockerfile: deploy/web/Dockerfile
+      args:
+        # 注意：env_file 仅在容器运行期生效，构建期 args 的变量插值需使用
+        # `docker compose --env-file .env.web up -d --build`（或写入同目录 .env）传入。
+        VITE_WEB_DEPLOY: "${VITE_WEB_DEPLOY:-true}"
+        # 同域反代留空；若跨子域分离可分别填 https://api.example.com / https://packs.example.com
+        VITE_BFF_BASE_URL: "${VITE_BFF_BASE_URL:-}"
+        VITE_PACK_SERVER_URL: "${VITE_PACK_SERVER_URL:-}"
+        # 兜底转发默认关闭且不在前端显示
+        VITE_ENABLE_PROXY_FALLBACK: "${VITE_ENABLE_PROXY_FALLBACK:-false}"
+        # 严格内容包校验与双块物理隔离：默认 true；为 true 时必须提供下方验签公钥，否则构建失败
+        VITE_STRICT_PACK_VERIFICATION: "${VITE_STRICT_PACK_VERIFICATION:-true}"
+        # 官方内容包 ECDSA P-256 验签公钥（SPKI DER Base64）
+        VITE_OFFICIAL_PACK_SIGNING_PUBKEY: "${VITE_OFFICIAL_PACK_SIGNING_PUBKEY:-}"
+        # 云端未开门预览锁（默认 false；设为 true 时锁定新建/导入入口并隐藏占位提示）
+        VITE_WEB_PREVIEW_LOCK: "${VITE_WEB_PREVIEW_LOCK:-false}"
+    env_file:
+      - .env.web
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8788"
+      PUBLIC_DEPLOY_MODE: "true"
+      # 兜底转发默认关闭；显式开启时必须同步配置 SESSION_SECRET 或 POEM_PACK_SERVER_URL
+      ENABLE_PUBLIC_PROXY: "${ENABLE_PUBLIC_PROXY:-false}"
+      # 若静态前端由外层 Nginx / CDN 托管，可清空 WEB_ROOT 仅跑纯后端 API 服务
+      WEB_ROOT: "${WEB_ROOT:-/app/web}"
+    ports:
+      - "127.0.0.1:8788:8788"
+    restart: unless-stopped

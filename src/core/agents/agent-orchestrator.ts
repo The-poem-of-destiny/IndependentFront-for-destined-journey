@@ -77,6 +77,7 @@ import {
 import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
 import { estimateTokensFromChars } from '../utils/token-estimate';
 import { applyRerank, requestRerank } from '../api/reranker';
+import { coerceTransportMode } from '../api/source-config';
 import type { RerankerApiSource } from '../types/types-api';
 import { buildLlmRequest } from '../api/llm-adapter';
 import { buildZoneContext } from '../prompts/context-visibility';
@@ -1543,6 +1544,7 @@ export class AgentOrchestrator {
           bodyOverrides: reranker.bodyOverrides ?? {},
           bodyOmitPaths: reranker.bodyOmitPaths ?? [],
           headerOverrides: reranker.headerOverrides ?? {},
+          transportMode: coerceTransportMode(reranker.transportMode),
           revision: reranker.revision,
         } satisfies RerankerApiSource,
         query,

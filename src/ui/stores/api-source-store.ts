@@ -43,6 +43,7 @@ function toProjection(source: ApiSource): ApiEntry {
     bodyOverrides: detach(source.bodyOverrides),
     bodyOmitPaths: [...source.bodyOmitPaths],
     headerOverrides: detach(source.headerOverrides),
+    transportMode: source.transportMode,
     defaultParameters:
       source.kind === 'llm' && source.defaultParameters
         ? detach(source.defaultParameters)

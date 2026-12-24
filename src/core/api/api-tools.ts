@@ -4,7 +4,10 @@
  */
 
 import { scheduleApiRequest } from './api-rpm-limiter';
-import { buildCustomHeadersValue } from './header-overrides';
+import { resolveBffUrl } from './bff-base';
+import { attachBffAuthHeader, executeWithTransportFallback } from './direct-transport';
+import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
+import type { ApiTransportMode } from '../types/types-api';
 
 export interface ApiCallTarget {
   baseUrl: string;
@@ -13,6 +16,8 @@ export interface ApiCallTarget {
   label?: string;
   /** 源级自定义请求头（模型列表 / 连接测试也要带上，否则非标准网关拉不到列表）。 */
   headerOverrides?: Record<string, string>;
+  /** 可选传输模式覆写（公网默认纯直连且前端隐藏，仅开启兜底开关时生效）。 */
+  transportMode?: ApiTransportMode;
 }
 
 const COMMON_MODELS_BY_HOST: { match: string; models: string[] }[] = [
@@ -54,13 +59,27 @@ async function tryFetchModels(
     { baseUrl, apiKey: target.apiKey, label: target.label || baseUrl },
     undefined,
     () =>
-      fetch('/api/models', {
-        headers: {
-          Accept: 'application/json',
-          'X-Target-Base-URL': baseUrl,
-          ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-          ...headers,
-        },
+      executeWithTransportFallback({
+        baseUrl,
+        channel: 'models',
+        transportMode: target.transportMode,
+        direct: () =>
+          fetch(`${baseUrl}/models`, {
+            headers: {
+              ...collectSafeCustomHeaders(target.headerOverrides),
+              Accept: 'application/json',
+              ...headers,
+            },
+          }),
+        proxy: () =>
+          fetch(resolveBffUrl('/api/models'), {
+            headers: attachBffAuthHeader({
+              Accept: 'application/json',
+              'X-Target-Base-URL': baseUrl,
+              ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+              ...headers,
+            }),
+          }),
       }),
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -134,24 +153,42 @@ export async function testConnection(
   }
   try {
     const customHeaders = buildCustomHeadersValue(target.headerOverrides);
+    const payload = JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: 'ping' }],
+      max_tokens: 5,
+    });
     const res = await scheduleApiRequest(
       { baseUrl, apiKey: key, label: target.label || baseUrl },
       undefined,
       () =>
-        fetch('/api/chat/test', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            'X-Target-Base-URL': baseUrl,
-            Authorization: `Bearer ${key}`,
-            ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-          },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: 'user', content: 'ping' }],
-            max_tokens: 5,
-          }),
+        executeWithTransportFallback({
+          baseUrl,
+          channel: 'chat-test',
+          transportMode: target.transportMode,
+          direct: () =>
+            fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers: {
+                ...collectSafeCustomHeaders(target.headerOverrides),
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                Authorization: `Bearer ${key}`,
+              },
+              body: payload,
+            }),
+          proxy: () =>
+            fetch(resolveBffUrl('/api/chat/test'), {
+              method: 'POST',
+              headers: attachBffAuthHeader({
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Target-Base-URL': baseUrl,
+                Authorization: `Bearer ${key}`,
+                ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+              }),
+              body: payload,
+            }),
         }),
     );
     if (!res.ok) {

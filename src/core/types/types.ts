@@ -506,6 +506,8 @@ export interface ApiEndpoint {
   bodyOmitPaths?: string[];
   /** 源级自定义请求头（「参数跟随模型」的头那一半）；受保护头名在解析层被拒。 */
   headerOverrides?: import('./types-api').HeaderOverrides;
+  /** 可选传输模式覆写；公网默认纯直连且前端隐藏，仅在兜底转发开关启用时生效。 */
+  transportMode?: import('./types-api').ApiTransportMode;
   /** 源级默认采样参数；Agent 覆写优先于它。 */
   defaultParameters?: import('./types-api').LlmDefaultParameters;
   anthropicVersion?: string;

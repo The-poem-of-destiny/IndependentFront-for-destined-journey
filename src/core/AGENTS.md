@@ -88,7 +88,7 @@ src/core/                    ← 核心引擎
   │
   ├── persistence/create-journey.ts             ← 新旅程唯一原子落库入口（角色/存档/档案/大纲/事件同一事务）
   │       📌 2026-11-20：开事务**之前**拒收不在 [1, `MAX_START_LEVEL`] 的整数初始等级（只拒收不截断，失败不留记录）
-  ├── persistence/database.ts                   ← Dexie/IndexedDB v36
+  ├── persistence/database.ts                   ← Dexie/IndexedDB v37
   │       🔴 `DB_VERSION` 常量必须等于最后一个 `this.version(n)`。它只出现在
   │          `FullBackup.version` 上、导入侧不拿它做判断，所以**对不上不会有任何报错**，
   │          只是每份导出的备份都盖了过期的戳。它曾经落后两版（v18/v19 忘了改），
@@ -203,6 +203,11 @@ src/core/                    ← 核心引擎
   │                 也因此按存档确认只在本机）；**`pluginKv` 进 FullBackup**（导入三态：字段缺席不动、
   │                 数组则清空后整表替换）。卸载删安装记录、包文件与 `pluginKv`，各存档里的插件数据保留。
   │              读写口只在 `persistence/plugin-storage.ts`
+  │   └── v37+: playtestEvents / playtestReports（实机测试数据收集，原分支 v36 撞号后顺延至 v37）——
+  │              两张**设备本地**表（`id, at, kind, uploadedAt` / `id, at, uploadedAt`），**不进 FullBackup /
+  │              单存档导出**，删档不级联；唯一读写口在 `persistence/playtest-records.ts`
+  │
+  ├── persistence/playtest-records.ts           ← 实机测试自动指标与玩家反馈表的唯一 Dexie 读写口
   │
   ├── persistence/plugin-storage.ts             ← 🆕 [插件 v1 / 2026-11-15] 三张插件表的**唯一** Dexie 读写口：
   │                                    list/get 安装记录、`getPluginFiles`（按 path 排序）、`putPluginInstall`

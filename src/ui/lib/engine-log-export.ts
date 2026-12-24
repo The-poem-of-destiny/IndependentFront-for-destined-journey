@@ -20,6 +20,7 @@ import {
   formatEngineLogLine,
   readEngineLogPage,
 } from '@engine/persistence/engine-log-store';
+import { shouldRedactProtectedDebugExports } from '@engine/content/pack-policy-runtime';
 
 /** 每页读取的条数 */
 export const ENGINE_LOG_EXPORT_PAGE_SIZE = 200;
@@ -194,7 +195,40 @@ function defaultEngineLogExportDeps(): EngineLogExportDeps {
     flush: flushEngineLog,
     count: countEngineLogs,
     readPage: (options) => readEngineLogPage(options),
-    formatLine: formatEngineLogLine,
+    formatLine: (entry) => {
+      if (!shouldRedactProtectedDebugExports()) return formatEngineLogLine(entry);
+      if (entry.cat === 'lore.ejs' && entry.payload) {
+        try {
+          const parsed = JSON.parse(entry.payload) as Record<string, unknown>;
+          const redactedPayload = JSON.stringify({
+            ...parsed,
+            ...(Array.isArray(parsed.results)
+              ? {
+                  results: (parsed.results as Array<Record<string, unknown>>).map((r) => ({
+                    ...r,
+                    source: '[REDACTED_PROTECTED_EJS_SOURCE]',
+                    rendered: '[REDACTED_PROTECTED_LORE]',
+                  })),
+                }
+              : {}),
+            ...(typeof parsed.staticText === 'string'
+              ? { staticText: '[REDACTED_PROTECTED_LORE]' }
+              : {}),
+            ...(typeof parsed.dynamicText === 'string'
+              ? { dynamicText: '[REDACTED_PROTECTED_LORE]' }
+              : {}),
+          });
+          return formatEngineLogLine({
+            ...entry,
+            payload: redactedPayload,
+            size: redactedPayload.length,
+          });
+        } catch {
+          return formatEngineLogLine(entry);
+        }
+      }
+      return formatEngineLogLine(entry);
+    },
     now: () => new Date(),
     appVersion: typeof __ENGINE_VERSION__ !== 'undefined' ? (__ENGINE_VERSION__ ?? '未知') : '未知',
     ...(typeof picker === 'function' ? { savePicker: picker.bind(window) } : {}),

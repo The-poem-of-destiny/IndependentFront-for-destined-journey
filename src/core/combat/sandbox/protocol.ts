@@ -29,21 +29,35 @@ export const COMBAT_PROTOCOL_ENTRY_NAMES = [
   '核心数值表',
 ] as const;
 
+function protocolNameRank(name: string): number {
+  const exact = COMBAT_PROTOCOL_ENTRY_NAMES.findIndex((n) => name === n);
+  if (exact >= 0) return exact;
+  return COMBAT_PROTOCOL_ENTRY_NAMES.findIndex((n) => name.includes(n));
+}
+
+function compareCodePointOrder(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * 纯函数：从世界书条目里挑出战斗协议条目并拼成注入正文。
  *
  * 命中判据 = `name` 恰好等于或包含 {@link COMBAT_PROTOCOL_ENTRY_NAMES} 中任一项；
- * 命中集按 `order` 升序（同 order 按 name 稳定）拼接，段间空行分隔。无命中返回 ''。
+ * 命中集按 `order` 升序，同 `order` 按 {@link COMBAT_PROTOCOL_ENTRY_NAMES} 声明顺序
+ * 并以码点序稳定兜底（不依赖操作系统 locale），段间空行分隔。无命中返回 ''。
  */
 export function assembleCombatProtocolText(entries: readonly WorldBookEntry[]): string {
-  const matched = entries.filter((entry) =>
-    COMBAT_PROTOCOL_ENTRY_NAMES.some((n) => entry.name === n || entry.name.includes(n)),
-  );
+  const matched = entries.filter((entry) => protocolNameRank(entry.name) >= 0);
   if (matched.length === 0) return '';
 
   return matched
     .slice()
-    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+    .sort(
+      (a, b) =>
+        a.order - b.order ||
+        protocolNameRank(a.name) - protocolNameRank(b.name) ||
+        compareCodePointOrder(a.name, b.name),
+    )
     .map((entry) => entry.content.trim())
     .filter((content) => content.length > 0)
     .join('\n\n');

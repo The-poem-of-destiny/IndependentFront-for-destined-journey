@@ -1,7 +1,9 @@
 import { scheduleApiRequest } from './api-rpm-limiter';
 import type { EmbeddingApiSource, JsonObject } from '../types/types-api';
 import { applyBodyParameters } from './body-parameters';
-import { buildCustomHeadersValue } from './header-overrides';
+import { resolveBffUrl } from './bff-base';
+import { attachBffAuthHeader, executeWithTransportFallback } from './direct-transport';
+import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
 import { asObject, finiteNumber } from './adapter-utils';
 import { logEngine, registerLogSecret } from '../runtime/engine-logger';
 import { redactSecrets } from '../utils/redact-secrets';
@@ -65,20 +67,40 @@ export async function requestEmbedding(
     inputCount: Array.isArray(input) ? input.length : 1,
     body,
   }));
+  const payload = JSON.stringify(body);
   const response = await scheduleApiRequest(
     { baseUrl, apiKey: source.apiKey, label: source.name },
     signal,
     () =>
-      fetch('/api/embeddings', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Target-Base-URL': baseUrl,
-          Authorization: `Bearer ${source.apiKey}`,
-          ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-        },
-        body: JSON.stringify(body),
+      executeWithTransportFallback({
+        baseUrl,
+        channel: 'embeddings',
+        transportMode: source.transportMode,
         signal,
+        direct: () =>
+          fetch(`${baseUrl}/embeddings`, {
+            method: 'POST',
+            headers: {
+              ...collectSafeCustomHeaders(source.headerOverrides),
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${source.apiKey}`,
+            },
+            body: payload,
+            signal,
+          }),
+        proxy: () =>
+          fetch(resolveBffUrl('/api/embeddings'), {
+            method: 'POST',
+            headers: attachBffAuthHeader({
+              'Content-Type': 'application/json',
+              'X-Target-Base-URL': baseUrl,
+              Authorization: `Bearer ${source.apiKey}`,
+              ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+            }),
+            body: payload,
+            signal,
+          }),
       }),
   );
   if (!response.ok) {

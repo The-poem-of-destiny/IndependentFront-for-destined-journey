@@ -4,6 +4,7 @@ node_modules/
 # 编译输出
 dist/
 dist-ui/
+dist-server/
 # 便携版打包产物（scripts/build-portable.mjs：release/staging/ 与 release/*.zip）
 release/
 

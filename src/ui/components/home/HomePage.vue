@@ -17,9 +17,12 @@ import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import AboutSection from '../settings/AboutSection.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
+import PlaytestConsentCard from './PlaytestConsentCard.vue';
+import PlaytestRatingBar from './PlaytestRatingBar.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 import { getActivePackPayload } from '@engine/content/pack-runtime';
 import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
 
@@ -90,6 +93,7 @@ const onboardingModel = computed(() =>
     apiPool: settingsStore.settings.apiPool ?? [],
     savesLoaded: savesLoaded.value,
     saveCount: turnCardEnabled ? turnSaves.value.length : game.saves.length,
+    hideContentStep: isWebPreviewLocked(),
   }),
 );
 const onboardingState = computed(() =>
@@ -159,6 +163,10 @@ onUnmounted(() => {
 
 /** 首页和存档管理共用八步创建向导。 */
 function newGame() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   ui.navigate('create');
 }
 
@@ -214,6 +222,10 @@ async function startOrContinue() {
     <AstralDriftBackdrop ref="backdrop" @ready="backdropReady = $event" />
     <!-- 内容态横幅（波 1 T2 / §5.8）：占位 / 检测到本地真实内容 / error -->
     <ContentStatusBanner v-if="!turnCardEnabled" ref="contentBanner" class="home-content-banner" />
+    <!-- 实机测试知情同意（只在测试开着且本机未表态时出现） -->
+    <PlaytestConsentCard />
+    <!-- 实机测试「本局评价」（本次会话 ≥ 5 回合、每天至多一次） -->
+    <PlaytestRatingBar />
     <!-- 装饰性背景光晕 -->
     <div class="bg-glow bg-glow-1" aria-hidden="true" />
     <div class="bg-glow bg-glow-2" aria-hidden="true" />

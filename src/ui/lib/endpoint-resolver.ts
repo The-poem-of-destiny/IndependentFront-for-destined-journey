@@ -30,6 +30,7 @@
  */
 import type { ApiEndpoint } from '@engine/types/types';
 import type { LlmDefaultParameters } from '@engine/types/types-api';
+import { coerceTransportMode } from '@engine/api/source-config';
 import { detach } from '../stores/db-write';
 
 /** 端点解析结果 —— 判别联合。「池空」与「绑定失效」是两种失败，调用方按需分档。 */
@@ -177,6 +178,7 @@ export function buildApiEndpoints(apiPool: readonly unknown[]): ApiEndpoint[] {
         bodyOverrides: entry.bodyOverrides ?? {},
         bodyOmitPaths: entry.bodyOmitPaths ?? [],
         headerOverrides: entry.headerOverrides ?? {},
+        transportMode: coerceTransportMode(entry.transportMode),
         // 🆕 源级默认采样参数（「参数跟随模型」）：只认有限数字的五个已知键，
         //    坏形状一律 undefined（不猜），与 contextWindowTokens 同一口径。
         defaultParameters: coerceDefaultParameters(entry.defaultParameters),

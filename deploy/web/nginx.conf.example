@@ -1,0 +1,92 @@
+# 《命定之诗》同域 HTTPS 反向代理配置样例（Nginx）
+#
+# 拓扑说明：
+# - /api/v1/*  -> fate-content-pack-server（Discord OAuth、内容包、实机测试）
+# - /api/*     -> poem-web-server（健康检查 /api/status、默认关闭的兜底转发网关）
+# - /          -> 纯静态前端产物 dist-ui（也可交由 poem-web-server 的 WEB_ROOT 托管）
+#
+# 安全与隐私提醒：
+# - 禁止在访问日志中记录 Authorization、X-Poem-Auth、OAuth callback 查询串或请求体。
+# - 域名与 HTTPS 协议上线后须长期固定，避免玩家 IndexedDB 存档按 Origin 隔离丢失。
+
+server {
+    listen 443 ssl http2;
+    server_name play.example.com;
+
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+
+    # 确保 QuickJS WASM 返回标准 MIME，避免误退回 octet-stream 或 SPA HTML
+    include mime.types;
+    types {
+        application/wasm wasm;
+    }
+
+    # 基础安全头：COOP 必须允许同源弹出窗口，保证 Discord OAuth postMessage 通畅
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Cross-Origin-Opener-Policy "same-origin-allow-popups" always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # 1) Discord 内容包中心服（fate-content-pack-server）
+    location /api/v1/ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # 2) Web 生产后端（poem-web-server；若显式开启了兜底转发，SSE 必须禁缓冲并拉长超时）
+    location /api/ {
+        proxy_pass http://127.0.0.1:8788;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        client_max_body_size 16m;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8788/healthz;
+        proxy_http_version 1.1;
+    }
+
+    # 3) 纯静态前端产物（dist-ui）
+    root /srv/fated-poem/dist-ui;
+    index index.html;
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location /data/ {
+        add_header Cache-Control "no-cache" always;
+        try_files $uri =404;
+    }
+
+    location / {
+        add_header Cache-Control "no-cache" always;
+        # 无扩展名路由落 index.html，带扩展名缺失文件直接 404
+        try_files $uri $uri/ @spa_fallback;
+    }
+
+    location @spa_fallback {
+        if ($uri ~* "\.[a-z0-9]+$") {
+            return 404;
+        }
+        add_header Cache-Control "no-cache" always;
+        try_files /index.html =404;
+    }
+}

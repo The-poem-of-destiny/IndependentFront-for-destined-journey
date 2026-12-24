@@ -90,6 +90,8 @@ export interface ApiEntry {
   bodyOmitPaths?: string[];
   /** 源级自定义请求头（BFF 经 `X-Custom-Headers` 并入上游） */
   headerOverrides?: import('@engine/types/types-api').HeaderOverrides;
+  /** 可选传输模式覆写（公网默认纯直连且前端隐藏，仅开启兜底转发开关时生效） */
+  transportMode?: import('@engine/types/types-api').ApiTransportMode;
   /** 源级默认采样参数（Agent 覆写优先于它） */
   defaultParameters?: import('@engine/types/types-api').LlmDefaultParameters;
   revision?: number;

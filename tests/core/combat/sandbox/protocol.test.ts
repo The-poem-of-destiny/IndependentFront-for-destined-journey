@@ -35,12 +35,13 @@ describe('assembleCombatProtocolText', () => {
     expect(text).toBe('推演\n\n协议\n\n生产');
   });
 
-  it('条目名包含协议名即命中（"战斗协议概览" 也命中）', () => {
+  it('条目名包含协议名即命中（"战斗协议概览" 也命中），同 order 按建议声明顺序稳定排序不受系统 locale 影响', () => {
     const text = assembleCombatProtocolText([
-      entry({ name: '战斗协议概览', content: '概览' }),
       entry({ name: '核心数值表', content: '数值' }),
+      entry({ name: '战斗协议概览', content: '概览' }),
+      entry({ name: '战斗协议', content: '总纲' }),
     ]);
-    expect(text).toBe('概览\n\n数值');
+    expect(text).toBe('总纲\n\n概览\n\n数值');
   });
 
   it('不看 enabled —— Code 点名取文，关闭的条目也能取到', () => {

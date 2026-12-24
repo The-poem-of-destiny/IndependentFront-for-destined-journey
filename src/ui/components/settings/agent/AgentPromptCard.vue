@@ -20,7 +20,7 @@ import { getPlaceholdersForAgent, phLabel } from './placeholder-catalog';
 import { getDefaultTemplateForAgent } from './agent-list';
 import { useSettingsStore } from '../../../stores/settings-store';
 
-const props = defineProps<{ agentId: string }>();
+const props = defineProps<{ agentId: string; readonly?: boolean }>();
 
 const promptDraft = defineModel<string>('prompt', { required: true });
 const templateDraft = defineModel<string>('template', { required: true });
@@ -40,6 +40,7 @@ const templateEditor = ref<HTMLTextAreaElement | null>(null);
 
 /** 在光标处插入 `{{KEY}}`，插完把光标放到插入内容之后 */
 async function insertPlaceholder(key: string) {
+  if (props.readonly) return;
   const el = templateEditor.value;
   if (!el) return;
   const start = el.selectionStart;
@@ -58,6 +59,16 @@ async function insertPlaceholder(key: string) {
   <!-- 原本是与预设卡成对的 v-else 分支；分叉现在由 AgentConfigPanel 用
        v-if="agentId === 'story'" / v-else 在**组件层**做，所以这里是无条件根节点 -->
   <AppCard padding="md" class="detail-card">
+    <p
+      v-if="readonly"
+      class="form-hint"
+      data-testid="protected-agent-prompt-hint"
+      style="margin-top: 0; color: var(--theme-warning)"
+    >
+      当前受保护内容包已启用：官方默认 System Prompt
+      与上下文模板处于只读保护（不会写入本地存储）；如需追加自定义指令，请使用上方参数卡中的「末尾指令
+      (tailPrompt)」。
+    </p>
     <!-- Section 1: System Prompt -->
     <h4>System Prompt</h4>
     <p class="form-hint">
@@ -67,8 +78,10 @@ async function insertPlaceholder(key: string) {
       v-model="promptDraft"
       class="form-textarea prompt-editor"
       rows="10"
+      :readonly="readonly"
+      :disabled="readonly"
       placeholder="编写核心指令，如叙事准则、输出格式、示例等..."
-      @input="s.agentPromptEdited = true"
+      @input="!readonly && (s.agentPromptEdited = true)"
     />
 
     <hr style="margin: 18px 0; border-color: var(--theme-card-border)" />
@@ -85,12 +98,14 @@ async function insertPlaceholder(key: string) {
       v-model="templateDraft"
       class="form-textarea prompt-editor"
       rows="8"
+      :readonly="readonly"
+      :disabled="readonly"
       placeholder="输入模板，使用 {{NARRATIVE}} 等占位符..."
-      @input="s.agentPromptEdited = true"
+      @input="!readonly && (s.agentPromptEdited = true)"
     />
 
     <!-- Placeholder badges -->
-    <div class="placeholder-badges" style="margin-top: 10px">
+    <div v-if="!readonly" class="placeholder-badges" style="margin-top: 10px">
       <span class="text-xs text-muted">可用占位符 (点击插入):</span>
       <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px">
         <span

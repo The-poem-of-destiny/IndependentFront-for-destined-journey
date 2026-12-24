@@ -30,6 +30,9 @@ import MiniPlayer from './MiniPlayer.vue';
 import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import CombatPanel from './combat/CombatPanel.vue';
 import GameMenu from './GameMenu.vue';
+import PlaytestFeedbackModal from './PlaytestFeedbackModal.vue';
+import { recordPlayerAction } from '../../lib/playtest-client';
+import type { PlaytestExcerpt, PlaytestReportCategory } from '@engine/types/types-playtest';
 import FxGameLayer from '../fx/FxGameLayer.vue';
 import { useFxEnabled } from '../../lib/fx-gate';
 import PluginSurfaceLayer from './PluginSurfaceLayer.vue';
@@ -56,6 +59,75 @@ const session = useTurnControls(chatFlowRef, showStory);
 const turn = proxyRefs(session);
 const { floor, music: showMiniPlayer } = useFloorSurface(session);
 const menuOpen = ref(false);
+/**
+ * 实机测试反馈表单。不占 `game.activeModal` 单选位（它不是页面级信息面板），
+ * 开着时 Esc 由 AppModal 经 hasOpenDialog() 让路，与其他浮层同一条路。
+ */
+const feedback = ref<{
+  open: boolean;
+  excerpt: PlaytestExcerpt | null;
+  category: PlaytestReportCategory;
+  turn?: number;
+}>({ open: false, excerpt: null, category: 'bug' });
+
+function currentSaveId(): string | null {
+  return turn.active?.saveId ?? game.activeSaveId;
+}
+
+/** 菜单入口：候选摘录取最新一段正文及其前一条玩家输入（玩家不勾就不附带） */
+function openFeedbackFromMenu() {
+  const history = turn.chat?.history;
+  if (history && history.length > 0) {
+    const lastStory = [...history].reverse().find((f) => f.kind !== 'local');
+    const turnIdx = lastStory ? history.findIndex((f) => f.id === lastStory.id) : undefined;
+    feedback.value = {
+      open: true,
+      category: 'bug',
+      turn: turnIdx !== undefined && turnIdx >= 0 ? turnIdx : undefined,
+      excerpt: lastStory
+        ? {
+            playerInput: filter(lastStory.data.input),
+            narrative: filter(lastStory.data.text),
+          }
+        : null,
+    };
+    return;
+  }
+  const list = game.messages;
+  const lastAssistant = [...list].reverse().find((m) => m.role === 'assistant');
+  const lastUser = [...list].reverse().find((m) => m.role === 'user');
+  feedback.value = {
+    open: true,
+    category: 'bug',
+    turn: lastAssistant?.turn,
+    excerpt: lastAssistant
+      ? { playerInput: lastUser?.content ?? '', narrative: lastAssistant.content }
+      : null,
+  };
+}
+
+function openFeedbackForMessage(payload: {
+  messageId: string;
+  turn?: number;
+  excerpt: PlaytestExcerpt;
+}) {
+  feedback.value = {
+    open: true,
+    category: 'narrative',
+    turn: payload.turn,
+    excerpt: payload.excerpt,
+  };
+}
+
+function handleRegenerate() {
+  recordPlayerAction('regenerate', currentSaveId());
+  void turn.regenerate();
+}
+
+function handleStop() {
+  turn.cancel();
+  recordPlayerAction('cancel_generation', currentSaveId());
+}
 const turnTitle = computed(() => {
   const location = turn.ready ? row(turn.active?.data.stat.世界).地点 : undefined;
   return {
@@ -157,8 +229,9 @@ function onModalOpenChange(open: boolean) {
           @update:input="turn.input = $event"
           @send="turn.send"
           @select-option="turn.pickChoice($event, false)"
-          @stop="turn.cancel"
+          @stop="handleStop"
           @edit-reply="editReply"
+          @feedback="openFeedbackForMessage"
         >
           <template v-if="turn.active" #turn-actions>
             <button
@@ -175,7 +248,7 @@ function onModalOpenChange(open: boolean) {
                 type="button"
                 class="turn-action"
                 :disabled="turn.blocked || turn.endpointMissing || !turn.endpoints.length"
-                @click="turn.regenerate"
+                @click="handleRegenerate"
               >
                 <i class="fa-solid fa-rotate" aria-hidden="true"></i>重新生成
               </button>
@@ -221,6 +294,16 @@ function onModalOpenChange(open: boolean) {
       :locked="!turn.canLeave"
       @close="menuOpen = false"
       @navigate="turn.navigate($event)"
+      @feedback="openFeedbackFromMenu"
+    />
+    <!-- 实机测试反馈（菜单「反馈」/ 正文右键「反馈这一段」两个入口共用） -->
+    <PlaytestFeedbackModal
+      :open="feedback.open"
+      :excerpt="feedback.excerpt"
+      :default-category="feedback.category"
+      :turn="feedback.turn"
+      :save-id="currentSaveId()"
+      @close="feedback.open = false"
     />
     <TurnDialogs :session="session" />
     <template v-if="turn.ready">
