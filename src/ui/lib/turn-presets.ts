@@ -68,11 +68,21 @@ async function withAdapter(lib: Library, item: TurnPresetItem): Promise<TurnPres
     }
   return { id, name, preset, adapter: 'st' };
 }
-async function open(lib: Library, id: string, patch?: PresetPatch, recover = false) {
+// 只调整内置预设的初始值。玩家在基础采样或模型开关中显式选择低推理时仍照常发送。
+function bundledDefaults(source: PresetDraft): PresetDraft {
+  const values = { ...source.values };
+  if (values.reasoningEffort === 'low') values.reasoningEffort = 'auto';
+  if (values.geminiLowReasoning === true) values.geminiLowReasoning = false;
+  return { ...source, values };
+}
+
+async function open(lib: Library, id: string, patch?: PresetPatch, mode?: 'recover' | 'replay') {
   const stored = lib.items.find((x) => x.id === id);
   if (!stored) throw new Error('当前内容包没有指定预设，请安装带原卡预设的内容包或重新选择');
   const item = await withAdapter(lib, stored);
-  const base = await parsePreset(item);
+  const source = await parsePreset(item);
+  // 偏好相对前端默认值保存。楼层快照始终相对源文件保存和重放，避免默认值变化影响旧楼。
+  const base = mode !== 'replay' && lib.bundled.has(stored) ? bundledDefaults(source) : source;
   const version = await fingerprint([item.preset, item.adapter, item.plugin]);
   lib.ensureCurrent();
   let draft: PresetDraft;
@@ -80,7 +90,7 @@ async function open(lib: Library, id: string, patch?: PresetPatch, recover = fal
     draft = patch ? applyPresetPatch(base, patch, version) : structuredClone(base);
     await validatePluginDraft(item.plugin, draft);
   } catch (error) {
-    if (!recover) throw error;
+    if (mode !== 'recover') throw error;
     draft = structuredClone(base);
     draft.warnings.push(
       '已保存的设置无法使用，已暂时载入原值。请检查并应用后再生成。' +
@@ -90,7 +100,7 @@ async function open(lib: Library, id: string, patch?: PresetPatch, recover = fal
   lib.ensureCurrent();
   draft.origin = JSON.stringify([lib.scope, version, lib.bundled.has(stored), lib.protectedPack]);
   draft.protected = lib.protectedPack && lib.bundled.has(stored);
-  return { item, base, draft, version };
+  return { item, source, base, draft, version };
 }
 
 /** 没有该独立开关的旧包和个人预设继续沿用原来的显示设置。 */
@@ -110,7 +120,9 @@ async function chosen(lib: Library, saveId?: string, selectId?: string, recover 
   const patch = selectId && pref?.patch.id !== selectId ? undefined : pref?.patch;
   const id = selectId ?? patch?.id ?? lib.defaultId;
   const missing = patch && !lib.items.some((item) => item.id === id) && !selectId;
-  const result = missing ? await open(lib, lib.defaultId) : await open(lib, id, patch, recover);
+  const result = missing
+    ? await open(lib, lib.defaultId)
+    : await open(lib, id, patch, recover ? 'recover' : undefined);
   if (missing)
     result.draft.warnings.push(
       '原预设已停用，现使用包内默认值。旧修改仍保存在本机，不会套用到新预设。',
@@ -291,19 +303,16 @@ export async function resolveTurnPreset(
   saved?: PresetPatch,
 ) {
   const lib = await library();
-  const {
-    draft,
-    item,
-    base: original,
-    version,
-  } = saved ? await open(lib, saved.id, saved) : await chosen(lib, saveId);
+  const { draft, item, source, version } = saved
+    ? await open(lib, saved.id, saved, 'replay')
+    : await chosen(lib, saveId);
   if (saved && saved.version !== version) throw new Error('原预设版本不可用，请重新组装');
   lib.ensureCurrent();
   const selection = await compilePreset(
     base,
     item,
     draft,
-    makePatch(original, draft, version),
+    makePatch(source, draft, version),
     model,
     discussion,
   );

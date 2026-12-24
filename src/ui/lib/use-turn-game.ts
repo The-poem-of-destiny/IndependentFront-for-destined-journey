@@ -464,7 +464,7 @@ export function useTurnGame() {
       const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
       const needsPreset = snapshot.protected === true || typeof snapshot.pluginId === 'string';
       const saved =
-        resuming && typeof snapshot.pluginId === 'string'
+        resuming && needsPreset
           ? (snapshot.patch as import('@engine/turn/preset-config').PresetPatch)
           : undefined;
       const legacy =

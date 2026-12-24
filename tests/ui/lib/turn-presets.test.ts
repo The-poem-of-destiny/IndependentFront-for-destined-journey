@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildLlmRequest } from '@engine/api/llm-adapter';
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import type { ContentPack } from '@engine/types/types-content';
 import {
@@ -84,7 +85,124 @@ function library() {
 }
 afterEach(() => installRuntimePack(undefined, false));
 
+const card = {
+  user: '甲',
+  character: '乙',
+  preset: '测试',
+  blocks: [],
+  context: 1024,
+  lore: [],
+  regex: [],
+  projection: 1,
+  sampling: { maxTokens: 128 },
+};
+
+function lowReasoningLibrary() {
+  const { pack, item, preset } = library();
+  Object.assign(preset, { reasoning_effort: 'low', top_k: 64, top_p: 0.95 });
+  item.plugin.modules = [
+    `function presetMain({hook,input}) {
+      if (hook === 'editor') return {
+        entries: input.entries, pages: [{id:'tools',label:'设置'}], groups: [], modelRules: [],
+        values: {geminiLowReasoning:true},
+        controls: [{key:'geminiLowReasoning',type:'toggle',section:'生成',page:'tools',label:'低推理'}]
+      };
+      if (hook === 'compile') return {
+        options: {}, stop: ['Participant:'],
+        reasoningEffort: input.draft.values.geminiLowReasoning ? 'low' : undefined
+      };
+      return true;
+    }`,
+  ];
+  return { pack, preset };
+}
+
 describe('预设库按实际内容来源分隔', () => {
+  it('内置预设的两处默认低推理都不发送，其余请求参数和手动选择保留', async () => {
+    const { pack, preset } = lowReasoningLibrary();
+    installRuntimePack(pack, false);
+    const request = async () => {
+      const { prompt } = await resolveTurnPreset(card, '故事', 'gemini-test');
+      return buildLlmRequest({
+        protocol: 'openai-chat',
+        model: 'gemini-test',
+        messages: [{ role: 'user', content: '行动' }],
+        stream: prompt.stream !== false,
+        stop: prompt.stop,
+        userId: 'turn',
+        ...prompt.sampling,
+      }).body;
+    };
+    const expected = {
+      model: 'gemini-test',
+      messages: [{ role: 'user', content: '行动' }],
+      temperature: 1,
+      top_p: 0.95,
+      top_k: 64,
+      max_tokens: 8192,
+      frequency_penalty: 0,
+      presence_penalty: 0,
+      stream: true,
+      user_id: 'turn',
+      stop: ['Participant:'],
+      stream_options: { include_usage: true },
+    };
+    expect(await request()).toStrictEqual(expected);
+    const { draft } = await loadPresetEditor();
+    expect(draft.values).toMatchObject({ reasoningEffort: 'auto', geminiLowReasoning: false });
+    draft.values.reasoningEffort = 'low';
+    await savePreset(draft);
+    expect(await request()).toStrictEqual({ ...expected, reasoning_effort: 'low' });
+    draft.values.reasoningEffort = 'high';
+    await savePreset(draft, '故事');
+    expect(await request()).toStrictEqual({ ...expected, reasoning_effort: 'high' });
+    draft.values.geminiLowReasoning = true;
+    await savePreset(draft, '故事');
+    expect(await request()).toStrictEqual({ ...expected, reasoning_effort: 'low' });
+    const local = await importPreset(JSON.stringify({ ...preset, temperature: 0.7 }), '个人');
+    expect(local.values).toMatchObject({ reasoningEffort: 'low', geminiLowReasoning: true });
+  });
+
+  it('新楼快照对照包内原值保存，受保护的旧楼仍能用原低推理设置重抽', async () => {
+    const { pack } = lowReasoningLibrary();
+    installRuntimePack(pack, true);
+    const current = await resolveTurnPreset(card, '故事', 'gemini-test');
+    const { patch } = current.snapshot;
+    expect(patch.values).toEqual({ reasoningEffort: 'auto', geminiLowReasoning: false });
+    for (const values of [{}, { reasoningEffort: 'auto', geminiLowReasoning: false }]) {
+      const saved = { ...patch, values };
+      const replay = await resolveTurnPreset(card, '故事', 'gemini-test', false, saved);
+      expect(replay.snapshot.patch).toStrictEqual(saved);
+      expect(replay.prompt.sampling.reasoningEffort).toBe(
+        values.reasoningEffort ? undefined : 'low',
+      );
+    }
+  });
+
+  it('无插件的受保护内置预设也可还原旧楼的低推理，其他预设档位保持原值', async () => {
+    const { pack, preset } = library();
+    pack.turnPresets = {
+      defaultId: 'test',
+      items: ['low', 'medium'].map((level, i) => ({
+        id: i ? 'custom' : 'test',
+        name: '测试',
+        adapter: 'st',
+        preset: { ...preset, reasoning_effort: level },
+      })),
+    };
+    installRuntimePack(pack, true);
+    const current = await resolveTurnPreset(card, '故事', 'model');
+    expect(current.snapshot.pluginId).toBeUndefined();
+    expect(current.prompt.sampling).not.toHaveProperty('reasoningEffort');
+    const saved = { ...current.snapshot.patch, values: {} };
+    const replay = await resolveTurnPreset(card, '故事', 'model', false, saved);
+    expect(replay.snapshot.patch).toStrictEqual(saved);
+    expect(replay.prompt.sampling.reasoningEffort).toBe('low');
+    expect((await loadPresetEditor(undefined, 'custom')).draft.values.reasoningEffort).toBe(
+      'medium',
+    );
+  });
+
   it('建档仅覆盖 beat，跟随其余默认值，手动应用本档优先，恢复跟随后重用建档选择', async () => {
     const { pack, preset } = library();
     preset.prompts.push({
@@ -181,17 +299,6 @@ describe('预设库按实际内容来源分隔', () => {
   it('普通重抽不使用别的插件版本，不能以同样途径读取保护包', async () => {
     const { pack } = library();
     const patch = { id: 'sample', version: 'old', entries: [], values: {} };
-    const card = {
-      user: '甲',
-      character: '乙',
-      preset: '测试',
-      blocks: [],
-      context: 1024,
-      lore: [],
-      regex: [],
-      projection: 1,
-      sampling: { maxTokens: 128 },
-    };
     installRuntimePack(pack, false);
     await expect(resolveArchivedTurnPreset(card, 'test', patch)).resolves.toBeUndefined();
     await expect(
