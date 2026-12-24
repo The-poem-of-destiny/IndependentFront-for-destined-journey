@@ -1,3 +1,20 @@
+# 独立前端综合审查 · 2026-12-24
+
+**初审在 `c5ceb47` 记录 14 项 P1。2026-12-24 复测后，12 项待修复，1 项部分修复，1 项已修复。**按受影响的功能决定发布顺序。下表只列高优先级事项，完整触发条件、源码行号、修复建议与验收见 [综合审查](reviews/2026-12-24-independent-frontend-review.md) 和 [跟踪表](reviews/2026-12-24-independent-frontend-review.md#tracker)。本轮没有修改产品代码。
+
+| 范围                 | 问题                                                                                                                   | 报告编号                                                                                                                                                                                 |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 实机测试与授权       | 退出后，另一页仍把新事件交给模拟上传接口。存储满时撤回可能根本没有发出。换号后，旧反馈和正文片段落入新账号的本地记录。 | [W02](reviews/2026-12-24-independent-frontend-review.md#w02)、[W03](reviews/2026-12-24-independent-frontend-review.md#w03)、[W15](reviews/2026-12-24-independent-frontend-review.md#w15) |
+| 模型与费用           | 插画提示词选了独立模型，实际走剧情连接。拦截请求里的温度是 0.86，设置值为 0.15。                                       | [U02](reviews/2026-12-24-independent-frontend-review.md#u02)                                                                                                                             |
+| 旧档与状态写入       | 带旧润色的分支在请求发出前即失败，重新导入备份仍失败。数组移动的目标不被支持时，来源被删且新状态已保存。               | [G01](reviews/2026-12-24-independent-frontend-review.md#g01)、[G08](reviews/2026-12-24-independent-frontend-review.md#g08)                                                               |
+| 交货与奖励           | 全额退货仍加 350，同一件货可触发两次奖励。复合目标混用数量格式时，漏交第二项也能结单。                                 | [G02](reviews/2026-12-24-independent-frontend-review.md#g02)、[G03](reviews/2026-12-24-independent-frontend-review.md#g03)                                                               |
+| 角色与编辑内容       | 混合冲突文件的两种导入选择都可能失败。加载预设和插件回填还可能丢失没提交的角色文字或记忆。                             | [C01](reviews/2026-12-24-independent-frontend-review.md#c01)、[C04](reviews/2026-12-24-independent-frontend-review.md#c04)、[X04](reviews/2026-12-24-independent-frontend-review.md#x04) |
+| 受开关影响的发行功能 | 预览锁已覆盖存档管理，设置页仍能恢复备份。跨页卸载的包可在模拟续期后被写回。五回合计数与评价触发已恢复。               | [U01](reviews/2026-12-24-independent-frontend-review.md#u01)、[W13](reviews/2026-12-24-independent-frontend-review.md#w13)、[W01](reviews/2026-12-24-independent-frontend-review.md#w01) |
+
+[#203](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/pull/203) 合入后，在 [`ddca373`](https://github.com/The-poem-of-destiny/IndependentFront-for-destined-journey/tree/ddca373dce5f4c07b7a92f9bc4e4e9d56639ce97) 复测了 U01 和 W01。其他条目沿用初审状态。复核优先使用本地替身和合成存档。撤回和跨账号问题已在浏览器中核实客户端行为，未连接生产服务。修复时逐项回写跟踪表并同步本节状态。
+
+---
+
 # Story v2 实验性上下文与交付一致性（2026-12-22 验收）
 
 **CTX-01 复合委托误记自用品已在本地修复，六项均待实机验证。** [修复复测](reviews/2026-12-22-story-v2-acceptance.md#item-progress)通过 62 项验收及 5 项新增边界测试。见[修复跟踪表](reviews/2026-12-21-story-v2-52-turn-review.md#修复跟踪表)。
@@ -232,6 +249,8 @@ Phase 2 把战斗换成单一 DM 协议沙盒（`src/core/combat/sandbox/`）后
 # Known issue: UI-02 游戏页无窄屏降级，右侧 HUD 被裁掉
 
 状态：未修（2026-08-18 复核）
+
+> **2026-12-24 复核**　以下是历史现象。`c5ceb47` 的游戏页已在 899 像素及以下切换为四个页签。Chromium 合成存档在 320、390、768、899 像素下均可打开状态面板，900、1024、1440 像素下为多栏。原先“没有窄屏降级”的判断已不适用。放大字号、软键盘和真机横屏仍待验收，见 [Q04](reviews/2026-12-24-independent-frontend-review.md#q04)。
 
 来源：`docs/reviews/2026-08-12-ui-review.md` §UI-02（P1）。
 
