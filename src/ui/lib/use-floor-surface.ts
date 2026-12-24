@@ -77,10 +77,6 @@ export function useFloorSurface(session: TurnControls) {
       await turn.edit(label, change, editSeed);
     },
     annotate: turn.annotate,
-    async act(action) {
-      if (floor.blocked) throw new Error('请先结束当前操作');
-      await turn.act(action, true);
-    },
     gift(intent) {
       if (floor.blocked) return;
       void turn.offer(intent).then((accepted) => {
@@ -113,7 +109,6 @@ export function useFloorSurface(session: TurnControls) {
       floor.close();
       turn.choose(turn.input.trim() ? turn.input.trimEnd() + '\n' + text : text);
     },
-    ask: turn.ask,
     rollback: turn.rollback,
     async locate(id) {
       floor.close();
@@ -172,7 +167,7 @@ export function useFloorSurface(session: TurnControls) {
           }
         },
         runPromptAgent: (request, signal, system) =>
-          runFloorImagePrompt(turn.ask, request, signal, system),
+          runFloorImagePrompt(turn.askImagePrompt, request, signal, system),
       }),
     );
     turn.mediaSaveId = saveId;

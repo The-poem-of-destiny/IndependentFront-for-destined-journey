@@ -1,5 +1,4 @@
 import { inject, provide, ref, shallowRef, watch, type InjectionKey } from 'vue';
-import type { LocalAction } from '@engine/turn/actions';
 import type { CreatedRole } from '@engine/turn/creation';
 import type { Floor } from '@engine/turn/floor-store';
 import type { GiftIntent } from '@engine/turn/gift';
@@ -27,12 +26,10 @@ export interface FloorUI {
     editSeed?: number,
   ): Promise<void>;
   annotate(change: (notes: Fields) => void): Promise<void>;
-  act(action: LocalAction): Promise<void>;
   gift(intent: GiftIntent): void;
   open(tool: string, target?: string): void;
   close(): void;
   fill(text: string): void;
-  ask(system: string, input: string, signal?: AbortSignal): Promise<string>;
   checkout(id: string): Promise<void>;
   rollback(): Promise<void>;
   locate(id: string): Promise<boolean>;

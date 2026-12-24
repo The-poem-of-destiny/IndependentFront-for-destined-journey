@@ -400,7 +400,7 @@ const playerTileView = computed(() =>
 );
 
 const journeyFlag = computed(() => {
-  if (floor) return null; // 原卡本地旅行已直接结算到目的地。
+  if (floor) return null; // 原卡旅行由叙事决定，不读取旧引擎的在途记录。
   const profile = game.saveProfile;
   if (!profile) return null;
   return getMapFlags(profile).journey ?? null;
@@ -1011,9 +1011,8 @@ function depart(): void {
 async function setHere(): Promise<void> {
   // 变量名刻意不叫 `view` —— 那是舞台视图的 ref，遮蔽它会让后面读代码的人看错一层
   const target = selectedView.value;
-  if (target === null || !canSetLocation.value) return;
+  if (floor || target === null || !canSetLocation.value) return;
   const from = playerTileView.value?.name || locationName.value || '未定位';
-  const floorId = floor?.floorId;
   const confirmed = await confirmDialog({
     title: '修改当前位置',
     message: `当前位置：${from} → ${target.name}`,
@@ -1024,17 +1023,9 @@ async function setHere(): Promise<void> {
     confirmLabel: '设为当前位置',
   });
   // 等确认的这段时间里选中项或可用性可能变了 —— 以确认那一刻的目标为准，但仍要可用
-  if (!confirmed || !canSetLocation.value || floorId !== floor?.floorId) return;
+  if (!confirmed || !canSetLocation.value) return;
   settingLocation.value = true;
   try {
-    if (floor) {
-      await floor.edit('修改当前位置', ({ stat }) => {
-        stat.世界 = { ...row(stat.世界), 地点: target.name };
-      });
-      setLocationError.value = '';
-      ui.toast(`当前位置已改为「${target.name}」`, 'success');
-      return;
-    }
     const result = await game.setPlayerLocation(target.name);
     // 失败只说一句，不改任何界面状态（位置真源在存档里，这里没有本地副本要回滚）
     setLocationError.value = result.ok ? '' : (result.error ?? '落位失败');
@@ -1619,7 +1610,7 @@ onBeforeUnmount(() => {
           改写存档位置的那一个动作**与路线类按钮分开**（审计 MAP-02）：路线按钮只是看，
           它是真的写 —— 放在分隔线下、次要样式，点下去先弹确认。
         -->
-        <div class="pol-card-manage">
+        <div v-if="!floor" class="pol-card-manage">
           <button
             class="pol-btn pol-btn-subtle pol-btn-set-location"
             :disabled="!canSetLocation"

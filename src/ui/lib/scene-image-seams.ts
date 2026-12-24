@@ -74,8 +74,9 @@ import {
   type ImageGenerateResult,
 } from './image-client';
 import { hashMediaBytes } from './media-hash';
+import { ImagePromptConnectionError } from './turn-client';
 
-/** 限额通过后，楼层会话使用当前对话连接，仅发送插画所需的可见资料。 */
+/** 限额通过后，使用提示词生成连接，仅发送插画所需的可见资料。 */
 export async function runFloorImagePrompt(
   ask: (system: string, input: string, signal?: AbortSignal) => Promise<string>,
   request: ImagePromptRequest,
@@ -92,7 +93,9 @@ export async function runFloorImagePrompt(
     if (parsed.ok) return parsed.value;
     // 模型输出可能含思考或其他不应展示的上下文，失败页只显示可重试文案。
     return { ...parsed, detail: undefined };
-  } catch {
+  } catch (error) {
+    if (!signal.aborted && error instanceof ImagePromptConnectionError)
+      return { ok: false, kind: 'prompt-agent', message: error.message, retryable: false };
     return {
       ok: false,
       kind: 'prompt-agent',

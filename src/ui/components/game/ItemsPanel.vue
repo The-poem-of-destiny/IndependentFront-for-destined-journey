@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useTweenedNumber } from '../../composables/useTweenedNumber';
@@ -10,7 +10,7 @@ import ItemDetailBody from './ItemDetailBody.vue';
 import FloorItemActions from './FloorItemActions.vue';
 import { useFloorUI } from '@ui/lib/floor-ui';
 import { floorCharacters } from '@ui/lib/floor-characters';
-import { removeFloorEntry, rewriteFloorEntry } from '@ui/lib/floor-loadout';
+import { rewriteAction } from '@ui/lib/floor-loadout';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import PluginSurface from './PluginSurface.vue';
 import { usePluginContributions } from '../../composables/usePluginContributions';
@@ -134,7 +134,7 @@ const removing = ref(false);
 /** 丢弃背包物品（含装备）：整叠丢弃，确认后走 remove_item op。 */
 async function discardSelectedItem() {
   const entry = selected.value;
-  if (!entry || entry.kind !== 'item') return;
+  if (floor || !entry || entry.kind !== 'item') return;
   const row = entry.row;
   const name = row.name;
   const label = row.equippedSlot ? `装备「${name}」` : `物品「${name}」`;
@@ -153,19 +153,14 @@ async function discardSelectedItem() {
 /** 删除技能：确认后走 remove_skill op。 */
 async function removeSelectedSkill() {
   const entry = selected.value;
-  if (!entry || entry.kind !== 'skill') return;
+  if (floor || !entry || entry.kind !== 'skill') return;
   const name = entry.row.name;
-  const ok = window.confirm(
-    `删除技能「${name}」？${floor ? '可回退到上一楼。' : '删除后不可恢复。'}`,
-  );
+  const ok = window.confirm(`删除技能「${name}」？删除后不可恢复。`);
   if (!ok) return;
   removing.value = true;
   try {
-    if (floor) await removeFloorEntry(floor, '技能', name);
-    else {
-      const result = await game.removeSkill(name);
-      if (!result.ok) throw new Error(result.error || '删除失败');
-    }
+    const result = await game.removeSkill(name);
+    if (!result.ok) throw new Error(result.error || '删除失败');
     ui.toast(`已删除技能「${name}」`, 'info');
   } catch (error) {
     ui.toast(error instanceof Error ? error.message : '删除失败', 'error');
@@ -178,61 +173,27 @@ async function removeSelectedSkill() {
 
 const rewriteOpen = ref(false);
 const rewriteDesc = ref('');
-const pendingRewrite = shallowRef<AbortController>();
-let rewriteFloorId: string | undefined;
-const rewriting = computed(() => !!pendingRewrite.value);
-function cancelRewrite() {
-  pendingRewrite.value?.abort();
-  pendingRewrite.value = undefined;
-}
-onBeforeUnmount(cancelRewrite);
-
-// 切换条目、类目时撤销旧请求。已提交的本地楼会刷新列表，但不取消自身。
-watch([selectedIdx, activeCategory, activeFilter], () => {
-  if (floor?.floorId === rewriteFloorId) cancelRewrite();
+function resetRewrite() {
   rewriteOpen.value = false;
   rewriteDesc.value = '';
-});
+}
 watch(
-  () => floor?.floorId,
-  () => {
-    rewriteOpen.value = false;
-    rewriteDesc.value = '';
-  },
+  [selectedIdx, activeCategory, activeFilter, () => floor?.floorId, () => floor?.saveId],
+  resetRewrite,
 );
 
 function toggleRewrite() {
-  if (rewriting.value) cancelRewrite();
-  rewriteOpen.value = !rewriteOpen.value;
-  if (!rewriteOpen.value) rewriteDesc.value = '';
+  if (rewriteOpen.value) resetRewrite();
+  else rewriteOpen.value = true;
 }
 
-async function doRewrite() {
+function stageRewrite() {
   const entry = selected.value;
-  if (!floor || floor.blocked || !entry || rewriting.value || removing.value) return;
-  const task = new AbortController();
-  rewriteFloorId = floor.floorId;
-  pendingRewrite.value = task;
+  if (!floor || floor.blocked || !entry) return;
   const group = entry.kind === 'skill' ? '技能' : entry.row.equippedSlot ? '装备' : '背包';
-  const name = entry.row.name;
-  try {
-    await rewriteFloorEntry(floor, null, group, name, rewriteDesc.value, task.signal);
-    if (task.signal.aborted) return;
-    pendingRewrite.value = undefined;
-    rewriteOpen.value = false;
-    rewriteDesc.value = '';
-    // 品质或分类改变可能重排列表，继续选中刚刚重铸的条目。
-    if (!sortedItems.value.some((item) => item.row.name === name)) activeFilter.value = '全部';
-    await nextTick();
-    const index = sortedItems.value.findIndex((item) => item.row.name === name);
-    if (index >= 0) selectedIdx.value = index;
-    ui.toast(`已重铸「${name}」`, 'success');
-  } catch (error) {
-    if (!task.signal.aborted)
-      ui.toast(error instanceof Error ? error.message : '重铸失败', 'error');
-  } finally {
-    if (pendingRewrite.value === task) pendingRewrite.value = undefined;
-  }
+  const owner = floor.creation?.name ? '主角「' + floor.creation.name + '」' : '主角';
+  floor.fill(rewriteAction(owner, group, entry.row.name, rewriteDesc.value));
+  resetRewrite();
 }
 </script>
 
@@ -305,7 +266,7 @@ async function doRewrite() {
           v-if="floor"
           :key="JSON.stringify([floor.saveId, floor.floorId, activeCategory, selected.row.name])"
           :entry="selected"
-          :disabled="rewriting || removing"
+          :disabled="removing"
         />
 
         <!-- 删除/丢弃 -->
@@ -319,9 +280,9 @@ async function doRewrite() {
             丢弃{{ selected.row.equippedSlot ? '装备' : '' }}
           </button>
           <button
-            v-else-if="selected.kind === 'skill'"
+            v-else-if="!floor && selected.kind === 'skill'"
             class="remove-btn"
-            :disabled="removing || rewriting || floor?.blocked"
+            :disabled="removing"
             @click="removeSelectedSkill"
           >
             删除技能
@@ -332,27 +293,19 @@ async function doRewrite() {
             :disabled="removing || floor.blocked"
             @click="toggleRewrite"
           >
-            {{ rewriting ? '取消重铸' : rewriteOpen ? '收起重铸' : '重铸' }}
+            {{ rewriteOpen ? '收起重铸' : '重铸' }}
           </button>
         </div>
 
-        <!-- 重铸描述（可选：玩家说哪里不对，AI 据此修正） -->
-        <div v-if="rewriteOpen" class="rewrite-body">
-          <p class="rewrite-hint">
-            描述这条现状的问题（可留空）。例：火球术伤害不对，应该 400 能量伤害却只有 200 物理伤害。
-          </p>
+        <div v-if="floor && rewriteOpen" class="rewrite-body">
           <textarea
             v-model="rewriteDesc"
             rows="3"
             class="rewrite-desc"
-            placeholder="可选：哪里不对…"
+            placeholder="重铸要求（可选）"
           />
-          <button
-            class="rewrite-confirm"
-            :disabled="rewriting || removing || floor?.blocked"
-            @click="doRewrite"
-          >
-            {{ rewriting ? '重铸中…' : '确认重铸' }}
+          <button class="rewrite-confirm" :disabled="floor.blocked" @click="stageRewrite">
+            重铸 · 写入行动
           </button>
         </div>
       </div>
@@ -779,12 +732,6 @@ async function doRewrite() {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-.rewrite-hint {
-  margin: 0;
-  font-size: 0.6875rem;
-  color: var(--theme-text-muted);
-  line-height: 1.5;
 }
 .rewrite-desc {
   width: 100%;

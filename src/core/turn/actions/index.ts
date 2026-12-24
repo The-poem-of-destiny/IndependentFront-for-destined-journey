@@ -2,11 +2,10 @@ import { z } from 'zod';
 import { EQUIP_SLOTS } from '../../content/field-enums';
 import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import type { FloorData } from '../floor-store';
-import type { ReplayRules } from '../replay';
+import { nextFloorRuntime, type ReplayRules } from '../replay';
 import { applyPatches, normalizeVariables } from '../patch';
 import { checkFloorValues } from '../floor-backup';
 import { changesBetween } from '../changes';
-import { parseQuestDeliveryLedger } from '../delivery';
 import { attackPlan, LOCAL_COMBAT_ENABLED } from './combat';
 import { discardPlan, equipPlan, linkPlan, unequipPlan, usePlan } from './inventory';
 import { integer, key, lookup, row, safeKey, type Plan, type Row } from './shared';
@@ -153,22 +152,14 @@ export function applyLocalAction(
   const current = rules.apply(
     structuredClone(result.stat),
     structuredClone(parent.stat),
-    structuredClone(parent.runtime),
+    nextFloorRuntime(parent.runtime),
     seed,
     true,
   );
   verify(current.stat, operations);
-  const preservedDeliveries = parseQuestDeliveryLedger(parent.runtime.questDeliveries);
-  const { questDeliveries: _ignoredParentDeliveries, ...parentRuntime } = structuredClone(
-    parent.runtime,
-  );
-  const { questDeliveries: _ignoredCurrentDeliveries, ...currentRuntime } = current.runtime;
   const runtime: Row = {
-    ...parentRuntime,
-    ...currentRuntime,
-    ...(Object.keys(preservedDeliveries).length > 0
-      ? { questDeliveries: preservedDeliveries }
-      : {}),
+    ...nextFloorRuntime(parent.runtime),
+    ...current.runtime,
     messageId: parent.runtime.messageId,
     kind: 'local',
     localAction: parsed.data.kind,
@@ -209,7 +200,6 @@ function clearReply(runtime: Row) {
     'prepared',
     'giftExample',
     'gift',
-    'delivery',
     'correction',
     'originalRaw',
     'choices',
@@ -242,23 +232,15 @@ export function applyFloorEdit(
     ? rules.apply(
         structuredClone(normalized),
         structuredClone(parent.stat),
-        structuredClone(parent.runtime),
+        nextFloorRuntime(parent.runtime),
         seed,
         true,
       )
     : { stat: normalized, runtime: {}, warnings: [] };
   delete next.stat.$internal;
-  const preservedDeliveries = parseQuestDeliveryLedger(parent.runtime.questDeliveries);
-  const { questDeliveries: _ignoredParentDeliveries, ...parentRuntime } = structuredClone(
-    parent.runtime,
-  );
-  const { questDeliveries: _ignoredNextDeliveries, ...nextRuntime } = next.runtime;
   const runtime: Row = {
-    ...parentRuntime,
-    ...nextRuntime,
-    ...(Object.keys(preservedDeliveries).length > 0
-      ? { questDeliveries: preservedDeliveries }
-      : {}),
+    ...nextFloorRuntime(parent.runtime),
+    ...next.runtime,
     kind: 'local',
     localAction: 'edit',
     meta,

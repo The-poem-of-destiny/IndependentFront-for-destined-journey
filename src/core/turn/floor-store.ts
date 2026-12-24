@@ -602,13 +602,17 @@ export class FloorStore {
     expected: Head,
     basis: JournalEntry[],
     retry?: JournalEntry,
+    source?: Floor,
   ) {
     const pending: JournalEntry = {
       ...entry,
       claim: { id: crypto.randomUUID(), expiresAt: Date.now() + CLAIM_MS },
     };
     try {
-      await this.putJournal(pending, expected, retry ?? null, basis);
+      await this.putJournal(pending, expected, retry ?? null, {
+        basis,
+        source: !entry.manual && !retry ? source : undefined,
+      });
     } catch (error) {
       // 正常并发下另一页已经领取，不需要再用失败提示打断玩家。
       if (!entry.manual && !retry && error instanceof SummaryConflict) return;
@@ -633,17 +637,19 @@ export class FloorStore {
     entry: JournalEntry,
     expected: Head,
     previous?: JournalEntry | null,
-    summaryBasis?: JournalEntry[],
+    plan?: { basis: JournalEntry[]; source?: Floor },
   ): Promise<void> {
     const candidate = structuredClone(entry);
     const { saveId, id } = candidate;
     const base = pointer(expected);
     const before = structuredClone(previous);
-    const basis = structuredClone(summaryBasis);
+    const basis = structuredClone(plan?.basis);
     await this.write(saveId, async () => {
       const current = await this.journals.get([saveId, id]);
       const finishing =
         before?.claim && (candidate.status === 'done' || candidate.status === 'failed');
+      const view = await this.branch(saveId, finishing ? candidate.floorId : undefined);
+      if (!view) throw new Error('存档不存在');
       if (finishing && before) {
         // 收尾只写原任务所属的不可变分支，不能因剧情推进或切回兄弟楼而永久悬挂。
         if (
@@ -653,13 +659,22 @@ export class FloorStore {
         )
           throw new Error('总结任务已过期或已被接管');
       } else {
-        await this.checkHead(saveId, base);
+        // 自动规划可能跨过多次推进。只接受仍在当前父链且未被改写的原楼，
+        // 同一事务下仍以整条当前分支核对记录、占用和覆盖范围。
+        if (plan?.source && candidate.claim && view.head.revision !== base.revision) {
+          if (
+            candidate.floorId !== plan.source.id ||
+            !view.history.some((row) => row.id === candidate.floorId) ||
+            !deepEqualVars(await this.floor(saveId, candidate.floorId), plan.source)
+          )
+            throw new SummaryConflict('总结所在分支或原文已变化');
+        } else {
+          await this.checkHead(saveId, base);
+        }
         if (current?.claim && current.claim.expiresAt > Date.now()) throw new Error(occupied);
         if (before !== undefined && !deepEqualVars(current ?? null, before))
           throw new Error('讨论或总结已变化，请重新读取');
       }
-      const view = await this.branch(saveId, finishing ? candidate.floorId : undefined);
-      if (!view) throw new Error('存档不存在');
       const parents = new Map(view.history.map((row) => [row.id, row.parentId]));
       checkJournal([candidate], saveId, parents);
       if (candidate.claim) {

@@ -386,6 +386,46 @@ describe('独立总结任务', () => {
     expect(await entries()).toHaveLength(1);
   });
 
+  it.each(['同分支推进', '切换兄弟分支', '改写后推进', '手动总结时推进'])(
+    '规划期间%s，只有原文不变的同分支自动任务可领取',
+    async (change) => {
+      const { client, transport, plugin } = fixture();
+      plugin.options.query = true;
+      const gate = waitForCall();
+      client.supplements = async () => {
+        await gate.run();
+        return {};
+      };
+      const manual = change === '手动总结时推进';
+      const job = summarizeBranch(store, view, client, abort(), manual ? 'normal' : undefined);
+      await gate.started;
+      try {
+        if (change === '改写后推进')
+          await other.replaceReply(view.head, { ...view.floor, data: data('改写') });
+        const current = (await other.branch('档'))!;
+        await other.commit(
+          '档',
+          current.head,
+          change === '切换兄弟分支' ? '0' : '甲',
+          '乙',
+          data('第二天'),
+        );
+      } finally {
+        gate.release();
+      }
+      if (change === '同分支推进') {
+        expect(await job).toMatchObject({ floorId: '甲', status: 'done' });
+        expect(transport).toHaveBeenCalledOnce();
+        expect(await entries()).toHaveLength(1);
+      } else {
+        if (manual) await expect(job).rejects.toThrow('存档已变化');
+        else expect(await job).toBeUndefined();
+        expect(transport).not.toHaveBeenCalled();
+        expect(await entries()).toEqual([]);
+      }
+    },
+  );
+
   it('已发送的任务在原楼收尾，切到另一个分支不会污染新分支', async () => {
     const { client, transport } = fixture();
     const gate = waitForCall();

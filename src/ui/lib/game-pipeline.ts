@@ -234,15 +234,7 @@ import type {
   StoryContextDebugRecord,
   StoryContextV2Diagnostics,
   StoryRecallReport,
-  TurnDeliverySettlementReport,
 } from '@engine/types/types';
-import {
-  appendDeliveryPendingVerificationHint,
-  buildDeliveryBackfillConstraintPrompt,
-  constrainLegacyMemoryByDeliverySettlement,
-  constrainSummaryByDeliverySettlement,
-  getDeliveryConflictsForTurn,
-} from '@engine/state/delivery-settlement';
 import { defaultHistoryLayers } from '@engine/prompts/agent-templates';
 import {
   storyContextArchiveRejectedMessage,
@@ -652,8 +644,6 @@ export class GamePipeline {
   private v2SummaryDraft: ParsedStoryTurnSummary | null = null;
   /** v2 本轮开始时的未结事件（归档判断的对照表与覆盖范围来源） */
   private v2OpenEvents: OpenStoryEvent[] = [];
-  /** CTX-01：本回合交付原子结算报告（每轮开始重置；失败时约束摘要/归档并保留正文待核提示）。 */
-  private turnDeliverySettlement: TurnDeliverySettlementReport | null = null;
   /**
    * Story v2 后台归档细化调度状态（CTX-03）：
    * 独立于前台回合的 `abortController` / `runSeq`，仅在 `dispose()`、切档或回退时中止。
@@ -1156,7 +1146,6 @@ export class GamePipeline {
     this.directCommitted = false;
     this.currentStoryTurnKey = undefined;
     this.currentTurnMessages = [];
-    this.turnDeliverySettlement = null;
     this.game.isGenerating = true;
     // 🧩 回合开始：isGenerating 已为真，此后插件写入一律 BUSY（设计 §6.1）。
     //    本回合必以 turn.end / turn.failed 之一收尾（见 finally 末尾）。
@@ -1219,7 +1208,6 @@ export class GamePipeline {
         : undefined;
       const boundSourceMessageId = userMessage?.id ?? existingSourceMessageId;
       this.currentStoryTurnKey = boundSourceMessageId;
-      context.sourceTurnKey = boundSourceMessageId;
       if (userMessage) this.currentTurnMessages.push({ ...userMessage });
       activityRunId = this.game.startAgentActivityRun(boundSourceMessageId);
       this.activeRunId = activityRunId;
@@ -1341,7 +1329,6 @@ export class GamePipeline {
         agentConfigs,
         endpoints,
         saveId: this.saveId,
-        ...(this.currentStoryTurnKey ? { sourceTurnKey: this.currentStoryTurnKey } : {}),
         isCurrent: () => this.isRunCurrent(controller),
         presets,
         worldBooks,
@@ -2883,30 +2870,6 @@ export class GamePipeline {
       // 工坊 P2 (D5): stage 跑完 → EJS 差量落库 → 才轮到本 stage 的 AI 补丁
       onEjsVarsFlush: (agentIds) => this.flushEjsVarsDiffs(agentIds),
 
-      // CTX-01：本回合交付原子结算完成后记录报告；若有冲突则提示并在已展示叙事末尾幂等挂待核提示
-      onDeliverySettlement: async (report) => {
-        this.turnDeliverySettlement = report;
-        if (!report.hasFailures) return;
-        if (report.conflictBanner) {
-          this.notify(report.conflictBanner, 'warning');
-        }
-        const storyId = this.lastStoryMessage?.id;
-        if (!storyId) return;
-        const annotated = appendDeliveryPendingVerificationHint(
-          this.lastStoryMessage!.content,
-          report,
-        );
-        if (annotated === this.lastStoryMessage!.content) return;
-        this.lastStoryMessage = { ...this.lastStoryMessage!, content: annotated };
-        const turnCopy = this.currentTurnMessages.find((m) => m.id === storyId);
-        if (turnCopy) turnCopy.content = annotated;
-        const shown = this.game.messages.find((m) => m.id === storyId);
-        if (shown) {
-          shown.content = annotated;
-          await this.game.persistMessage?.({ ...shown, saveId: shown.saveId ?? this.saveId });
-        }
-      },
-
       // === Stage 回调 ===
       onAgentStart: (agentId, config) => {
         console.log(`[GamePipeline] Agent 开始: ${agentId}`);
@@ -3561,21 +3524,11 @@ export class GamePipeline {
       t.storyMessages.some((m) => m.id === storyMessageId),
     );
     if (!turn) return;
-    const rawDraft = this.v2SummaryDraft;
-    if (!rawDraft) {
+    const draft = this.v2SummaryDraft;
+    if (!draft) {
       this.notify(storyContextSummaryFailedMessage(), 'warning');
       return;
     }
-    // CTX-01：若本回合交付结算失败，拦截对应成功归档并把涉及交付的摘要段标为待核冲突
-    const constrained = constrainSummaryByDeliverySettlement(rawDraft, this.turnDeliverySettlement);
-    if (constrained.blockedArchives.length > 0) {
-      console.warn(
-        '[GamePipeline] 交付结算失败，已拦截成功归档:',
-        constrained.blockedArchives.map((item) => item.eventName),
-      );
-      if (constrained.conflictNotice) this.notify(constrained.conflictNotice, 'warning');
-    }
-    const draft = constrained.summary;
     // 延续事件复读率只进调试面板（对比精简前后），不影响落库
     const repetition = measureSegmentRepetition(draft.segments, this.v2OpenEvents);
     if (repetition.length > 0) this.recordStoryContextDebug({ repetition });
@@ -3699,19 +3652,13 @@ export class GamePipeline {
     let segments: StoryTurnSummaryRecord[];
     let archives: StoryArchiveRecord[];
     let retries: StoryArchiveRetryRecord[];
-    let saveProfile: Awaited<
-      ReturnType<typeof import('@engine/persistence/database').getSaveProfile>
-    >;
     try {
-      const { getStoryTurnSummaries, getStoryArchives, getStoryArchiveRetries, getSaveProfile } =
+      const { getStoryTurnSummaries, getStoryArchives, getStoryArchiveRetries } =
         await import('@engine/persistence/database');
-      [segments, archives, retries, saveProfile] = await Promise.all([
+      [segments, archives, retries] = await Promise.all([
         getStoryTurnSummaries(this.saveId),
         getStoryArchives(this.saveId),
         getStoryArchiveRetries(this.saveId),
-        typeof getSaveProfile === 'function'
-          ? getSaveProfile(this.saveId)
-          : Promise.resolve(undefined),
       ]);
     } catch (err) {
       console.warn('[GamePipeline] Story v2 补建前读取记忆失败（跳过补建）:', err);
@@ -3751,23 +3698,11 @@ export class GamePipeline {
           storyMemorySourceMatches(source, current),
         );
       try {
-        const turnConflicts = getDeliveryConflictsForTurn(
-          saveProfile ?? this.game.saveProfile,
-          turn.key,
-        );
         const backfillMessages = buildStoryTurnBackfillMessages({
           userInput: turn.userMessage?.content ?? '',
           storyText: turn.storyMessages.map((m) => m.content).join('\n\n'),
           openEvents,
         });
-        if (turnConflicts.length > 0 && backfillMessages.length > 0) {
-          const constraintPrompt = buildDeliveryBackfillConstraintPrompt(turnConflicts);
-          const lastIdx = backfillMessages.length - 1;
-          backfillMessages[lastIdx] = {
-            ...backfillMessages[lastIdx],
-            content: `${backfillMessages[lastIdx].content}\n\n${constraintPrompt}`,
-          };
-        }
         const result = await client.chat(
           {
             messages: backfillMessages,
@@ -3777,13 +3712,9 @@ export class GamePipeline {
           },
           signal ?? this.abortController?.signal,
         );
-        const rawParsed = result?.error
+        const parsed = result?.error
           ? null
           : parseStoryTurnSummaryOutput(result?.rawResponse ?? '');
-        const parsed =
-          rawParsed && turnConflicts.length > 0
-            ? constrainSummaryByDeliverySettlement(rawParsed, turnConflicts).summary
-            : rawParsed;
         if (!parsed) {
           failed.push(turn.key);
           continue;
@@ -4499,31 +4430,13 @@ export class GamePipeline {
    *  本方法只负责喂入 Agent 输出与 embedding 端点。门槛统一 MEMORY_MIN_CHARS（100 字）。 */
   private async persistMemorySummary(result: AgentResult, debugTurnId?: string) {
     try {
-      const summarizer = await import('@engine/memory/memory-summarizer');
-      const { summarizeAndSave } = summarizer;
-      let raw = result.rawResponse || '';
-      // CTX-01：旧模式记忆摘要在交付结算失败时注入待核冲突约束，防止记成已交付事实
-      if (this.turnDeliverySettlement?.hasFailures) {
-        const parsed = summarizer.parseMemorySummaryOutput(raw);
-        if (parsed) {
-          raw = JSON.stringify({
-            ...parsed,
-            content: constrainLegacyMemoryByDeliverySettlement(
-              parsed.content,
-              this.turnDeliverySettlement,
-            ),
-          });
-        } else {
-          raw = constrainLegacyMemoryByDeliverySettlement(raw, this.turnDeliverySettlement);
-        }
-      }
-
+      const { summarizeAndSave } = await import('@engine/memory/memory-summarizer');
       // 从设置构建 embedding 端点（embeddingEndpointId 指向 API 池，model 覆盖默认）
       const embeddingEndpoint = this.buildEmbeddingEndpoint();
 
       const memory = await summarizeAndSave({
         saveId: this.saveId,
-        agentRawOutput: raw,
+        agentRawOutput: result.rawResponse || '',
         gameTimeRange: this.currentContext?.gameTime ? { start: '未知', end: '未知' } : undefined,
         embeddingEndpoint,
         onEmbeddingRequest: embeddingEndpoint
@@ -5512,86 +5425,44 @@ export class GamePipeline {
     const stateManager = this.getStateManager();
     const storyOutput = ctx.agentOutputs?.get('story') ?? '';
 
-    const size = GamePipeline.ENTITY_GEN_BATCH_SIZE;
-    const runBatches = async (
-      list: EntityGenRequestMarker[],
-      targetStateManager: Parameters<typeof runEntityGenChain>[1]['stateManager'],
-      deliveryId?: string,
-    ) => {
-      let stagedPatches = 0;
-      let aborted = false;
-      for (let start = 0; start < list.length; start += size) {
-        const batch = list.slice(start, start + size);
-        this.updateAgentActivityStatus('entity_gen', runActivityId);
-        try {
-          const result = await runEntityGenChain(
-            {
-              saveId: this.saveId,
-              markers: batch,
-              storyOutput,
-              context: ctx,
-              endpoint,
-              // 真机修: 完整 systemPrompt/世界书注入
-              configs: this.chainData?.agentConfigs,
-              worldBooks: this.chainData?.worldBooks,
-              presets: this.chainData?.presets,
-            },
-            { clientFactory, stateManager: targetStateManager },
-          );
-          stagedPatches += result?.patches?.length ?? 0;
-          this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
-        } catch (err) {
-          if (isAbortError(err)) {
-            this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
-            console.log('[GamePipeline] entity_gen 批量链已取消（离开游戏页 / 停止生成）');
-            aborted = true;
-            break;
-          }
-          this.clearAgentActivityStatus('entity_gen', String(err), runActivityId);
-          if (deliveryId && ctx.deliverySettlementCollector) {
-            ctx.deliverySettlementCollector.recordStageFailure(
-              deliveryId,
-              'entity_gen',
-              err instanceof Error ? err.message : String(err),
-            );
-          }
-          console.error('[GamePipeline] entity_gen 批量链失败（本批不落库，下回合重试）:', err);
-        }
-      }
-      if (!aborted && deliveryId && ctx.deliverySettlementCollector) {
-        if (stagedPatches === 0) {
-          ctx.deliverySettlementCollector.recordStageFailure(
-            deliveryId,
-            'entity_gen',
-            '交付关联实体生成结果为空',
-          );
-        } else {
-          ctx.deliverySettlementCollector.markEntityGenCompleted(deliveryId);
-        }
-      }
-    };
-
-    const collector = ctx.deliverySettlementCollector;
-    if (collector) {
-      const { independent, byDelivery } = collector.splitEntityGenMarkersForDelivery(markers);
-      if (independent.length > 0) {
-        await runBatches(independent, stateManager);
-      }
-      for (const [deliveryId, deliveryMarkers] of byDelivery) {
-        await runBatches(
-          deliveryMarkers,
-          collector.createStagingStateManager(deliveryId) as Parameters<
-            typeof runEntityGenChain
-          >[1]['stateManager'],
-          deliveryId,
+    // 生成器用首条请求的收件人写入整批物品和技能。只合并相邻的同一收件人，保留原顺序。
+    const player = ctx.characters?.find((c) => c.type === 'player')?.name;
+    const owner = (marker: EntityGenRequestMarker) => marker.attributes.owner ?? player;
+    for (let start = 0; start < markers.length;) {
+      const recipient = owner(markers[start]);
+      const limit = Math.min(start + GamePipeline.ENTITY_GEN_BATCH_SIZE, markers.length);
+      let end = start + 1;
+      while (end < limit && owner(markers[end]) === recipient) end++;
+      const batch = markers.slice(start, end);
+      start = end;
+      this.updateAgentActivityStatus('entity_gen', runActivityId);
+      try {
+        await runEntityGenChain(
+          {
+            saveId: this.saveId,
+            markers: batch,
+            storyOutput,
+            context: ctx,
+            endpoint,
+            // 真机修: 完整 systemPrompt/世界书注入
+            configs: this.chainData?.agentConfigs,
+            worldBooks: this.chainData?.worldBooks,
+            presets: this.chainData?.presets,
+          },
+          { clientFactory, stateManager },
         );
+        this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
+        // 数据已由 stateManager 落库；run() finally 的 refreshFromDb() 会回读进 Pinia。
+      } catch (err) {
+        if (isAbortError(err)) {
+          this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
+          console.log('[GamePipeline] entity_gen 批量链已取消（离开游戏页 / 停止生成）');
+          break;
+        }
+        this.clearAgentActivityStatus('entity_gen', String(err), runActivityId);
+        console.error('[GamePipeline] entity_gen 批量链失败（本批不落库，下回合重试）:', err);
       }
-      return;
     }
-
-    // 把 markers 打包成一次调用（模板契约「N 个 <request> = N 个输出条目」），
-    // 调用次数 N → ceil(N/5)。容错：每批失败不阻断主流程，失败批不落库，下回合重试。
-    await runBatches(markers, stateManager);
   }
 
   /**

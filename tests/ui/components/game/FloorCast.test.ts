@@ -3,12 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, shallowRef, type Component } from 'vue';
 import { createPinia } from 'pinia';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
-import { applyFloorEdit, applyLocalAction } from '@engine/turn/actions';
-import type { ReplayRules } from '@engine/turn/replay';
-import type { Floor, FloorData } from '@engine/turn/floor-store';
+import type { Floor } from '@engine/turn/floor-store';
 import { floorCharacters } from '@ui/lib/floor-characters';
 import { provideFloorUI, type FloorUI } from '@ui/lib/floor-ui';
-import { rewriteFloorEntry } from '@ui/lib/floor-loadout';
 import ItemsPanel from '@ui/components/game/ItemsPanel.vue';
 import CharacterListPanel from '@ui/components/game/CharacterListPanel.vue';
 
@@ -41,7 +38,7 @@ function setup(component: Component) {
       隐藏物品: { _隐藏: true, 数量: 1 },
     },
     技能: { 火球: { 类型: '主动', 消耗: '10 法力值' } },
-    装备: {},
+    装备: { 指环: { ...ring, 位置: '饰品' } },
   };
   const stat = {
     主角: hero,
@@ -55,19 +52,10 @@ function setup(component: Component) {
         心里话: '快到渡口了',
         好感度: 35,
         命定契约: true,
-        装备: { 指环: { ...ring, 位置: '饰品' } },
         登神长阶: { 是否开启: true, 权能: { 穿行: { 效果: '无视水面', 消耗: '5 体力' } } },
       },
       隐藏角色: { 在场: true, _隐藏: true },
     },
-  };
-  const rules: ReplayRules = {
-    initial: stat,
-    plan: { version: '测试' },
-    opening: '',
-    contentId: '测试',
-    normalize: (data) => data,
-    apply: (data) => ({ stat: data, runtime: {}, warnings: [] }),
   };
   const opening: Floor = {
     saveId: 's',
@@ -84,21 +72,10 @@ function setup(component: Component) {
     },
   };
   const current = shallowRef(opening);
-  function accept(data?: FloorData) {
-    if (data)
-      current.value = {
-        ...opening,
-        id: String(+current.value.id + 1),
-        parentId: current.value.id,
-        data,
-      };
-  }
-  const ask = vi.fn(async () =>
-    JSON.stringify({ 描述: '新指环', 效果: { 强韧: '生命值上限+20' } }),
-  );
+  const original = structuredClone(opening);
   const floor: FloorUI = {
     saveId: opening.saveId,
-    rules,
+    rules: undefined,
     meta: {},
     notes: {},
     blocked: false,
@@ -130,10 +107,7 @@ function setup(component: Component) {
         history: [{ ...current.value, kind: 'story' as const }],
       };
     },
-    edit: async (label, change) =>
-      accept(applyFloorEdit(rules, current.value.data, label, change, 0)),
-    act: async (action) => accept(applyLocalAction(rules, current.value.data, action, 0)),
-    ask,
+    edit: vi.fn(),
     gift: vi.fn(),
     fill: vi.fn(),
     open: vi.fn(),
@@ -159,7 +133,7 @@ function setup(component: Component) {
     await button.trigger('click');
     await flushPromises();
   }
-  return { wrapper, floor, current, opening, click, ask, data: () => floor.stat as typeof stat };
+  return { wrapper, floor, current, opening, click, original };
 }
 
 describe('原面板的楼层操作', () => {
@@ -193,82 +167,60 @@ describe('原面板的楼层操作', () => {
     expect(wrapper.get('.entry-summary').text()).toContain('向导带我穿过渡口');
   });
 
-  it('筛选、使用、赠礼、部分丢弃和删除技能只操作选中分区，回退恢复原值', async () => {
-    const { wrapper, floor, current, opening, click, data } = setup(ItemsPanel);
+  it('使用、丢弃和施展技能只写入行动，赠礼保留收件人与数量，楼层不变', async () => {
+    const { wrapper, floor, current, original, click } = setup(ItemsPanel);
     expect(wrapper.text()).not.toContain('隐藏物品');
     await click('消耗品', '.filter-bar button');
     expect(wrapper.findAll('.item-row')).toHaveLength(1);
-    await click('使用一件');
-    expect(data().主角.生命值.当前).toBe(22);
-    expect(data().主角.背包.药水.数量).toBe(2);
+    await click('使用 · 写入行动');
+    expect(floor.fill).toHaveBeenCalledExactlyOnceWith('我使用「药水」。');
     await click('赠礼');
     expect(wrapper.text()).not.toContain('隐藏角色');
     await wrapper.get('select').setValue('向导');
     await click('写入行动');
-    expect(floor.gift).toHaveBeenCalledWith({ item: '药水', recipient: '向导', quantity: 1 });
-    expect(data().主角.背包.药水.数量).toBe(2);
+    expect(floor.gift).toHaveBeenCalledExactlyOnceWith({
+      item: '药水',
+      recipient: '向导',
+      quantity: 1,
+    });
     await click('丢弃');
-    await wrapper.get('input').setValue('3');
-    expect(wrapper.get('[role="alert"]').text()).toContain('1 到 2');
-    await wrapper.get('input').setValue('1');
-    await click('确认丢弃');
-    expect(data().主角.背包.药水.数量).toBe(1);
+    await wrapper.get('input').setValue('4');
+    expect(wrapper.get('[role="alert"]').text()).toContain('1 到 3');
+    await wrapper.get('input').setValue('2');
+    await click('丢弃 · 写入行动');
+    expect(floor.fill).toHaveBeenNthCalledWith(2, '我丢弃「药水」× 2。');
     await click('技能', '.cat-tabs button');
     await click('施展技能');
-    expect(floor.fill).toHaveBeenCalledWith('我施展「火球」。');
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await click('删除技能');
-    expect(data().主角.技能).toEqual({});
-    current.value = opening;
-    await flushPromises();
-    expect(wrapper.get('.item-row').text()).toContain('火球');
-    expect(data().主角.背包.药水.数量).toBe(3);
+    expect(floor.fill).toHaveBeenNthCalledWith(3, '我施展「火球」。');
+    expect(wrapper.text()).not.toContain('删除技能');
+    expect(floor.edit).not.toHaveBeenCalled();
+    expect(current.value).toEqual(original);
   });
 
-  it('穿戴和卸下同名物品按份数分开，重铸只改当前装备并重算固定加成', async () => {
-    const { click, wrapper, data, ask } = setup(ItemsPanel);
+  it('穿戴、卸下及重铸同名装备只填入行动，不改变背包、装备和加成', async () => {
+    const { click, wrapper, floor, current, original } = setup(ItemsPanel);
     await click('穿戴 · 饰品');
-    expect(data().主角.背包.指环.数量).toBe(1);
-    expect(data().主角.生命值.上限.额外).toBe(10);
+    expect(floor.fill).toHaveBeenCalledExactlyOnceWith('我将「指环」装备到饰品位。');
     await click('装备', '.cat-tabs button');
     await click('卸下');
-    expect(data().主角.背包.指环.数量).toBe(2);
-    expect(data().主角.生命值.上限.额外).toBe(0);
-    await click('背包', '.cat-tabs button');
-    await click('穿戴 · 饰品');
-    await click('装备', '.cat-tabs button');
+    expect(floor.fill).toHaveBeenNthCalledWith(2, '我卸下「指环」。');
     await click('重铸');
     await wrapper.get('textarea').setValue('增加强韧');
-    await click('确认重铸');
-    expect(ask).toHaveBeenCalledTimes(1);
-    expect(data().主角.装备).toMatchObject({ 指环: { 描述: '新指环', 位置: '饰品' } });
-    expect(data().主角.生命值.上限.额外).toBe(20);
-    expect(data().主角.背包.指环.描述).toBe('旧指环');
+    await click('重铸 · 写入行动');
+    expect(floor.fill).toHaveBeenNthCalledWith(3, '我想重铸主角「旅者」的装备「指环」。增加强韧');
+    expect(floor.edit).not.toHaveBeenCalled();
+    expect(current.value).toEqual(original);
   });
 
-  it('角色面板重铸与删除只影响被选中的角色', async () => {
-    const { click, data, wrapper } = setup(CharacterListPanel);
+  it('角色面板不提供删除，重铸要求留空也能明确持有者和分区', async () => {
+    const { click, floor, wrapper, current, original } = setup(CharacterListPanel);
     await wrapper.get('.head-close').trigger('click');
     await click('背包', '.tab-row button');
     await click('重铸');
-    await click('确认重铸');
-    expect(data().关系列表.向导.背包.指环.描述).toBe('新指环');
-    expect(data().关系列表.向导.装备.指环.描述).toBe('旧指环');
-    expect(data().主角.背包.指环.描述).toBe('旧指环');
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await click('删除');
-    expect(Object.keys(data().关系列表)).toEqual(['旅人', '隐藏角色']);
-  });
-
-  it('迟到的重铸回复和跨分区字段都不会写回', async () => {
-    const { floor, ask, current, opening, data } = setup(ItemsPanel);
-    const rewrite = () =>
-      rewriteFloorEntry(floor, null, '背包', '指环', '', new AbortController().signal);
-    ask.mockResolvedValueOnce('{"数量":999}');
-    await expect(rewrite()).rejects.toThrow('字段');
-    const pending = rewrite();
-    current.value = { ...opening, id: 'other' };
-    await expect(pending).rejects.toThrow('已离开原楼层');
-    expect(data().主角.背包.指环).toMatchObject({ 数量: 2, 描述: '旧指环' });
+    await click('重铸 · 写入行动');
+    expect(floor.fill).toHaveBeenCalledExactlyOnceWith('我想重铸角色「向导」的背包物品「指环」。');
+    expect(wrapper.find('.d-remove-btn').exists()).toBe(false);
+    expect(floor.edit).not.toHaveBeenCalled();
+    expect(current.value).toEqual(original);
   });
 });

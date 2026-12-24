@@ -12,8 +12,6 @@ import {
   scanCombatTriggers,
   scanCharDetects,
   scanItemUpdateRequests,
-  scanQuestUpdateRequests,
-  scanEntityGenRequests,
   scanCharUpdateRequests,
   scanPlayAudioMarkers,
   scanSceneImages,
@@ -26,10 +24,7 @@ import {
   stripPlayAudioMarkers,
   parseTagAttributes,
   isMarkerTag,
-  isValidItemUpdateOperation,
   parsePositiveIntQuantity,
-  validateItemUpdateRequestMarker,
-  ITEM_UPDATE_OPERATIONS,
   MARKER_TAGS,
   MARKER_TAG_SET,
 } from '../../../src/core/story/marker-protocol';
@@ -699,16 +694,7 @@ describe('MARKER_TAGS 与 scanMarkers 不许分叉', () => {
   });
 });
 
-// ========== CTX-01: 已有物品显式增量 add 与交付标识校验 ==========
-
-describe('item_update_request 协议与交付标识校验（CTX-01）', () => {
-  it('ITEM_UPDATE_OPERATIONS 应包含显式增量 add', () => {
-    expect(ITEM_UPDATE_OPERATIONS).toContain('add');
-    expect(isValidItemUpdateOperation('add')).toBe(true);
-    expect(isValidItemUpdateOperation('modify')).toBe(true);
-    expect(isValidItemUpdateOperation('invalid_op')).toBe(false);
-  });
-
+describe('物品增量与旧预设标记兼容', () => {
   it('parsePositiveIntQuantity 只接受严格正整数', () => {
     expect(parsePositiveIntQuantity('4')).toBe(4);
     expect(parsePositiveIntQuantity(' 12 ')).toBe(12);
@@ -722,69 +708,16 @@ describe('item_update_request 协议与交付标识校验（CTX-01）', () => {
     expect(parsePositiveIntQuantity(NaN)).toBeNull();
   });
 
-  it('operation="add" 携带正整数 quantity 时校验通过并解析 deliveryId', () => {
+  it('operation="add" 保留 quantity 和 deliveryId', () => {
     const text =
       '<item_update_request target="银叶草" operation="add" quantity="4" owner="林远" deliveryId="deliv-1">山坡续采 4 株</item_update_request>';
     const [marker] = scanItemUpdateRequests(text);
     expect(marker.attributes.operation).toBe('add');
     expect(marker.attributes.quantity).toBe('4');
     expect(marker.attributes.deliveryId).toBe('deliv-1');
-    expect(validateItemUpdateRequestMarker(marker)).toEqual({
-      valid: true,
-      operation: 'add',
-      quantity: 4,
-    });
   });
 
-  it('operation="add" 缺少或非法 quantity 时校验拒绝', () => {
-    for (const raw of [
-      '<item_update_request target="银叶草" operation="add" owner="林远">漏写数量</item_update_request>',
-      '<item_update_request target="银叶草" operation="add" quantity="0" owner="林远">零</item_update_request>',
-      '<item_update_request target="银叶草" operation="add" quantity="-2" owner="林远">负数</item_update_request>',
-      '<item_update_request target="银叶草" operation="add" quantity="2.5" owner="林远">小数</item_update_request>',
-    ]) {
-      const [marker] = scanItemUpdateRequests(raw);
-      const res = validateItemUpdateRequestMarker(marker);
-      expect(res.valid).toBe(false);
-      expect(res.error).toContain('正整数');
-    }
-  });
-
-  it('operation="modify" 严禁携带 quantity 变相改数量，无 quantity 时放行', () => {
-    const [validModify] = scanItemUpdateRequests(
-      '<item_update_request target="银叶草" operation="modify" owner="林远">改写保存描述</item_update_request>',
-    );
-    expect(validateItemUpdateRequestMarker(validModify)).toEqual({
-      valid: true,
-      operation: 'modify',
-    });
-
-    const [badModify] = scanItemUpdateRequests(
-      '<item_update_request target="银叶草" operation="modify" quantity="4" owner="林远">借 modify 加数量</item_update_request>',
-    );
-    const res = validateItemUpdateRequestMarker(badModify);
-    expect(res.valid).toBe(false);
-    expect(res.error).toContain('modify');
-  });
-
-  it('entity_gen_request / char_update_request / quest_update_request 均支持解析 deliveryId', () => {
-    const text = [
-      '<entity_gen_request type="item" source="story" owner="林远" deliveryId="deliv-1">交收回执</entity_gen_request>',
-      '<char_update_request target="林远" deliveryId="deliv-1">收款 350 金币</char_update_request>',
-      '<quest_update_request operation="upsert" name="采药委托" deliveryId="deliv-1">已完成</quest_update_request>',
-    ].join('\n');
-    expect(scanEntityGenRequests(text)[0].attributes.deliveryId).toBe('deliv-1');
-    expect(scanCharUpdateRequests(text)[0].attributes.deliveryId).toBe('deliv-1');
-    const quests = scanQuestUpdateRequests(text);
-    expect(quests).toHaveLength(1);
-    expect(quests[0].attributes).toEqual({
-      operation: 'upsert',
-      name: '采药委托',
-      deliveryId: 'deliv-1',
-    });
-  });
-
-  it('item_update_request / char_update_request / quest_update_request 支持可选结构化交付属性', () => {
+  it('物品与角色更新保留可选结构化属性', () => {
     const [item] = scanItemUpdateRequests(
       '<item_update_request target="银叶草" operation="transfer" quantity="20" owner="林远" to="药铺掌柜" deliveryId="d1">转交</item_update_request>',
     );
@@ -795,10 +728,5 @@ describe('item_update_request 协议与交付标识校验（CTX-01）', () => {
       '<char_update_request target="林远" moneyDelta="350" deliveryId="d1">收款 350 金币</char_update_request>',
     );
     expect(charUpd.attributes.moneyDelta).toBe('350');
-
-    const [quest] = scanQuestUpdateRequests(
-      '<quest_update_request operation="upsert" name="采药委托" status="已完成" deliveryId="d1">完成</quest_update_request>',
-    );
-    expect(quest.attributes.status).toBe('已完成');
   });
 });

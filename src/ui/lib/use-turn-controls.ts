@@ -68,7 +68,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     const runtime = active.value?.data.runtime;
     if (!runtime) return [];
     if (runtime.kind === 'local') {
-      // 加点、记忆等本地操作没有生成下一轮，仍可选择上一段剧情提供的行动。
+      // 人设、记忆等本地编辑没有生成下一轮，仍可选择上一段剧情提供的行动。
       const history = view.value?.history ?? [];
       for (let i = history.length - 1; i >= 0; i--)
         if (history[i].kind !== 'local') return history[i].presentation?.choices ?? [];
@@ -117,7 +117,17 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       status: status.value,
     };
   });
+  // 选项弹层每次点击后会卸载。只记住当前楼实际填入且未被改写的选项。
+  let lastChoice = '';
+  watch(
+    input,
+    (text) => {
+      if (!text.endsWith(lastChoice)) lastChoice = '';
+    },
+    { flush: 'sync' },
+  );
   watch(inputKey, () => {
+    lastChoice = '';
     revise.value = false;
     const saved = ui.turnComposer;
     if (view.value && saved) {
@@ -190,22 +200,34 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     gift.value = undefined;
     focus();
   }
-  async function pickChoice(text: string, immediate: boolean) {
-    if (blocked.value || revise.value) return;
-    if (immediate) {
-      if (
-        endpointMissing.value ||
-        !endpoints.value.length ||
-        !(await confirmReplace('选中的行动会立即发送。'))
-      )
+  async function pickChoice(text: string, mode: 'fill' | 'append' | 'direct' = 'fill') {
+    if (blocked.value || revise.value || !ready.value) return;
+    const immediate = mode === 'direct';
+    if (immediate && (endpointMissing.value || !endpoints.value.length)) return;
+    const draft = input.value;
+    const prefix =
+      mode === 'append'
+        ? draft.trimEnd()
+        : mode === 'fill' && lastChoice && draft.endsWith(lastChoice)
+          ? draft.slice(0, -lastChoice.length).trimEnd()
+          : '';
+    const next = prefix ? prefix + '\n' + text : text;
+    if (mode !== 'append' && (immediate || draft !== next) && (draft.trim() || gift.value)) {
+      const reason = immediate ? '选中的行动会立即发送。' : '选中的行动会替换当前内容。';
+      if (!(await confirmReplace(reason))) {
+        if (!blocked.value && !revise.value) focus();
         return;
-      if (blocked.value || revise.value) return;
+      }
+      if (blocked.value || revise.value || !ready.value) return;
     }
-    choose(text);
+    if (next !== draft) choose(next);
+    else focus();
+    lastChoice = mode === 'fill' ? text : '';
     if (immediate) send();
   }
   async function offer(intent: GiftIntent) {
     const head = view.value?.head;
+    const original = input.value;
     if (
       input.value.trim() &&
       !(await confirmDialog({
@@ -216,8 +238,8 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       }))
     )
       return;
-    if (head !== view.value?.head || blocked.value) return;
-    revise.value = false;
+    if (head !== view.value?.head || input.value !== original || blocked.value || revise.value)
+      return;
     stageGift(intent);
     if (gift.value) {
       panel.value = undefined;
@@ -229,9 +251,10 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (ready.value && canSend.value) void generate(revise.value ? 'rebuild' : 'next');
   }
   async function confirmReplace(reason: string) {
-    if (!input.value.trim()) return true;
+    if (!input.value.trim() && !gift.value) return true;
     const head = view.value?.head;
     const original = input.value;
+    const originalGift = gift.value;
     return (
       (await confirmDialog({
         title: '放弃尚未发送的行动？',
@@ -241,6 +264,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       })) &&
       head === view.value?.head &&
       original === input.value &&
+      originalGift === gift.value &&
       !blocked.value
     );
   }

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { useNsfwText } from '../../composables/useNsfwText';
-import { ref, shallowRef, computed, watch, nextTick, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, nextTick } from 'vue';
 import { row } from '@engine/turn/actions/shared';
 import { floorCharacters } from '@ui/lib/floor-characters';
 import { useFloorUI } from '@ui/lib/floor-ui';
-import { removeFloorEntry, rewriteFloorEntry } from '@ui/lib/floor-loadout';
+import { rewriteAction } from '@ui/lib/floor-loadout';
 import { turnScene } from '@ui/lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
@@ -178,21 +178,16 @@ const removing = ref(false);
 
 async function deleteSelectedNpc() {
   const npc = selected.value;
-  if (!npc || removing.value || floor?.blocked) return;
+  if (floor || !npc || removing.value) return;
   const name = npc.name;
   const ok = window.confirm(
-    floor
-      ? `从当前分支删除角色「${name}」？已有剧情会保留，可回退到上一楼。`
-      : `删除角色「${name}」？\n该角色将从存档中移除（不会清除涉及它的记忆/剧情记录）。删除后不可恢复。`,
+    `删除角色「${name}」？\n该角色将从存档中移除（不会清除涉及它的记忆/剧情记录）。删除后不可恢复。`,
   );
   if (!ok) return;
   removing.value = true;
   try {
-    if (floor) await removeFloorEntry(floor, '关系列表', name);
-    else {
-      const result = await game.removeCharacter(name);
-      if (!result.ok) throw new Error(result.error || '删除失败');
-    }
+    const result = await game.removeCharacter(name);
+    if (!result.ok) throw new Error(result.error || '删除失败');
     ui.toast(`已删除角色「${name}」`, 'info');
   } catch (error) {
     ui.toast(error instanceof Error ? error.message : '删除失败', 'error');
@@ -203,63 +198,24 @@ async function deleteSelectedNpc() {
 
 // ═══ 重铸（单条目，2026-08-24）═══
 
-/** 正在展开重铸输入区的条目（kind + 名字）；null = 未展开 */
-const rewriteOf = ref<{ kind: 'equipment' | 'skills' | 'bag'; name: string } | null>(null);
+const rewriteName = ref<string>();
 const rewriteDesc = ref('');
-const pendingRewrite = shallowRef<AbortController>();
-const rewriting = computed(() => !!pendingRewrite.value);
-function cancelRewrite() {
-  pendingRewrite.value?.abort();
-  pendingRewrite.value = undefined;
-}
-onBeforeUnmount(cancelRewrite);
-
-watch([detailTab, () => selected.value?.name], cancelRewrite);
-watch([detailTab, () => selected.value?.name, () => floor?.floorId], () => {
+watch([detailTab, () => selected.value?.name, () => floor?.floorId, () => floor?.saveId], () => {
   selStatusInspected.value = null;
-  rewriteOf.value = null;
+  rewriteName.value = undefined;
   rewriteDesc.value = '';
 });
 
-function toggleRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) {
-  cancelRewrite();
-  if (rewriteOf.value?.kind === kind && rewriteOf.value.name === name) {
-    rewriteOf.value = null;
-    rewriteDesc.value = '';
-  } else {
-    rewriteOf.value = { kind, name };
-    rewriteDesc.value = '';
-  }
+function toggleRewrite(name: string) {
+  rewriteName.value = rewriteName.value === name ? undefined : name;
+  rewriteDesc.value = '';
 }
 
-function isRewriting(kind: 'equipment' | 'skills' | 'bag', name: string): boolean {
-  return rewriteOf.value?.kind === kind && rewriteOf.value.name === name;
-}
-
-async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) {
-  if (!floor || !selected.value?.name || rewriting.value || removing.value || floor.blocked) return;
-  const task = new AbortController();
-  pendingRewrite.value = task;
-  const group = kind === 'skills' ? '技能' : kind === 'equipment' ? '装备' : '背包';
-  try {
-    await rewriteFloorEntry(
-      floor,
-      selected.value.name,
-      group,
-      name,
-      rewriteDesc.value,
-      task.signal,
-    );
-    if (task.signal.aborted) return;
-    rewriteOf.value = null;
-    rewriteDesc.value = '';
-    ui.toast(`已重铸「${name}」`, 'success');
-  } catch (error) {
-    if (!task.signal.aborted)
-      ui.toast(error instanceof Error ? error.message : '重铸失败', 'error');
-  } finally {
-    if (pendingRewrite.value === task) pendingRewrite.value = undefined;
-  }
+function stageRewrite(group: '装备' | '技能' | '背包', name: string) {
+  if (!floor || floor.blocked || !selected.value) return;
+  floor.fill(rewriteAction('角色「' + selected.value.name + '」', group, name, rewriteDesc.value));
+  rewriteName.value = undefined;
+  rewriteDesc.value = '';
 }
 </script>
 
@@ -359,8 +315,9 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
             查看档案 / 编年史
           </button>
           <button
+            v-if="!floor"
             class="d-remove-btn"
-            :disabled="removing || rewriting || floor?.blocked"
+            :disabled="removing"
             title="删除该角色（清理龙套）"
             @click="deleteSelectedNpc"
           >
@@ -607,30 +564,24 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
               <button
                 v-if="floor"
                 class="rewrite-btn"
-                :disabled="floor.blocked || removing"
-                @click="toggleRewrite('equipment', eq.row.name)"
+                :disabled="floor.blocked"
+                @click="toggleRewrite(eq.row.name)"
               >
-                {{
-                  isRewriting('equipment', eq.row.name)
-                    ? rewriting
-                      ? '取消重铸'
-                      : '收起重铸'
-                    : '重铸'
-                }}
+                {{ rewriteName === eq.row.name ? '收起重铸' : '重铸' }}
               </button>
-              <div v-if="isRewriting('equipment', eq.row.name)" class="rewrite-body">
+              <div v-if="floor && rewriteName === eq.row.name" class="rewrite-body">
                 <textarea
                   v-model="rewriteDesc"
                   rows="3"
                   class="rewrite-desc"
-                  placeholder="可选：哪里不对…"
+                  placeholder="重铸要求（可选）"
                 />
                 <button
                   class="rewrite-confirm"
-                  :disabled="rewriting || removing || floor?.blocked"
-                  @click="doNpcRewrite('equipment', eq.row.name)"
+                  :disabled="floor.blocked"
+                  @click="stageRewrite('装备', eq.row.name)"
                 >
-                  {{ rewriting ? '重铸中…' : '确认重铸' }}
+                  重铸 · 写入行动
                 </button>
               </div>
             </div>
@@ -644,30 +595,24 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
               <button
                 v-if="floor"
                 class="rewrite-btn"
-                :disabled="floor.blocked || removing"
-                @click="toggleRewrite('skills', sk.row.name)"
+                :disabled="floor.blocked"
+                @click="toggleRewrite(sk.row.name)"
               >
-                {{
-                  isRewriting('skills', sk.row.name)
-                    ? rewriting
-                      ? '取消重铸'
-                      : '收起重铸'
-                    : '重铸'
-                }}
+                {{ rewriteName === sk.row.name ? '收起重铸' : '重铸' }}
               </button>
-              <div v-if="isRewriting('skills', sk.row.name)" class="rewrite-body">
+              <div v-if="floor && rewriteName === sk.row.name" class="rewrite-body">
                 <textarea
                   v-model="rewriteDesc"
                   rows="3"
                   class="rewrite-desc"
-                  placeholder="可选：哪里不对…"
+                  placeholder="重铸要求（可选）"
                 />
                 <button
                   class="rewrite-confirm"
-                  :disabled="rewriting || removing || floor?.blocked"
-                  @click="doNpcRewrite('skills', sk.row.name)"
+                  :disabled="floor.blocked"
+                  @click="stageRewrite('技能', sk.row.name)"
                 >
-                  {{ rewriting ? '重铸中…' : '确认重铸' }}
+                  重铸 · 写入行动
                 </button>
               </div>
             </div>
@@ -681,26 +626,24 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
               <button
                 v-if="floor"
                 class="rewrite-btn"
-                :disabled="floor.blocked || removing"
-                @click="toggleRewrite('bag', item.row.name)"
+                :disabled="floor.blocked"
+                @click="toggleRewrite(item.row.name)"
               >
-                {{
-                  isRewriting('bag', item.row.name) ? (rewriting ? '取消重铸' : '收起重铸') : '重铸'
-                }}
+                {{ rewriteName === item.row.name ? '收起重铸' : '重铸' }}
               </button>
-              <div v-if="isRewriting('bag', item.row.name)" class="rewrite-body">
+              <div v-if="floor && rewriteName === item.row.name" class="rewrite-body">
                 <textarea
                   v-model="rewriteDesc"
                   rows="3"
                   class="rewrite-desc"
-                  placeholder="可选：哪里不对…"
+                  placeholder="重铸要求（可选）"
                 />
                 <button
                   class="rewrite-confirm"
-                  :disabled="rewriting || removing || floor?.blocked"
-                  @click="doNpcRewrite('bag', item.row.name)"
+                  :disabled="floor.blocked"
+                  @click="stageRewrite('背包', item.row.name)"
                 >
-                  {{ rewriting ? '重铸中…' : '确认重铸' }}
+                  重铸 · 写入行动
                 </button>
               </div>
             </div>

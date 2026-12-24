@@ -145,7 +145,7 @@ it('攻击后编辑人设，战报和行动占用仍在，不能误撤编辑；�
   await vi.waitFor(() => expect(floor.floorId).toBe('0'));
 });
 
-it('按当楼目标和技能结算一次，保存资源扣除与战报，确认撤回恢复父楼', async ({ onTestFinished }) => {
+it('普通攻击技能只将目标和名称写入行动，不消耗资源', async ({ onTestFinished }) => {
   const { floor, wrapper, pick, cleanup } = await setup(fixture());
   onTestFinished(cleanup);
   const select = wrapper.get('[aria-label="攻击目标"]');
@@ -155,21 +155,11 @@ it('按当楼目标和技能结算一次，保存资源扣除与战报，确认�
   expect(wrapper.text()).toContain('攻击: 10 SP');
   await select.setValue('甲');
   await pick('试斩');
-  await pick('结算攻击');
-  await vi.waitFor(() => expect(floor.floorId).not.toBe('0'));
-  expect(floor.act).toHaveBeenCalledWith({ kind: 'attack', target: '甲', skill: '试斩' });
-  expect(floor.active.data.stat).toMatchObject({
-    主角: { 体力值: { 当前: 10 }, 生命值: { 当前: 350 } },
-  });
-  expect(wrapper.text()).toContain('消耗 10SP');
-  expect(wrapper.text()).toContain('本轮已攻击');
-  await wrapper.get('[aria-label="攻击目标"]').setValue('甲');
-  await pick('普通攻击');
-  expect(wrapper.get<HTMLButtonElement>('.planner-send').element.disabled).toBe(true);
-  expect(floor.act).toHaveBeenCalledTimes(1);
-  await pick('撤回攻击');
-  await pick('确认撤回');
-  await vi.waitFor(() => expect(floor.floorId).toBe('0'));
+  expect(wrapper.text()).not.toContain('结算攻击');
+  await pick('写入行动');
+  expect(floor.fill).toHaveBeenCalledWith(expect.stringMatching(/试斩.*甲/));
+  expect(floor.act).not.toHaveBeenCalled();
+  expect(floor.floorId).toBe('0');
   expect(floor.active.data.stat).toMatchObject({ 主角: { 体力值: { 当前: 20 } } });
 });
 
@@ -178,13 +168,12 @@ it('复合技能未结算时保留选择，写入行动只填正文，不重复�
   onTestFinished(cleanup);
   await wrapper.get('[aria-label="攻击目标"]').setValue('甲');
   await pick('连击');
-  await pick('结算攻击');
-  await vi.waitFor(() => expect(wrapper.get('[role="alert"]').text()).toContain('未结算攻击'));
+  expect(wrapper.text()).not.toContain('结算攻击');
   expect(floor.floorId).toBe('0');
   await pick('写入行动');
   expect(floor.fill).toHaveBeenCalledWith(expect.stringMatching(/连击.*甲/));
   expect(floor.close).toHaveBeenCalledOnce();
-  expect(floor.act).toHaveBeenCalledOnce();
+  expect(floor.act).not.toHaveBeenCalled();
 });
 
 it('无目标和待处理草稿保留明确提示，解除锁定后组合动作只回填，Esc 能关闭', async ({

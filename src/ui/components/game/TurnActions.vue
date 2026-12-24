@@ -2,27 +2,23 @@
 import { computed, ref, watch } from 'vue';
 import { applyNsfwMode, nsfwEnabled } from '@engine/content/nsfw-filter';
 import type { FloorData } from '@engine/turn/floor-store';
-import { blockedReason, type LocalAction } from '@engine/turn/actions';
 import { row, visible } from '@engine/turn/actions/shared';
 
 const props = defineProps<{
   floor: FloorData;
   busy: boolean;
 }>();
-const emit = defineEmits<{ action: [action: LocalAction] }>();
+const emit = defineEmits<{ action: [text: string] }>();
 const tabs = ['资产', '角色管理'];
 const tab = ref(tabs[0]);
-const restriction = computed(() =>
-  blockedReason(props.floor, tab.value === '角色管理' ? 'presence' : 'rent'),
-);
 const hero = computed(() => row(props.floor.stat.主角));
 const assets = computed(() => visible(hero.value.资产));
 const people = computed(() => visible(props.floor.stat.关系列表));
 const selectedAsset = ref('');
 const parent = ref('');
 const text = (v: unknown) => applyNsfwMode(String(v ?? ''), nsfwEnabled());
-function send(action: LocalAction) {
-  if (!props.busy && !blockedReason(props.floor, action.kind)) emit('action', action);
+function send(action: string) {
+  if (!props.busy) emit('action', action);
 }
 watch(
   () => props.floor,
@@ -34,7 +30,7 @@ watch(
 </script>
 <template>
   <div class="turn-actions">
-    <div class="choices" aria-label="本地操作">
+    <div class="choices" aria-label="行动草稿">
       <button
         v-for="name in tabs"
         :key="name"
@@ -45,9 +41,8 @@ watch(
         {{ name }}
       </button>
     </div>
-    <p v-if="restriction" role="status">{{ restriction }}</p>
-    <fieldset :disabled="busy || !!restriction">
-      <legend>{{ tab }}</legend>
+    <fieldset :disabled="busy">
+      <legend>{{ tab }} · 写入行动</legend>
       <template v-if="tab === '资产'">
         <strong>持有 {{ hero.金钱 ?? '未知' }} Z</strong>
         <p v-if="!assets.length">当前没有可管理的资产。</p>
@@ -59,7 +54,9 @@ watch(
             {{ text(inside.name) }} × {{ inside.item.数量 }}
           </p>
           <div class="choices">
-            <button type="button" @click="send({ kind: 'rent', name })">收取一期租金</button>
+            <button type="button" @click="send('我向「' + name + '」收取一期租金。')">
+              收取一期租金
+            </button>
             <button
               type="button"
               @click="
@@ -82,22 +79,32 @@ watch(
                 {{ text(other.name) }}
               </option>
             </select>
-            <button type="button" @click="send({ kind: 'link', name, parent: parent || null })">
+            <button
+              type="button"
+              @click="
+                send(
+                  parent
+                    ? '我将「' + name + '」归入「' + parent + '」管理。'
+                    : '我将「' + name + '」改为独立管理。',
+                )
+              "
+            >
               确认归属
             </button>
           </label>
         </div>
-        <small>仅收取有起算日且已到期的固定租金。预计收益、资产交易与合并需通过叙事处理。</small>
       </template>
       <template v-else>
         <p v-if="!people.length">暂无可管理的人物。</p>
         <div v-for="{ name, item } in people" :key="name" class="line">
           <span>{{ text(name) }} · {{ item.在场 ? '在场' : '不在场' }}</span>
-          <button type="button" @click="send({ kind: 'presence', name, present: !item.在场 })">
+          <button
+            type="button"
+            @click="send('我请「' + name + '」' + (item.在场 ? '离场。' : '入场。'))"
+          >
             {{ item.在场 ? '离场' : '入场' }}
           </button>
         </div>
-        <small>按原卡规则，重新入场会补满人物资源。如果这会覆盖本轮伤害，请先推进叙事。</small>
       </template>
     </fieldset>
   </div>

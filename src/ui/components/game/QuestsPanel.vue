@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
-import { lookup, row } from '@engine/turn/actions/shared';
+import { lookup } from '@engine/turn/actions/shared';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { useFloorUI } from '../../lib/floor-ui';
 import { turnScene } from '../../lib/turn-overview';
@@ -139,22 +139,13 @@ function isSettled(q: Quest): boolean {
   return q.status === '已完成' || q.status === '失败';
 }
 
-/**
- * 手动标记完成 —— 先改内存 reactive（即时分段移位、其他面板即时可见），
- * 再交给引擎的窄字段写入口落库。落库失败时回滚内存改动并提示玩家（QST-03）。
- */
+/** 楼层模式由下一回合决定结果，旧引擎仍可手动标记。 */
 async function markDone(name: string | null) {
   if (!name) return;
   if (floor) {
     const task = quests.value?.[name];
     if (!task || isSettled(task)) return;
-    try {
-      await floor.edit('完成任务「' + name + '」', ({ stat }) => {
-        lookup(stat.任务列表, name).状态 = '已完成';
-      });
-    } catch {
-      ui.toast('任务状态保存失败，请重试', 'error');
-    }
+    floor.fill('我尝试完成任务「' + name + '」。');
     return;
   }
   const profile = game.saveProfile;
@@ -177,32 +168,18 @@ async function markDone(name: string | null) {
  */
 async function removeQuestEntry(name: string | null) {
   if (!name) return;
-  const profile = floor ? undefined : game.saveProfile;
-  const floorId = floor?.floorId;
+  if (floor) return;
+  const profile = game.saveProfile;
   const quest = quests.value?.[name];
   if (!quest || !isSettled(quest)) return;
   const ok = await confirmDialog({
     title: '删除任务',
     message: `删除任务「${name}」？`,
-    details: [floor ? '删除只影响当前分支，回退到上一楼即可恢复。' : '删除后无法恢复。'],
+    details: ['删除后无法恢复。'],
     confirmLabel: '删除',
     danger: true,
   });
   if (!ok) return;
-  if (floor) {
-    if (floor.floorId !== floorId) return;
-    try {
-      await floor.edit('删除任务「' + name + '」', ({ stat, meta }) => {
-        lookup(stat.任务列表, name);
-        delete row(stat.任务列表)[name];
-        if (meta.focusQuest === name) meta.focusQuest = '';
-      });
-      if (inspectQuest.value === name) inspectQuest.value = null;
-    } catch {
-      ui.toast('删除失败，请重试', 'error');
-    }
-    return;
-  }
   if (!profile) return;
   // 确认期间档案可能被替换（回合提交 / 换档），以当前那份为准
   const current = game.saveProfile;
@@ -306,14 +283,14 @@ async function removeQuestEntry(name: string | null) {
             </div>
           </div>
 
-          <div class="qc-actions">
+          <div v-if="!floor || !isSettled(q)" class="qc-actions">
             <button
               v-if="!isSettled(q)"
               class="qc-action-btn"
               :disabled="floor?.blocked"
               @click.stop="markDone(name)"
             >
-              标记完成
+              {{ floor ? '完成任务 · 写入行动' : '标记完成' }}
             </button>
             <button
               v-else
@@ -383,14 +360,14 @@ async function removeQuestEntry(name: string | null) {
               <div class="im-label">奖励</div>
               <div class="im-text">{{ inspected.reward || '暂无奖励' }}</div>
             </div>
-            <div class="im-actions">
+            <div v-if="!floor || !isSettled(inspected)" class="im-actions">
               <button
                 v-if="!isSettled(inspected)"
                 class="im-btn"
                 :disabled="floor?.blocked"
                 @click="markDone(inspectQuest)"
               >
-                标记完成
+                {{ floor ? '完成任务 · 写入行动' : '标记完成' }}
               </button>
               <button
                 v-else

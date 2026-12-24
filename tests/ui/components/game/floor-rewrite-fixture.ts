@@ -2,12 +2,10 @@ import { createPinia } from 'pinia';
 import { vi } from 'vitest';
 import { defineComponent, h, shallowRef, type Component } from 'vue';
 import { mount } from '@vue/test-utils';
-import { applyFloorEdit } from '@engine/turn/actions';
 import type { Floor } from '@engine/turn/floor-store';
-import type { ReplayRules } from '@engine/turn/replay';
 import { provideFloorUI, type FloorUI } from '@ui/lib/floor-ui';
 
-// 两种入口走同一份原卡快照和新引擎的本地编辑，网络边界仅返回可控文本。
+// 两个面板共用一份原卡快照，重铸只能填入行动框。
 export function rewriteFixture() {
   const sword = {
     类型: '武器',
@@ -63,14 +61,6 @@ export function rewriteFixture() {
     关系列表: { 苏婉: npc, 向导: structuredClone(npc) },
     命运点数: 3,
   };
-  const rules: ReplayRules = {
-    initial: stat,
-    plan: { version: '测试' },
-    opening: '',
-    contentId: '测试',
-    normalize: (data) => data,
-    apply: (data) => ({ stat: data, runtime: {}, warnings: [] }),
-  };
   const opening: Floor = {
     id: '0',
     saveId: '重铸测试',
@@ -86,20 +76,11 @@ export function rewriteFixture() {
     },
   };
   const current = shallowRef(opening);
-  const ask = vi.fn<FloorUI['ask']>(async () => JSON.stringify({ 描述: '重铸后的描述' }));
-  const edit = vi.fn<FloorUI['edit']>(async (label, change) => {
-    const data = applyFloorEdit(rules, current.value.data, label, change, 0);
-    if (data)
-      current.value = {
-        saveId: opening.saveId,
-        id: String(+current.value.id + 1),
-        parentId: current.value.id,
-        data,
-      };
-  });
+  const edit = vi.fn<FloorUI['edit']>();
+  const fill = vi.fn<FloorUI['fill']>();
   const floor: FloorUI = {
     saveId: opening.saveId,
-    rules,
+    rules: undefined,
     meta: {},
     notes: {},
     blocked: false,
@@ -122,13 +103,11 @@ export function rewriteFixture() {
     get stat() {
       return current.value.data.stat;
     },
-    ask,
     edit,
-    act: vi.fn(),
     gift: vi.fn(),
     open: vi.fn(),
     close: vi.fn(),
-    fill: vi.fn(),
+    fill,
     annotate: vi.fn(),
     readFloor: vi.fn(),
     checkout: vi.fn(),
@@ -146,14 +125,5 @@ export function rewriteFixture() {
       { global: { plugins: [createPinia()], stubs: { teleport: true } } },
     );
   }
-  return {
-    current,
-    ask,
-    edit,
-    opening,
-    panel,
-    source: stat,
-    data: () => floor.stat as typeof stat,
-    request: () => JSON.parse(ask.mock.calls[0][1]),
-  };
+  return { current, edit, fill, opening, panel, source: structuredClone(stat) };
 }

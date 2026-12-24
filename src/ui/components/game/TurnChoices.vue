@@ -5,11 +5,10 @@ import { useNsfwText } from '@ui/composables/useNsfwText';
 
 const props = defineProps<{
   items: unknown[];
-  input: string;
   disabled: boolean;
   canRequest: boolean;
 }>();
-const emit = defineEmits<{ pick: [text: string, immediate: boolean] }>();
+const emit = defineEmits<{ pick: [text: string, mode: Exclude<Mode, 'readonly'>] }>();
 const filter = useNsfwText();
 const options = computed(() =>
   props.items.flatMap((item) => {
@@ -40,29 +39,11 @@ watch([mode, keepTag, theme], ([mode, keepTag, theme]) => {
     /* 仍可在本次会话中使用。 */
   }
 });
-let last = '';
-watch(
-  () => props.items,
-  () => {
-    last = '';
-  },
-);
 function pick(item: { text: string; tag: string }) {
   if (props.disabled || mode.value === 'readonly') return;
   const text = filter(keepTag.value && item.tag ? item.tag + ' ' + item.text : item.text);
-  if (mode.value === 'direct') {
-    if (props.canRequest) emit('pick', text, true);
-    return;
-  }
-  const previous = props.input;
-  const prefix =
-    mode.value === 'append'
-      ? previous.trimEnd()
-      : last && previous.endsWith(last)
-        ? previous.slice(0, -last.length).trimEnd()
-        : '';
-  last = mode.value === 'fill' ? text : '';
-  emit('pick', prefix ? prefix + '\n' + text : text, false);
+  if (mode.value === 'direct' && !props.canRequest) return;
+  emit('pick', text, mode.value);
 }
 </script>
 

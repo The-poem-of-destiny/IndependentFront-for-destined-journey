@@ -28,29 +28,20 @@ const emit = defineEmits<{
 
 const RARITY_OPTIONS = RARITY_LABELS.map((r) => ({ label: qualityLabelFromRarity(r), value: r }));
 
-// 分类
-const category = ref<'equipment' | 'item' | 'skill'>('equipment');
-
-const EQUIPMENT_TYPES = ['武器', '防具', '饰品'];
-const ITEM_TYPES = ['消耗品', '材料', '特殊'];
-const SKILL_TYPES = ['主动', '被动'];
-
-const subtypeOptions = computed(() => {
-  switch (category.value) {
-    case 'equipment':
-      return EQUIPMENT_TYPES.map((t) => ({ label: t, value: t }));
-    case 'item':
-      return ITEM_TYPES.map((t) => ({ label: t, value: t }));
-    case 'skill':
-      return SKILL_TYPES.map((t) => ({ label: t, value: t }));
-    default:
-      return [];
-  }
-});
+const categories = {
+  equipment: { label: '装备', types: ['武器', '防具', '饰品'] },
+  item: { label: '道具', types: ['消耗品', '材料', '特殊'] },
+  skill: { label: '技能', types: ['主动', '被动'] },
+};
+let lastCreatedCategory: CatalogItem['category'] = 'equipment';
+const category = ref<CatalogItem['category']>(lastCreatedCategory);
+const subtypeOptions = computed(() =>
+  categories[category.value].types.map((type) => ({ label: type, value: type })),
+);
 
 // 表单
 const itemName = ref('');
-const itemType = ref('武器');
+const itemType = ref('');
 const itemRarity = ref<CatalogRarityCode>('common');
 const itemTag = ref('');
 const itemTagList = ref<string[]>([]);
@@ -129,49 +120,37 @@ function handleSave() {
         : undefined,
   };
   emit('save', item, { toLibrary: canSaveToLibrary.value && saveToLibrary.value });
-  resetForm();
+  if (!props.editItem) lastCreatedCategory = category.value;
   emit('close');
 }
 
-function resetForm() {
-  itemName.value = '';
-  itemType.value = '武器';
-  itemRarity.value = 'common';
-  itemTag.value = '';
-  itemTagList.value = [];
-  effectKey.value = '';
-  effectVal.value = '';
-  effectMap.value = {};
-  itemConsume.value = '';
-  itemDescription.value = '';
-  itemQuantity.value = 1;
-  itemCost.value = 50;
-  itemStats.value = {};
-  saveToLibrary.value = false;
-}
-
-// 分类切换时重置类型
-function onCategoryChange(cat: 'equipment' | 'item' | 'skill') {
+// 已选条目按原分类和 ID 更新，编辑时只能修改该分类下的内容。
+function onCategoryChange(cat: CatalogItem['category']) {
+  if (props.editItem || category.value === cat) return;
   category.value = cat;
-  itemType.value = subtypeOptions.value[0]?.value ?? '';
+  itemType.value = categories[cat].types[0];
 }
 
-// 编辑模式：editItem 传入时预填表单（新建时 editItem=null 保持空表单）
+// 同一表单会重复打开。新建只沿用上一次成功新增的分类，不沿用编辑或取消的草稿。
 watch(
-  () => props.editItem,
-  (item) => {
-    if (!item) return;
-    category.value = item.category;
-    itemName.value = item.name;
-    itemType.value = item.type;
-    itemRarity.value = item.rarity;
-    itemTagList.value = [...(item.tag || [])];
-    effectMap.value = { ...(item.effect || {}) };
-    itemConsume.value = item.consume || '';
-    itemDescription.value = item.description || '';
-    itemQuantity.value = item.quantity ?? 1;
-    itemCost.value = item.cost ?? 50;
-    itemStats.value = { ...(item.stats || {}) };
+  [() => props.visible, () => props.editItem],
+  ([visible, item]) => {
+    if (!visible) return;
+    category.value = item?.category ?? lastCreatedCategory;
+    const types = categories[category.value].types;
+    itemType.value = item && types.includes(item.type) ? item.type : types[0];
+    itemName.value = item?.name ?? '';
+    itemRarity.value = item?.rarity ?? 'common';
+    itemTag.value = '';
+    itemTagList.value = [...(item?.tag ?? [])];
+    effectKey.value = '';
+    effectVal.value = '';
+    effectMap.value = { ...item?.effect };
+    itemConsume.value = item?.consume ?? '';
+    itemDescription.value = item?.description ?? '';
+    itemQuantity.value = item?.quantity ?? 1;
+    itemCost.value = item?.cost ?? 50;
+    itemStats.value = { ...item?.stats };
   },
   { immediate: true },
 );
@@ -194,23 +173,15 @@ watch(
       <!-- 分类 -->
       <div class="cat-row">
         <AppButton
+          v-for="(option, key) in categories"
+          :key="key"
           size="sm"
-          :variant="category === 'equipment' ? 'primary' : 'ghost'"
-          @click="onCategoryChange('equipment')"
-          >装备</AppButton
+          :variant="category === key ? 'primary' : 'ghost'"
+          :disabled="!!editItem && category !== key"
+          @click="onCategoryChange(key)"
         >
-        <AppButton
-          size="sm"
-          :variant="category === 'item' ? 'primary' : 'ghost'"
-          @click="onCategoryChange('item')"
-          >道具</AppButton
-        >
-        <AppButton
-          size="sm"
-          :variant="category === 'skill' ? 'primary' : 'ghost'"
-          @click="onCategoryChange('skill')"
-          >技能</AppButton
-        >
+          {{ option.label }}
+        </AppButton>
       </div>
 
       <FormInput v-model="itemName" label="名称" placeholder="输入名称" />

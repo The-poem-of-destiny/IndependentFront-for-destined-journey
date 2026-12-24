@@ -321,7 +321,7 @@ describe('CTX-01: 已有物品正整数增量映射与防双入库校验', () =>
     expect(issues[0].code).toBe('forbidden_modify_quantity');
   });
 
-  it('buildDispatcherPatches 透传 deliveryId，供 Stage 2 暂存交付相关变量补丁', () => {
+  it('buildDispatcherPatches 保留旧预设的 deliveryId 元数据', () => {
     const { patches } = buildDispatcherPatches({
       replace: [
         { path: '天气', value: '小雨' },

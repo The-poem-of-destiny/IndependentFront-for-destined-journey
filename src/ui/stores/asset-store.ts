@@ -82,14 +82,21 @@ import {
   type CropRect,
   type ImageCropSeams,
 } from '../lib/image-crop';
-import { AUDIO_MIME_BY_EXTENSION } from '@engine/audio/audio-names';
 import {
+  AUDIO_MIME_BY_EXTENSION,
+  normalizeAudioName,
+  uniqueAudioName,
+} from '@engine/audio/audio-names';
+import {
+  assetZipEntryLimit,
+  audioZipFilename,
+  planAssetArchives,
   readAssetZip,
   writeAssetZip,
   AssetZipError,
   type AssetZipErrorCode,
   type AssetZipManifest,
-  type AssetZipWriteEntry,
+  type AssetZipSource,
   type ReadAssetZipOptions,
 } from '../lib/asset-zip';
 import { createAssetUrlCache, type AssetUrlCache } from '../lib/asset-url';
@@ -193,12 +200,21 @@ export interface AssetImportSummary {
   message: string;
 }
 
+interface ExportDownload {
+  filename: string;
+  label?: string;
+  blob: Blob;
+}
+
 /** 一次导出的完整回执 */
 export interface AssetExportResult {
-  /** 无可导出内容或打包失败时为 null */
+  /** 单包下载。拆包时必须使用 parts，不能只下载第一包。 */
   blob: Blob | null;
   /** 建议下载名；真正的下载归 UI */
   filename: string;
+  parts: ExportDownload[];
+  originals: ExportDownload[];
+  canExportPartial: boolean;
   assets: number;
   audio: number;
   /** 内置曲目（占位授权，不可再分发 —— D17） */
@@ -207,7 +223,7 @@ export interface AssetExportResult {
   skippedFile: number;
   /** 导出名撞车而让路的条数（存量重名行的兜底，不抛错） */
   skippedCollision: number;
-  /** 元数据还在、字节读不到的条数 */
+  /** 字节缺失、未能打包的原件和读取失败的表数 */
   failed: number;
   message: string;
 }
@@ -1299,8 +1315,14 @@ export const useAssetStore = defineStore('asset', () => {
     progress: { base?: number; indeterminate?: boolean } = {},
   ): Promise<AssetImportSummary> {
     const entries: DecodedEntry[] = [];
+    const oversize: string[] = [];
     for (const file of files) {
       if (signal?.aborted) break;
+      const limit = assetZipEntryLimit(file.name);
+      if (file.size > limit) {
+        oversize.push(file.name + ' 超过单文件上限 ' + limit / 1024 / 1024 + ' MiB，未导入');
+        continue;
+      }
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const entry: DecodedEntry = { path: file.name, bytes };
@@ -1321,7 +1343,18 @@ export const useAssetStore = defineStore('asset', () => {
       return summary;
     }
 
-    return executeImport(entries, undefined, files.length - entries.length, signal, progress);
+    const summary = await executeImport(
+      entries,
+      undefined,
+      files.length - entries.length - oversize.length,
+      signal,
+      progress,
+    );
+    if (oversize.length) {
+      summary.read = false;
+      summary.readErrors = oversize;
+    }
+    return summary;
   }
 
   /** 起一次导入: 上闸、建取消控制器、复位进度。返回本次的 signal 与收尾函数 */
@@ -1838,11 +1871,14 @@ export const useAssetStore = defineStore('asset', () => {
    * （字节在用户自己的文件夹里，要活的授权、还可能 missing）。
    * **摘要把每一项排除都说出来** —— 静默产出一个比屏幕上的库小的包，读起来就是数据丢失。
    */
-  async function exportZip(): Promise<AssetExportResult> {
+  async function exportZip(allowPartial = false): Promise<AssetExportResult> {
     const stamp = new Date();
     const pad = (n: number): string => String(n).padStart(2, '0');
     const result: AssetExportResult = {
       blob: null,
+      parts: [],
+      originals: [],
+      canExportPartial: false,
       filename: `${EXPORT_FILENAME_PREFIX}_${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}.zip`,
       assets: 0,
       audio: 0,
@@ -1859,13 +1895,25 @@ export const useAssetStore = defineStore('asset', () => {
     }
     exporting.value = true;
     try {
-      const entries: AssetZipWriteEntry[] = [];
-      const manifest: AssetZipManifest = { assets: {}, audio: {} };
+      const entries: AssetZipSource[] = [];
       /** zip 的目录是个字典 —— 重名会让 writeAssetZip 抛错，所以这里先让路并如实计数 */
       const used = new Set<string>();
 
-      await refreshAssets();
-      for (const row of assets.value) {
+      // 导出必须区分空表和读取失败。不要用界面刷新失败时的空数组兜底，也不清空界面。
+      const [images, audio] = await Promise.allSettled([getAssets(), getAudioTracks()]);
+      const unreadable: string[] = [];
+      if (images.status === 'rejected') unreadable.push('素材库');
+      if (audio.status === 'rejected') unreadable.push('音轨库');
+      result.failed = unreadable.length;
+      const readError = unreadable.length ? unreadable.join('、') + '读取失败' : '';
+      if (unreadable.length && (!allowPartial || unreadable.length === 2)) {
+        result.canExportPartial = unreadable.length === 1;
+        result.message = readError + '，未导出。请重试。';
+        notify(result.message, 'error');
+        return result;
+      }
+      const tracks = audio.status === 'fulfilled' ? audio.value : [];
+      for (const row of images.status === 'fulfilled' ? images.value : []) {
         try {
           const blob = await getAssetBlob(row.id);
           if (!blob) {
@@ -1879,8 +1927,6 @@ export const useAssetStore = defineStore('asset', () => {
             continue;
           }
           used.add(name);
-          entries.push({ name, bytes: new Uint8Array(await blob.arrayBuffer()) });
-          result.assets += 1;
           const meta: AssetZipManifest['assets'][string] = {};
           if (row.credit !== undefined) meta.credit = row.credit;
           if (row.license !== undefined) meta.license = row.license;
@@ -1891,17 +1937,10 @@ export const useAssetStore = defineStore('asset', () => {
           if (row.framing !== undefined && !isDefaultAssetFraming(row.framing)) {
             meta.framing = clampAssetFraming(row.framing);
           }
-          if (Object.keys(meta).length > 0) manifest.assets[name] = meta;
+          entries.push({ name, blob, section: 'assets', meta });
         } catch {
           result.failed += 1;
         }
-      }
-
-      let tracks: AudioTrack[] = [];
-      try {
-        tracks = await getAudioTracks();
-      } catch {
-        tracks = [];
       }
 
       /**
@@ -1919,6 +1958,11 @@ export const useAssetStore = defineStore('asset', () => {
       }
       result.skippedBuiltin = builtinIds.size;
 
+      // 旧库可能已有同名音轨。按导入时的曲名规则预先编号，避免重导时再次分配新号。
+      const audioNames = tracks
+        .filter((t) => t.source === 'blob')
+        .map(({ id, name }) => ({ id, name }));
+      const seenAudio = new Set<string>();
       for (const track of tracks) {
         // 'builtin' 已在上面数过；'file' 的字节在用户自己的文件夹里，不是本应用的
         if (track.source === 'builtin') continue;
@@ -1932,20 +1976,20 @@ export const useAssetStore = defineStore('asset', () => {
             result.failed += 1;
             continue;
           }
-          const name = `${track.name}.${audioExportExtension(track, blob)}`;
-          if (used.has(name)) {
-            result.skippedCollision += 1;
-            continue;
+          const key = normalizeAudioName(track.name);
+          let title = track.name;
+          if (seenAudio.has(key)) {
+            title = uniqueAudioName(audioNames, track.name);
+            audioNames.push({ id: track.id, name: title });
           }
-          used.add(name);
-          entries.push({ name, bytes: new Uint8Array(await blob.arrayBuffer()) });
-          result.audio += 1;
+          seenAudio.add(key);
+          const name = audioZipFilename(title, audioExportExtension(track, blob));
           // 署名与 tags 一样，都是文件名承载不了、只能靠清单带走的东西（D10）
           const meta: AssetZipManifest['audio'][string] = {};
           if (track.tags.length > 0) meta.tags = [...track.tags];
           if (track.credit !== undefined) meta.credit = track.credit;
           if (track.license !== undefined) meta.license = track.license;
-          if (Object.keys(meta).length > 0) manifest.audio[name] = meta;
+          entries.push({ name, label: title, blob, section: 'audio', meta });
         } catch {
           result.failed += 1;
         }
@@ -1953,43 +1997,78 @@ export const useAssetStore = defineStore('asset', () => {
 
       // 内置曲目是全局共享的，任何一个存档都能看到，所以它必须被说出来 ——
       // 哪怕素材与用户音频都是 0，用户屏幕上仍有 57 首。
+      const { parts, originals } = planAssetArchives(entries);
+      result.originals = originals.map(({ name, blob, label }) => ({
+        filename: name,
+        blob,
+        label,
+      }));
+      const missing = result.failed - unreadable.length;
+      result.failed += originals.length;
+      const partial = result.failed > 0 || result.skippedCollision > 0;
+      if (partial) result.filename = result.filename.replace(/\.zip$/, '_不完整.zip');
       const skipParts: string[] = [];
+      if (readError) skipParts.push(readError);
       if (result.skippedBuiltin > 0) skipParts.push(`内置 ${result.skippedBuiltin}`);
       if (result.skippedFile > 0) skipParts.push(`本地文件 ${result.skippedFile}`);
       if (result.skippedCollision > 0) skipParts.push(`同名让路 ${result.skippedCollision}`);
-      if (result.failed > 0) skipParts.push(`字节缺失 ${result.failed}`);
+      if (missing > 0) skipParts.push(`字节缺失 ${missing}`);
+      if (originals.length) skipParts.push(`超限 ${originals.length} 项，可单独保存原件`);
       const skipText = skipParts.length > 0 ? ` · 已跳过 ${skipParts.join(' · ')}` : '';
 
-      if (entries.length === 0) {
-        result.message = `没有可导出的内容${skipText}。`;
+      if (parts.length === 0) {
+        result.message = originals.length
+          ? `没有可打包的内容${skipText}。`
+          : `没有可导出的内容${skipText}。`;
         notify(
           result.message +
             (result.skippedBuiltin > 0
               ? '内置曲目带的是占位授权，不随导出包再分发；本地文件夹里的曲目字节也不属于本应用。'
               : ''),
-          'info',
+          partial ? 'error' : 'info',
         );
         return result;
       }
 
       try {
-        result.blob = await writeAssetZip(entries, manifest);
+        for (const [index, part] of parts.entries()) {
+          const files = [];
+          for (const { name, blob } of part.files) {
+            files.push({ name, bytes: new Uint8Array(await blob.arrayBuffer()) });
+          }
+          const blob = await writeAssetZip(files, part.manifest);
+          const filename =
+            parts.length === 1
+              ? result.filename
+              : result.filename.replace(/\.zip$/, `_${index + 1}-${parts.length}.zip`);
+          result.parts.push({ filename, blob });
+        }
+        if (result.parts.length === 1) result.blob = result.parts[0].blob;
+        for (const part of parts) {
+          for (const { section } of part.files) result[section]++;
+        }
       } catch (e) {
         result.message =
           e instanceof AssetZipError
             ? `导出失败：${e.message}`
             : `导出失败：${e instanceof Error ? e.message : String(e)}`;
         notify(result.message, 'error');
-        result.blob = null;
+        result.failed++;
+        result.parts = [];
         return result;
       }
 
-      result.message = `已导出 素材 ${result.assets} · 音频 ${result.audio}${skipText}`;
+      const status = partial
+        ? '导出不完整'
+        : parts.length > 1
+          ? `已分为 ${parts.length} 个素材包`
+          : '已导出';
+      result.message = `${status} 素材 ${result.assets} · 音频 ${result.audio}${skipText}`;
       notify(
         result.skippedBuiltin > 0 || result.skippedFile > 0
           ? `${result.message}。内置曲目带的是占位授权、本地文件夹曲目的字节不属于本应用，两者都刻意不打进包里。`
           : result.message,
-        result.failed > 0 ? 'error' : 'info',
+        partial ? 'error' : 'info',
       );
       return result;
     } finally {

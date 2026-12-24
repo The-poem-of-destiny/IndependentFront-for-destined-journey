@@ -1399,7 +1399,6 @@ describe('ChatFlow 原卡会话', () => {
                   h(TurnChoices, {
                     items: ['拿起书'],
                     disabled: false,
-                    input: '',
                     canRequest: true,
                     onPick: pick,
                   }),
@@ -1414,7 +1413,7 @@ describe('ChatFlow 原卡会话', () => {
     expect(open).toHaveBeenCalledWith('records', 'next');
     await wrapper.get('[title="可选行动"]').trigger('click');
     await wrapper.get('.options-popup section button').trigger('click');
-    expect(pick).toHaveBeenCalledWith('拿起书', false);
+    expect(pick).toHaveBeenCalledWith('拿起书', 'fill');
     expect(wrapper.find('.options-popup').exists()).toBe(false);
     await row.trigger('contextmenu');
     await wrapper.get('.ctx-menu .fa-copy').trigger('click');

@@ -46,70 +46,34 @@ describe('角色详情的原卡条目', () => {
     expect(wrapper.get('.fx-desc').text()).toBe('每回合造成伤害');
   });
   it.each([
-    ['装备', '精铁剑'],
-    ['技能', '斩击'],
-    ['背包', '草药'],
-  ] as const)(
-    '在%s里重铸%s只改选中的角色，保留其他区、角色、旧楼和未指定字段',
-    async (group, name) => {
-      const { wrapper, source, data, edit, ask, request, current } = await open(group);
-      const previous = source.关系列表.苏婉[group];
-      const before = Object.values(previous)[0];
-      expect(wrapper.get('.d-desc').text()).toBe(before.描述);
-      await wrapper.get('.rewrite-btn').trigger('click');
-      const prompt = '保留效果，说明改为新版。';
-      await wrapper.get('.rewrite-desc').setValue(prompt);
-      await wrapper.get('.rewrite-confirm').trigger('click');
-      await flushPromises();
-      expect(ask).toHaveBeenCalledOnce();
-      expect(request()).toEqual({
-        持有者: '苏婉',
-        等级: 5,
-        职业: ['剑士'],
-        分区: group,
-        名称: name,
-        当前条目: before,
-        重铸要求: prompt,
-      });
-      expect(edit).toHaveBeenCalledOnce();
-      expect(current.value.parentId).toBe('0');
-      expect(data().关系列表.苏婉).toEqual({
-        ...source.关系列表.苏婉,
-        [group]: { [name]: { ...before, 描述: '重铸后的描述' } },
-      });
-      expect(data().关系列表.向导).toEqual(source.关系列表.向导);
-      expect(data().主角).toEqual(source.主角);
-      expect(wrapper.get('.npc-card.selected').text()).toContain('苏婉');
-      expect(wrapper.get('.d-desc').text()).toBe('重铸后的描述');
-      expect(wrapper.find('.rewrite-body').exists()).toBe(false);
-      expect(mockUi.toast).toHaveBeenCalledWith(expect.stringContaining(name), 'success');
-    },
-  );
-  it('原卡拒绝修改时保留输入与旧条目，不误报重铸成功', async () => {
-    const { wrapper, edit, current, opening } = await open('技能');
-    edit.mockRejectedValueOnce(new Error('原卡无法保存修改'));
+    ['装备', '精铁剑', '装备'],
+    ['技能', '斩击', '技能'],
+    ['背包', '草药', '背包物品'],
+  ])('在%s里重铸%s只填入选中角色的行动，保留楼层与其他角色', async (tab, name, group) => {
+    const { wrapper, source, edit, fill, current } = await open(tab);
+    const previous = wrapper.get('.d-desc').text();
     await wrapper.get('.rewrite-btn').trigger('click');
-    await wrapper.get('.rewrite-desc').setValue('斩击伤害类型错了');
+    await wrapper.get('.rewrite-desc').setValue('  保留效果，说明改为新版。  ');
+    expect(wrapper.get('.rewrite-confirm').text()).toContain('写入行动');
     await wrapper.get('.rewrite-confirm').trigger('click');
-    await flushPromises();
-    expect(mockUi.toast).toHaveBeenCalledWith('原卡无法保存修改', 'error');
-    expect(current.value).toBe(opening);
-    expect(wrapper.get('textarea').element.value).toBe('斩击伤害类型错了');
-    expect(wrapper.get('.d-desc').text()).toBe('挥剑斩击');
+    expect(fill).toHaveBeenCalledExactlyOnceWith(
+      '我想重铸角色「苏婉」的' + group + '「' + name + '」。保留效果，说明改为新版。',
+    );
+    expect(edit).not.toHaveBeenCalled();
+    expect(current.value.data.stat).toEqual(source);
+    expect(wrapper.get('.npc-card.selected').text()).toContain('苏婉');
+    expect(wrapper.get('.d-desc').text()).toBe(previous);
+    expect(wrapper.find('.rewrite-body').exists()).toBe(false);
+    expect(wrapper.find('.d-remove-btn').exists()).toBe(false);
+    expect(mockUi.toast).not.toHaveBeenCalled();
   });
-  it.each(['切换人物', '切换分区', '取消重铸'])(
-    '%s 时取消旧请求，不会改到另一条目',
+
+  it.each(['切换人物', '切换分区', '收起重铸'])(
+    '%s 清空未确认的重铸要求，不填入行动',
     async (action) => {
-      const { wrapper, ask, edit } = await open('技能');
-      let resolve!: (text: string) => void;
-      ask.mockImplementationOnce(
-        () =>
-          new Promise((done) => {
-            resolve = done;
-          }),
-      );
+      const { wrapper, fill, edit } = await open('技能');
       await wrapper.get('.rewrite-btn').trigger('click');
-      await wrapper.get('.rewrite-confirm').trigger('click');
+      await wrapper.get('.rewrite-desc').setValue('试着改变斩击');
       if (action === '切换人物')
         await wrapper
           .findAll('.npc-card')
@@ -122,11 +86,8 @@ describe('角色详情的原卡条目', () => {
           .trigger('click');
       else await wrapper.get('.rewrite-btn').trigger('click');
       expect(wrapper.find('.rewrite-body').exists()).toBe(false);
-      expect(ask.mock.calls[0][2]?.aborted).toBe(true);
-      resolve(JSON.stringify({ 描述: '迟到的回复' }));
-      await flushPromises();
+      expect(fill).not.toHaveBeenCalled();
       expect(edit).not.toHaveBeenCalled();
-      expect(mockUi.toast).not.toHaveBeenCalled();
     },
   );
 });

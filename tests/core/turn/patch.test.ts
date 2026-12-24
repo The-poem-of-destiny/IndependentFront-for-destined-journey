@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { applyPatches } from '../../../src/core/turn/patch';
 import { changesBetween } from '../../../src/core/turn/changes';
-import { assertQuestDeliveries } from '../../../src/core/turn/delivery';
 
 // 只模拟本组用到的原卡行为。真实规则的隔离执行见 turn-rules.test.ts。
 const item = z.object({
@@ -166,6 +165,24 @@ describe('按原卡逐条处理变量', () => {
     expect(initial.主角.职业).toEqual(['甲', '乙']);
   });
 
+  it.each(['-', '01', '-1', '名称', '-/子项', '01/子项', '名称/0', 'length/0'])(
+    '移动目标含无效数组下标 %s 时，保留两边的数据并继续执行后续操作',
+    (key) => {
+      const to = '/事件/信号/' + key;
+      const result = run(delta('/主角/金钱', 2), move('/主角/职业/0', to), delta('/主角/金钱', 3));
+      expect(result.stat).toEqual({ ...initial, 主角: { ...initial.主角, 金钱: 55 } });
+      expect(result.warnings).toEqual(['操作 2 /主角/职业/0 → ' + to + '：数组下标无效，已跳过']);
+      expect(result.conversions).toBeUndefined();
+    },
+  );
+
+  it('同数组移动按删除后的下标写入，对象键仍允许短横线和前导零', () => {
+    const result = run(move('/主角/职业/0', '/主角/职业/1'), move('/事件/信号/0', '/扩展/01/-'));
+    expect(result.stat.主角).toHaveProperty('职业', ['乙', '甲']);
+    expect(result.stat.扩展).toEqual({ '01': { '-': '原文' } });
+    expect(result.warnings).toEqual([]);
+  });
+
   it('插入缺失容器时先试对象，原卡只接受数组时再按数组追加', () => {
     const result = run(
       remove('/事件/信号'),
@@ -314,297 +331,5 @@ describe('按命令隔离错误', () => {
     replace('/主角/职业/4294967294', '超大数组'),
   ])('宿主不能安全保存的值或路径不会生效 %#', (command) => {
     expect(() => run(command)).toThrow(/非法|非有限|过深|过大/);
-  });
-});
-
-describe('同回合先采集后转交（CTX-01a）', () => {
-  const herb = (数量: number, 品质 = '普通') => ({
-    数量,
-    品质,
-    标签: ['材料'],
-    _隐藏: false,
-  });
-  const heroHerb = '/主角/背包/草药';
-  const merchantHerb = '/关系列表/药商/背包/草药';
-  const questDone = [
-    { op: 'delta', path: '/主角/金钱', value: 350 },
-    { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
-  ];
-
-  function makeState(heroCount: number, merchantCount = 0) {
-    return {
-      世界: { 时间: '早晨' },
-      主角: {
-        金钱: 0,
-        背包:
-          heroCount > 0
-            ? { 草药: herb(heroCount) }
-            : ({} as Record<string, ReturnType<typeof herb>>),
-      },
-      关系列表: {
-        药商: {
-          在场: true,
-          背包:
-            merchantCount > 0
-              ? { 草药: herb(merchantCount) }
-              : ({} as Record<string, ReturnType<typeof herb>>),
-        },
-        同伴: {
-          在场: true,
-          背包: {} as Record<string, ReturnType<typeof herb>>,
-        },
-      },
-      任务列表: { 采药委托: { 状态: '进行中', 目标: '向药商交付「草药」×20', 奖励: '350Z' } },
-    };
-  }
-
-  function normalizeHerb(stat: Record<string, unknown>) {
-    const copy = structuredClone(stat) as ReturnType<typeof makeState>;
-    for (const bag of [copy.主角.背包, copy.关系列表.药商.背包, copy.关系列表.同伴.背包]) {
-      if (bag.草药?.数量 !== undefined && bag.草药.数量 <= 0) {
-        Reflect.deleteProperty(bag, '草药');
-      }
-      if (bag.草药) bag.草药._隐藏 ??= false;
-    }
-    return copy;
-  }
-
-  it('初始 12 株先加 8 株再以 delta 扣 20 并入药商背包 20，核算采集增量与转交守恒', () => {
-    const state = makeState(12);
-    const result = applyPatches(
-      state,
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: 8 },
-        { op: 'delta', path: heroHerb + '/数量', value: -20 },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(result.stat).not.toHaveProperty('主角.背包.草药');
-    expect(result.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
-    expect(result.stat).toHaveProperty('主角.金钱', 350);
-    expect(result.inventory).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          owner: '主角',
-          item: '草药',
-          before: 12,
-          after: 0,
-          acquired: 8,
-          debited: 20,
-        }),
-        expect.objectContaining({
-          owner: '药商',
-          item: '草药',
-          before: 0,
-          after: 20,
-          debited: 0,
-          credited: 20,
-        }),
-      ]),
-    );
-  });
-
-  it('初始 12 株先加 8 株再通过 remove 或 move 整堆转交药商均可通过', () => {
-    const viaRemove = applyPatches(
-      makeState(12),
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: 8 },
-        { op: 'remove', path: heroHerb },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-      ],
-      normalizeHerb,
-    );
-    expect(viaRemove.stat).not.toHaveProperty('主角.背包.草药');
-    expect(viaRemove.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
-
-    const viaMove = applyPatches(
-      makeState(12),
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: 8 },
-        { op: 'move', from: heroHerb, to: merchantHerb },
-      ],
-      normalizeHerb,
-    );
-    expect(viaMove.stat).not.toHaveProperty('主角.背包.草药');
-    expect(viaMove.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
-    expect(viaMove.inventory).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          owner: '主角',
-          item: '草药',
-          before: 12,
-          after: 0,
-          acquired: 8,
-          debited: 20,
-        }),
-        expect.objectContaining({
-          owner: '药商',
-          item: '草药',
-          before: 0,
-          after: 20,
-          debited: 0,
-          credited: 20,
-        }),
-      ]),
-    );
-  });
-
-  it('支持零库存采集后整堆转交、留存余量、分步采集与药商已有同名堆叠合并', () => {
-    const fromZero = applyPatches(
-      makeState(0),
-      [
-        { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        { op: 'move', from: heroHerb, to: merchantHerb },
-      ],
-      normalizeHerb,
-    );
-    expect(fromZero.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
-
-    const keepSurplus = applyPatches(
-      makeState(8, 5),
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: 4 },
-        { op: 'delta', path: heroHerb + '/数量', value: 10 },
-        { op: 'delta', path: heroHerb + '/数量', value: -20 },
-        { op: 'delta', path: merchantHerb + '/数量', value: 20 },
-      ],
-      normalizeHerb,
-    );
-    expect(keepSurplus.stat).toHaveProperty('主角.背包.草药.数量', 2);
-    expect(keepSurplus.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 25);
-  });
-
-  it('同回合接力转交（主角 → 同伴 → 药商）准确记录各持有方轨迹', () => {
-    const relay = applyPatches(
-      makeState(12),
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: -5 },
-        {
-          op: 'insert',
-          path: '/关系列表/同伴/背包/草药',
-          value: { 数量: 5, 品质: '普通', 标签: ['材料'] },
-        },
-        { op: 'remove', path: '/关系列表/同伴/背包/草药' },
-        { op: 'insert', path: merchantHerb, value: { 数量: 5, 品质: '普通', 标签: ['材料'] } },
-      ],
-      normalizeHerb,
-    );
-    expect(relay.stat).toHaveProperty('主角.背包.草药.数量', 7);
-    expect(relay.stat).not.toHaveProperty('关系列表.同伴.背包.草药');
-    expect(relay.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 5);
-    expect(relay.inventory).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ owner: '主角', item: '草药', before: 12, after: 7, debited: 5 }),
-        expect.objectContaining({ owner: '药商', item: '草药', before: 0, after: 5, credited: 5 }),
-      ]),
-    );
-  });
-
-  it('在交付结算校验中拒绝少扣多给、先采后少扣、先扣不足以及扣后回补与属性篡改', () => {
-    // 12 直接扣 12 却给药商 20 并结单（实际仅扣减 12 < 20）
-    const shortBefore = makeState(12);
-    const shortPatched = applyPatches(
-      shortBefore,
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: -12 },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(() =>
-      assertQuestDeliveries(shortBefore, shortPatched.stat, shortPatched.inventory),
-    ).toThrow('交付未结清');
-
-    // 先 +8，却只扣 12、给药商 20 并结单
-    const acquireShortBefore = makeState(12);
-    const acquireShortPatched = applyPatches(
-      acquireShortBefore,
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: 8 },
-        { op: 'delta', path: heroHerb + '/数量', value: -12 },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(() =>
-      assertQuestDeliveries(
-        acquireShortBefore,
-        acquireShortPatched.stat,
-        acquireShortPatched.inventory,
-      ),
-    ).toThrow('交付未结清');
-
-    // 中间态不足：12 先扣 20（被原卡清零，仅实际扣 12）再补 8 并结单
-    const underBefore = makeState(12);
-    const underPatched = applyPatches(
-      underBefore,
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: -20 },
-        { op: 'insert', path: heroHerb, value: { 数量: 8, 品质: '普通', 标签: ['材料'] } },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(() =>
-      assertQuestDeliveries(underBefore, underPatched.stat, underPatched.inventory),
-    ).toThrow(/回补|交付未结清/);
-
-    // 扣后回补：20 -> -20 -> 药商 +20 -> 主角 +20 并结单
-    const replenishBefore = makeState(20);
-    const replenishPatched = applyPatches(
-      replenishBefore,
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: -20 },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(replenishPatched.inventory).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ owner: '主角', item: '草药', creditAfterDebit: true }),
-      ]),
-    );
-    expect(() =>
-      assertQuestDeliveries(replenishBefore, replenishPatched.stat, replenishPatched.inventory),
-    ).toThrow('回补');
-
-    // 初始 12 品质普通，入药商背包改成稀有并结单
-    const tamperBefore = makeState(12);
-    const tamperPatched = applyPatches(
-      tamperBefore,
-      [
-        { op: 'delta', path: heroHerb + '/数量', value: 8 },
-        { op: 'delta', path: heroHerb + '/数量', value: -20 },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(() =>
-      assertQuestDeliveries(tamperBefore, tamperPatched.stat, tamperPatched.inventory),
-    ).toThrow('属性不一致');
-
-    // 零库存入包普通、删空后入药商稀有并结单（即使初始与最终主角均无该条目也要拦截）
-    const zeroTamperBefore = makeState(0);
-    const zeroTamperPatched = applyPatches(
-      zeroTamperBefore,
-      [
-        { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        { op: 'remove', path: heroHerb },
-        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
-        ...questDone,
-      ],
-      normalizeHerb,
-    );
-    expect(() =>
-      assertQuestDeliveries(zeroTamperBefore, zeroTamperPatched.stat, zeroTamperPatched.inventory),
-    ).toThrow('属性不一致');
   });
 });

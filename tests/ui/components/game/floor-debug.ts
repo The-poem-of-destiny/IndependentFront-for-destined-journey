@@ -62,11 +62,9 @@ export function setupDebug(floors: Floor[] = [snapshot()]) {
     fill: vi.fn(),
     close: vi.fn(),
     gift: vi.fn(),
-    ask: vi.fn(),
     checkout: vi.fn(),
     rollback: vi.fn(),
     locate: vi.fn(),
-    act: vi.fn(),
     creation: {
       name: '旅者',
       persona: '',
