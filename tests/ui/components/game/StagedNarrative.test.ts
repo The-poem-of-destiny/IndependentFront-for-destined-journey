@@ -19,7 +19,8 @@ import {
 import { useFxEnabled } from '../../../../src/ui/lib/fx-gate';
 import { ASSET_STUB } from './action-panel/fixtures';
 
-vi.mock('../../../../src/ui/composables/useBeautify', () => ({
+vi.mock('../../../../src/ui/composables/useBeautify', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../src/ui/composables/useBeautify')>()),
   useBeautify: () => ({ getBeautifierRules: () => [], isBeautifierEnabled: () => false }),
 }));
 const sceneImages = vi.hoisted(() => ({
@@ -69,6 +70,18 @@ function mountStaged(advanced: boolean, messageId?: string) {
 }
 
 describe('StagedNarrative 插画计数', () => {
+  it('楼层分节配图不把核心标签属性带给侧链', () => {
+    const content = '<voice name="未展示">你好</voice><scene_image>图意</scene_image>';
+    const view = deriveStagePlayback(
+      createStagePlayback({ content, breaks: [], enters: [], closed: true }),
+    );
+    const wrapper = mount(StagedNarrative, {
+      props: { floor: true, content, view, messageId: 'm1', imageMode: 'manual' },
+      global: { stubs: { SceneImageSegment: SceneImageStub } },
+    });
+    expect(wrapper.get('.img-stub').attributes('data-narrative')).toBe('你好');
+  });
+
   it('第二节的图按整条计数为 1；侧链拿整条正文', () => {
     const wrapper = mountStaged(true, 'm1');
     const markers = wrapper.findAll('.img-stub[data-kind="marker"]');

@@ -21,10 +21,12 @@ import {
 } from './combat-view';
 import ResourceBar from '../../shared/ResourceBar.vue';
 import BuffChip from '../../shared/BuffChip.vue';
+import { combatValue } from './floor-combat';
 
 const props = withDefaults(
   defineProps<{
     unit: CombatUnit;
+    floor?: boolean;
     /** 当前行动者（环绕光晕） */
     isCurrent?: boolean;
     /** 高亮为可选目标 / 落点 */
@@ -38,7 +40,10 @@ const qualityColor = computed(() => qualityVar(qualityName.value));
 
 const isDead = computed(() => !props.unit.alive || props.unit.hp <= 0);
 const isLowHp = computed(
-  () => !isDead.value && resourcePercent(props.unit.hp, props.unit.maxHp) < 30,
+  () =>
+    !isDead.value &&
+    Number.isFinite(props.unit.maxHp) &&
+    resourcePercent(props.unit.hp, props.unit.maxHp) < 30,
 );
 const isIncapacitated = computed(() => !isDead.value && !props.unit.canAct);
 
@@ -53,7 +58,10 @@ const resourceRows = computed(() =>
     { label: 'HP', current: props.unit.hp, max: props.unit.maxHp, color: 'var(--theme-hp)' },
     { label: 'MP', current: props.unit.mp, max: props.unit.maxMp, color: 'var(--theme-mp)' },
     { label: 'SP', current: props.unit.sp, max: props.unit.maxSp, color: 'var(--theme-sp)' },
-  ].filter((row) => row.max > 0 || row.current > 0),
+  ].filter(
+    (row) =>
+      Number.isFinite(row.current) && Number.isFinite(row.max) && (row.max > 0 || row.current > 0),
+  ),
 );
 
 const skills = computed(() => props.unit.skills ?? []);
@@ -73,11 +81,13 @@ const equipment = computed(() => props.unit.equipment ?? []);
     <header class="cu-top">
       <span class="quality-dot" :style="{ background: qualityColor }" aria-hidden="true" />
       <span class="cu-name" :style="{ color: qualityColor }">{{ unit.name }}</span>
-      <span class="cu-sub">{{ unit.race }} · T{{ unit.tier }} / Lv.{{ unit.level }}</span>
+      <span class="cu-sub"
+        >{{ unit.race }} · T{{ combatValue(unit.tier) }} / Lv.{{ combatValue(unit.level) }}</span
+      >
       <span v-if="unit.cluster" class="cu-cluster">
         {{ unit.cluster.alive }}/{{ unit.cluster.total }}
       </span>
-      <span class="cu-pos">位置 {{ unit.pos }}</span>
+      <span v-if="!floor" class="cu-pos">位置 {{ unit.pos }}</span>
     </header>
 
     <div class="cu-bars">
@@ -94,12 +104,12 @@ const equipment = computed(() => props.unit.equipment ?? []);
 
     <div class="cu-attrs">
       <span v-for="attr in COMBAT_ATTRIBUTE_LABELS" :key="attr.key" class="cu-attr">
-        {{ attr.short }} <b>{{ unit.attributes[attr.key] }}</b>
+        {{ attr.short }} <b>{{ combatValue(unit.attributes[attr.key]) }}</b>
       </span>
     </div>
 
     <div class="cu-status">
-      <div class="cu-slots">
+      <div v-if="!floor" class="cu-slots">
         <span v-for="slot in slotStates" :key="slot.label" class="cu-slot">
           <i class="cu-dot" :class="{ on: slot.remaining > 0 }" />
           {{ slot.label }}<template v-if="slot.remaining > 1"> ×{{ slot.remaining }}</template>
@@ -108,8 +118,8 @@ const equipment = computed(() => props.unit.equipment ?? []);
       <span v-if="unit.morale !== 'steady'" class="cu-morale">战意 {{ morale }}</span>
       <span v-if="isLowHp" class="cu-flag is-warn">⚠ 低血</span>
       <span v-if="isDead" class="cu-flag is-dead">已倒下</span>
-      <span v-else-if="isIncapacitated" class="cu-flag">无法行动</span>
-      <span v-if="facingLabel" class="cu-facing">{{ facingLabel }}</span>
+      <span v-else-if="isIncapacitated && !floor" class="cu-flag">无法行动</span>
+      <span v-if="facingLabel && !floor" class="cu-facing">{{ facingLabel }}</span>
     </div>
 
     <div v-if="statusViews.length" class="cu-buffs">

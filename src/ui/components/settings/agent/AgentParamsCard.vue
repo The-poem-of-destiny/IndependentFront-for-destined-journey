@@ -39,8 +39,10 @@ import {
 } from '../../../stores/agent-settings';
 import { buildApiEndpoints, describeAgentBinding } from '../../../lib/endpoint-resolver';
 import { isLoreEntryVisibleTo } from '@engine/content/lore-routing';
+import { useCardSettings } from '../card-settings';
 
 const props = defineProps<{ agentId: string }>();
+const cardSettings = useCardSettings();
 
 const cfg = useSettingsStore();
 const s = cfg.settings;
@@ -629,7 +631,7 @@ const readableBooks = computed(() =>
   </AppCard>
 
   <!-- 世界书读取范围（只读；由内容声明决定，内容计划 §7.2） -->
-  <AppCard padding="md" class="detail-card">
+  <AppCard v-if="!cardSettings" padding="md" class="detail-card">
     <h4>世界书读取范围</h4>
     <p class="form-hint">
       这个 Agent 能读哪些世界书条目由内容包与世界书自身的读取范围决定，不在这里设置。

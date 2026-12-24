@@ -130,7 +130,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     assertDeliveryOutcome(before, patched.stat, delivery, patched.inventory ?? []);
   });
@@ -159,7 +158,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertDeliveryOutcome(state({ held: 20 }), unilateral.stat, delivery, unilateral.inventory),
@@ -177,7 +175,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertDeliveryOutcome(state({ held: 20 }), halfMove.stat, delivery, halfMove.inventory),
@@ -206,7 +203,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     const oneIntent: DeliveryIntent = { ...delivery, quantity: 1 };
     expect(() =>
@@ -244,7 +240,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeMulti, onlyHerbsDone.stat, onlyHerbsDone.inventory, delivery),
@@ -264,7 +259,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(
@@ -288,7 +282,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertDeliveryOutcome(
@@ -319,7 +312,6 @@ describe('明确交付意图校验（DeliveryIntent）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(
@@ -396,7 +388,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(before, patched.stat, patched.inventory ?? []),
@@ -498,7 +489,7 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
           { op: 'delta', path: '/主角/金钱', value: 350 },
           { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
         ];
-        const patched = applyPatches(before, ops, normalize, false);
+        const patched = applyPatches(before, ops, normalize);
         expect(
           () => assertQuestDeliveries(before, patched.stat, patched.inventory ?? []),
           c.objective,
@@ -532,7 +523,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeStruct, onlyHerb.stat, onlyHerb.inventory ?? []),
@@ -558,7 +548,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeStruct, bothDone.stat, bothDone.inventory ?? []),
@@ -588,7 +577,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeMulti, partialMulti.stat, partialMulti.inventory ?? []),
@@ -633,7 +621,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeHerb, wrongItem.stat, wrongItem.inventory ?? []),
@@ -647,7 +634,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeHerb, unilateralOnly.stat, unilateralOnly.inventory ?? []),
@@ -667,7 +653,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(beforeHerb, validDeduct.stat, validDeduct.inventory ?? []),
@@ -798,7 +783,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(
       assertQuestDeliveries(twoQuestsBefore, turn1Untouched.stat, turn1Untouched.inventory),
@@ -821,7 +805,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         },
       ],
       normalize,
-      false,
     );
     const ledger1 = assertQuestDeliveries(twoQuestsBefore, turn1.stat, turn1.inventory);
     expect(ledger1).toEqual({
@@ -853,7 +836,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         },
       ],
       normalize,
-      false,
     );
     const ledgerBoth = assertQuestDeliveries(
       twoQuestsBefore,
@@ -877,7 +859,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/第二药单/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(turn1.stat, bothDone.stat, bothDone.inventory, undefined, ledger1),
@@ -893,7 +874,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     const ledger2 = assertQuestDeliveries(
       turn1.stat,
@@ -919,7 +899,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'delta', path: '/关系列表/药商/背包/草药/数量', value: 10 },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertDeliveryOutcome(
@@ -946,7 +925,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(
@@ -1002,7 +980,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
           : []),
       ],
       normalize,
-      false,
     );
     const ledger = assertQuestDeliveries(before, result.stat, result.inventory);
     expect(ledger?.采药委托.delivered).toEqual([
@@ -1025,7 +1002,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(
       assertQuestDeliveries(shopBefore, nonDeliveryNote.stat, nonDeliveryNote.inventory),
@@ -1043,7 +1019,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(
       assertQuestDeliveries(
@@ -1073,7 +1048,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         },
       ],
       normalize,
-      false,
     );
     expect(assertQuestDeliveries(shopBefore, exaggerated.stat, exaggerated.inventory)).toEqual({
       采药委托: {
@@ -1093,7 +1067,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(
@@ -1115,7 +1088,6 @@ describe('任务列表交付契约自动校验（CTX-01b）', () => {
         { op: 'replace', path: '/任务列表/采药委托/状态', value: '已完成' },
       ],
       normalize,
-      false,
     );
     expect(() =>
       assertQuestDeliveries(

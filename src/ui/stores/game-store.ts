@@ -61,15 +61,6 @@ import {
   type StoryArchiveRefinementState,
 } from '../lib/story-archive-status';
 import { buildTurnFailure, sanitizeFailureDetail } from '../lib/turn-failure';
-// 🆕 重铸（2026-08-24）：单条目重铸的类型 + 注入缝（实现由 GamePage 挂 GamePipeline.rewriteLoadoutItem）
-import type { RewriteTarget } from '@engine/agents/entity-gen-agent';
-
-/** 重铸实现注入缝 —— GamePipeline 装配好 endpoint/chainData/stateManager 后由 GamePage 挂进来 */
-export type RewriteLoadoutImpl = (
-  characterId: string,
-  target: RewriteTarget,
-  userDescription: string,
-) => Promise<{ ok: boolean; reason?: string }>;
 
 export type TimelineRestoreResult =
   | { status: 'rejected'; error: string }
@@ -80,13 +71,6 @@ export type TimelineRestoreResult =
     }
   | { status: 'projection-failed'; error: string };
 
-let rewriteLoadoutImpl: RewriteLoadoutImpl | null = null;
-
-/** 由 GamePage 在创建 GamePipeline 后调用，把引擎实现挂进 store（照 scene-image-seams 的缝模式） */
-export function setRewriteLoadoutImpl(impl: RewriteLoadoutImpl): void {
-  rewriteLoadoutImpl = impl;
-}
-
 /** 正文润色实现注入缝 —— GamePipeline 装配好 endpoint/chainData 后由 GamePage 挂进来 */
 export type RewriteProseImpl = (
   bodyText: string,
@@ -94,7 +78,7 @@ export type RewriteProseImpl = (
 
 let rewriteProseImpl: RewriteProseImpl | null = null;
 
-/** 由 GamePage 在创建 GamePipeline 后调用，把引擎实现挂进 store（照 setRewriteLoadoutImpl） */
+/** 由 GamePage 在创建 GamePipeline 后调用，把引擎实现挂进 store。 */
 export function setRewriteProseImpl(impl: RewriteProseImpl): void {
   rewriteProseImpl = impl;
 }
@@ -108,7 +92,7 @@ export type AutosaveImpl = () => Promise<void>;
 
 let autosaveImpl: AutosaveImpl | null = null;
 
-/** 由 GamePage 在创建 GamePipeline 后调用（照 setRewriteLoadoutImpl）。 */
+/** 由 GamePage 在创建 GamePipeline 后调用。 */
 export function setAutosaveImpl(impl: AutosaveImpl): void {
   autosaveImpl = impl;
 }
@@ -1774,25 +1758,6 @@ export const useGameStore = defineStore('game', () => {
   }
 
   /**
-   * 单条目重铸（2026-08-24）：把某角色的一条技能/装备/物品交给 item_gen 重写。
-   *
-   * 🔴 实现走注入缝（GamePipeline.rewriteLoadoutItem），store 不直接碰引擎装配；
-   *    成功即 refreshFromDb 回读最新 characters（含替换后的条目），面板随之刷新。
-   *    存档安全：remove 旧 + add 新同一次 commitChatState（原子），玩家可用快照回退。
-   */
-  async function rewriteLoadoutItem(
-    characterId: string,
-    target: RewriteTarget,
-    userDescription = '',
-  ): Promise<{ ok: boolean; reason?: string }> {
-    if (!activeSaveId.value) return { ok: false, reason: '无活跃存档' };
-    if (!rewriteLoadoutImpl) return { ok: false, reason: '游戏管线未就绪' };
-    const result = await rewriteLoadoutImpl(characterId, target, userDescription);
-    if (result.ok) await refreshFromDb();
-    return result;
-  }
-
-  /**
    * 就地覆盖一条消息的正文并落库（正文润色的写回口）。
    *
    * 🔴 只改 `content`，id/role/turn/timestamp 一律不动 —— 它是同一条消息的改写，
@@ -1809,8 +1774,7 @@ export const useGameStore = defineStore('game', () => {
   /**
    * 正文润色（手动）：把一条 assistant 消息的正文交给「正文润色」侧链改写，成功后就地覆盖。
    *
-   * 🔴 实现走注入缝（GamePipeline.rewriteProseText），store 不直接碰引擎装配 ——
-   *    与 rewriteLoadoutItem 同一条纪律。
+   * 🔴 实现走注入缝（GamePipeline.rewriteProseText），store 不直接碰引擎装配。
    */
   async function rewriteProse(
     messageId: string,
@@ -2087,7 +2051,6 @@ export const useGameStore = defineStore('game', () => {
     removeSkill,
     removeCharacter,
     setPlayerLocation,
-    rewriteLoadoutItem,
     replaceMessageContent,
     rewriteProse,
     isRewriting,

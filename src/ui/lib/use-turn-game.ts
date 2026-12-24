@@ -1,7 +1,10 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { FloorStore, type FloorDraft } from '@engine/turn/floor-store';
+import { summarizeBranch, type SummaryMode } from '@engine/turn/preset-journal';
+import { activeRole, scopedCardPrompt } from '@engine/turn/creation';
+import { FloorStore, type FloorDraft, type JournalEntry } from '@engine/turn/floor-store';
 import { exportFloorBackup, importFloorBackup } from '@engine/turn/floor-backup';
-import { openReference } from '@engine/turn/replay';
+import type { ReplayRules } from '@engine/turn/replay';
+import type { TurnVisualProfile } from '@engine/turn/visual-profile';
 import { storyPreview } from '@engine/turn/settle';
 import { row } from '@engine/turn/actions/shared';
 import { giftInput, type GiftIntent } from '@engine/turn/gift';
@@ -13,20 +16,31 @@ import {
   type TurnOutcome,
   type TurnMode,
 } from '@engine/turn/session';
-import type { LocalAction } from '@engine/turn/actions';
+import type { EditDraft, LocalAction } from '@engine/turn/actions';
 import { useApiSourceStore } from '../stores/api-source-store';
 import { useSettingsStore } from '../stores/settings-store';
 import { useUIStore } from '../stores/ui-store';
 import { buildApiEndpoints } from './endpoint-resolver';
 import { TURN_LIST } from './turn-route';
-import { referenceRules } from './turn-rules';
+import {
+  acquireSaveTabLock,
+  SAVE_TAB_LOCKED_MESSAGE,
+  type SaveTabLockHandle,
+} from './save-tab-lock';
+import { loadReferenceRules } from './turn-rules';
 import {
   getActivePackPayload,
   isProtectedContentInstalled,
   subscribePackRuntime,
 } from '@engine/content/pack-runtime';
 import { createTurnClient } from './turn-client';
-import { loadNewGamePreset, resolveTurnPreset } from './turn-presets';
+import { resolveArchivedTurnPreset, resolveTurnPreset } from './turn-presets';
+import { floorSupplements } from './floor-supplements';
+import {
+  emitPluginTurnSignal,
+  waitForFloorPlugins,
+  whenPluginWritesSettled,
+} from './plugin-run-signals';
 import { useContentStore } from '../stores/content-store';
 
 type Directory = Awaited<ReturnType<FloorStore['list']>>;
@@ -42,7 +56,7 @@ export function useTurnGame() {
   const settings = useSettingsStore();
   const sources = useApiSourceStore();
   const store = new FloorStore();
-  const rules = shallowRef(referenceRules);
+  const rules = shallowRef<ReplayRules>();
   let engine: TurnSession | undefined;
   const compatible = (id?: string) =>
     !!id &&
@@ -50,6 +64,10 @@ export function useTurnGame() {
     (id === rules.value.contentId || !!rules.value.compatibleIds?.includes(id));
   const question = ref('');
   const answer = ref('');
+  const journal = shallowRef<JournalEntry[]>([]);
+  const summaryEnabled = ref(false);
+  const summarizing = ref(false);
+  let background: AbortController | undefined;
   const view = shallowRef<TurnView>();
   const draft = shallowRef<FloorDraft>();
   const persisted = ref(true);
@@ -59,9 +77,6 @@ export function useTurnGame() {
   const notice = ref('');
   const input = ref('');
   const gift = shallowRef<GiftIntent>();
-  const creating = ref(false);
-  const newMode = ref<TurnGenerationMode>('direct');
-  const newPreset = ref('');
   const generationMode = computed<TurnGenerationMode>(() =>
     view.value?.floor.data.runtime.generationMode === 'direct_cached' ? 'direct_cached' : 'direct',
   );
@@ -73,8 +88,11 @@ export function useTurnGame() {
     { flush: 'sync' },
   );
   const correction = ref('');
+  const draftProfiles = shallowRef<Record<string, TurnVisualProfile>>();
   const preview = ref('');
-  let returnToSave = ui.turnSaveId;
+  const generatedFloorId = ref('');
+  const interactiveProgression = ref(false);
+  const mediaSaveId = ref('');
   const selection = ref(ui.turnEndpointId || '');
   watch(selection, (value) => {
     if (ui.currentView === 'turn') ui.turnEndpointId = value;
@@ -94,7 +112,9 @@ export function useTurnGame() {
   const unsaved = computed(() => !!draft.value && !persisted.value);
   const blocked = computed(() => busy.value || unsaved.value || (!!draft.value && !stale.value));
   let controller: AbortController | undefined;
+  const sideJobs = new Set<AbortController>();
   let disposed = false;
+  let tab: { saveId: string; lock: SaveTabLockHandle } | undefined;
   let activePack = getActivePackPayload();
   let protectedPack = isProtectedContentInstalled();
   const packIssue = ref('');
@@ -106,6 +126,10 @@ export function useTurnGame() {
     protectedPack = protectedNow;
     if (!rules.value) return;
     controller?.abort();
+    background?.abort();
+    journal.value = [];
+    answer.value = '';
+    summaryEnabled.value = false;
     rules.value = undefined;
     engine = undefined;
     packIssue.value = '内容包已切换或锁定，请重新读取后继续。';
@@ -120,8 +144,11 @@ export function useTurnGame() {
     return current;
   }
 
-  async function guard(action: () => Promise<void>) {
-    if (busy.value) return;
+  async function guard(action: () => Promise<void>, strict = false) {
+    if (busy.value || disposed) {
+      if (strict) throw new Error('当前操作尚未结束或已离开存档');
+      return;
+    }
     error.value = '';
     notice.value = '';
     busy.value = true;
@@ -129,12 +156,14 @@ export function useTurnGame() {
       await action();
     } catch (e) {
       error.value = e instanceof Error ? e.message : '操作失败';
+      if (strict) throw e;
     } finally {
       stage.value = undefined;
       preview.value = '';
+      draftProfiles.value = undefined;
       controller = undefined;
       busy.value = false;
-      if (disposed) store.close();
+      if (disposed && !background) store.close();
     }
   }
 
@@ -153,15 +182,35 @@ export function useTurnGame() {
       old.head.headId !== next.head.headId ||
       old.head.revision !== next.head.revision
     ) {
-      if (!preserveInput || gift.value) input.value = '';
-      gift.value = undefined;
+      if (!preserveInput) {
+        input.value = '';
+        gift.value = undefined;
+      }
       question.value = '';
       answer.value = '';
+      journal.value = [];
+      background?.abort();
     }
     view.value = next;
   }
 
   async function read(saveId: string, choose = false) {
+    if (tab?.saveId === saveId) return loadBranch(saveId, choose);
+    const lock = await acquireSaveTabLock(saveId);
+    if (!lock) throw new Error(SAVE_TAB_LOCKED_MESSAGE);
+    try {
+      // 新档读完再释放原档。目标档不兼容或加载中离开时不能遗留锁。
+      if (disposed) return;
+      await loadBranch(saveId, choose);
+      if (disposed) return;
+      tab?.lock.release();
+      tab = { saveId, lock };
+    } finally {
+      if (tab?.lock !== lock) lock.release();
+    }
+  }
+
+  async function loadBranch(saveId: string, choose: boolean) {
     const [next, pending] = await Promise.all([store.branch(saveId), store.readDraft(saveId)]);
     if (!next || !rules.value || !compatible(next.floor.data.contentId))
       throw new Error('此存档需要原来的卡片和规则版本');
@@ -174,21 +223,22 @@ export function useTurnGame() {
       engine = new TurnSession(store, { ...rules.value, contentId: next.floor.data.contentId });
     showBranch(
       next,
-      !choose && active.value?.saveId === saveId && next.floor.parentId === active.value.id,
+      !choose &&
+        active.value?.saveId === saveId &&
+        (next.floor.parentId === active.value.id || next.floor.id === active.value.id),
     );
     ui.turnSaveId = saveId;
     showDraft(pending);
     library.value = false;
     if (choose || (pending && !stale.value)) {
       const related = stale.value ? undefined : pending;
-      input.value = related?.input ?? '';
+      const opening = next.history[0]?.data.creation?.openingPrompt;
+      input.value =
+        related?.input ?? (opening && !next.history.some((m) => m.kind === 'story') ? opening : '');
       const binding =
         row(row(related?.runtime?.request).sampling).endpointId ??
         next.floor.data.runtime.endpointId;
-      if (!related && ui.turnEndpointId && saveId === returnToSave)
-        selection.value = ui.turnEndpointId;
-      else selection.value = typeof binding === 'string' ? binding : '';
-      returnToSave = null;
+      selection.value = typeof binding === 'string' ? binding : '';
     }
   }
 
@@ -196,33 +246,6 @@ export function useTurnGame() {
     directory.value = (await store.list()).filter((d) => !d.saveId.startsWith('lab-')).reverse();
     library.value = true;
   }
-  async function prepareNew() {
-    const current = await requireRules();
-    newMode.value = 'direct';
-    newPreset.value = '';
-    creating.value = true;
-    if (current.presetFromPack) {
-      const defaults = await loadNewGamePreset();
-      if (current !== rules.value || disposed) return;
-      newMode.value = defaults.mode;
-      newPreset.value = defaults.name;
-      if (defaults.warnings.length) notice.value = defaults.warnings.join(' ');
-    }
-  }
-  async function start() {
-    const current = await requireRules();
-    if (current.presetFromPack && !newPreset.value)
-      throw new Error('缺少可用的原卡预设，请在预设助手中检查');
-    const mode = newMode.value;
-    if (mode !== 'direct' && mode !== 'direct_cached') throw new Error('请选择直出方式');
-    const id = 'card-' + Date.now() + '-' + crypto.randomUUID();
-    const opening = openReference(current).data;
-    opening.runtime.generationMode = mode;
-    await store.start(id, opening);
-    creating.value = false;
-    await read(id, true);
-  }
-
   async function finish(saveId: string, result: TurnOutcome, clearInput = false) {
     if (result.status === 'cancelled') {
       notice.value = '已取消，当前楼层未改变';
@@ -245,27 +268,153 @@ export function useTurnGame() {
     }
   }
 
-  async function clientFor(saveId: string, reuse: boolean, discussion = false) {
+  async function clientFor(
+    saveId: string,
+    reuse: boolean,
+    discussion = false,
+    legacySource = false,
+    saved?: import('@engine/turn/preset-config').PresetPatch,
+    archived = false,
+  ) {
     const migration = await settings.initApiSecrets();
     if (migration.status === 'failed') throw new Error('请先在设置中完成 API 密钥迁移');
     await sources.initialize();
-    const client = createTurnClient(settings.settings.apiPool, selection.value);
+    const client = createTurnClient(settings.settings.apiPool, selection.value, legacySource);
     if (rules.value?.presetFromPack) {
       if (reuse) {
         if (!(await useContentStore().ensurePackLeaseActive()))
           throw new Error('请先解锁当前内容包');
       } else {
         if (!rules.value.prompt) throw new Error('未加载原卡提示');
-        client.preset = await resolveTurnPreset(
+        const base = scopedCardPrompt(
           rules.value.prompt,
-          saveId,
-          client.model,
-          discussion,
+          activeRole(view.value?.history[0]?.data.creation, active.value?.data.runtime.meta),
         );
+        client.preset =
+          archived && saved
+            ? await resolveArchivedTurnPreset(base, client.model, saved)
+            : await resolveTurnPreset(base, saveId, client.model, discussion, saved);
       }
     }
+    const prompt = client.preset?.prompt ?? rules.value?.prompt;
+    if (prompt) client.supplements = floorSupplements(prompt);
     return client;
   }
+
+  async function refreshJournal() {
+    const current = view.value;
+    if (!current) return;
+    const records = await store.journal(
+      current.floor.saveId,
+      current.history.map((h) => h.id),
+    );
+    if (!disposed && current.head === view.value?.head && rules.value) journal.value = records;
+  }
+  const openJournal = () =>
+    guard(async () => {
+      summaryEnabled.value = false;
+      if (!view.value) return;
+      await refreshJournal();
+      if (!rules.value?.presetFromPack || !rules.value.prompt) return;
+      const name =
+        endpoints.value.find((e) => e.id === selection.value)?.defaultModel ??
+        endpoints.value[0]?.defaultModel ??
+        '';
+      const base = scopedCardPrompt(
+        rules.value.prompt,
+        activeRole(view.value.history[0]?.data.creation, active.value?.data.runtime.meta),
+      );
+      const preset = await resolveTurnPreset(base, view.value.floor.saveId, name);
+      summaryEnabled.value = !!preset.prompt.plugin?.background;
+    });
+  function saveJournalEntry(entry: JournalEntry, remove = false) {
+    return guard(async () => {
+      if (!view.value || entry.saveId !== view.value.floor.saveId) return;
+      await requireRules();
+      if (remove) await store.removeJournal(entry.saveId, entry.id, view.value.head, entry);
+      else await store.putJournal({ ...entry, hidden: !entry.hidden }, view.value.head, entry);
+      answer.value = '';
+      await refreshJournal();
+    });
+  }
+  function editSummary(entry: JournalEntry, text: string) {
+    return guard(async () => {
+      if (!view.value || entry.saveId !== view.value.floor.saveId) return;
+      await requireRules();
+      await store.editSummary(entry, text, view.value.head);
+      await refreshJournal();
+    });
+  }
+  function setJournalVisibility(entries: JournalEntry[], hidden: boolean) {
+    return guard(async () => {
+      if (
+        !view.value ||
+        !entries.length ||
+        entries.some((e) => e.saveId !== view.value?.floor.saveId)
+      )
+        return;
+      await requireRules();
+      await store.setJournalVisibility(entries, hidden, view.value.head);
+      answer.value = '';
+      await refreshJournal();
+    });
+  }
+  async function automaticSummary(
+    current: TurnView,
+    client: Awaited<ReturnType<typeof clientFor>>,
+  ) {
+    if (background || disposed || !client.preset?.prompt.plugin?.background) return;
+    const job = new AbortController();
+    background = job;
+    summarizing.value = true;
+    try {
+      const completed = await summarizeBranch(
+        store,
+        current,
+        client,
+        job.signal,
+        undefined,
+        undefined,
+        rules.value?.creationEntries,
+      );
+      if (completed && view.value?.head === current.head && !disposed)
+        notice.value = '本分支总结已更新，可在场外讨论中查看。';
+    } catch (e) {
+      if (!job.signal.aborted && !disposed && view.value?.head === current.head)
+        notice.value = '剧情已保存。' + (e instanceof Error ? e.message : '后台总结未完成');
+    } finally {
+      if (!disposed && view.value?.head === current.head) await refreshJournal().catch(() => {});
+      background = undefined;
+      summarizing.value = false;
+      if (disposed && !busy.value) store.close();
+    }
+  }
+  function summarize(kind?: SummaryMode, retry?: JournalEntry) {
+    return guard(async () => {
+      const current = view.value;
+      if (!current || disposed || background || unsaved.value) return;
+      controller = new AbortController();
+      const signal = controller.signal;
+      stage.value = 'prepare';
+      const client = await clientFor(current.floor.saveId, false);
+      if (signal.aborted) return;
+      stage.value = 'generate';
+      try {
+        await summarizeBranch(
+          store,
+          current,
+          client,
+          signal,
+          kind,
+          retry,
+          rules.value?.creationEntries,
+        );
+      } finally {
+        await refreshJournal();
+      }
+    });
+  }
+
   const discuss = () =>
     guard(async () => {
       if (!view.value || !engine || unsaved.value || !question.value.trim()) return;
@@ -288,7 +437,10 @@ export function useTurnGame() {
             stage.value = s;
           },
         });
-        if (!signal.aborted) answer.value = text || '未返回可显示的讨论正文。';
+        if (!signal.aborted) {
+          answer.value = text || '未返回可显示的讨论正文。';
+          await refreshJournal();
+        }
       } catch (e) {
         if (!signal.aborted) throw e;
       }
@@ -296,89 +448,215 @@ export function useTurnGame() {
 
   const generate = (mode: TurnMode, retry = false) =>
     guard(async () => {
+      generatedFloorId.value = '';
       if (!view.value || !engine) return;
       const { floor, head } = view.value;
       const previous = retry ? draft.value : undefined;
       const action = input.value;
-      const offer = gift.value;
+      const offer = previous ? (previous.runtime?.gift as GiftIntent | undefined) : gift.value;
       if (retry && !previous) return;
       if (unsaved.value && !retry) return;
       if (draft.value && !stale.value && !retry) return;
       controller = new AbortController();
       const signal = controller.signal;
       stage.value = 'prepare';
-      const resuming = !!previous || mode === 'resample';
-      const needsPreset =
-        row((previous?.runtime ?? floor.data.runtime).presetSnapshot).protected === true;
-      const client = await clientFor(floor.saveId, resuming && !needsPreset);
-      if (signal.aborted) return;
-      const result = await engine.generate({
-        saveId: floor.saveId,
-        expected: head,
-        client,
-        input: action,
-        ...(!resuming && offer ? { gift: offer } : {}),
-        mode,
-        signal,
-        retry: previous,
-        onStage: (value) => {
-          stage.value = value;
-        },
-        onText: (text) => {
-          const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
-          preview.value = storyPreview(
-            text,
-            !!client.preset?.prompt.prime || (resuming && snapshot.prime === true),
-          );
-        },
-      });
-      await finish(
+      const resuming = mode === 'resample';
+      const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
+      const needsPreset = snapshot.protected === true || typeof snapshot.pluginId === 'string';
+      const saved =
+        resuming && needsPreset
+          ? (snapshot.patch as import('@engine/turn/preset-config').PresetPatch)
+          : undefined;
+      const legacy =
+        resuming && row((previous?.runtime ?? floor.data.runtime).request).legacySource !== false;
+      const client = await clientFor(
         floor.saveId,
-        result,
-        mode !== 'resample' && (!previous || previous.input === input.value.trim()),
+        resuming && !needsPreset,
+        false,
+        legacy,
+        saved,
+        resuming && snapshot.protected !== true,
       );
+      if (signal.aborted) return;
+      // 正文演出和分节使用同一份请求快照，重抽沿用原请求的条目。
+      const enabled = resuming ? snapshot.enabled : client.preset?.snapshot.enabled;
+      interactiveProgression.value = Array.isArray(enabled) && enabled.includes('beat');
+      if (
+        Array.isArray(view.value?.notes?.enabledPluginIds) &&
+        view.value.notes.enabledPluginIds.length
+      )
+        await waitForFloorPlugins(floor.saveId);
+      await whenPluginWritesSettled();
+      if (signal.aborted || !engine || disposed) return;
+      emitPluginTurnSignal({ type: 'turn.start', saveId: floor.saveId });
+      let savedTurn = false;
+      try {
+        const result = await engine.generate({
+          saveId: floor.saveId,
+          expected: head,
+          client,
+          input: action,
+          ...(!resuming && offer ? { gift: offer } : {}),
+          mode,
+          signal,
+          retry: previous,
+          onStage: (value) => {
+            stage.value = value;
+          },
+          onVisualProfiles: (profiles) => {
+            if (!signal.aborted && !disposed) draftProfiles.value = profiles;
+          },
+          onText: (text) => {
+            const snapshot = row((previous?.runtime ?? floor.data.runtime).presetSnapshot);
+            preview.value = storyPreview(
+              text,
+              !!client.preset?.snapshot.requireBody || (resuming && snapshot.requireBody === true),
+            );
+          },
+        });
+        await finish(
+          floor.saveId,
+          result,
+          mode !== 'resample' && (!previous || previous.input === input.value.trim()),
+        );
+        if (result.status === 'saved' && view.value?.floor.id === result.id && !signal.aborted) {
+          generatedFloorId.value = result.id;
+          savedTurn = true;
+          void automaticSummary(view.value, client);
+        }
+      } finally {
+        emitPluginTurnSignal({
+          type: savedTurn ? 'turn.end' : 'turn.failed',
+          saveId: floor.saveId,
+        });
+      }
     });
 
   function stageGift(intent: GiftIntent) {
     if (!active.value || blocked.value) return;
-    try {
-      input.value = giftInput(active.value.data.stat, intent);
-      gift.value = { ...intent };
-      error.value = '';
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : '请重新选择赠礼';
+    const action = giftInput(intent);
+    if (!action) {
+      error.value = '请选择物品和接收人，赠礼数量须大于 0。';
+      return;
+    }
+    input.value = action;
+    gift.value = { ...intent };
+    error.value = '';
+  }
+  const editReply = (raw: string) =>
+    writeFloor(async ({ floor, head }, session) => {
+      await session.editReply(floor.saveId, head, raw);
+      await read(floor.saveId);
+    }, false);
+
+  const recalculate = () =>
+    writeFloor(async ({ floor, head }, session) => {
+      stage.value = 'settle';
+      await session.recalculate(floor.saveId, head);
+      await read(floor.saveId);
+      notice.value = '变量已更新';
+    }, false);
+
+  function writeFloor(
+    task: (current: TurnView, session: TurnSession) => Promise<void>,
+    strict: boolean,
+  ) {
+    return guard(async () => {
+      const current = view.value;
+      if (!current || !engine || unsaved.value || (draft.value && !stale.value)) {
+        if (strict) throw new Error('请先处理当前草稿或重新读取存档');
+        return;
+      }
+      await requireRules();
+      if (!engine || current.head !== view.value?.head)
+        throw new Error('当前楼层已变化，请重新操作');
+      stage.value = 'save';
+      await task(current, engine);
+    }, strict);
+  }
+  const act = (action: LocalAction, strict = false) =>
+    writeFloor(async ({ floor, head }, session) => {
+      const result = await session.local(floor.saveId, head, action);
+      await finish(floor.saveId, result);
+      if (strict && result.status !== 'saved') throw new Error('操作未保存，请先处理草稿');
+    }, strict);
+
+  const edit = (label: string, change: (draft: EditDraft) => void, editSeed?: number) =>
+    writeFloor(async ({ floor, head }, session) => {
+      if (await session.edit(floor.saveId, head, label, change, editSeed)) await read(floor.saveId);
+    }, true);
+
+  async function annotate(change: (notes: Record<string, unknown>) => void) {
+    const current = view.value;
+    if (!current) throw new Error('当前没有存档');
+    await requireRules();
+    const notes = await store.annotate(current.floor.saveId, current.head, change);
+    if (!disposed && view.value?.floor.saveId === current.floor.saveId) {
+      view.value = { ...view.value, notes };
     }
   }
-  const correct = (raw: string) =>
-    guard(async () => {
-      if (!view.value || !engine || unsaved.value || (draft.value && !stale.value)) return;
-      await requireRules();
-      if (!engine) return;
-      const { head, floor } = view.value;
-      stage.value = 'settle';
-      const outcome = await engine.correct(floor.saveId, head, raw);
-      await finish(floor.saveId, outcome);
-      if (outcome.status === 'saved') notice.value = '修正已另存为新分支，原回复仍可切回。';
-    });
-  const act = (action: LocalAction) =>
-    guard(async () => {
-      if (!view.value || !engine || unsaved.value || (draft.value && !stale.value)) return;
-      await requireRules();
-      if (!engine) return;
-      const { floor, head } = view.value;
-      stage.value = 'save';
-      await finish(floor.saveId, await engine.local(floor.saveId, head, action));
-    });
 
-  const checkout = (target: string) =>
-    guard(async () => {
-      if (!view.value || !target || unsaved.value || (draft.value && !stale.value)) return;
-      await requireRules();
-      const { head, floor } = view.value;
-      if (target === head.headId) return;
+  const readFloor = async (id: string) => {
+    const saveId = active.value?.saveId;
+    if (!saveId) return;
+    await requireRules();
+    const result = await store.floor(saveId, id);
+    return !disposed && saveId === active.value?.saveId ? result : undefined;
+  };
+
+  // 插画提示等单次请求复用对话连接与预设的后台参数，不触发剧情结算。
+  async function ask(system: string, text: string, signal?: AbortSignal) {
+    const floor = active.value;
+    if (!floor) throw new Error('当前没有存档');
+    const job = new AbortController();
+    const abort = () => job.abort();
+    if (signal?.aborted) abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    sideJobs.add(job);
+    try {
+      const current = await requireRules();
+      const ensure = () => {
+        job.signal.throwIfAborted();
+        if (disposed || active.value?.saveId !== floor.saveId || rules.value !== current)
+          throw new Error('存档或内容包已切换，本次结果已丢弃');
+      };
+      ensure();
+      const client = await clientFor(floor.saveId, false);
+      const card = client.preset?.prompt ?? current.prompt;
+      if (!card) throw new Error('未加载预设');
+      ensure();
+      const result = await client.transport(
+        {
+          model: client.model,
+          provider: client.provider,
+          sampling: { ...(card.backgroundSampling ?? card.sampling), ...client.sampling },
+          ...(card.stream === false ? { stream: false } : {}),
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: text },
+          ],
+        },
+        job.signal,
+        () => {},
+        ensure,
+      );
+      ensure();
+      if (!result.raw.trim()) throw new Error('模型返回了空文本');
+      return result.raw.trim();
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      sideJobs.delete(job);
+    }
+  }
+
+  const checkout = (target: string, strict = false) =>
+    writeFloor(async ({ floor, head }) => {
+      if (!target || target === head.headId) return;
+      generatedFloorId.value = '';
       await store.checkout(floor.saveId, head, target);
       await read(floor.saveId, true);
-    });
+      emitPluginTurnSignal({ type: 'timeline.restored', saveId: floor.saveId });
+    }, strict);
 
   const recover = (completePartial = false) =>
     guard(async () => {
@@ -461,6 +739,7 @@ export function useTurnGame() {
         const live = await store.branch(active.value.saveId);
         if (live) showBranch(live);
       } else if (active.value) await read(active.value.saveId);
+      else if (ui.turnSaveId && ui.turnSaveId !== TURN_LIST) await read(ui.turnSaveId, true);
       else await list();
     });
 
@@ -472,10 +751,14 @@ export function useTurnGame() {
   }
   async function initialize() {
     if (ui.turnSaveId === TURN_LIST || library.value) await list();
-    if (!referenceRules) throw new Error('请从本机原卡入口打开游戏');
-    if (isProtectedContentInstalled() && !(await useContentStore().ensurePackLeaseActive()))
+    // 冷启动也要等本机内容包读完；此时内存里的授权标记不一定已经就绪。
+    if (!(await useContentStore().ensurePackLeaseActive()))
       throw new Error('请先在内容包设置中解锁当前内容包。');
-    rules.value = referenceRules;
+    const pack = getActivePackPayload();
+    const loaded = await loadReferenceRules();
+    if (disposed) return;
+    if (pack !== getActivePackPayload()) throw new Error('内容包已切换或锁定，请重新读取');
+    rules.value = loaded;
     packIssue.value = '';
     if (disposed || library.value) return;
     if (unsaved.value && active.value) {
@@ -489,26 +772,58 @@ export function useTurnGame() {
       engine = new TurnSession(store, { ...rules.value, contentId: live.floor.data.contentId });
       return;
     }
-    if (ui.turnSaveId) await read(ui.turnSaveId, true);
-    else await prepareNew();
+    // 原地重新解锁时仍在同一档，保留未发送的行动及连接。
+    if (ui.turnSaveId) await read(ui.turnSaveId, active.value?.saveId !== ui.turnSaveId);
+    else await list();
   }
   onMounted(() => {
     window.addEventListener('beforeunload', beforeUnload);
-    void guard(initialize);
+    const openingId = ui.turnOpeningId;
+    ui.turnOpeningId = undefined;
+    void guard(initialize).then(() => {
+      if (
+        !disposed &&
+        openingId &&
+        active.value?.saveId === openingId &&
+        active.value.data.creation &&
+        !draft.value &&
+        !error.value &&
+        input.value.trim()
+      )
+        return generate('next');
+    });
   });
   onUnmounted(() => {
     unsubscribe();
     disposed = true;
+    tab?.lock.release();
+    tab = undefined;
+    for (const job of sideJobs) job.abort();
     window.removeEventListener('beforeunload', beforeUnload);
     if (canCancel.value) controller?.abort();
-    if (!busy.value) store.close();
+    background?.abort();
+    if (!busy.value && !background) store.close();
   });
 
   return {
     rules,
+    generatedFloorId,
+    draftProfiles,
+    interactiveProgression,
+    mediaSaveId,
     compatible,
     question,
     answer,
+    journal,
+    summaryEnabled,
+    summarizing,
+    openJournal,
+    refreshJournal,
+    saveJournalEntry,
+    editSummary,
+    setJournalVisibility,
+    summarize,
+    cancelSummary: () => background?.abort(),
     discuss,
     view,
     active,
@@ -528,10 +843,8 @@ export function useTurnGame() {
     input,
     gift,
     stageGift,
-    correct,
-    creating,
-    newMode,
-    newPreset,
+    editReply,
+    recalculate,
     generationMode,
     preview,
     selection,
@@ -540,6 +853,10 @@ export function useTurnGame() {
     directory,
     generate,
     act,
+    edit,
+    readFloor,
+    annotate,
+    ask,
     checkout,
     recover,
     discard,
@@ -550,9 +867,8 @@ export function useTurnGame() {
     cancel: () => {
       if (canCancel.value) controller?.abort();
     },
-    newGame: () => guard(prepareNew),
-    confirmNew: () => guard(start),
     openLibrary: () => guard(list),
+    refreshDirectory: () => guard(list),
     resume: (id: string) => guard(() => read(id, true)),
   };
 }

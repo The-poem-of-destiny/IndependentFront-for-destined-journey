@@ -1,36 +1,121 @@
-import type { TurnPresetItem } from '../types/types-content';
+import { z } from 'zod';
+import type { TurnPresetItem, TurnPresetPlugin } from '../types/types-content';
 import type { DirectCachePolicy } from '../types/types-api';
 import { row } from './actions/shared';
-import { isBodyPool, type BodyPool } from './body-pool';
+import { runPresetPlugin } from './preset-plugin';
 
 export type SettingLine = { id: string; enabled: boolean; text: string };
 export type TurnGenerationMode = 'direct' | 'direct_cached';
 export type PresetValues = {
+  [key: string]: unknown;
   newGameMode?: TurnGenerationMode;
   cachePolicy?: DirectCachePolicy;
   stream?: boolean;
-  bodyPool?: BodyPool;
-  latestInputOnly?: boolean;
-  skipRecentSummary?: boolean;
-  compressOlder?: boolean;
   model: string;
-  bodyLanguage: string;
-  thinkingLanguage: string;
-  person: string;
-  lengthMode: string;
-  min: number;
-  max: number;
-  rounds: number;
-  dialogueRatio: number;
-  dialogueTurns: number;
-  globalSettings: SettingLine[];
-  userSettings: SettingLine[];
+  context: number;
   maxTokens: number;
   temperature: number;
   topP: number;
+  topK: number;
+  reasoningEffort: string;
+  stop: string;
   presencePenalty?: number;
   frequencyPenalty?: number;
 };
+
+const key = z
+  .string()
+  .min(1)
+  .max(180)
+  .refine((s) => !['__proto__', 'constructor', 'prototype'].includes(s));
+const pair = z.object({ key, label: z.string() });
+const weights = z.record(key, z.record(key, z.number().int().nonnegative()));
+const notes = z.array(z.object({ id: key, text: z.string(), enabled: z.boolean() }));
+const control = z.object({
+  key,
+  label: z.string(),
+  section: z.string(),
+  page: key,
+  type: z.enum(['text', 'number', 'toggle', 'select', 'notes', 'weights']),
+  group: key.optional(),
+  help: z.string().optional(),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
+  shortcuts: z
+    .array(z.object({ value: z.union([z.string(), z.number().int()]), label: z.string() }))
+    .max(12)
+    .optional(),
+  randomHex: z
+    .object({
+      bytes: z.number().int().min(1).max(32),
+      label: z.string(),
+      when: z.object({ key, equals: z.string() }).optional(),
+    })
+    .optional(),
+  noteDefaults: notes.optional(),
+  noteBackup: z
+    .object({
+      format: key,
+      version: z.number().int().positive(),
+      field: key,
+      legacyPath: z.array(key).min(1).max(12).optional(),
+    })
+    .optional(),
+  aliases: z.record(key, z.string()).optional(),
+  // 只有主动选择时才允许联动，写入目标限于流式显示开关。
+  onSelect: z
+    .object({
+      when: z.object({ key, equals: z.string() }),
+      model: key.optional(),
+      target: z.literal('stream'),
+      value: z.boolean(),
+      notice: z.string().min(1).max(300),
+    })
+    .optional(),
+  weights: z.array(pair).optional(),
+  defaults: weights.optional(),
+  hideWhen: z.object({ key, equals: z.union([z.string(), z.boolean()]) }).optional(),
+  requiresGroup: key.optional(),
+  requiresEntry: key.optional(),
+  warning: z.object({ entry: key, text: z.string() }).optional(),
+});
+const modelRule = z.object({
+  id: key,
+  contains: z.array(z.string()),
+  entries: z.array(key),
+  choice: z.object({ key, ids: z.record(key, key) }).optional(),
+});
+const grouping = z.object({
+  id: key,
+  label: z.string(),
+  page: key,
+  kind: z.enum(['single', 'toggles', 'builtin']),
+  allowNone: z.boolean(),
+});
+const metadata = z.object({
+  pages: z
+    .array(z.object({ id: key, label: z.string() }))
+    .min(1)
+    .max(20),
+  groups: z.array(grouping),
+  entries: z.array(
+    z.object({
+      id: key,
+      name: z.string(),
+      description: z.string(),
+      group: key,
+      enabled: z.boolean(),
+      locked: z.boolean(),
+      nsfw: z.boolean().optional(),
+    }),
+  ),
+  values: z.record(key, z.unknown()),
+  controls: z.array(control).max(256),
+  modelRules: z.array(modelRule).max(128),
+});
+export type PresetControl = z.infer<typeof control>;
+type ModelRule = z.infer<typeof modelRule>;
 export type PresetEntry = {
   id: string;
   name: string;
@@ -44,33 +129,21 @@ export type PresetEntry = {
   marker: boolean;
   nsfw?: boolean;
 };
-type PresetGroup = {
-  id: string;
-  label: string;
-  page: string;
-  kind: 'single' | 'toggles' | 'builtin';
-  allowNone: boolean;
-};
 export type PresetDraft = {
-  defaultBodyPool?: BodyPool;
   origin?: string;
   protected?: boolean;
   id: string;
   name: string;
-  adapter: 'prime' | 'st';
+  adapter: TurnPresetItem['adapter'];
   pages: { id: string; label: string }[];
-  groups: PresetGroup[];
+  groups: z.infer<typeof grouping>[];
   entries: PresetEntry[];
+  controls?: PresetControl[];
+  modelRules?: ModelRule[];
   values: PresetValues;
   warnings: string[];
 };
 
-const pages = [
-  { id: 'daily', label: '日常调整' },
-  { id: 'custom-settings', label: '自定义设定' },
-  { id: 'style', label: '文风与表达' },
-  { id: 'tools', label: '模型与工具' },
-];
 export function list(value: unknown) {
   return Array.isArray(value) ? value.map(row) : [];
 }
@@ -81,121 +154,40 @@ function num(value: unknown, fallback: number) {
     ? Number(value)
     : fallback;
 }
-function lines(source: unknown): SettingLine[] {
-  if (!Array.isArray(source)) return [];
-  return source.map((v, i) => ({
-    id: str(row(v).id, 'line-' + i),
-    text: typeof v === 'string' ? v : str(row(v).text),
-    enabled: row(v).enabled !== false,
-  }));
-}
-export function helperData(preset: Record<string, unknown>) {
-  const scripts = list(row(row(preset.extensions).tavern_helper).scripts);
-  return row(scripts.find((s) => row(s.data).managed_values)?.data);
-}
-/** 仅识别已适配的历史处理声明，正则的正文一律不执行。 */
-export function historyFilters(preset: Record<string, unknown>) {
-  const filters = list(row(preset.extensions).regex_scripts).filter((r) => r.promptOnly === true);
-  const matching = (target: number, label: string) =>
-    filters.filter(
-      (r) =>
-        Array.isArray(r.placement) &&
-        r.placement.includes(target) &&
-        String(r.scriptName).includes(label),
-    );
-  return {
-    latestInputOnly: matching(1, '仅保留最新').find((r) => r.minDepth === 1),
-    skipRecentSummary: matching(2, '近层不发送').find((r) => r.maxDepth === 10),
-    compressOlder: matching(2, '远层仅发送').find((r) => r.minDepth === 11),
-  };
-}
 export function orderFor(preset: Record<string, unknown>) {
   const orders = list(preset.prompt_order);
   return orders.find((o) => o.character_id === 100001) ?? orders[0];
 }
-export function resolvedModel(value: string, model: string) {
-  if (value !== 'auto') return value;
-  if (/gemini/i.test(model)) return 'Gemini';
-  if (/claude|anthropic/i.test(model)) return 'Claude';
-  if (/deepseek/i.test(model)) return 'DeepSeek';
-  if (/glm|zhipu/i.test(model)) return 'GLM';
-  return 'generic';
-}
-function values(p: Record<string, unknown>): PresetValues {
-  const m = row(helperData(p).managed_values);
-  const custom = row(row(p.extensions).pod_if);
-  return {
-    newGameMode: custom.newGameMode === 'direct_cached' ? 'direct_cached' : 'direct',
-    cachePolicy:
-      custom.cachePolicy === 'anthropic' || custom.cachePolicy === 'openai'
-        ? custom.cachePolicy
-        : 'prefix',
-    stream: p.stream_openai !== false,
-    model: str(custom.model, 'auto'),
-    bodyLanguage: str(m.body_language, '简体中文'),
-    thinkingLanguage: str(m.thinking_language, '简体中文'),
-    person: str(m.narration_person, 'third'),
-    lengthMode: str(m.length_mode, 'minimum'),
-    min: num(m.min_hanzi, 1500),
-    max: num(m.max_hanzi, 2500),
-    rounds: num(m.combat_rounds, 1),
-    dialogueRatio: num(m.dialogue_ratio, 40),
-    dialogueTurns: num(m.dialogue_round_trips, 3),
-    globalSettings: lines(m.global_settings),
-    userSettings: lines(m.user_additional_settings),
-    maxTokens: num(custom.maxTokens, Math.min(num(p.openai_max_tokens, 8192), 8192)),
-    temperature: num(p.temperature, 1),
-    topP: num(p.top_p, 1),
-    presencePenalty: num(p.presence_penalty, 0),
-    frequencyPenalty: num(p.frequency_penalty, 0),
-  };
-}
 
-function classify(name: string, d: Record<string, unknown>, marker: boolean, prime: boolean) {
-  const group = str(d.block) || str(d.group);
-  if (group === 'model-adapter') return 'models';
-  if (
-    marker ||
-    d.protected ||
-    d.control === 'readonly' ||
-    group === 'variable-mode' ||
-    group === 'hidden'
-  )
-    return 'structure';
-  if (group) return group;
-  if (!prime) return 'unclassified';
-  if (/全局设定/.test(name)) return 'preference';
-  if (/用户附加设定/.test(name)) return 'user-additional';
-  if (/事件链/.test(name)) return 'event-chain';
-  if (/对话量|语言与字数/.test(name)) return 'reply';
-  if (/叙事人称/.test(name)) return 'person';
-  if (/回复摘要|行动选项/.test(name)) return 'after-body';
-  if (/时间地点/.test(name)) return 'helpers';
-  if (name.startsWith('✨')) return 'beautify';
-  if (d.section === 'style') return 'style-extra';
-  if (d.section === 'other') return 'structure';
-  return 'narrative-extra';
-}
-
-/** 模型头、规划条目和尾部必须一起选择。发送与导出共用这一选择器。 */
-export function modelEntries(d: PresetDraft, variant: string) {
-  const family = variant === 'generic' ? 'Gemini' : variant;
-  const models = d.entries.filter(
-    (e) =>
-      e.group === 'models' &&
-      e.name.toLowerCase().includes(family.toLowerCase()) &&
-      /(头部|思维链|尾部|非预填充)$/.test(e.name),
+export function resolvedModel(d: PresetDraft, model: string) {
+  if (d.values.model !== 'auto') return d.values.model;
+  const name = model.toLowerCase();
+  return (
+    d.modelRules?.find((r) => r.contains.some((part) => name.includes(part.toLowerCase())))?.id ??
+    'generic'
   );
-  if (
-    d.adapter === 'prime' &&
-    (models.length !== 3 ||
-      ![/头部$/, /思维链$/, /(尾部|非预填充)$/].every((re) => models.some((e) => re.test(e.name))))
-  )
-    throw new Error('预设缺少完整的 ' + family + ' 模型组合');
-  return models;
 }
 
-/** 组合与内容偏好只影响本次实际启用项，保留用户在条目上的原始选择。 */
+/** 模型组合由插件提供清单。编辑、导出和实际组装使用同一个选择器。 */
+export function modelEntries(d: PresetDraft, variant: string) {
+  if (!d.modelRules?.length) return [];
+  const rule = d.modelRules.find((r) => r.id === variant);
+  if (!rule) throw new Error('预设缺少模型组合 ' + variant);
+  const ids = [...rule.entries];
+  if (rule.choice) {
+    const choice = String(d.values[rule.choice.key]);
+    const id = Object.prototype.hasOwnProperty.call(rule.choice.ids, choice)
+      ? rule.choice.ids[choice]
+      : undefined;
+    if (!id) throw new Error('请选择可用的模型尾部');
+    ids.push(id);
+  }
+  const entries = d.entries.filter((e) => e.group === 'models' && ids.includes(e.id));
+  if (!ids.length || ids.length !== entries.length)
+    throw new Error('预设缺少完整的模型组合 ' + variant);
+  return entries;
+}
+
 export function presetEntryActive(
   entry: PresetEntry,
   models: ReadonlySet<string>,
@@ -205,10 +197,9 @@ export function presetEntryActive(
   return entry.group === 'models' ? models.has(entry.id) : entry.enabled;
 }
 
-export function parsePreset(item: TurnPresetItem): PresetDraft {
+/** ST 只作为数据读取。插件可补充分组、控件和选择规则，不能替换原始条目与标识。 */
+export async function parsePreset(item: TurnPresetItem): Promise<PresetDraft> {
   const { preset: p, adapter, id, name } = item;
-  const prime = adapter === 'prime';
-  const author = row(row(p.extensions).destined_author);
   const defs = list(p.prompts);
   const order = list(orderFor(p)?.order);
   if (!defs.length || !order.length)
@@ -217,115 +208,123 @@ export function parsePreset(item: TurnPresetItem): PresetDraft {
   if (byId.size !== defs.length || new Set(order.map((x) => x.identifier)).size !== order.length)
     throw new Error('预设存在重复标识');
   const entries: PresetEntry[] = order.map((o) => {
-    const key = str(o.identifier);
-    const x = byId.get(key);
-    if (
-      !key ||
-      !x ||
-      typeof o.enabled !== 'boolean' ||
-      ['__proto__', 'constructor', 'prototype'].includes(key)
-    )
-      throw new Error('预设顺序包含缺失或无效的条目 ' + key);
-    const extra = row(x.extra);
-    const d = prime ? row(extra.destined_ui ?? extra) : {};
-    const marker = x.marker === true;
-    // Prime 把正文协议的唯一开标签放在语言条目里，闭标签则在只读正文协议中。
-    // 语言、字数和战斗轮次仍由助手调节，不能整条关闭或拖离原位置。
-    const startsBody =
-      prime && /^\s*<VOID_body_protocols\s+target="recorder_body">/.test(str(x.content));
-    const group = startsBody ? 'structure' : classify(str(x.name), d, marker, prime);
+    const id = str(o.identifier);
+    const x = byId.get(id);
+    if (!key.safeParse(id).success || !x || typeof o.enabled !== 'boolean')
+      throw new Error('预设顺序包含缺失或无效的条目 ' + id);
     const role = x.role ?? 'system';
     if (role !== 'user' && role !== 'system' && role !== 'assistant')
-      throw new Error('预设角色不支持 ' + key);
-    const content = str(x.content);
+      throw new Error('预设角色不支持 ' + id);
+    const marker = x.marker === true;
     if (!marker && x.content != null && typeof x.content !== 'string')
       throw new Error('提示内容应为文本');
     return {
-      id: key,
-      name: str(d.label) || str(x.name) || key,
-      description: str(d.description),
-      group,
+      id,
+      name: str(x.name) || id,
+      description: '',
+      group: marker ? 'structure' : 'unclassified',
       role,
       marker,
-      ...(x.nsfw === true || group.startsWith('nsfw-') || /NSFW板块/.test(str(x.name))
-        ? { nsfw: true }
-        : {}),
-      locked: group === 'structure' || group === 'models',
-      content,
+      ...(x.nsfw === true ? { nsfw: true } : {}),
+      locked: marker,
+      content: str(x.content),
       depth: x.injection_position === 1 ? num(x.injection_depth, 4) : null,
-      enabled:
-        startsBody ||
-        (prime && d.group === 'variable-mode'
-          ? str(x.name).includes('主接口变量')
-          : group === 'structure' && d.block === 'hidden'
-            ? false
-            : o.enabled),
+      enabled: o.enabled,
     };
   });
-  const declared = list(author.pages);
-  const uiPages = pages.map((page) => ({
-    ...page,
-    label: str(declared.find((p) => p.id === page.id)?.label, page.label),
-  }));
-  const groups: PresetGroup[] = [];
-  const rawGroups = list(author.blocks).sort((a, b) => num(a.order, 0) - num(b.order, 0));
-  for (const b of rawGroups) {
-    const groupId = str(b.id);
-    if (!entries.some((e) => e.group === groupId) || groups.some((g) => g.id === groupId)) continue;
-    groups.push({
-      id: groupId,
-      label: str(b.label, groupId),
-      page: pages.some((p) => p.id === b.page) ? str(b.page) : 'tools',
-      kind: b.kind === 'single' || b.kind === 'builtin' ? b.kind : 'toggles',
-      allowNone: b.allowNone === true,
-    });
-  }
-  for (const e of entries)
-    if (!groups.some((g) => g.id === e.group))
-      groups.push({
-        id: e.group,
-        label:
-          e.group === 'structure' ? '结构与协议' : e.group === 'models' ? '模型组合' : '提示条目',
-        page: e.group === 'structure' ? 'tools' : 'daily',
-        kind: 'toggles',
-        allowNone: true,
-      });
-  const importedPool = row(helperData(p).managed_values).body_pool;
-  const filters = prime
-    ? Object.fromEntries(
-        Object.entries(historyFilters(p)).flatMap(([key, rule]) =>
-          rule ? [[key, !rule.disabled]] : [],
-        ),
-      )
-    : {};
-  const bodyPool =
-    prime &&
-    entries.some(
-      (e) => e.content.includes('<|女性体型池|>') && e.content.includes('<|男性体型池|>'),
-    )
-      ? isBodyPool(importedPool)
-        ? importedPool
-        : item.bodyPool
-      : undefined;
-  const draft = {
+  const custom = row(row(p.extensions).pod_if);
+  const draft: PresetDraft = {
     id,
     name,
     adapter,
-    pages: uiPages,
-    groups,
+    pages: [
+      { id: 'daily', label: '提示条目' },
+      { id: 'tools', label: '生成设置' },
+    ],
+    groups: [
+      { id: 'unclassified', label: '提示条目', page: 'daily', kind: 'toggles', allowNone: true },
+    ],
     entries,
     values: {
-      ...values(p),
-      ...filters,
-      ...(bodyPool ? { bodyPool: structuredClone(bodyPool) } : {}),
+      newGameMode: custom.newGameMode === 'direct_cached' ? 'direct_cached' : 'direct',
+      cachePolicy:
+        custom.cachePolicy === 'anthropic' || custom.cachePolicy === 'openai'
+          ? custom.cachePolicy
+          : 'prefix',
+      stream: p.stream_openai !== false,
+      model: str(custom.model, 'auto'),
+      context: num(p.openai_max_context, 131072),
+      maxTokens: num(custom.maxTokens, num(p.openai_max_tokens, 8192)),
+      temperature: num(p.temperature, 1),
+      topP: num(p.top_p, 1),
+      topK: num(p.top_k, 0),
+      reasoningEffort: str(p.reasoning_effort, 'auto'),
+      stop: str(custom.stop),
+      presencePenalty: num(p.presence_penalty, 0),
+      frequencyPenalty: num(p.frequency_penalty, 0),
     },
-    ...(bodyPool ? { defaultBodyPool: structuredClone(item.bodyPool ?? bodyPool) } : {}),
-    warnings: [] as string[],
+    warnings: [],
   };
+  if (adapter === 'plugin') {
+    if (!item.plugin) throw new Error('内容包未提供此预设所需的插件');
+    const result = metadata.safeParse(
+      await runPresetPlugin(item.plugin, 'editor', { preset: p, entries }),
+    );
+    if (!result.success || result.data.entries.length !== entries.length)
+      throw new Error('插件提供的预设编辑结构无效');
+    const { entries: extra, pages, groups, controls, modelRules, values } = result.data;
+    if (
+      !pages.some((page) => page.id === 'tools') ||
+      new Set(controls.map((c) => c.key)).size !== controls.length
+    )
+      throw new Error('插件缺少生成设置页或控件重复');
+    draft.entries = entries.map((e, i) => {
+      const info = extra[i];
+      if (info.id !== e.id) throw new Error('插件与提示条目顺序不匹配');
+      return { ...e, ...info, locked: e.marker || info.locked, ...(e.nsfw ? { nsfw: true } : {}) };
+    });
+    Object.assign(draft, { pages, groups, controls, modelRules });
+    for (const c of controls) {
+      if (Object.prototype.hasOwnProperty.call(draft.values, c.key) && c.key !== 'model')
+        throw new Error('插件控件与生成参数重名');
+      if (!Object.prototype.hasOwnProperty.call(values, c.key))
+        throw new Error('插件控件缺少默认值 · ' + c.label);
+      draft.values[c.key] = values[c.key];
+    }
+  }
   validateDraft(draft);
   return draft;
 }
 
+function validControl(c: PresetControl, value: unknown) {
+  switch (c.type) {
+    case 'text':
+      return typeof value === 'string';
+    case 'number':
+      return (
+        typeof value === 'number' &&
+        Number.isSafeInteger(value) &&
+        value >= (c.min ?? -Infinity) &&
+        value <= (c.max ?? Infinity)
+      );
+    case 'toggle':
+      return typeof value === 'boolean';
+    case 'select':
+      return c.options?.some((o) => o.value === value);
+    case 'notes':
+      return notes.safeParse(value).success;
+    case 'weights': {
+      const parsed = weights.safeParse(value);
+      if (!parsed.success || !c.weights?.length) return false;
+      return c.weights.every((g) => {
+        const group = Object.values(parsed.data[g.key] ?? {});
+        return (
+          group.some((n) => n > 0) && group.every((n) => n >= (c.min ?? 0) && n <= (c.max ?? 100))
+        );
+      });
+    }
+  }
+}
 export function validateDraft(d: PresetDraft) {
   const v = d.values;
   if (
@@ -341,65 +340,53 @@ export function validateDraft(d: PresetDraft) {
   )
     throw new Error('存在惩罚和频率惩罚的范围为 -2 到 2');
   if (
-    [v.latestInputOnly, v.skipRecentSummary, v.compressOlder].some(
-      (x) => x !== undefined && typeof x !== 'boolean',
-    )
+    !Number.isSafeInteger(v.context) ||
+    v.context < 1 ||
+    !Number.isInteger(v.maxTokens) ||
+    v.maxTokens < 1 ||
+    v.maxTokens > 2000000 ||
+    v.maxTokens >= v.context
   )
-    throw new Error('历史过滤设置无效');
-  if (v.bodyPool !== undefined && !isBodyPool(v.bodyPool))
-    throw new Error('每组体型权重需为 0 到 10 的整数，且至少保留一个非零项。');
-  for (const [n, lo, hi] of [
-    [v.min, 1, 100000],
-    [v.max, 1, 100000],
-    [v.rounds, 1, 100],
-    [v.dialogueRatio, 0, 100],
-    [v.dialogueTurns, 0, 100],
-    [v.maxTokens, 1, 2000000],
-  ])
-    if (!Number.isInteger(n) || n < lo || n > hi)
-      throw new Error('请检查字数、对话量、战斗回合和输出上限');
+    throw new Error('输出上限须为正整数，且小于预设上下文预算');
   if (
     !Number.isFinite(v.temperature) ||
     v.temperature < 0 ||
     v.temperature > 2 ||
     !Number.isFinite(v.topP) ||
     v.topP < 0 ||
-    v.topP > 1
+    v.topP > 1 ||
+    !Number.isInteger(v.topK) ||
+    v.topK < 0
   )
-    throw new Error('温度范围为 0–2，Top P 范围为 0–1');
+    throw new Error('请检查温度、Top P 和 Top K 的范围');
   if (
-    !['first', 'second', 'third'].includes(v.person) ||
-    !['minimum', 'maximum', 'range'].includes(v.lengthMode) ||
-    !['auto', 'generic', 'GLM', 'Claude', 'DeepSeek', 'Gemini'].includes(v.model) ||
-    [v.bodyLanguage, v.thinkingLanguage].some(
-      (lang) => !lang.trim() || lang.trim().length > 80 || /[<>{}]|\p{Cc}/u.test(lang.trim()),
-    )
+    !['auto', 'minimal', 'low', 'medium', 'high'].includes(v.reasoningEffort) ||
+    typeof v.stop !== 'string' ||
+    v.stop.length > 2048 ||
+    v.stop.split(/\r?\n/).filter(Boolean).length > 16
   )
-    throw new Error('语言、人称、字数模式或模型组合无效');
-  if (
-    [...v.globalSettings, ...v.userSettings].some(
-      (s) => s.enabled && /\{\{\s*\/setvar\s*\}\}/i.test(s.text),
-    ) ||
-    v.globalSettings.some((s) => s.enabled && /<\/VOID_likes\s*>/i.test(s.text))
-  )
-    throw new Error('自定义设定中不能包含会截断设定的结束标记');
-  if (v.lengthMode === 'range' && v.min > v.max) throw new Error('字数下限超过上限');
+    throw new Error('请检查思考等级和停止序列');
+  for (const c of d.controls ?? [])
+    if (!validControl(c, v[c.key])) throw new Error('请检查「' + c.label + '」的设置');
   for (const g of d.groups.filter((g) => g.kind === 'single')) {
     const count = d.entries.filter((e) => e.group === g.id && e.enabled).length;
     if (count > 1 || (!count && !g.allowNone)) throw new Error('请检查单选设置「' + g.label + '」');
   }
   for (const e of d.entries) {
+    if (typeof e.content !== 'string' || typeof e.enabled !== 'boolean')
+      throw new Error('预设条目字段无效 ' + e.name);
     if (e.depth !== null && (!Number.isInteger(e.depth) || e.depth < 0 || e.depth > 10000))
       throw new Error('注入深度无效 ' + e.name);
     if (!['user', 'assistant', 'system'].includes(e.role)) throw new Error('消息角色无效');
   }
   if (!d.entries.some((e) => e.enabled && e.marker && e.id === 'chatHistory'))
     throw new Error('预设缺少启用的聊天历史标记');
-  if (
-    d.adapter === 'prime' &&
-    !d.entries.some(
-      (e) => e.enabled && e.group === 'structure' && e.content.includes('RECORDER_VARIABLE_UPDATE'),
-    )
-  )
-    throw new Error('原卡模式要求使用主接口变量更新');
+}
+
+export async function validatePluginDraft(
+  plugin: TurnPresetPlugin | undefined,
+  draft: PresetDraft,
+) {
+  if (plugin && (await runPresetPlugin(plugin, 'validate', { draft })) !== true)
+    throw new Error('插件未通过预设校验');
 }

@@ -2,7 +2,6 @@
 import { ref, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
-import { useWorkshopStore } from '../../stores/workshop-store';
 import { useContentStore } from '../../stores/content-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useApiSourceStore } from '../../stores/api-source-store';
@@ -13,7 +12,7 @@ import {
 } from '../../lib/onboarding';
 import HomeOnboarding from './HomeOnboarding.vue';
 import { VERSION } from '@engine/index';
-import { hasExtensionWork } from '../workshop/workshop-lock';
+import { FloorStore } from '@engine/turn/floor-store';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import AboutSection from '../settings/AboutSection.vue';
@@ -21,11 +20,11 @@ import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
-import { turnCardEnabled, TURN_LIST } from '../../lib/turn-route';
+import { getActivePackPayload } from '@engine/content/pack-runtime';
+import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
 
 const game = useGameStore();
 const ui = useUIStore();
-const workshop = useWorkshopStore();
 const backdropReady = ref(false);
 const backdrop = ref<InstanceType<typeof AstralDriftBackdrop> | null>(null);
 
@@ -62,30 +61,9 @@ function onActionClick(event: Event) {
   backdrop.value?.pulse?.();
 }
 
-/**
- * 扩展管理入口（H-02，2026-11-14）：只在扩展管理页上**有事可做**时显示 ——
- * 工坊已解锁，或至少装过一个社区扩展（可启用 / 卸载）。判定在 `workshop-lock.ts`
- * 的 `hasExtensionWork`，与扩展管理页读同一个锁定常量。工坊 store 还没读完时先不显示，
- * 免得按钮闪一下又消失；按钮列是 flex + gap，整颗不渲染不会留下空隙。
- * 设置页与游戏菜单里的入口不受这里影响。
- *
- * 这个开关从来不是安全边界：入口不显示时，已安装项目照样能在游戏页启用 ——
- * 它只挡首页那一个按钮。
- *
- * 当前执行边界：**用户装过的**正则 replacement 在 opaque `sandbox="allow-scripts"` iframe
- * 中运行，可加载远程资源并调用网络 API，但拿不到父页面 DOM、Dexie、应用存储或 API Key；
- * 每个富命中独占一个 frame，未命中正文留在宿主原生文本面。模型输出合成的
- * `<item_info>` / `<task_info>` 卡片走收紧的一档：nonce-only `script-src` +
- * `connect-src 'none'`，不注入共享 `regexStorage`。世界书 EJS 由 QuickJS 隔离并
- * fail-closed。网络开启意味着规则仍可发送该命中的 replacement/capture，
- * 详见 `docs/reviews/2026-08-02-workshop-regex-compatibility.md`。
- */
-const showExtensionEntry = computed(() =>
-  hasExtensionWork({ ready: workshop.ready, installedCount: workshop.projects.length }),
-);
-
 const savesLoaded = ref(false);
-const latestSave = computed(() => (turnCardEnabled ? null : findLatestSave(game.saves)));
+const turnSaves = ref<{ id: string; updatedAt: number }[]>([]);
+const latestSave = computed(() => findLatestSave(turnCardEnabled ? turnSaves.value : game.saves));
 
 // === 开始前的三步（引导面板）===
 // 完成状态全由真实状态推导（lib/onboarding.ts）：内容包看 content-store、API 看
@@ -103,13 +81,15 @@ const contentBannerEl = () => contentBanner.value?.$el ?? null;
 
 const onboardingModel = computed(() =>
   deriveOnboardingSteps({
+    turnSource,
+    hasTurnRuntime: turnSource === 'pack' && !!getActivePackPayload()?.turnPresets?.runtime,
     contentLoaded: contentLoaded.value,
     contentStatus: content.contentStatus,
     activePackId: content.activePackId,
     apiLoaded: apiSources.initialized,
     apiPool: settingsStore.settings.apiPool ?? [],
     savesLoaded: savesLoaded.value,
-    saveCount: game.saves.length,
+    saveCount: turnCardEnabled ? turnSaves.value.length : game.saves.length,
   }),
 );
 const onboardingState = computed(() =>
@@ -153,24 +133,16 @@ const DevQuickTestRow = import.meta.env.DEV
 onMounted(async () => {
   await nextTick();
   document.body.classList.add('home-entered');
-  // 读取已装社区扩展（决定「扩展管理」按钮显隐）。与 App.vue 启动链共用同一个 Promise；
-  // 失败时按钮保持隐藏，不拦首页其余部分。
-  workshop.init().catch(() => {
-    /* 失败原因记在 workshop.initError，扩展管理页会显示 */
-  });
   // 引导面板的两份前置数据：两个调用都幂等（与启动链共用同一个 Promise）。
   // 内容态读失败按「已读完、未装包」处理；API 源读失败则保持未知，面板不出现。
   apiSources.initialize().catch(() => undefined);
-  // 固定原卡已经包含开局资料。旧内容包引导和旧存档排序只服务旧版首页。
-  if (!turnCardEnabled) {
-    content
-      .hydratePackState()
-      .catch(() => undefined)
-      .finally(() => {
-        contentLoaded.value = true;
-      });
-    await ensureSavesLoaded();
-  }
+  content
+    .hydratePackState()
+    .catch(() => undefined)
+    .finally(() => {
+      contentLoaded.value = true;
+    });
+  void ensureSavesLoaded();
   // 风味文字循环。
   // 🔴 取模前先挡住空数组：内容包可以显式给 `subtitles: []`（刻意关掉轮播），
   //    `x % 0` 是 NaN，索引成 NaN 之后这一行永远渲染空白且再也回不来。
@@ -185,9 +157,9 @@ onUnmounted(() => {
   document.body.classList.remove('home-entered');
 });
 
-/** 与存档管理窗口走同一入口。固定原卡使用卡内开局。 */
+/** 首页和存档管理共用八步创建向导。 */
 function newGame() {
-  ui.navigate(turnCardEnabled ? 'turn' : 'create');
+  ui.navigate('create');
 }
 
 function exitApp() {
@@ -195,25 +167,37 @@ function exitApp() {
 }
 
 function loadGame(saveId: string) {
-  ui.navigate('game', saveId);
+  ui.navigate(turnCardEnabled ? 'turn' : 'game', saveId);
 }
 
-async function ensureSavesLoaded() {
-  if (savesLoaded.value) return;
+let loadingSaves: Promise<void> | undefined;
+const saveIndexFailed = ref(false);
+function ensureSavesLoaded() {
+  return (loadingSaves ??= loadSaves());
+}
+async function loadSaves() {
   try {
-    await game.loadSaves();
+    if (turnCardEnabled) {
+      const store = new FloorStore();
+      try {
+        turnSaves.value = (await store.saveIndex()).filter((save) => !save.id.startsWith('lab-'));
+      } finally {
+        store.close();
+      }
+    } else await game.loadSaves();
   } catch {
-    /* IndexedDB 不可用时按无存档处理 */
+    // 索引读取失败时交给存档管理重试，避免「继续」误入建档。
+    saveIndexFailed.value = turnCardEnabled;
   } finally {
     savesLoaded.value = true;
   }
 }
 
 async function startOrContinue() {
-  if (turnCardEnabled) return newGame();
   // 首页刚挂载时存档列表仍可能在读取中；点击不能因此误入新建流程。
   await ensureSavesLoaded();
 
+  if (saveIndexFailed.value) return ui.navigate('turn', TURN_LIST);
   const save = latestSave.value;
   if (save) loadGame(save.id);
   else newGame();
@@ -304,22 +288,14 @@ async function startOrContinue() {
             class="btn-new-game"
             @click="startOrContinue"
           >
-            {{ latestSave ? '✦ 继 续' : '✦ 新 建 存 档' }}
+            {{
+              saveIndexFailed ? '存档读取失败，重新打开' : latestSave ? '✦ 继 续' : '✦ 新 建 存 档'
+            }}
           </AppButton>
           <!-- 主按钮在有存档时变成「继续」，这里补回一级「新建存档」入口（UIL-03），
                否则开新档要绕进存档管理窗口 -->
           <AppButton
-            v-if="turnCardEnabled"
-            variant="secondary"
-            size="lg"
-            block
-            class="btn-load btn-turn-saves"
-            @click="ui.navigate('turn', TURN_LIST)"
-          >
-            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>继续 · 原卡存档
-          </AppButton>
-          <AppButton
-            v-else-if="latestSave"
+            v-if="latestSave"
             variant="secondary"
             size="lg"
             block
@@ -332,15 +308,12 @@ async function startOrContinue() {
             variant="secondary"
             size="lg"
             block
-            :class="turnCardEnabled ? 'btn-new-save btn-legacy-saves' : 'btn-load'"
-            @click="ui.openSaveManager()"
+            class="btn-load"
+            @click="turnCardEnabled ? ui.navigate('turn', TURN_LIST) : ui.openSaveManager()"
           >
-            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i
-            >{{ turnCardEnabled ? '旧 档 管 理' : '存 档 管 理' }}
+            <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>存 档 管 理
           </AppButton>
-          <!-- 入口显隐：见 script 里的 showExtensionEntry（H-02） -->
           <AppButton
-            v-if="!turnCardEnabled && showExtensionEntry"
             variant="secondary"
             size="lg"
             block
@@ -381,7 +354,6 @@ async function startOrContinue() {
         </div>
         <!-- 开始前的三步：🔴 放在 .btn-column 之外（那一列的事件委托会触发背景脉冲） -->
         <HomeOnboarding
-          v-if="!turnCardEnabled"
           :model="onboardingModel"
           :state="onboardingState"
           :top-guard="contentBannerEl"
@@ -852,7 +824,8 @@ async function startOrContinue() {
   .home-stage-ui {
     justify-content: flex-start;
     width: min(88vw, 380px);
-    min-height: 100vh;
+    min-height: calc(100dvh - 2.75rem);
+    padding-bottom: var(--theme-spacing-lg);
     margin: 0 auto;
     padding-top: 6vh;
   }
@@ -866,9 +839,11 @@ async function startOrContinue() {
   }
 
   .home-footer {
-    left: 50%;
+    position: relative;
+    inset: auto;
+    margin: 0 auto var(--theme-spacing-lg);
+    flex-shrink: 0;
     width: min(88vw, 380px);
-    transform: translateX(-50%);
   }
 }
 

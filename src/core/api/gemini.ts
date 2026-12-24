@@ -99,6 +99,9 @@ export function buildGeminiBody(input: LlmBuildInput): JsonObject {
     generationConfig.frequencyPenalty = input.frequencyPenalty;
   if (input.presencePenalty !== undefined) generationConfig.presencePenalty = input.presencePenalty;
   if (input.stop !== undefined) generationConfig.stopSequences = input.stop;
+  if (input.topK !== undefined) generationConfig.topK = input.topK;
+  if (input.reasoningEffort)
+    generationConfig.thinkingConfig = { thinkingLevel: input.reasoningEffort.toUpperCase() };
 
   const body: JsonObject = {
     contents: converted.contents,
@@ -128,17 +131,17 @@ export function buildGeminiBody(input: LlmBuildInput): JsonObject {
   return body;
 }
 
-function geminiUsage(raw: JsonObject) {
+function geminiUsage(raw: JsonObject, previous: NormalizedLlmUsage = {}) {
   const usage =
     raw.usageMetadata && typeof raw.usageMetadata === 'object'
       ? asObject(raw.usageMetadata, 'usageMetadata')
       : {};
   return {
-    inputTokens: finiteNumber(usage.promptTokenCount),
-    outputTokens: finiteNumber(usage.candidatesTokenCount),
-    totalTokens: finiteNumber(usage.totalTokenCount),
-    cacheReadTokens: finiteNumber(usage.cachedContentTokenCount),
-    reasoningTokens: finiteNumber(usage.thoughtsTokenCount),
+    inputTokens: finiteNumber(usage.promptTokenCount) ?? previous.inputTokens,
+    outputTokens: finiteNumber(usage.candidatesTokenCount) ?? previous.outputTokens,
+    totalTokens: finiteNumber(usage.totalTokenCount) ?? previous.totalTokens,
+    cacheReadTokens: finiteNumber(usage.cachedContentTokenCount) ?? previous.cacheReadTokens,
+    reasoningTokens: finiteNumber(usage.thoughtsTokenCount) ?? previous.reasoningTokens,
   };
 }
 
@@ -201,7 +204,7 @@ export class GeminiStreamAccumulator implements LlmStreamAccumulator {
       const error = asObject(raw.error, 'Gemini stream error');
       return [{ error: typeof error.message === 'string' ? error.message : 'Gemini stream error' }];
     }
-    this.usage = { ...this.usage, ...geminiUsage(raw) };
+    if (raw.usageMetadata) this.usage = geminiUsage(raw, this.usage);
     const candidate = Array.isArray(raw.candidates) ? raw.candidates[0] : undefined;
     if (!candidate || typeof candidate !== 'object') return [];
     const candidateObject = asObject(candidate, 'candidate');

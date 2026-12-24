@@ -4,6 +4,9 @@ import { normalizeSlot } from '../../content/field-enums';
 import { integer, key, lookup, row, type Edit, type Plan, type Row } from './shared';
 import { equipmentBonus } from './inventory';
 
+/** 暂停独立战斗。新攻击交给原卡叙事和变量更新，历史结果仍可回看。 */
+export const LOCAL_COMBAT_ENABLED: boolean = false;
+
 function tier(actor: Row) {
   const level = /^第([一二三四五六七])层级(?:\/|$)/.exec(String(actor.生命层级));
   if (!level) throw new Error('无法核对参战者生命层级');
@@ -261,6 +264,5 @@ function strike(stat: Row, target: string, skill: string | null, seed: number): 
       (hp - damage) +
       costText,
     operations,
-    protectedPaths: [path],
   };
 }

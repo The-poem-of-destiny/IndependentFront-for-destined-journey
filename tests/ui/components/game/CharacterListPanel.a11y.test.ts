@@ -56,7 +56,6 @@ beforeEach(() => {
     saveProfile: { affections: {}, contracts: [] },
     getThoughts: vi.fn(() => ''),
     removeCharacter: vi.fn(async () => ({ ok: true })),
-    rewriteLoadoutItem: vi.fn(async () => ({ ok: true })),
   });
 });
 

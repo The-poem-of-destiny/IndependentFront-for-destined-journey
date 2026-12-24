@@ -11,6 +11,7 @@ export function pinnedCard(options) {
   const binding = normalizePath(resolve('src/ui/lib/turn-rules.ts'));
   return {
     name: 'pinned-turn-reference',
+    apply: options?.lab ? undefined : 'serve',
     enforce: 'pre',
     resolveId(source) {
       if (source === 'virtual:turn-reference' || source === url || source === id) return id;
@@ -18,8 +19,8 @@ export function pinnedCard(options) {
     load(source) {
       const file = normalizePath(source);
       if (file === id) return moduleSource;
-      if (file === binding)
-        return "export { referenceRules } from '/scripts/turn-lab/adapter.mjs';";
+      if (file === binding && !options?.lab)
+        return "export { loadReferenceRules } from '/scripts/turn-lab/play-rules.mjs';";
     },
   };
 }

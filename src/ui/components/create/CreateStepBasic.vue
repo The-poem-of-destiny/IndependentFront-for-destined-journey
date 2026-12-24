@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { turnCardEnabled } from '../../lib/turn-route';
+import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
+import { cardMonthLength } from '@engine/time/card-date';
 import { computed } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
 import { ATTRIBUTE_NAMES } from '@engine/content/start-catalog';
@@ -15,15 +18,18 @@ const store = useCreateStore();
 /** 三条资源条的最大值，用于统一比例尺 */
 const peakMax = computed(() => Math.max(store.hpPreview, store.mpPreview, store.spPreview, 1));
 
-/* ===== 生日（可选）：日历 12 个月 × 每月 30 天；0 表示「不设置」 ===== */
+/* ===== 生日（可选）：0 表示「不设置」；原卡按所选月份显示可用日 ===== */
 const BIRTHDAY_MONTH_OPTIONS = [
   { label: '不设置', value: 0 },
   ...Array.from({ length: 12 }, (_, i) => ({ label: `${i + 1}月`, value: i + 1 })),
 ];
-const BIRTHDAY_DAY_OPTIONS = Array.from({ length: 30 }, (_, i) => ({
-  label: `${i + 1}日`,
-  value: i + 1,
-}));
+const monthLength = (month: number) => (turnCardEnabled ? cardMonthLength(month) : 30);
+const birthdayDayOptions = computed(() =>
+  Array.from({ length: monthLength(store.birthday?.month ?? 1) }, (_, i) => ({
+    label: `${i + 1}日`,
+    value: i + 1,
+  })),
+);
 
 const birthdayMonth = computed<number>({
   get: () => store.birthday?.month ?? 0,
@@ -32,15 +38,15 @@ const birthdayMonth = computed<number>({
       store.birthday = null;
       return;
     }
-    // 从「不设置」切到某月时日默认 1；已设过则换月保留原日
-    store.birthday = { month, day: store.birthday?.day ?? 1 };
+    // 换到短月时退到该月最后一天，避免下拉留空而内部还保留无效日期。
+    store.birthday = { month, day: Math.min(store.birthday?.day ?? 1, monthLength(month)) };
   },
 });
 
 const birthdayDay = computed<number>({
   get: () => store.birthday?.day ?? 1,
   set: (day) => {
-    if (!store.birthday || day < 1 || day > 30) return;
+    if (!store.birthday || day < 1 || day > monthLength(store.birthday.month)) return;
     store.birthday = { month: store.birthday.month, day };
   },
 });
@@ -59,6 +65,13 @@ const birthdayDay = computed<number>({
           label="性别"
           :options="store.GENDER_OPTIONS.map((g) => ({ label: g, value: g }))"
         />
+        <FormInput
+          v-if="store.gender === '自定义'"
+          v-model="store.customGender"
+          label="自定义性别"
+          placeholder="输入性别"
+          class="custom-field"
+        />
         <FormStepper v-model="store.age" label="年龄" :min="1" :max="999" />
         <!-- 生日（可选）：月、日两个下拉；未设月时日下拉禁用 -->
         <div class="birthday-row" data-test="birthday">
@@ -72,13 +85,16 @@ const birthdayDay = computed<number>({
           <FormSelect
             v-model="birthdayDay"
             label="日"
-            :options="BIRTHDAY_DAY_OPTIONS"
+            :options="birthdayDayOptions"
             :disabled="!store.birthday"
             class="birthday-day"
             data-test="birthday-day"
           />
         </div>
-        <p class="form-hint" data-test="birthday-hint">
+        <p v-if="turnCardEnabled" class="form-hint" data-test="birthday-hint">
+          2 月 29 日只在闰年显示。不设置生日时按 1 月 1 日计龄，日历不显示生日。
+        </p>
+        <p v-else class="form-hint" data-test="birthday-hint">
           每月 30 天；不设置则按 1 月 1 日计龄且不进日历
         </p>
         <FormSelect v-model="store.race" label="种族" :options="store.raceOptions" />
@@ -116,6 +132,7 @@ const birthdayDay = computed<number>({
         />
         <!-- 🆕 经验档位（简单/普通模式，2026-08-24）：游戏内可随时切换，捏人时先选一份默认 -->
         <FormSelect
+          v-if="!turnCardEnabled || LOCAL_COMBAT_ENABLED"
           v-model="store.experienceMode"
           label="经验档位"
           :options="[
@@ -123,7 +140,10 @@ const birthdayDay = computed<number>({
             { label: '简单', value: 'easy' },
           ]"
         />
-        <p class="form-hint">
+        <p v-if="turnCardEnabled && LOCAL_COMBAT_ENABLED" class="form-hint">
+          简单模式会提示模型提高战斗经验，具体数值由模型和原卡规则决定。
+        </p>
+        <p v-else-if="!turnCardEnabled" class="form-hint">
           简单模式升级更快：一层约2倍、二层约1.8倍、三层约1.5倍战斗经验，层级越高差距越小，六层起与普通持平。可随时切换。
         </p>
         <FormInput
@@ -396,7 +416,7 @@ const birthdayDay = computed<number>({
 }
 @media (max-width: 768px) {
   .basic-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--theme-spacing-md);
   }
 }
@@ -549,10 +569,11 @@ const birthdayDay = computed<number>({
   font-family: var(--theme-font-title, serif);
 }
 
-/* 移动端: 隐藏表头，改为标签行 */
+/* 窄屏保留列名，基础和额外属性分别编辑。 */
 @media (max-width: 480px) {
-  .attr-table thead {
-    display: none;
+  .attr-table-wrapper {
+    padding-inline: var(--theme-spacing-xs);
+    overflow-x: auto;
   }
   .attr-name {
     font-size: 0.75rem;

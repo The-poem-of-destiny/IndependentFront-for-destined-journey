@@ -56,7 +56,7 @@ import { fetchInstallInput, fetchProject } from '../lib/workshop-client';
 import type { WorkshopBundle, WorkshopFailure } from '../lib/workshop-client';
 import { useBeautifierStore } from './beautifier-store';
 import { useWorldBookStore } from './worldbook-store';
-import { detach } from './db-write';
+import { afterCommit, detach } from './db-write';
 
 // ═══════════════════════════════════════════════════════════
 // 常量与对外形状
@@ -168,7 +168,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
   /** 本项目已装条目（按名称检测更新冲突）。 */
   function buildRegistry(projectId: string): InstallRegistry {
     const book = useWorldBookStore().getBook(workshopBookId(projectId));
-    return { existingEntries: book?.entries ?? [] };
+    return { installed: isInstalled(projectId), existingEntries: book?.entries ?? [] };
   }
 
   // ── 读 ──────────────────────────────────────────────────
@@ -188,13 +188,28 @@ export const useWorkshopStore = defineStore('workshop', () => {
     projectId: string,
     opts: { force?: boolean } = {},
   ): Promise<WorkshopPrepareResult> {
+    const previous = getProject(projectId);
     const res = await fetchInstallInput(projectId, opts);
+    if (getProject(projectId) !== previous) {
+      return { ok: false, error: { kind: 'cancelled', message: '已安装项目已变更', url: '' } };
+    }
     if (!res.ok) {
       await markBroken(projectId);
       return { ok: false, error: res.error };
     }
     const bundle = res.data;
-    return { ok: true, prepared: toPrepared(bundle.input, bundle.notes, bundle.entriesSource) };
+    const prepared = toPrepared(bundle.input, bundle.notes, bundle.entriesSource);
+    if (!prepared.plan.entries.length && !prepared.plan.rules.length) {
+      return {
+        ok: false,
+        error: {
+          kind: 'no_source',
+          message: '当前版本没有世界书条目或支持的美化规则，未改动本机内容。',
+          url: '',
+        },
+      };
+    }
+    return { ok: true, prepared };
   }
 
   function toPrepared(
@@ -213,14 +228,32 @@ export const useWorkshopStore = defineStore('workshop', () => {
 
   // ── 提交（照单写行）────────────────────────────────────
 
-  /**
-   * 把计划写进三处。**唯一**的写入路径 —— 安装、更新、本地导入都走它。
-   *
-   * 顺序刻意如此:
-   * 1. 世界书（经 worldbook-store）
-   * 2. 美化规则（经 beautifier-store；先删本项目上游已移除的，再整批覆盖）
-   * 3. 项目行 —— 最后写，它是「装成了」的证据
-   */
+  /** 等待事务锁时，另一页或本页的先前操作可能已变更安装状态。 */
+  function sameRevision(before?: WorkshopProject, current?: WorkshopProject) {
+    return (
+      before?.installedAt === current?.installedAt &&
+      before?.installedVersion === current?.installedVersion &&
+      before?.updatedAt === current?.updatedAt
+    );
+  }
+
+  /** 安装、更新和卸载共用三表事务。各 store 的视图只在事务成功后更新。 */
+  function writeProject(projectId: string, change: () => Promise<void>) {
+    const db = getDatabase();
+    const previous = getProject(projectId);
+    return db.transaction(
+      'rw',
+      db.worldBooks,
+      db.beautifierRules,
+      db.workshopProjects,
+      async () => {
+        if (!sameRevision(previous, await db.workshopProjects.get(projectId)))
+          throw new Error('安装状态已变更，请刷新后重试');
+        await change();
+      },
+    );
+  }
+
   async function commitInstall(
     prepared: WorkshopPrepared,
   ): Promise<{ project: WorkshopProject; plan: InstallPlan }> {
@@ -228,17 +261,6 @@ export const useWorkshopStore = defineStore('workshop', () => {
     const plan = planInstall(prepared.input, buildRegistry(prepared.projectId));
     const meta = prepared.input.project;
     const now = Date.now();
-
-    await useWorldBookStore().upsertBook({
-      id: plan.bookId,
-      name: meta.name,
-      partition: plan.partition,
-      description: meta.description,
-      entries: plan.entries,
-      builtIn: false,
-    });
-
-    await replaceProjectRules(meta.id, plan.rules);
 
     const previous = getProject(meta.id);
     const row: WorkshopProject = {
@@ -257,17 +279,29 @@ export const useWorkshopStore = defineStore('workshop', () => {
       // 重装/更新不重置「第一次装进来是什么时候」
       installedAt: previous?.installedAt ?? now,
       fetchedAt: now,
-      // ★ 两侧处置记录并进同一个数组 —— 少任何一侧，UI 的处置计数就少报。
-      //   `sourceNotes` 是裸串（客户端侧溯源，如「取自详情预览」），经 normalize
-      //   落成 kind: 'dropped'；plan 侧本就带 kind。新写入一律结构化，老行仍是
-      //   裸串，读侧统一过 normalizeWorkshopNotes 兼容。
-      droppedNotes: normalizeWorkshopNotes([...prepared.sourceNotes, ...plan.droppedNotes]),
+      // 预览来源只能说明完整性未知，不能算作丢失了一条内容。
+      droppedNotes: normalizeWorkshopNotes([
+        ...prepared.sourceNotes.map((text) =>
+          prepared.entriesSource === 'detail_preview' ? { kind: 'degraded' as const, text } : text,
+        ),
+        ...plan.droppedNotes,
+      ]),
       updatedAt: now,
     };
-    await putProject(row);
-    // 🪦 装书后「授权给全部 Agent」那一步已删（内容计划 §7.2）：工坊书的读取范围由
-    //    工坊书自己的条目级 `extra.lore.audiences` 声明给出，不再写 Agent 设置。
-
+    if (prepared.plan.isUpdate !== plan.isUpdate) throw new Error('安装状态已变更，请重新确认');
+    await writeProject(meta.id, async () => {
+      await useWorldBookStore().upsertBook({
+        id: plan.bookId,
+        name: meta.name,
+        partition: plan.partition,
+        description: meta.description,
+        entries: plan.entries,
+        builtIn: false,
+      });
+      await replaceProjectRules(meta.id, plan.rules);
+      await putProject(row);
+    });
+    // 楼层档在生成时按本档的项目选择解析当前安装内容，不另写全局开关。
     return { project: row, plan };
   }
 
@@ -297,16 +331,34 @@ export const useWorkshopStore = defineStore('workshop', () => {
   async function putProject(row: WorkshopProject): Promise<void> {
     const clean = detach(row);
     await getDatabase().workshopProjects.put(clean);
-    const idx = projects.value.findIndex((p) => p.id === clean.id);
-    if (idx >= 0) projects.value[idx] = clean;
-    else projects.value.push(clean);
+    afterCommit(() => {
+      const idx = projects.value.findIndex((p) => p.id === clean.id);
+      if (idx >= 0) projects.value[idx] = clean;
+      else projects.value.push(clean);
+    });
+  }
+
+  /** 查更新或标记断网不得重建已卸载的项目，也不得覆盖等待期间装上的新版。 */
+  async function updateStatus(
+    previous: WorkshopProject,
+    status: Pick<WorkshopProject, 'installState'> &
+      Partial<Pick<WorkshopProject, 'version' | 'fetchedAt'>>,
+  ) {
+    const db = getDatabase();
+    return db.transaction('rw', db.workshopProjects, async () => {
+      const current = await db.workshopProjects.get(previous.id);
+      if (!current || !sameRevision(previous, current)) return;
+      const row = { ...current, ...status, updatedAt: Date.now() };
+      await putProject(row);
+      return row;
+    });
   }
 
   /** 上游取不到时的收场（D17）：已装项目标 `broken`；没装过则什么都不做 */
   async function markBroken(projectId: string): Promise<void> {
     const previous = getProject(projectId);
     if (!previous || previous.installState === 'broken') return;
-    await putProject({ ...previous, installState: 'broken', updatedAt: Date.now() });
+    await updateStatus(previous, { installState: 'broken' });
   }
 
   // ── 对外动作 ────────────────────────────────────────────
@@ -356,11 +408,14 @@ export const useWorkshopStore = defineStore('workshop', () => {
     if (!isInstalled(projectId) && !useWorldBookStore().getBook(workshopBookId(projectId))) {
       return false;
     }
-    await useWorldBookStore().deleteBook(workshopBookId(projectId));
-    await replaceProjectRules(projectId, []);
-    await getDatabase().workshopProjects.delete(projectId);
-    projects.value = projects.value.filter((p) => p.id !== projectId);
-    // 世界书读取范围由内容声明决定（工坊书 = 工坊默认范围），卸载不再需要收回 Agent 清单
+    await writeProject(projectId, async () => {
+      await useWorldBookStore().deleteBook(workshopBookId(projectId));
+      await replaceProjectRules(projectId, []);
+      await getDatabase().workshopProjects.delete(projectId);
+      afterCommit(() => {
+        projects.value = projects.value.filter((p) => p.id !== projectId);
+      });
+    });
     return true;
   }
 
@@ -378,28 +433,24 @@ export const useWorkshopStore = defineStore('workshop', () => {
       return { ok: false, error: { kind: 'malformed', message: '该项目尚未安装', url: '' } };
     }
     const res = await fetchProject(projectId, opts);
+    // 等待网络时，玩家可能已返回扩展管理并卸载，不能把旧元数据写回去。
+    if (getProject(projectId) !== previous) {
+      return { ok: false, error: { kind: 'cancelled', message: '已安装项目已变更', url: '' } };
+    }
     if (!res.ok) {
       await markBroken(projectId);
       return { ok: false, error: res.error };
     }
     const meta = res.data.project;
     const hasUpdate = meta.version !== previous.installedVersion;
-    const row: WorkshopProject = {
-      ...previous,
-      // 上游侧字段跟随刷新；本地安装版本与时间不动
-      name: meta.name,
-      description: meta.description,
+    // 标签决定创角时是核心还是附加项目。名称、标签等随实际安装内容一起切换。
+    const row = await updateStatus(previous, {
       version: meta.version,
-      authorName: meta.authorName,
-      tags: [...meta.tags],
-      coverUrl: meta.coverUrl,
-      downloadUrl: meta.downloadUrl,
-      fileSize: meta.fileSize,
       installState: hasUpdate ? 'update_available' : 'installed',
       fetchedAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await putProject(row);
+    });
+    if (!row)
+      return { ok: false, error: { kind: 'cancelled', message: '已安装项目已变更', url: '' } };
     return { ok: true, project: row, hasUpdate };
   }
 

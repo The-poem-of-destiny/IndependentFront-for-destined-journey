@@ -44,7 +44,7 @@ import { canonical, escapeStateTreeSegment } from '@engine/variables/state-tree-
 
 /** 表单控件（§11.1：数值步进、枚举下拉、布尔开关、文本框、文本数组标签、字典增删条目）。 */
 type EditorControl =
-  'number' | 'text' | 'textarea' | 'select' | 'toggle' | 'tags' | 'dict' | 'display';
+  'number' | 'text' | 'textarea' | 'select' | 'toggle' | 'tags' | 'dict' | 'display' | 'json';
 
 /** 右栏的一个可编辑（或只读展示的）叶子。 */
 export interface EditorField {
@@ -75,6 +75,8 @@ type EditorNodeKind = 'group' | 'record' | 'entry' | 'variables';
 
 /** 左栏状态树的一个节点。 */
 export interface EditorNode {
+  /** 楼层原卡的当前容器，仅用于查看或编辑选中对象的 JSON。 */
+  readonly container?: object;
   readonly path: string;
   readonly label: string;
   readonly kind: EditorNodeKind;
@@ -533,6 +535,8 @@ export type FieldDraft = string | boolean | string[] | DictDraftRow[];
 export function initialDraft(field: EditorField): FieldDraft {
   const v = field.value;
   switch (field.control) {
+    case 'json':
+      return JSON.stringify(v);
     case 'toggle':
       return v === true;
     case 'tags':
@@ -563,6 +567,12 @@ export type DraftParse =
  */
 export function parseDraft(field: EditorField, draft: FieldDraft): DraftParse {
   switch (field.control) {
+    case 'json':
+      try {
+        return { ok: true, value: JSON.parse(String(draft)) };
+      } catch {
+        return { ok: false, reason: '「' + field.label + '」需要有效 JSON' };
+      }
     case 'toggle':
       return { ok: true, value: draft === true };
     case 'tags': {

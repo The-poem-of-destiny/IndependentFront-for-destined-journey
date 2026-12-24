@@ -11,7 +11,8 @@ export function createMacros(card: CardPrompt, vars: Record<string, string>, tra
   }
   function read(key: string) {
     trace.reads.push('chat.' + key);
-    if (key === '本轮场外讨论' && card.prime) return card.prime.discussion ? '1' : '';
+    const overrides = card.plugin?.variables;
+    if (overrides && Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
     const value = Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : '';
     if (typeof value !== 'string' || value.includes('<%'))
       throw new Error('模板变量不能携带代码 ' + key);
@@ -27,7 +28,8 @@ export function createMacros(card: CardPrompt, vars: Record<string, string>, tra
     const [name, key, ...rest] = value.split('::');
     if (name === 'user') return card.user;
     if (name === 'char') return card.character;
-    if (name === 'destined_prompt_noise') return card.prime ? '' : '{{destined_prompt_noise}}';
+    const macros = card.plugin?.macros;
+    if (macros && Object.prototype.hasOwnProperty.call(macros, name)) return macros[name];
     if (name.startsWith('//') || name === 'trim') return '';
     if (name === 'getvar') return read(key);
     if (name === 'setvar' || name === 'addvar') {
@@ -46,7 +48,7 @@ export function createMacros(card: CardPrompt, vars: Record<string, string>, tra
     throw new Error('不支持的宏 ' + name.slice(0, 50));
   }
   return (source: string, text: string) => {
-    text = text.replace(/<user>/gi, card.user).replace(/<char>/gi, card.character);
+    text = text.replace(/<user>/gi, () => card.user).replace(/<char>/gi, () => card.character);
     if (!text.includes('{{')) return text;
     const content = text.replace(/\n*\{\{trim\}\}\n*/g, '');
     const re = /\{\{(#?if\s+\{\{getvar::[^}]+\}\}|[\s\S]*?)\}\}/g;

@@ -153,18 +153,30 @@ const ALLOWLIST: readonly SinkEntry[] = [
   {
     file: 'src/ui/components/game/CharacterViewerModal.vue',
     snippet: ':src="portraitUrl"',
-    note: '本地 blob URL，useAssetImage 按角色名从素材库解析',
+    count: 2,
+    note: '查看器与相册复用素材库或原卡安全下载的本地 blob URL',
+  },
+  {
+    file: 'src/ui/components/game/TurnCharacterEntrance.vue',
+    snippet: ':src="portraitUrl"',
+    note: '原卡登场立绘仅接收素材库或下载校验后的本地 blob URL',
   },
   {
     file: 'src/ui/components/game/StatusOverview.vue',
     snippet: ':src="portraitUrl"',
-    count: 2,
-    note: '本地 blob URL，useAssetImage 按玩家名从素材库解析（立绘与设置对话框各一处）',
+    count: 3,
+    note: '本地 blob URL，usePlayerPortrait 按玩家名解析，状态栏、人设档案与取景各一处',
   },
   {
     file: 'src/ui/components/game/StatusOverview.vue',
     snippet: ':src="portraitUrl ?? undefined"',
-    note: '本地 blob URL，useAssetImage 按玩家名从素材库解析（头像兜底）',
+    count: 2,
+    note: '本地 blob URL，usePlayerPortrait 从素材库解析，状态栏和人设档案的头像兜底',
+  },
+  {
+    file: 'src/ui/components/game/StatusOverview.vue',
+    snippet: ':src="avatarUrl"',
+    note: '本地 blob URL，useAssetImage 按玩家名从素材库读取人设档案的头像',
   },
   {
     file: 'src/ui/components/game/MapPoliticalTab.vue',
@@ -304,6 +316,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '只读存档导出：本机 exportFloorBackup 生成的全部分支 JSON Blob 的 object URL',
   },
   {
+    file: 'src/ui/components/shared/FloorImageExport.vue',
+    snippet: 'link.href = url;',
+    note: '本机存档插画下载：本地图片和清单打包生成的 ZIP Blob 的 object URL',
+  },
+  {
     file: 'src/ui/components/game/TurnSaveRemoval.vue',
     snippet: 'link.href = url;',
     note: '删除前备份：本机删除计划中单档备份 JSON Blob 的 object URL',
@@ -337,6 +354,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     file: 'src/ui/components/settings/TurnPresetPanel.vue',
     snippet: 'a.href = url;',
     note: '预设导出：宿主序列化可导出预设后创建的 JSON Blob 的 object URL',
+  },
+  {
+    file: 'src/ui/components/settings/TurnPresetNotes.vue',
+    snippet: 'a.href = url;',
+    note: '设定备份：仅为未保护草稿的可编辑设定列表创建本地 JSON Blob 的 object URL',
   },
   {
     file: 'src/ui/lib/engine-log-export.ts',

@@ -16,7 +16,7 @@
         <span>新建条目</span>
       </button>
       <button
-        v-if="!readonly"
+        v-if="!readonly && !creationCatalog"
         class="batch-btn"
         :disabled="sortedEntries.length === 0"
         title="将本书所有条目设为启用"
@@ -26,7 +26,7 @@
         <span>全部启用</span>
       </button>
       <button
-        v-if="!readonly"
+        v-if="!readonly && !creationCatalog"
         class="batch-btn"
         :disabled="sortedEntries.length === 0"
         title="将本书所有条目设为禁用"
@@ -35,13 +35,43 @@
         <i class="fa-solid fa-ban" aria-hidden="true"></i>
         <span>全部禁用</span>
       </button>
-      <span v-else class="builtin-notice"
+      <span v-if="readonly" class="builtin-notice"
         ><i class="fa-solid fa-lock" aria-hidden="true"></i> 内置世界书 · 只读</span
       >
     </div>
 
     <!-- 读取范围（内容计划 §3.2）：自建书在这里声明哪些 Agent 能读；内容包的书由内容声明 -->
-    <fieldset class="audience-panel">
+    <fieldset v-if="cardSettings" class="audience-panel">
+      <legend>正文生成</legend>
+      <template v-if="audienceEditable">
+        <label class="audience-option">
+          <input
+            type="checkbox"
+            aria-label="本书参与正文"
+            :checked="storyCount > 0 && storyCount === entries.length"
+            :indeterminate="storyCount > 0 && storyCount < entries.length"
+            :disabled="!entries.length"
+            @change="toggleStoryBook"
+          />
+          <span>参与正文（{{ storyCount }} / {{ entries.length }} 条）</span>
+        </label>
+        <p class="audience-hint">
+          勾选后，已启用且满足触发条件的条目可进入正文。也可在编辑条目时单独选择。
+        </p>
+      </template>
+      <p v-else-if="creationCatalog" class="audience-hint">
+        {{ book.partition === 'system_core' ? '命定核心' : '角色' }}由各存档在创建角色时选择。
+        只有选中的条目会参与正文。修改过的正文按纯文本读取，不执行模板或宏。
+      </p>
+      <p v-else class="audience-hint">
+        {{
+          book.partition === 'creative_workshop'
+            ? '工坊资料由各存档单独选择。'
+            : '读取范围由内容包声明。'
+        }}
+      </p>
+    </fieldset>
+    <fieldset v-else class="audience-panel">
       <legend>读取范围</legend>
       <template v-if="audienceEditable">
         <p class="audience-hint">
@@ -84,7 +114,7 @@
       <div class="entry-row entry-header">
         <span class="col-num">#</span>
         <span class="col-name">名称</span>
-        <span class="col-toggle">启用</span>
+        <span class="col-toggle">{{ creationCatalog ? '选择' : '启用' }}</span>
         <span class="col-order">排序</span>
         <span class="col-actions">操作</span>
       </div>
@@ -93,7 +123,7 @@
         v-for="(entry, idx) in sortedEntries"
         :key="entry.uid"
         class="entry-row"
-        :class="{ 'entry-disabled': !entry.enabled }"
+        :class="{ 'entry-disabled': !creationCatalog && !entry.enabled }"
         :tabindex="0"
         @keydown.enter="editEntry(idx)"
       >
@@ -118,7 +148,12 @@
             >{{ nsfwBadge(entry) === 'entry' ? 'NSFW' : 'NSFW 段落' }}</span
           >
         </span>
-        <label class="col-toggle toggle-label-inline" :title="entry.enabled ? '已启用' : '已禁用'">
+        <span v-if="creationCatalog" class="col-toggle">按存档</span>
+        <label
+          v-else
+          class="col-toggle toggle-label-inline"
+          :title="entry.enabled ? '已启用' : '已禁用'"
+        >
           <input
             v-model="entry.enabled"
             type="checkbox"
@@ -242,7 +277,21 @@
           </label>
         </div>
 
-        <fieldset class="audience-panel">
+        <fieldset v-if="cardSettings && audienceEditable" class="audience-panel">
+          <legend>正文生成</legend>
+          <label class="audience-option">
+            <input
+              type="checkbox"
+              aria-label="本条参与正文"
+              :checked="inStory(editForm.audiences)"
+              @change="
+                editForm.audiences = storyAudience(editForm.audiences, !inStory(editForm.audiences))
+              "
+            />
+            <span>参与正文</span>
+          </label>
+        </fieldset>
+        <fieldset v-else-if="!cardSettings" class="audience-panel">
           <legend>本条目的读取范围</legend>
           <p class="audience-hint">
             勾选能读取本条目的 Agent。没有勾选任何 Agent 时，本条目不会注入。
@@ -291,6 +340,9 @@ import { loreEntryAudiences } from '@engine/content/lore-routing';
 import { hasNsfwMarkup, isNsfwEntry } from '@engine/content/nsfw-filter';
 import { AGENT_LIST, agentDisplayName } from './agent/agent-list';
 import { confirmDialog } from '../../lib/confirm-dialog';
+import { useCardSettings } from './card-settings';
+
+const cardSettings = useCardSettings();
 
 /** 可勾选的读取方（战斗与出图侧链不读玩家自建书，不列） */
 const AUDIENCE_AGENTS = AGENT_LIST.filter(
@@ -350,6 +402,38 @@ const audienceEditable = computed(
   () =>
     !props.readonly && props.book.builtIn !== true && props.book.partition !== 'creative_workshop',
 );
+const creationCatalog = computed(
+  () =>
+    cardSettings.value &&
+    props.book.builtIn === true &&
+    (props.book.partition === 'system_core' || props.book.partition === 'character'),
+);
+
+// 正文同时读取原来的正文、直出两种声明。整书切换逐条处理，避免把其他条目的元数据合并进来。
+const storyRoutes = new Set(['story', 'direct_main', 'direct_cached']);
+const inStory = (list: readonly string[]) => list.some((id) => storyRoutes.has(id));
+const storyCount = computed(
+  () => entries.value.filter((e) => inStory(loreEntryAudiences(props.book, e))).length,
+);
+function storyAudience(list: readonly string[], enabled: boolean) {
+  if (!enabled) return list.filter((id) => !storyRoutes.has(id));
+  return inStory(list) ? [...list] : [...list, 'story'];
+}
+function toggleStoryBook() {
+  const enabled = storyCount.value < entries.value.length;
+  entries.value = entries.value.map((entry) => {
+    const list = entry.extra?.lore?.audiences ?? [];
+    if (inStory(list) === enabled) return entry;
+    return {
+      ...entry,
+      extra: {
+        ...entry.extra,
+        lore: { ...entry.extra?.lore, audiences: storyAudience(list, enabled) },
+      },
+    };
+  });
+  saveBook();
+}
 
 function toggleAudience(agentId: string) {
   const next = bookAudiences.value.includes(agentId)
@@ -418,7 +502,15 @@ function addEntry() {
     order: entries.value.length > 0 ? Math.max(...entries.value.map((e) => e.order)) + 10 : 100,
     position: 0,
     extra: {
-      lore: { audiences: bookAudiences.value.length > 0 ? [...bookAudiences.value] : ['story'] },
+      lore: {
+        audiences: cardSettings.value
+          ? entries.value.length && !storyCount.value
+            ? []
+            : ['story']
+          : bookAudiences.value.length > 0
+            ? [...bookAudiences.value]
+            : ['story'],
+      },
     },
   };
   entries.value.push(newEntry);
@@ -436,8 +528,9 @@ async function editEntry(idx: number) {
     order: entry.order,
     content: entry.content,
     // 未声明时以本书当前范围起手，保存后即为该条目的显式声明
-    audiences:
-      entry.extra?.lore?.audiences !== undefined
+    audiences: cardSettings.value
+      ? [...(entry.extra?.lore?.audiences ?? [])]
+      : entry.extra?.lore?.audiences !== undefined
         ? [...loreEntryAudiences(props.book, entry)]
         : [...bookAudiences.value],
   };
@@ -461,10 +554,15 @@ function saveEdit() {
     entry.selectiveLogic = editForm.value.selectiveLogic as 0 | 1 | 2 | 3;
     entry.order = editForm.value.order;
     entry.content = editForm.value.content;
-    entry.extra = {
-      ...(entry.extra ?? {}),
-      lore: { ...(entry.extra?.lore ?? {}), audiences: [...editForm.value.audiences] },
-    };
+    if (
+      !cardSettings.value ||
+      (audienceEditable.value &&
+        inStory(editForm.value.audiences) !== inStory(entry.extra?.lore?.audiences ?? []))
+    )
+      entry.extra = {
+        ...(entry.extra ?? {}),
+        lore: { ...(entry.extra?.lore ?? {}), audiences: [...editForm.value.audiences] },
+      };
     saveBook();
   }
   editingIndex.value = null;

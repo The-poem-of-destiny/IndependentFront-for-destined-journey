@@ -1,14 +1,19 @@
 import Dexie from 'dexie';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyLocalAction,
-  assertNoDoubleSettlement,
   localActionSummary,
   type LocalAction,
 } from '../../../../src/core/turn/actions';
 import { atlas } from '../../../../src/core/turn/actions/world';
 import { FloorStore, type FloorData } from '../../../../src/core/turn/floor-store';
 import { replay, type ReplayRules } from '../../../../src/core/turn/replay';
+
+// 单独保留旧战斗结算器的回归覆盖，正式入口的禁用行为见 combat-disabled.test.ts。
+vi.mock('@engine/turn/actions/combat', async (load) => ({
+  ...(await load<typeof import('@engine/turn/actions/combat')>()),
+  LOCAL_COMBAT_ENABLED: true,
+}));
 
 const geo = {
   places: [
@@ -78,7 +83,7 @@ function sample() {
           街区: { 标签: [] },
         },
       },
-      关系列表: { 甲: { ...structuredClone(unit), 在场: true, 装备: {}, 技能: {} } },
+      关系列表: { 甲: { ...structuredClone(unit), 在场: true, 装备: {}, 技能: {}, 背包: {} } },
     },
     runtime: {
       messageId: 6,
@@ -88,6 +93,7 @@ function sample() {
       metrics: {},
       originalRaw: '旧原文',
       choices: ['选项'],
+      report: { quality: { level: 'short' }, choices: [{ text: '上楼建议' }] },
       changes: [],
       template: { 版本: 1 },
       prompts: [],
@@ -108,10 +114,25 @@ const presence: LocalAction = { kind: 'presence', name: '甲', present: false };
 const use: LocalAction = { kind: 'use', name: '恢复剂' };
 const link: LocalAction = { kind: 'link', name: '店铺', parent: '街区' };
 const act = (parent: FloorData, action: LocalAction) => applyLocalAction(rules, parent, action, 42);
+function advance(parent: FloorData, operations: unknown[], overrides: Partial<ReplayRules> = {}) {
+  return replay(
+    {
+      ...rules,
+      apply: (stat, _prior, runtime) => ({ stat, runtime, warnings: [] }),
+      ...overrides,
+    },
+    parent,
+    '继续',
+    '正文<UpdateVariable><JSONPatch>' +
+      JSON.stringify(operations) +
+      '</JSONPatch></UpdateVariable>',
+    43,
+  );
+}
 
 describe('背包丢弃', () => {
   const discard = { kind: 'discard', name: '甲/乙~', quantity: 1 } as const;
-  it('部分丢弃只减数量，整堆移除保留同名已穿戴装备，两种情况均禁止叙事补扣', () => {
+  it('部分丢弃只减数量，整堆移除保留同名已穿戴装备，后续叙事可再获得该物品', () => {
     const base = sample();
     const partial = act(base, discard);
     expect(partial.stat).toMatchObject({
@@ -123,15 +144,11 @@ describe('背包丢弃', () => {
     expect(full.stat).not.toHaveProperty('主角.背包.甲/乙~');
     expect(full.stat).toMatchObject({ 主角: { 装备: { '甲/乙~': { 位置: '饰品' } } } });
     expect(() => act(full, discard)).toThrow('不可操作');
-    for (const result of [partial, full]) {
-      expect(() =>
-        assertNoDoubleSettlement(result, [{ path: '/主角/背包/甲~1乙~0/数量' }]),
-      ).toThrow('重复');
-      expect(() => assertNoDoubleSettlement(result, [{ from: '/主角/背包/甲~1乙~0' }])).toThrow(
-        '重复',
-      );
-      expect(() => assertNoDoubleSettlement(result, [{ path: '/主角/背包/恢复剂' }])).not.toThrow();
-    }
+    const path = '/主角/背包/甲~1乙~0';
+    const more = advance(partial, [{ op: 'delta', path: path + '/数量', value: 1 }]);
+    expect(more.stat).toMatchObject({ 主角: { 背包: { '甲/乙~': { 数量: 2 } } } });
+    const found = advance(full, [{ op: 'insert', path, value: { 数量: 1 } }]);
+    expect(found.stat).toMatchObject({ 主角: { 背包: { '甲/乙~': { 数量: 1 } } } });
     expect(base).toEqual(sample());
   });
   it('无效数量、超扣、隐藏物品、已穿戴条目与损坏库存不生成候选', () => {
@@ -148,121 +165,82 @@ describe('背包丢弃', () => {
     Object.assign(base.stat.主角.背包['甲/乙~'], { 数量: 1, 位置: '饰品' });
     expect(() => act(base, discard)).toThrow('卸下');
   });
-  it('Schema 或自动化擅自扣减额外库存时不接纳，不影响原楼', () => {
+  it('原卡规则仍可更新其他物品，但按钮声明的扣减必须实际完成', () => {
     const base = sample();
     const extra = (stat: Record<string, unknown>) => {
       const hero = stat.主角 as typeof base.stat.主角;
       Reflect.deleteProperty(hero.背包, '恢复剂');
       return stat;
     };
-    expect(() => applyLocalAction({ ...rules, normalize: extra }, base, discard, 42)).toThrow(
-      '间接改动',
-    );
-    expect(() =>
-      applyLocalAction(
-        {
-          ...rules,
-          apply(stat, _prior, runtime) {
-            return { stat: extra(stat), runtime, warnings: [] };
-          },
-        },
-        base,
-        discard,
-        42,
-      ),
-    ).toThrow('间接改动');
+    const result = applyLocalAction({ ...rules, normalize: extra }, base, discard, 42);
+    expect(result.stat).not.toHaveProperty('主角.背包.恢复剂');
+    expect(result.stat).toMatchObject({ 主角: { 背包: { '甲/乙~': { 数量: 1 } } } });
+    const cancelled: ReplayRules = {
+      ...rules,
+      apply: (_stat, prior, runtime) => ({ stat: prior, runtime, warnings: [] }),
+    };
+    expect(() => applyLocalAction(cancelled, base, discard, 42)).toThrow('未完整接纳');
     expect(base).toEqual(sample());
   });
 });
 
 describe('本地行动的候选与读取', () => {
-  it('真正生成的下一楼拒绝重复耗费，接纳后释放保护，重抽仍受父楼保护', () => {
+  it('本地攻击后下一楼可继续消耗体力，重抽从同一个父楼独立结算', () => {
     const local = act(sample(), attack);
-    const storyRules: ReplayRules = {
-      ...rules,
-      apply: (stat, _prior, runtime) => ({ stat, runtime, warnings: [] }),
-    };
-    const advance = (floor: FloorData, operations: unknown[]) =>
-      replay(
-        storyRules,
-        floor,
-        '后续',
-        '后续<UpdateVariable><JSONPatch>' +
-          JSON.stringify(operations) +
-          '</JSONPatch></UpdateVariable>',
-        43,
-      );
-    const duplicate = [{ op: 'delta', path: '/主角/体力值/当前', value: -10 }];
-    expect(() => advance(local, duplicate)).toThrow('重复');
-    const story = advance(local, []);
+    const summary = localActionSummary(local);
+    expect(summary).toContain(local.text);
+    expect(summary).not.toMatch(/禁止|路径|paths|\/主角/);
+    const consume = { op: 'delta', path: '/主角/体力值/当前', value: -4 };
+    const story = advance(local, [consume]);
+    expect(story.stat).toMatchObject({ 主角: { 体力值: { 当前: 6 } } });
     expect(localActionSummary(story)).toBe('');
-    expect(advance(story, duplicate).stat).toMatchObject({ 主角: { 体力值: { 当前: 0 } } });
-    expect(() => advance(local, duplicate)).toThrow('重复');
+    const sibling = advance(local, [{ ...consume, value: -7 }]);
+    expect(sibling.stat).toMatchObject({ 主角: { 体力值: { 当前: 3 } } });
+    expect(local.stat).toMatchObject({ 主角: { 体力值: { 当前: 10 } } });
   });
-  it('不能通过降低上限间接覆盖已结算的恢复值', () => {
+  it('穿戴和收租后可修改装备的子字段，也可替换结算字段所在的父对象', () => {
+    const local = act(act(sample(), equip), rent);
+    const next = advance(local, [
+      { op: 'replace', path: '/主角/装备/甲~1乙~0/描述', value: '刻上名字' },
+      { op: 'replace', path: '/主角/资产/店铺', value: { 结算: '合约到期', 标签: ['待租'] } },
+    ]);
+    expect(next.stat).toMatchObject({
+      主角: { 装备: { '甲/乙~': { 描述: '刻上名字' } }, 资产: { 店铺: { 结算: '合约到期' } } },
+    });
+    expect(local.stat).toMatchObject({
+      主角: { 装备: { '甲/乙~': { 描述: '描述' } }, 资产: { 店铺: { 标签: ['状态:租赁中'] } } },
+    });
+  });
+  it('恢复后可直接受伤，或由原卡根据新上限调整当前生命值', () => {
     const used = act(sample(), use);
-    const storyRules: ReplayRules = {
-      ...rules,
+    const wounded = advance(used, [{ op: 'delta', path: '/主角/生命值/当前', value: -20 }]);
+    expect(wounded.stat).toMatchObject({ 主角: { 生命值: { 当前: 380 } } });
+    const reduced = advance(used, [{ op: 'delta', path: '/主角/生命值/上限/额外', value: -50 }], {
       normalize(stat) {
         const copy = structuredClone(stat) as ReturnType<typeof sample>['stat'];
         const hp = copy.主角.生命值;
         hp.当前 = Math.min(hp.当前, hp.上限._基础 + hp.上限.额外);
         return copy;
       },
-      apply: (stat, _previous, runtime) => ({ stat, runtime, warnings: [] }),
-    };
-    const advance = (amount: number) =>
-      replay(
-        storyRules,
-        used,
-        '继续',
-        '正文<UpdateVariable><JSONPatch>' +
-          JSON.stringify([{ op: 'delta', path: '/主角/生命值/上限/额外', value: amount }]) +
-          '</JSONPatch></UpdateVariable>',
-        43,
-      );
-    expect(() => advance(-50)).toThrow('间接改动已结算的字段 /主角/生命值/当前');
-    expect(advance(50).stat).toMatchObject({ 主角: { 生命值: { 当前: 400, 上限: { 额外: 50 } } } });
+    });
+    expect(reduced.stat).toMatchObject({ 主角: { 生命值: { 当前: 350, 上限: { 额外: -50 } } } });
     expect(used.stat).toMatchObject({ 主角: { 生命值: { 当前: 400, 上限: { 额外: 0 } } } });
   });
 
-  it('原卡自动化不应通过祖先、转义物品名或补回已消耗物品改变本轮结果', () => {
-    const worn = act(sample(), equip);
+  it('自动化可以补回本地已消耗物品，变更只出现在新楼', () => {
     const used = act(sample(), use);
-    const advance = (floor: FloorData, change: (hero: Record<string, unknown>) => void) =>
-      replay(
-        {
-          ...rules,
-          apply(stat, _previous, runtime) {
-            change(stat.主角 as Record<string, unknown>);
-            return { stat, runtime, warnings: [] };
-          },
-        },
-        floor,
-        '继续',
-        '正文<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>',
-        43,
-      );
-    expect(() =>
-      advance(worn, (hero) => {
-        delete hero.背包;
-      }),
-    ).toThrow('已结算');
-    expect(() =>
-      advance(worn, (hero) => {
-        Object.assign(hero.背包 as object, { '甲/乙~': { 数量: 2 } });
-      }),
-    ).toThrow('/主角/背包/甲~1乙~0');
-    expect(() =>
-      advance(used, (hero) => {
-        Object.assign(hero.背包 as object, { 恢复剂: { 数量: 1 } });
-      }),
-    ).toThrow('/主角/背包/恢复剂');
-    expect(() =>
-      advance(worn, (hero) => {
-        Object.assign(hero.背包 as object, { '甲/乙~甲': { 数量: 2 } });
-      }),
-    ).not.toThrow();
+    const after = advance(used, [], {
+      apply(stat, _previous, runtime) {
+        const hero = stat.主角 as ReturnType<typeof sample>['stat']['主角'];
+        hero.背包.恢复剂 = sample().stat.主角.背包.恢复剂;
+        return { stat, runtime, warnings: [] };
+      },
+    });
+    expect(after.stat).toHaveProperty('主角.背包.恢复剂.数量', 1);
+    expect(after.runtime.automation).toContainEqual(
+      expect.objectContaining({ path: '/主角/背包/恢复剂' }),
+    );
+    expect(used.stat).not.toHaveProperty('主角.背包.恢复剂');
   });
 
   it('传送的零天与未知天数分开处理，传送不改写原时间', () => {
@@ -280,7 +258,8 @@ describe('本地行动的候选与读取', () => {
       42,
     );
     expect(result.stat.世界).toEqual({ ...base.stat.世界, 地点: '大陆-乙城' });
-    expect(() => assertNoDoubleSettlement(result, [{ path: '/世界/时间' }])).toThrow('重复');
+    const later = advance(result, [{ op: 'replace', path: '/世界/时间', value: '当日傍晚' }]);
+    expect(later.stat.世界).toMatchObject({ 时间: '当日傍晚', 地点: '大陆-乙城' });
   });
   it('原图的南北同名地点按完整方位匹配，不能当成开场附注剥掉', () => {
     const map = {
@@ -304,7 +283,15 @@ describe('本地行动的候选与读取', () => {
     });
     expect(worn.runtime).toMatchObject({ messageId: 6, kind: 'local', date: { 记录: 1 } });
     expect(worn.runtime).toMatchObject({ template: { 版本: 1 }, prompts: [] });
-    for (const field of ['request', 'metrics', 'sources', 'prepared', 'originalRaw', 'choices'])
+    for (const field of [
+      'request',
+      'metrics',
+      'sources',
+      'prepared',
+      'originalRaw',
+      'choices',
+      'report',
+    ])
       expect(worn.runtime).not.toHaveProperty(field);
     expect(worn.runtime.changes).toContainEqual({
       path: '/主角/背包/甲~1乙~0/数量',
@@ -317,11 +304,11 @@ describe('本地行动的候选与读取', () => {
     expect(localActionSummary(restored)).toContain('卸下');
     expect(localActionSummary(restored)).toContain('穿戴');
     expect(base).toEqual(sample());
-    expect(() =>
-      assertNoDoubleSettlement(restored, [
-        { op: 'move', from: '/主角/背包/甲~1乙~0', to: '/关系列表/甲/背包/甲~1乙~0' },
-      ]),
-    ).toThrow('重复');
+    const moved = advance(restored, [
+      { op: 'move', from: '/主角/背包/甲~1乙~0', to: '/关系列表/甲/背包/甲~1乙~0' },
+    ]);
+    expect(moved.stat).not.toHaveProperty('主角.背包.甲/乙~');
+    expect(moved.stat).toHaveProperty('关系列表.甲.背包.甲/乙~.数量', 2);
   });
   it('未完全接纳、偷换类型、伪造数值、隐藏条目和同名异物均拒绝', () => {
     const base = sample();
@@ -416,7 +403,7 @@ describe('本地行动的候选与读取', () => {
     expect(() => act(act(act(sample(), use), equip), attack)).toThrow('多次动作');
   });
 
-  it('攻击后重新入场不能借原卡自动补满覆盖本轮伤害，普通入场仍执行原卡规则', () => {
+  it('攻击后重新入场和普通入场都按原卡规则补满生命值', () => {
     const enter = (floor: FloorData) =>
       applyLocalAction(
         {
@@ -433,15 +420,14 @@ describe('本地行动的候选与读取', () => {
       );
     const left = act(act(sample(), attack), presence);
     const before = structuredClone(left);
-    expect(() => enter(left)).toThrow(/关系列表\/甲\/生命值\/当前.*先推进叙事/);
+    expect(enter(left).stat).toMatchObject({
+      关系列表: { 甲: { 在场: true, 生命值: { 当前: 400 } } },
+    });
     expect(left).toEqual(before);
     const ordinary = enter(act(sample(), presence));
     expect(ordinary.stat).toMatchObject({
       关系列表: { 甲: { 在场: true, 生命值: { 当前: 400 } } },
     });
-    expect(() =>
-      assertNoDoubleSettlement(ordinary, [{ path: '/关系列表/甲/生命值/当前' }]),
-    ).toThrow('重复');
   });
   it('零生命无法喝药复活，禁锢或昏迷时不可主动行动', () => {
     const base = sample();
@@ -489,10 +475,6 @@ describe('本地行动的候选与读取', () => {
     async (action) => {
       const base = sample();
       const data = act(base, action);
-      for (const op of data.operations) {
-        expect(() => assertNoDoubleSettlement(data, [op])).toThrow('重复');
-      }
-      expect(() => assertNoDoubleSettlement(data, [{ path: '/主角/累计经验值' }])).not.toThrow();
       const name = 'turn-actions-' + crypto.randomUUID();
       let db = new FloorStore(name);
       try {

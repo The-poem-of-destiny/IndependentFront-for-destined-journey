@@ -1,0 +1,135 @@
+import {
+  filterNsfwBooks,
+  filterNsfwText,
+  isNsfwEntry,
+  nsfwEnabled,
+} from '../../content/nsfw-filter';
+import { resolveLoreDependenciesForAgent } from '../../content/lore-routing';
+import { matchKeyword } from '../../content/worldbook-loader';
+import { deepEqualVars } from '../../ejs/ejs-vars-diff';
+import type { LoreReadContext, WorldBook, WorldBookEntry } from '../../types/types';
+import type { CardPrompt } from './types';
+import type { CreationOverrides } from './creation-lore';
+
+function plainLore(entry: WorldBookEntry) {
+  const text = filterNsfwText(entry.content);
+  return text.trim()
+    ? JSON.stringify({ 世界书: filterNsfwText(entry.name), 资料: text }).replace(/</g, '\\u003c')
+    : '';
+}
+
+/**
+ * 原卡已加载内置目录。只补玩家另外启用的条目，不把编辑器中的内容交给模板执行。
+ * 勾选“正文”或“直出”的独立世界书均由现在的主请求读取，工坊由每档自己的勾选控制。
+ */
+export function userLore(
+  books: readonly WorldBook[],
+  original: readonly WorldBook[],
+  card: CardPrompt,
+  ctx: LoreReadContext,
+  selected: ReadonlySet<string>,
+  workshopBooks: ReadonlySet<string> = new Set(),
+) {
+  const excluded = new Set<number>();
+  const creationOverrides: CreationOverrides = {};
+  const local: WorldBook[] = [];
+  const chosen = new Map<string, WorldBookEntry>();
+  const removeOriginal = (entry: WorldBookEntry) => {
+    const matching = card.lore.filter(
+      (e) => e.order === entry.order && deepEqualVars(e.keys, entry.key),
+    );
+    const sameText = matching.filter((e) => e.content.trim() === entry.content.trim());
+    const target =
+      sameText.length === 1
+        ? sameText[0]
+        : entry.key.length && matching.length === 1
+          ? matching[0]
+          : undefined;
+    if (target && target.id !== card.projection) excluded.add(target.id);
+  };
+  for (const book of books) {
+    if (book.partition === 'creative_workshop') {
+      if (!workshopBooks.has(book.id)) continue;
+      for (const entry of book.entries) {
+        if (!entry.enabled || (!nsfwEnabled() && isNsfwEntry(entry))) continue;
+        // 旧版安装未保存常驻标记，沿用无关键词时常驻的兼容口径。
+        const constant = entry.extra?.workshop?.constant ?? !entry.key.length;
+        if (constant || matchKeyword(entry, ctx.recentText)) chosen.set(entry.uid, entry);
+      }
+      continue;
+    }
+    const base = original.find((b) => b.id === book.id);
+    if (base === book || (book.builtIn && !base)) continue;
+    const entries = new Map(book.entries.map((e) => [e.uid, e]));
+    if (base && (base.partition === 'system_core' || base.partition === 'character')) {
+      // 启用范围由各存档创角选择决定。包中核心默认关闭，编辑器的 enabled 不代表本档是否选择。
+      for (const before of base.entries) {
+        const after = entries.get(before.uid);
+        if (!after || after.extra?.workshop || (!nsfwEnabled() && isNsfwEntry(after))) {
+          creationOverrides[before.uid] = null;
+          continue;
+        }
+        const edited = before.content !== after.content;
+        if (
+          !edited &&
+          before.order === after.order &&
+          before.selectiveLogic === after.selectiveLogic &&
+          deepEqualVars(before.key, after.key) &&
+          deepEqualVars(before.keysecondary, after.keysecondary)
+        )
+          continue;
+        creationOverrides[before.uid] = {
+          order: after.order,
+          keys: [...after.key],
+          secondary: [...after.keysecondary],
+          all: after.selectiveLogic === 3,
+          ...(edited ? { text: plainLore(after) } : {}),
+        };
+      }
+      continue;
+    }
+    for (const before of base?.entries ?? []) {
+      const after = entries.get(before.uid);
+      if (after && deepEqualVars(before, after)) entries.delete(before.uid);
+      else removeOriginal(before);
+    }
+    if (entries.size)
+      local.push({
+        ...book,
+        entries: [...entries.values()].filter((e) => !e.extra?.workshop && !selected.has(e.uid)),
+      });
+  }
+
+  const allowed = filterNsfwBooks(local, nsfwEnabled());
+  for (const route of ['story', 'direct_main']) {
+    const { entries, closures } = resolveLoreDependenciesForAgent(
+      route,
+      allowed,
+      ctx.recentText,
+      ctx,
+    );
+    for (const { key, entry } of entries) {
+      const activation = entry.extra?.lore?.activation;
+      const explicit =
+        activation?.locations?.some((k) => ctx.location.includes(k)) ||
+        activation?.keywords?.some((k) => ctx.recentText.includes(k)) ||
+        activation?.characters?.some((k) => ctx.recentText.includes(k));
+      const conditional =
+        entry.key.length ||
+        activation?.locations?.length ||
+        activation?.characters?.length ||
+        activation?.keywords?.length;
+      if (conditional && !explicit && !matchKeyword(entry, ctx.recentText)) continue;
+      for (const dep of closures.get(key) ?? []) chosen.set(dep.key, dep.entry);
+    }
+  }
+  const lore = [...chosen.values()]
+    .sort((a, b) => a.order - b.order)
+    .map(plainLore)
+    .filter(Boolean);
+  return {
+    lore,
+    excludedLore: [...excluded],
+    ...(Object.keys(creationOverrides).length ? { creationOverrides } : {}),
+  };
+}

@@ -2,6 +2,16 @@ import { applyPatches } from './patch';
 
 type Stat = Record<string, unknown>;
 
+// MVU 先识别一整块是否是操作数组，再对已识别命令逐条应用字段规则。
+function isPatchEntry(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Stat;
+  return (
+    typeof row.op === 'string' &&
+    (typeof row.path === 'string' || (row.op === 'move' && typeof row.to === 'string'))
+  );
+}
+
 // 补丁内的闭合标签、注释和旧命令都可能只是字符串，不参与外层扫描。
 function patchBoundary(raw: string, start: number) {
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|<\/JSONPatch\s*>/gi;
@@ -17,7 +27,13 @@ function readBlock(raw: string, start: number, index: number) {
   if (!boundary) throw new Error('第 ' + index + ' 个 JSONPatch 块未闭合');
   let operations: unknown;
   try {
-    operations = JSON.parse(raw.slice(start, boundary.index));
+    // 原卡允许更新块内部再包一层 Markdown 围栏。字符串内的反引号仍是普通数据。
+    const content = raw
+      .slice(start, boundary.index)
+      .trim()
+      .replace(/^```(?:json5?|ya?ml)?\s*/i, '')
+      .replace(/```$/, '');
+    operations = JSON.parse(content);
   } catch {
     throw new Error('第 ' + index + ' 个 JSONPatch 块的 JSON 无效');
   }
@@ -25,12 +41,12 @@ function readBlock(raw: string, start: number, index: number) {
   return { operations, end: boundary.end };
 }
 
-// Prime 的预填充可能已提供思考起始标签。只有正文前、紧邻正文或时间地点的
+// 模型的预填充可能已提供思考起始标签。只有正文前、紧邻正文或时间地点的
 // 结束标签才是补全边界。保护示例和 JSON 字符串，不能用里面的标签截掉真实回复。
 export function stripUnopenedThinking(raw: string): string {
-  if (!/<\/(?:recorder_thinking|thinking|think)>/i.test(raw)) return raw;
+  if (!/<\/(?:[a-z][\w-]{0,63}_thinking|thinking|think)>/i.test(raw)) return raw;
   const tokens =
-    /<!--|`+|<(jsonpatch|example|code|pre|reasoning|analysis|analyze|recorder_thinking|think|thinking|recorder_body|tp|gametxt)\b[^>]*>|<\/(?:recorder_thinking|thinking|think)>\s*(?=<(?:recorder_body|tp)(?:\s[^>]*)?>|<gametxt\s*>)/gi;
+    /<!--|`+|<(jsonpatch|example|code|pre|reasoning|analysis|analyze|[a-z][\w-]{0,63}_thinking|think|thinking|[a-z][\w-]{0,63}_body|tp|gametxt)\b[^>]*>|<\/(?:[a-z][\w-]{0,63}_thinking|thinking|think)>\s*(?=<(?:[a-z][\w-]{0,63}_body|tp)(?:\s[^>]*)?>|<gametxt\s*>)/gi;
   let token;
   while ((token = tokens.exec(raw))) {
     const tag = token[0];
@@ -55,11 +71,17 @@ export function stripUnopenedThinking(raw: string): string {
   return raw;
 }
 
-function parse(source: string, partial = false, requireBody = false) {
+function parse(
+  source: string,
+  mode: 'story' | 'preview' | 'discussion' = 'story',
+  requireBody = false,
+) {
+  const partial = mode !== 'story';
   const raw = stripUnopenedThinking(source);
   const operations: unknown[] = [];
+  const warnings: string[] = [];
   const tokens =
-    /<!--|`+|<\/?(?:recorder_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre|updatevariable|jsonpatch|direct_updates)\b[^>]*>|_\.(?:set|add|insert|delete|remove|move)\s*\(/gi;
+    /<!--|`+|<\/?(?:[a-z][\w-]{0,63}_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre|updatevariable|jsonpatch|direct_updates)\b[^>]*>|_\.(?:set|add|insert|delete|remove|move)\s*\(/gi;
   const ignored: string[] = [];
   let cursor = 0;
   let text = '';
@@ -82,18 +104,22 @@ function parse(source: string, partial = false, requireBody = false) {
         !ignored.length &&
         updateStart < 0 &&
         (tag === '<!--' ||
-          /<\/?(?:gametxt|jsonpatch|updatevariable)\b/i.test(raw.slice(token.index, end)))
+          /<\/?(?:gametxt|jsonpatch|updatevariable|options|action_options|summary|tp)\b/i.test(
+            raw.slice(token.index, end),
+          ))
       ) {
         text += raw.slice(cursor, token.index);
         cursor = tokens.lastIndex;
       }
       continue;
     }
-    const name = tag.match(/^<\/?(\w+)/)?.[1];
+    const name = tag.match(/^<\/?([\w-]+)/)?.[1];
     const closing = tag.startsWith('</');
     if (
       name &&
-      /^(recorder_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre)$/.test(name)
+      /^([a-z][\w-]{0,63}_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre)$/.test(
+        name,
+      )
     ) {
       if (!closing) {
         if (!ignored.length && updateStart < 0) text += raw.slice(cursor, token.index);
@@ -124,7 +150,11 @@ function parse(source: string, partial = false, requireBody = false) {
     } else if (name === 'jsonpatch') {
       if (closing || updateStart < 0) throw new Error('JSONPatch 不在有效更新区域');
       const result = readBlock(raw, tokens.lastIndex, ++block);
-      operations.push(...result.operations);
+      if (result.operations.every(isPatchEntry)) {
+        for (const operation of result.operations) operations.push(operation);
+      } else {
+        warnings.push('第 ' + block + ' 个 JSONPatch 块的操作结构无效，已跳过该块');
+      }
       tokens.lastIndex = result.end;
     } else {
       throw new Error('检测到混用的更新协议');
@@ -132,21 +162,23 @@ function parse(source: string, partial = false, requireBody = false) {
   }
   if (partial) {
     if (!ignored.length) text += raw.slice(cursor);
+    if (mode === 'discussion')
+      return { operations, choices: [], history: '', text: text.trim(), warnings: [] };
     const start = /<gametxt\s*>/i.exec(text);
-    const wrapper = requireBody && !start ? /<recorder_body\b[^>]*>/i.exec(text) : null;
-    // Prime 正文允许面板与排版标签。只截断协议边界，尚未闭合的单个标签留到下一帧。
+    const wrapper = requireBody && !start ? /<[a-z][\w-]{0,63}_body\b[^>]*>/i.exec(text) : null;
+    // 叙事正文允许面板与排版标签。只截断协议边界，尚未闭合的单个标签留到下一帧。
     const body = start
       ? text.slice(start.index + start[0].length)
       : wrapper
         ? text
             .slice(wrapper.index + wrapper[0].length)
             .replace(/^\s*<tp\b[^>]*>[\s\S]*?(?:<\/tp\s*>|$)/i, '')
-        : requireBody || /<(?:recorder_output|recorder_body)\b/i.test(text)
+        : requireBody || /<(?:[a-z][\w-]{0,63}_output|[a-z][\w-]{0,63}_body)\b/i.test(text)
           ? ''
           : text;
     const end = start
-      ? /<\/gametxt\s*>|<\/?recorder_(?:body|after_format|output)\b/i
-      : /<\/gametxt\s*>|<\/?recorder_(?:body|after_format|output)\b|<(?:summary|options|action_options|StatusPlaceHolderImpl)\b/i;
+      ? /<\/gametxt\s*>|<\/?[a-z][\w-]{0,63}_(?:body|after_format|output)\b/i
+      : /<\/gametxt\s*>|<\/?[a-z][\w-]{0,63}_(?:body|after_format|output)\b|<(?:summary|options|action_options|StatusPlaceHolderImpl)\b/i;
     const preview = body
       .split(end, 1)[0]
       .replace(/<[^<>]*$/, '')
@@ -157,23 +189,29 @@ function parse(source: string, partial = false, requireBody = false) {
   if (ignored.length) throw new Error(ignored[0] + ' 区域未闭合');
   if (!block) throw new Error('缺少 UpdateVariable 更新块');
   text += raw.slice(cursor);
+  // 有些渠道同时返回普通文本和工具正文。只显示第一份却提交两份操作会重复扣费或发放奖励。
+  // 在忽略示例、思考和补丁字符串之后再检查，不能在原文上按标签直接截取。
+  if (
+    (text.match(/<gametxt\s*>/gi)?.length ?? 0) > 1 ||
+    (text.match(/<[a-z][\w-]{0,63}_output\s*>/gi)?.length ?? 0) > 1
+  )
+    throw new Error('收到多份正文，无法确认对应的状态更新，请检查草稿');
   const story = text.match(/<gametxt\s*>([\s\S]*?)<\/gametxt\s*>/i);
-  if (!story && /<\/?(?:gametxt|recorder_body|recorder_output)\b/i.test(text))
+  if (!story && /<\/?(?:gametxt|[a-z][\w-]{0,63}_body|[a-z][\w-]{0,63}_output)\b/i.test(text))
     throw new Error('缺少完整的 gametxt 正文');
   const optionBlock = text.match(/<(options|action_options)\b[^>]*>([\s\S]*?)<\/\1\s*>/i);
-  const warnings: string[] = [];
   const choices =
     optionBlock?.[2]
       .split(/\r?\n/)
       .map((s) => s.trim().replace(/^(?:[-*]|[A-H1-9][.、)])\s*/i, ''))
       .filter(Boolean) ?? [];
   let plain = optionBlock ? text.replace(optionBlock[0], '') : text;
-  // 选项是可选展示模块。坏标签不应使有效的故事和变量交易失败，也不注入后续历史。
+  // 选项是可选展示模块。坏标签不应使有效的故事和变量更新失败，也不注入后续历史。
   if (/<\/?(?:options|action_options)\b/i.test(plain) || (optionBlock && !choices.length)) {
     warnings.push('行动选项格式不完整，已忽略该模块，可继续自由输入');
     plain = plain
       .replace(
-        /<(?:options|action_options)\b[^>]*>[\s\S]*?(?=<\/?(?:gametxt|recorder_\w+|summary|StatusPlaceHolderImpl)\b|$)/gi,
+        /<(?:options|action_options)\b[^>]*>[\s\S]*?(?=<\/?(?:gametxt|[a-z][\w-]{0,63}_\w+|summary|StatusPlaceHolderImpl)\b|$)/gi,
         '',
       )
       .replace(/<\/(?:options|action_options)\s*>/gi, '');
@@ -191,22 +229,29 @@ function parse(source: string, partial = false, requireBody = false) {
 
 /** 流式预览与存档历史共用回复分区，不把思考里的示例当正文或当前变量。 */
 export function storyPreview(raw: string, requireBody = false): string {
-  return parse(raw, true, requireBody).text;
+  return parse(raw, 'preview', requireBody).text;
+}
+
+/** 讨论不执行更新协议。只保留首个更新块之前、示例和思考区之外的回答。 */
+export function discussionText(raw: string): string {
+  return parse(raw, 'discussion').text;
+}
+
+/** 编辑只读取展示字段和校验协议边界，不应用指令或触发原卡自动化。 */
+export function editedReply(raw: string) {
+  const { text, choices } = parse(raw);
+  if (!text) throw new Error('缺少正文');
+  return { text, choices };
 }
 
 export function historyText(raw: string): string {
   return parse(raw).history;
 }
 
-/** 仅在整楼解析、逐步转换和交易核对全部成功后返回候选状态。 */
-export function settle(
-  stat: Stat,
-  raw: string,
-  normalize: (v: Stat) => Stat,
-  options: { opening?: boolean } = {},
-) {
+/** 整楼格式通过后按顺序应用命令，保留原始操作和原卡的转换记录。 */
+export function settle(stat: Stat, raw: string, normalize: (v: Stat) => Stat) {
   const { operations, text, choices, warnings } = parse(raw);
-  const patched = applyPatches(stat, operations, normalize, options.opening === true);
+  const patched = applyPatches(stat, operations, normalize);
   return {
     ...patched,
     warnings: [...warnings, ...patched.warnings],

@@ -17,19 +17,13 @@ export interface LoreEntry {
 
 export type MessagePiece = TurnMessage & { ids: string[] };
 
-export interface PrimeOptions {
-  slots: Record<string, string>;
-  /** 来自原始预设的最终模板条目，不能由历史或其它提示中的同名标签替代。 */
-  outputTemplateId?: string;
-  /** 仅对提供外貌档位、而原卡未读取该宏的组合启用。 */
-  appearance?: { explicit: boolean };
-  summary: boolean;
-  skipRecentSummary?: boolean;
-  retell: boolean;
-  discussion: boolean;
-  stop?: string[];
-  bodyPool?: import('../body-pool').BodyPool;
-  omitWords?: string[];
+export interface PromptPlugin {
+  definition: import('../../types/types-content').TurnPresetPlugin;
+  options: Record<string, unknown>;
+  macros?: Record<string, string>;
+  variables?: Record<string, string>;
+  requireBody?: boolean;
+  background?: boolean;
 }
 
 export interface CardPrompt {
@@ -37,24 +31,28 @@ export interface CardPrompt {
   cachePolicy?: import('../../types/types-api').DirectCachePolicy;
   user: string;
   character: string;
+  /** 卡片提供的可选资料，仅用于需要人物背景的离线编排。 */
+  profile?: { persona?: string; description?: string; personality?: string; scenario?: string };
   preset: string;
   context: number;
-  sampling: Record<string, number>;
+  sampling: Record<string, number | string>;
+  /** 后台任务沿用预设基础参数，不继承仅针对当轮回复的推理偏好。 */
+  backgroundSampling?: Record<string, number | string>;
   blocks: Array<TurnMessage & { id: string; marker: boolean; depth: number | null }>;
   lore: LoreEntry[];
   regex: string[];
   projection: number;
   /** 从内容包或用户配置导入的预设不作为可执行模板。 */
   dataOnly?: boolean;
-  /** 个人预设未声明 Prime 外貌档位时，也遵守玩家的内容偏好。 */
-  plainAppearance?: boolean;
-  prime?: PrimeOptions;
+  stop?: string[];
+  discussion?: boolean;
+  plugin?: PromptPlugin;
 }
 
 export interface PromptHistory {
   id?: string;
   kind: 'opening' | 'story' | 'local';
-  data: { input: string; raw: string };
+  data: { input: string; raw: string; creation?: import('../creation').CreatedRole };
 }
 
 export type TemplateState = {
@@ -76,9 +74,9 @@ export interface PromptTrace {
   sources: Array<{ ids: string[]; estimatedTokens: number }>;
   estimatedTokens: number;
   omittedMessages: number;
-  /** 与 sources、prime 使用相同的历史消息序号，只记录预算裁剪。 */
+  /** 与 sources、filters 使用相同的历史消息序号，只记录预算裁剪。 */
   omittedHistory?: string[];
-  prime?: { summaries: string[]; filteredInputs: string[] };
+  filters?: { summaries: string[]; filteredInputs: string[] };
   budget?: { context: number; output: number; omittedTokens: number };
   sticky?: Record<string, number>;
   seed: number;

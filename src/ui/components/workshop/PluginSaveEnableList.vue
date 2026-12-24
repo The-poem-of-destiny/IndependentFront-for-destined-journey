@@ -7,23 +7,18 @@
  *   停用直接 `disableForSave`（撤销本机确认 + 从启用轴拿掉）。
  * - 「需要重新确认」：存档勾着、本机也装了，但本机确认缺失或作废（导入的存档 / network 变了）。
  * - 「已启用但未安装」：存档勾着、本机没装 —— 数据原样保留，这里只提示。
- * - 每个插件一个「清除此插件在本存档的数据」（save-profile `clearPluginSaveData`，先确认）。
- *
- * 启用 / 停用要求存档已在 `game.saves` 里（plugin-store 的约定），所以挂载时缺就先 `loadSaves()`。
+ * - 清除数据只处理选中楼层档的本插件笔记，操作前需确认。
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import type { PluginRecord } from '@engine/types/types-plugin';
-import { clearPluginSaveData } from '@engine/state/save-profile';
 import AppButton from '../shared/AppButton.vue';
 import PluginRiskConfirmModal from './PluginRiskConfirmModal.vue';
-import { useGameStore } from '../../stores/game-store';
 import { usePluginStore } from '../../stores/plugin-store';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
 
 const props = defineProps<{ saveId: string }>();
 
-const game = useGameStore();
 const plugins = usePluginStore();
 const ui = useUIStore();
 
@@ -32,24 +27,32 @@ const pendingIds = ref<string[]>([]);
 /** 正在等短版确认的插件 */
 const confirming = ref<PluginRecord | null>(null);
 
-const save = computed(() => game.saves.find((s) => s.id === props.saveId) ?? null);
-const enabledIds = computed<string[]>(() => save.value?.metadata?.enabledPluginIds ?? []);
+const save = computed(() => plugins.floorSaves.find((s) => s.saveId === props.saveId) ?? null);
+const enabledIds = computed<string[]>(() => save.value?.enabledPluginIds ?? []);
 const reconfirmIds = computed(() => new Set(plugins.needsReconfirm(props.saveId).map((r) => r.id)));
 const reconfirmList = computed(() => plugins.needsReconfirm(props.saveId));
 const missingIds = computed(() => plugins.enabledButNotInstalled(props.saveId));
 
 async function ensureSaveLoaded() {
-  if (!props.saveId || game.saves.some((s) => s.id === props.saveId)) return;
+  if (!props.saveId || save.value) return;
   loading.value = true;
   try {
-    await game.loadSaves();
+    await plugins.loadFloorSaves();
+  } catch {
+    ui.toast('读取存档失败，请重试', 'error');
   } finally {
     loading.value = false;
   }
 }
 
 onMounted(ensureSaveLoaded);
-watch(() => props.saveId, ensureSaveLoaded);
+watch(
+  () => props.saveId,
+  () => {
+    confirming.value = null;
+    void ensureSaveLoaded();
+  },
+);
 
 function isPending(id: string): boolean {
   return pendingIds.value.includes(id);
@@ -102,17 +105,17 @@ function onCancel() {
 
 async function clearData(id: string, name: string) {
   if (isPending(id)) return;
+  const saveId = props.saveId;
   const ok = await confirmDialog({
     title: '清除插件数据',
     message: `清除「${name}」在本存档里保存的全部数据？此操作不可撤销，其他存档不受影响。`,
     confirmLabel: '清除',
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || props.saveId !== saveId) return;
   await withPending(id, async () => {
     try {
-      await clearPluginSaveData(props.saveId, id);
-      await game.refreshFromDb(props.saveId);
+      await plugins.clearFloorData(saveId, id);
       ui.toast(`已清除「${name}」在本存档的数据`, 'success');
     } catch (e) {
       ui.toast(`清除失败：${e instanceof Error ? e.message : String(e)}`, 'error');

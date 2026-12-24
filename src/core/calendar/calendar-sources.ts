@@ -7,7 +7,7 @@
 import type { CharacterState } from '../types/types';
 import type { CalendarItem, CalendarUserEntry } from '../types/types-calendar';
 import type { CollectedLoreKeyDate } from '../content/lore-key-dates';
-import { hasGivenBirthday } from '../character/character-age';
+import { cardBirthday, hasGivenBirthday } from '../character/character-age';
 
 /** 世界书关键日期 → 节庆项。`public: false` 的不自动出现在日历上。 */
 export function deriveFestivalItems(collected: readonly CollectedLoreKeyDate[]): CalendarItem[] {
@@ -34,18 +34,27 @@ export function deriveFestivalItems(collected: readonly CollectedLoreKeyDate[]):
  * 已登场的主角与 NPC 的生日。只收「生日是给定的」角色：没给生日的角色锚点里是兜底的
  * 1 月 1 日，全收进来会让那一天堆满路人。
  */
-export function deriveBirthdayItems(characters: readonly CharacterState[]): CalendarItem[] {
+export function deriveBirthdayItems(
+  characters: readonly CharacterState[],
+  card = false,
+): CalendarItem[] {
   const items: CalendarItem[] = [];
   for (const character of characters) {
     if (character.type !== 'player' && character.type !== 'npc') continue;
     const anchor = character.ageAnchor;
-    if (!anchor || !hasGivenBirthday(character)) continue;
+    // 原卡允许只给生日不填年龄。此时显示日期，但不能推算年龄或沿用兜底日期。
+    const birthday = card
+      ? cardBirthday(character)
+      : hasGivenBirthday(character)
+        ? anchor
+        : undefined;
+    if (!birthday) continue;
     items.push({
       key: `birthday:${character.id}`,
       kind: 'birthday',
       title: character.name,
-      when: { precision: 'day', start: { month: anchor.month, day: anchor.day } },
-      ageAnchor: { ...anchor },
+      when: { precision: 'day', start: { month: birthday.month, day: birthday.day } },
+      ...(anchor ? { ageAnchor: { ...anchor } } : {}),
     });
   }
   return items;

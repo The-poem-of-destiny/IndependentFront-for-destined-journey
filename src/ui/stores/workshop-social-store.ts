@@ -58,7 +58,7 @@ export { decodeJwtPayload };
 // 常量
 // ═══════════════════════════════════════════════════════════
 
-/** localStorage 键。只存 `{ token }` —— user 每次解码，不留会过期的快照（D20） */
+/** 只保存社区源和 token。用户信息每次解码，不留会过期的快照（D20）。 */
 export const WORKSHOP_AUTH_STORAGE_KEY = 'workshop-auth';
 
 /**
@@ -274,7 +274,9 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
   const lastFiredAt = new Map<string, number>();
   /** 单飞：登录期间重复点「登录」共用同一个 Promise（D19） */
   let loginTask: Promise<WorkshopLoginOutcome> | null = null;
-  let initialized = false;
+  let apiBase: string | undefined;
+  let loginController: AbortController | undefined;
+  let accountVersion = 0;
 
   // ───────────────────────────────────────────
   // 启动
@@ -291,10 +293,13 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
    *    就是要重新登录。
    */
   function init(): void {
-    if (initialized) return;
-    initialized = true;
-    setWorkshopAuthTokenProvider(() => token.value);
-    restoreFromStorage();
+    const current = getWorkshopApiBase();
+    if (apiBase === current) return;
+    if (apiBase !== undefined) resetSession();
+    apiBase = current;
+    // 内容包可在两次挂载间切换。发请求时再核对一次，避免新源收到旧凭据。
+    setWorkshopAuthTokenProvider(() => (apiBase === getWorkshopApiBase() ? token.value : null));
+    if (apiBase) restoreFromStorage();
   }
 
   function restoreFromStorage(): void {
@@ -318,8 +323,10 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
       if (!text) return null;
       const parsed: unknown = JSON.parse(text);
       if (typeof parsed === 'object' && parsed !== null) {
-        const value = (parsed as { token?: unknown }).token;
-        if (typeof value === 'string' && value.trim()) return value;
+        // 未记录社区源的旧登录态无法判断归属，需要重新授权。
+        const saved = parsed as { apiBase?: unknown; token?: unknown };
+        if (saved.apiBase === apiBase && typeof saved.token === 'string' && saved.token.trim())
+          return saved.token;
       }
     } catch {
       // 手改坏的、上个版本写的别的形状 —— 当作没登录，绝不抛
@@ -331,7 +338,7 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
     const store = storage();
     if (!store) return;
     try {
-      store.setItem(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ token: token.value }));
+      store.setItem(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ apiBase, token: token.value }));
     } catch {
       // 配额满 / 隐私模式：登录在本次会话内仍然有效，只是刷新后要重登
     }
@@ -369,8 +376,7 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
     token.value = nextToken;
     user.value = snapshot ?? parseAuthUser(decodeJwtPayload(nextToken));
     persistToken();
-    overrides.value = {};
-    clearWorkshopCache();
+    resetSocial();
   }
 
   /**
@@ -381,14 +387,26 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
    * 路径（断网时难道要拒绝登出？）。丢掉本地 token 就是登出的全部含义。
    */
   function logout(): void {
+    if (token.value && readStoredToken() === token.value) clearStoredToken();
+    resetSession();
+  }
+
+  function resetSession(): void {
+    loginController?.abort();
+    loginController = undefined;
+    loginTask = null;
     token.value = null;
     user.value = null;
+    loginPhase.value = 'idle';
+    loginError.value = null;
+    resetSocial();
+  }
+
+  function resetSocial(): void {
+    accountVersion++;
     overrides.value = {};
     inflight.value = {};
     lastFiredAt.clear();
-    loginPhase.value = 'idle';
-    loginError.value = null;
-    clearStoredToken();
     // 已登录桶里的响应含个性化旗标，登出后一条都不该再被读到（§3.3）
     clearWorkshopCache();
   }
@@ -419,18 +437,28 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
    * 否则连点两下「登录」会开出两个弹窗、两把 state，第二把把第一把顶掉。
    */
   async function login(): Promise<WorkshopLoginOutcome> {
+    init();
+    if (!apiBase) return finishLogin({ status: 'failed', message: '尚未配置工坊社区源' });
     if (loginTask) return loginTask;
-    loginTask = runLogin().finally(() => {
-      loginTask = null;
+    const controller = new AbortController();
+    loginController = controller;
+    loginTask = runLogin(apiBase, controller.signal).finally(() => {
+      if (loginController === controller) {
+        loginTask = null;
+        loginController = undefined;
+      }
     });
     return loginTask;
   }
 
-  async function runLogin(): Promise<WorkshopLoginOutcome> {
+  async function runLogin(source: string, signal: AbortSignal): Promise<WorkshopLoginOutcome> {
     loginPhase.value = 'pending';
     loginError.value = null;
 
-    const ticket = await startLogin();
+    const cancelled = { status: 'failed', message: '工坊登录已取消，请重新登录' } as const;
+    const current = () => !signal.aborted && source === getWorkshopApiBase();
+    const ticket = await startLogin({ signal });
+    if (!current()) return signal.aborted ? cancelled : finishLogin(cancelled);
     if (!ticket.ok) return finishLogin({ status: 'failed', message: ticket.error.message });
 
     // 开弹窗前先验地址（见 isAllowedLoginUrl）—— 这个 URL 由上游响应说了算，
@@ -475,10 +503,15 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
         unsubscribe();
         if (timer !== undefined) clearInterval(timer);
         if (deadline !== undefined) clearTimeout(deadline);
-        resolve(finishLogin(outcome));
+        signal.removeEventListener('abort', cancel);
+        resolve(signal.aborted ? cancelled : finishLogin(outcome));
       };
+      const cancel = () => settle(cancelled);
+      signal.addEventListener('abort', cancel, { once: true });
 
       const succeed = (nextToken: string, snapshot: WorkshopAuthUser | null): void => {
+        if (settled) return;
+        if (!current()) return cancel();
         adopt(nextToken, snapshot);
         settle({ status: 'success', user: user.value });
       };
@@ -494,10 +527,12 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
       // ── 兜底: 2 秒轮询（弹窗环境拿不到 message 时的唯一出路）──
       timer = setInterval(() => {
         if (settled || polling) return;
+        if (!current()) return cancel();
         polling = true;
-        void pollLogin(ticket.data.state)
+        void pollLogin(ticket.data.state, { signal })
           .then((res) => {
             if (settled) return; // 快路径已经赢了，这一发的结果直接丢
+            if (!current()) return cancel();
             if (!res.ok) return; // 传输层抖动（断网/超时）→ 继续轮，别把登录判死
             if (res.data.phase === 'success') {
               succeed(res.data.token, res.data.user);
@@ -597,7 +632,9 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
   ): Promise<WorkshopToggleOutcome> {
     const id = (projectId ?? '').trim();
     if (!id) return { status: 'failed', message: '缺少项目 id' };
+    init();
     if (!token.value) return { status: 'unauthorized' };
+    const version = accountVersion;
 
     const key = toggleKeyOf(id, kind);
     if (inflight.value[key]) return { status: 'skipped', reason: 'busy' };
@@ -617,6 +654,9 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
 
     try {
       const res = kind === 'like' ? await clientToggleLike(id) : await clientToggleSubscribe(id);
+      // 旧源的在途响应不能回写新源的计数，也不能因旧源 401 清掉新登录。
+      if (apiBase !== getWorkshopApiBase() || version !== accountVersion)
+        return { status: 'unauthorized' };
 
       if (!res.ok) {
         rollback(id, kind, base, previous);
@@ -642,9 +682,11 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
       writeOverride(id, corrected);
       return { status: 'ok', social: corrected };
     } finally {
-      const next = { ...inflight.value };
-      delete next[key];
-      inflight.value = next;
+      if (version === accountVersion) {
+        const next = { ...inflight.value };
+        delete next[key];
+        inflight.value = next;
+      }
     }
   }
 

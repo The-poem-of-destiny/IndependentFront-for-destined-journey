@@ -15,6 +15,7 @@
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useCardSettings } from '../settings/card-settings';
 import { useContentStore } from '../../stores/content-store';
 import { useUIStore } from '../../stores/ui-store';
 import AppButton from './AppButton.vue';
@@ -23,6 +24,7 @@ import { confirmAndUninstallPack } from '../settings/pack-uninstall-flow';
 import { describeDevContentNotices } from '../../lib/dev-content-source';
 import { PACK_SAVES_IN_USE_MESSAGE } from '../../lib/save-tab-lock';
 
+const cardSettings = useCardSettings();
 const content = useContentStore();
 const ui = useUIStore();
 
@@ -70,7 +72,7 @@ async function detectLocalScale(): Promise<void> {
 }
 
 onMounted(() => {
-  void detectLocalScale();
+  if (!cardSettings.value) void detectLocalScale();
 });
 
 /** §5.8 检测：占位态 + 本地规模远超占位阈值 → 横幅切「检测到本地真实内容」措辞 */
@@ -79,6 +81,14 @@ const detectedLegacyContent = computed(() => localEntryScale.value > PLACEHOLDER
 /** 是否渲染横幅（pack 态 + 无 activePackId 时不渲染：T7 落地前的占位） */
 const visible = computed(() => {
   const st = content.contentStatus;
+  // 原卡分区已有安装和卸载操作，只保留授权、异常和来源冲突提示。
+  if (
+    cardSettings.value &&
+    !content.protectedPack &&
+    !packSuppressed.value &&
+    (st === 'pack' || st === 'placeholder')
+  )
+    return false;
   if (st === 'pack' || st === 'needs_attention') {
     return content.activePackId !== null || devLine.value !== null;
   }
@@ -176,10 +186,15 @@ async function uninstallPack() {
   try {
     const result = await confirmAndUninstallPack({
       protectedPack: content.protectedPack,
+      cardSession: cardSettings.value,
       uninstallPack: (opts) => content.uninstallPack(opts),
     });
     if (result.status === 'cancelled') return;
-    if (result.status === 'uninstalled') ui.toast('内容包已卸载，已回到演示级占位内容', 'success');
+    if (result.status === 'uninstalled')
+      ui.toast(
+        cardSettings.value ? '内容包已卸载，存档已保留' : '内容包已卸载，已回到演示级占位内容',
+        'success',
+      );
     else if (result.status === 'busy') ui.toast('另一次内容包操作正在进行，请稍后再试', 'error');
     else if (result.status === 'saves_in_use') ui.toast(PACK_SAVES_IN_USE_MESSAGE, 'error');
     else ui.toast('卸载失败', 'error');

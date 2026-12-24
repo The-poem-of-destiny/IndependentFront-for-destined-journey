@@ -123,21 +123,11 @@ describe('ChatFlow 逐节演出', () => {
     game.characters = [];
     game.pendingOptions = [];
     useSettingsStore().settings.imageGenMode = 'off';
-    useSettingsStore().settings.stagedNarrative = true;
     useSettingsStore().settings.stagedControlsCollapsed = false;
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('开关关：整段原渲染，没有演出容器与小条', async () => {
-    useSettingsStore().settings.stagedNarrative = false;
-    const { wrapper } = await mountWithFresh(storyMsg('a1'));
-    expect(wrapper.find('.staged-narrative').exists()).toBe(false);
-    expect(wrapper.find('.stage-bar').exists()).toBe(false);
-    const row = wrapper.find('.bubble-row-narrative[data-message-id="a1"]');
-    expect(row.text()).toContain(S3);
   });
 
   it('非直出模式不演', async () => {
@@ -241,9 +231,8 @@ describe('ChatFlow 逐节演出', () => {
     await flushPromises();
     expect(sectionTexts(wrapper)).toEqual([S1]);
 
-    // 点在按钮上（这颗「演出」是禁用的当前态）不推进
-    const fullBtn = wrapper.findAll('.stage-bar button').find((b) => b.text() === '演出');
-    await fullBtn!.trigger('click');
+    // 收起控制条只隐藏按钮，不推进正文。
+    await wrapper.get('.stage-collapse').trigger('click');
     expect(sectionTexts(wrapper)).toEqual([S1]);
 
     // 都撤掉之后正常推进
@@ -390,13 +379,16 @@ describe('ChatFlow 逐节演出', () => {
     expect(sectionTexts(wrapper)).toEqual([S1, S2, S3]);
   });
 
-  it('「全文」关掉演出设置，回到整段显示', async () => {
-    const { wrapper } = await mountWithFresh(storyMsg('a1'), { isGenerating: false });
-    const full = wrapper.findAll('.stage-bar button').find((b) => b.text() === '全文');
-    await full!.trigger('click');
-    expect(useSettingsStore().settings.stagedNarrative).toBe(false);
-    expect(wrapper.find('.staged-narrative').exists()).toBe(false);
-    expect(ui.toast).toHaveBeenCalled();
+  it('全部显示只跳过当前楼，不关闭下一楼的演出', async () => {
+    const { wrapper, messages } = await mountWithFresh(storyMsg('a1'), { isGenerating: false });
+    expect(wrapper.get('.stage-bar').text()).not.toContain('全文');
+    const skip = wrapper.findAll('.stage-bar button').find((b) => b.text().includes('全部显示'));
+    await skip!.trigger('click');
+    expect(sectionTexts(wrapper)).toEqual([S1, S2, S3]);
+    messages.push(userMsg('u2', '继续'), storyMsg('a2'));
+    await flushPromises();
+    expect(wrapper.get('[data-message-id="a2"]').text()).toContain(S1);
+    expect(wrapper.get('[data-message-id="a2"]').text()).not.toContain(S2);
   });
 
   it('草稿：只放完整的节、追上时显示等待；清预览后仍在；交接给正式消息不回退不重放', async () => {

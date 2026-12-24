@@ -5,10 +5,14 @@ import { fromEpochMinutes, formatGameTime } from '@engine/time/time-system';
 import { useGameStore } from '../../stores/game-store';
 import { buildThreadDisplayView, threadStatusLabel } from './plot-thread-view';
 
+import { useFloorPlot } from '../../lib/floor-plot';
 const game = useGameStore();
+const floor = useFloorPlot();
 
 /** 🔴 只派生只读视图：不建第二份持久 store（实施计划 T5：从 saveProfile 派生） */
-const flags = computed(() => (game.saveProfile ? getPlotThreadFlags(game.saveProfile) : null));
+const flags = computed(() =>
+  floor.value ? floor.value.flags : game.saveProfile ? getPlotThreadFlags(game.saveProfile) : null,
+);
 
 // ═══ 剧透模式 + 逐条临时 peek（会话内存态，不写库；关剧透/切档即清） ═══
 const spoilerMode = ref(false);
@@ -18,7 +22,7 @@ watch(spoilerMode, (on) => {
   if (!on) peeked.value = new Set();
 });
 watch(
-  () => game.activeSaveId,
+  () => floor.value?.saveId ?? game.activeSaveId,
   () => {
     spoilerMode.value = false;
     peeked.value = new Set();
@@ -53,7 +57,7 @@ function visibleRefs(refs: string[]): string[] {
   });
 }
 
-const gameTime = computed(() => game.saveProfile?.gameTime);
+const gameTime = computed(() => (floor.value ? floor.value.time : game.saveProfile?.gameTime));
 
 function nodeTimeLabel(seededAt: number): string {
   if (!gameTime.value) return '';

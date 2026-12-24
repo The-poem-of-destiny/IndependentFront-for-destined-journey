@@ -39,6 +39,24 @@ describe('新档楼层存储', () => {
     await Dexie.delete(name);
   });
 
+  it('继续入口只读取存档编号和更新时间，切换分支更新排序，读档不会改排序', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(10);
+    await store.start('第二档', opening);
+    time.mockReturnValue(20);
+    await store.commit('档', initial, '0', '甲', accepted);
+    time.mockReturnValue(30);
+    await store.commit('第二档', initial, '0', '乙', declined);
+    await other.read('档');
+    expect(await other.saveIndex()).toEqual([
+      { id: '档', updatedAt: 20 },
+      { id: '第二档', updatedAt: 30 },
+    ]);
+    time.mockReturnValue(40);
+    await store.checkout('档', { headId: '甲', revision: 1 }, '0');
+    expect((await other.saveIndex())[1]).toEqual({ id: '档', updatedAt: 40 });
+    expect((await other.list())[1]?.saveId).toBe('档');
+  });
+
   it('建档后完整恢复第 0 楼，重复建档不能覆盖进度', async () => {
     expect(await store.read('空')).toBeUndefined();
     const root = { id: '0', saveId: '档', parentId: null, data: opening };
@@ -177,6 +195,19 @@ describe('新档楼层存储', () => {
     expect((await other.read('档'))?.head).toEqual({ headId: '甲', revision: 1 });
   });
 
+  it('没有创角资料的旧档区分未设置和明确清空的工坊选择', async () => {
+    expect((await store.list())[0].workshopEntries).toBeUndefined();
+    const entry = { uid: 'workshop:p1', name: '测试项目', keys: [], order: 0 };
+    await store.annotate('档', initial, (notes) => {
+      notes.workshopEntries = [entry];
+    });
+    expect((await store.list())[0].workshopEntries).toEqual([entry]);
+    await store.annotate('档', initial, (notes) => {
+      notes.workshopEntries = [];
+    });
+    expect((await store.list())[0].workshopEntries).toEqual([]);
+  });
+
   it('目录和指定父楼预览不改活动指针，当前对话只含本分支的原始消息', async () => {
     expect(await store.branch('空')).toBeUndefined();
     const local = { ...accepted, runtime: { kind: 'local' } };
@@ -202,7 +233,13 @@ describe('新档楼层存储', () => {
     });
     await expect(store.branch('档', '未知')).rejects.toThrow('指定的楼层');
     expect(await store.list()).toEqual([
-      { saveId: '档', head, contentId: opening.contentId, text: declined.text },
+      {
+        saveId: '档',
+        head,
+        contentId: opening.contentId,
+        text: declined.text,
+        updatedAt: expect.any(Number),
+      },
     ]);
   });
 

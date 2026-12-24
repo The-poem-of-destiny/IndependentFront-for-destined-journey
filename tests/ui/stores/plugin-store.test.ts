@@ -9,6 +9,8 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { FloorStore } from '@engine/turn/floor-store';
+import { forgetFloorPlugins } from '@ui/lib/floor-plugin-saves';
 import {
   clearAllData,
   getSave,
@@ -194,6 +196,62 @@ afterEach(() => {
 
 // ─── 测试 ───
 
+describe('按楼层档管理插件', () => {
+  it('确认与加固分开持久化，工坊选择独立，停用、删档清除本机确认', async () => {
+    putLocalPlugin();
+    const manager = usePluginStore();
+    await installed(manager);
+    await manager.ensureSelfCheck();
+    const floors = new FloorStore();
+    try {
+      const root = {
+        contentId: 'demo',
+        input: '',
+        raw: '',
+        text: '',
+        stat: {},
+        runtime: {},
+        operations: [],
+      };
+      await floors.start('first', root);
+      await floors.start('second', root);
+      await manager.loadFloorSaves();
+      expect(manager.floorSaves.map((s) => s.saveId).sort()).toEqual(['first', 'second']);
+      expectFailure(await manager.enableForSave(SAVE_ID, PLUGIN_ID, CONFIRMED), 'NO_SAVE');
+      expectFailure(
+        await manager.enableForSave('first', PLUGIN_ID, { confirmed: false }),
+        'NEEDS_CONFIRMATION',
+      );
+      expect(await manager.enableForSave('first', PLUGIN_ID, CONFIRMED)).toEqual({ ok: true });
+      expect(manager.isEffectivelyEnabled('first', PLUGIN_ID)).toBe(true);
+      expect(manager.isEffectivelyEnabled('second', PLUGIN_ID)).toBe(false);
+      const entries = [
+        { uid: 'user:creative_workshop/mine', name: '扩展', keys: [], order: 1, content: '资料' },
+      ];
+      await manager.setWorkshopEntries('first', entries);
+      expect((await floors.read('first'))?.notes).toMatchObject({
+        pluginHardened: true,
+        enabledPluginIds: [PLUGIN_ID],
+        workshopEntries: entries,
+      });
+      expect((await floors.read('second'))?.notes?.enabledPluginIds).toBeUndefined();
+      expect((await getSave(SAVE_ID))?.metadata?.enabledPluginIds).toBeUndefined();
+      expect(await manager.disableForSave('first', PLUGIN_ID)).toEqual({ ok: true });
+      expect((await floors.read('first'))?.notes).toMatchObject({
+        pluginHardened: true,
+        enabledPluginIds: [],
+        workshopEntries: entries,
+      });
+      expect((await getPluginRecord(PLUGIN_ID))?.saveConsents.first).toBeUndefined();
+      await manager.enableForSave('first', PLUGIN_ID, CONFIRMED);
+      await forgetFloorPlugins('first');
+      expect(manager.isEffectivelyEnabled('first', PLUGIN_ID)).toBe(false);
+      expect((await getPluginRecord(PLUGIN_ID))?.saveConsents.first).toBeUndefined();
+    } finally {
+      floors.close();
+    }
+  });
+});
 describe('安装与更新必须经过确认', () => {
   it('未确认时拒绝安装，什么也不写', async () => {
     putLocalPlugin();

@@ -1,6 +1,7 @@
 import type { FloorData } from '../floor-store';
+import type { JournalProjection } from '../preset-journal';
 import type { ReplayRules } from '../replay';
-import type { TurnMessage } from '../transport';
+import type { TurnMessage, OutputTool } from '../transport';
 import type {
   CardPrompt,
   MessagePiece as Piece,
@@ -14,8 +15,16 @@ import { historyText } from '../settle';
 import { createMacros } from './macros';
 import { renderTemplates } from './templates';
 import { selectLore } from './world';
-import { presetFields, primeAppearance, primeMessages } from './prime-messages';
+import { creationLore } from './creation-lore';
+import {
+  activeRole,
+  creationContext,
+  scopedCardPrompt,
+  withoutWorkshopSnapshots,
+} from '../creation';
+import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
+import { renderFloorPluginPrompt } from '../../plugins/floor-plugin-prompt';
 
 type Injection = TurnMessage & {
   should_scan: boolean;
@@ -23,7 +32,18 @@ type Injection = TurnMessage & {
   depth: number;
   position: string;
 };
-type Options = {
+export type TurnSupplements = {
+  /** 建档时选作核心的工坊项目仍在本档启用时，使用已装版本的名称。 */
+  workshopCoreName?: string;
+  creationOverrides?: import('./creation-lore').CreationOverrides;
+  plugins?: import('../../types/types-plugin').PluginPromptInputs;
+  memories?: string[];
+  lore?: string[];
+  excludedLore?: number[];
+  events?: string[];
+};
+type Options = TurnSupplements & {
+  journal?: JournalProjection;
   cache?: { scope: string; history: CommittedHistory };
   seed: number;
   context?: number;
@@ -51,7 +71,7 @@ function historyMessages(
       throw new Error('历史消息含未处理的更新块');
     return content;
   };
-  const chat = history.filter((row) => row.kind !== 'local');
+  const chat = history.filter((row) => row.kind !== 'local' && !row.data.creation);
   const cached = cache?.history.project(cache.scope, chat, render);
   if (cached) trace.cachedHistory = cached.hits;
   for (const [index, item] of chat.entries()) {
@@ -105,9 +125,13 @@ export async function assemblePrompt(
   input: string,
   options: Options,
 ) {
-  const card = rules.prompt;
-  if (!card || !rules.geo || parent.contentId !== rules.contentId)
+  if (!rules.prompt || !rules.geo || parent.contentId !== rules.contentId)
     throw new Error('缺少匹配的卡片、地理或预设');
+  const creation = withoutWorkshopSnapshots(
+    activeRole(history[0]?.data.creation, parent.runtime.meta),
+    options.workshopCoreName,
+  );
+  const card = scopedCardPrompt(rules.prompt, creation);
   if (!input.trim()) throw new Error('缺少本轮玩家输入');
   const trace: PromptTrace = {
     preset: card.preset,
@@ -124,10 +148,37 @@ export async function assemblePrompt(
     parent.runtime.template ?? { macros: {}, locals: {}, sticky: {} },
   ) as TemplateState;
   const expand = createMacros(card, state.macros, trace);
-  const past = historyMessages(card, history, input, trace, options.cache);
+  const hidden = new Set(options.journal?.hiddenIds ?? []);
+  const past = historyMessages(
+    card,
+    history.filter((h) => !h.id || !hidden.has(h.id)),
+    input,
+    trace,
+    options.cache,
+  );
+  for (const record of options.journal?.discussions ?? []) {
+    past.splice(
+      past.length - 1,
+      0,
+      { role: 'user', content: record.input, ids: ['discussion.' + record.id + '.question'] },
+      { role: 'assistant', content: record.text, ids: ['discussion.' + record.id + '.answer'] },
+    );
+  }
   const injections = (parent.runtime.prompts ?? []) as Injection[];
+  const ignored = new Set(options.excludedLore);
+  const creationText = new Map<number, string>();
+  const lore = creation
+    ? creationLore(
+        card.lore,
+        creation,
+        rules.creationEntries ?? [],
+        parent.stat,
+        options.creationOverrides,
+        creationText,
+      )
+    : card.lore;
   const { selected, sticky } = selectLore(
-    card.lore,
+    ignored.size ? lore.filter((entry) => !ignored.has(entry.id)) : lore,
     past.map((m) => m.content),
     state.sticky,
     expand,
@@ -148,6 +199,7 @@ export async function assemblePrompt(
     depths.set(depth, list);
   }
   for (const { entry, content } of [...selected].sort((a, b) => b.entry.order - a.entry.order)) {
+    if (creationText.has(entry.id)) continue;
     const slot =
       entry.position === 4
         ? String(entry.depth)
@@ -162,6 +214,7 @@ export async function assemblePrompt(
     });
     groups.set(slot, list);
   }
+  const fieldVariables: Record<string, Record<string, string>> = {};
   const before: Piece[] = [];
   const after: Piece[] = [];
   let slot = before;
@@ -184,8 +237,11 @@ export async function assemblePrompt(
       continue;
     }
     const id = 'preset.' + b.id;
-    const expanded = expand(id, b.content);
-    const content = card.prime || card.dataOnly ? presetFields(expanded, state.macros) : expanded;
+    const content = expand(id, b.content);
+    if (card.dataOnly && content.includes('<%')) {
+      if (!card.plugin) throw new Error('导入预设的模板脚本不可执行');
+      fieldVariables[id] = { ...state.macros };
+    }
     if (!content.trim()) continue;
     const piece = { role: b.role, content, ids: [id] };
     if (b.depth !== null) inject(b.depth, { ...piece, content: content.trim() });
@@ -193,19 +249,6 @@ export async function assemblePrompt(
   }
   for (const [name, items] of groups) {
     if (!/^\d+$/.test(name)) continue;
-    if (card.prime?.appearance || card.plainAppearance) {
-      const panel = items.find((p) => p.ids[0] === 'lore.827089');
-      if (panel && card.prime?.appearance) {
-        trace.reads.push('chat.角色外貌档位', 'chat.角色外貌性征', 'chat.角色体型池');
-        panel.content = primeAppearance(
-          panel.content,
-          state.macros,
-          card.prime.appearance.explicit,
-        );
-      } else if (panel && card.plainAppearance) {
-        panel.content = primeAppearance(panel.content, { 角色外貌档位: '标准' }, false);
-      }
-    }
     inject(Number(name), merge(items, true));
   }
   for (const p of injections) {
@@ -214,7 +257,7 @@ export async function assemblePrompt(
       throw new Error('未支持的规则注入位置 ' + p.id);
     inject(p.depth, {
       role: 'system',
-      content: p.content.replace(/{{user}}/g, card.user),
+      content: p.content.replace(/{{user}}/g, () => card.user),
       ids: ['rule.' + p.id],
     });
   }
@@ -231,7 +274,7 @@ export async function assemblePrompt(
       p.content.includes('<%') &&
       !p.ids[0].startsWith('rule.') &&
       p.ids[0] !== 'local' &&
-      (!(card.prime || card.dataOnly) || p.ids[0].startsWith('lore.')),
+      (!card.dataOnly || p.ids[0].startsWith('lore.')),
   );
   const rendered = await renderTemplates(
     templates.map((p) => ({ uid: p.ids.join('/'), content: p.content })),
@@ -264,12 +307,35 @@ export async function assemblePrompt(
       ...local,
     ]);
   }
+  if (creation)
+    inject(1, {
+      role: 'system',
+      content: creationContext(
+        creation,
+        past.slice(-2).map((m) => m.content),
+        rules.creationEntries,
+      ),
+      ids: ['creation'],
+    });
+  // 已确认的分层记忆只作为纯文本插入，不能触发模板、世界书或宏。
+  const pluginText = options.plugins ? renderFloorPluginPrompt(options.plugins) : '';
+  const overrides = selected.flatMap(({ entry }) => creationText.get(entry.id) ?? []);
+  for (const [id, entries] of [
+    ['memories', options.memories],
+    ['worldbook', [...overrides, ...(options.lore ?? [])]],
+    ['events', options.events],
+    ['plugins', pluginText ? [pluginText] : []],
+  ] as const) {
+    if (entries?.length) inject(1, { role: 'system', content: entries.join('\n'), ids: [id] });
+  }
+  for (const item of options.journal?.injections ?? [])
+    inject(item.depth, { role: 'system', content: item.content, ids: ['summary.' + item.id] });
   const cost = (p: Piece) => estimateTokens(p.content) + 4;
   const context = options.context ?? card.context;
-  const output = options.reserve ?? card.sampling.maxTokens;
+  const output = options.reserve ?? Number(card.sampling.maxTokens);
   const limit = context - output;
   let originalTokens = 0;
-  if (!card.prime) {
+  if (!card.plugin) {
     const fixedTokens = allPieces().reduce((n, p) => n + cost(p), 0);
     let total = fixedTokens + past.reduce((n, p) => n + cost(p), 0);
     originalTokens = total;
@@ -292,18 +358,28 @@ export async function assemblePrompt(
     if (past[i]) pieces.push(past[i]);
   }
   pieces.push(...after);
-  // Prime 依赖原始消息深度和角色，须在合并、压缩后按实际送出的内容裁剪。
-  if (card.prime) {
-    ({ pieces, originalTokens } = primeMessages(pieces, card.prime, trace, card.user, limit));
+  // 插件在世界书模板执行完毕后接收纯文本，插件输出永不重新作为模板执行。
+  let outputTool: OutputTool | undefined;
+  if (card.plugin) {
+    ({ pieces, originalTokens, outputTool } = await assemblePluginMessages(
+      card.plugin,
+      pieces,
+      trace,
+      card.user,
+      limit,
+      state.macros,
+      fieldVariables,
+    ));
   }
   if (pieces.filter((p) => p.ids.includes('input')).length !== 1)
     throw new Error('本轮输入位置不唯一');
   trace.sources = pieces.map((p) => ({ ids: p.ids, estimatedTokens: cost(p) }));
   const total = trace.sources.reduce((n, p) => n + p.estimatedTokens, 0);
+  if (!Number.isFinite(limit) || total > limit) throw new Error('组装后的消息超过上下文预算');
   trace.estimatedTokens = total;
-  trace.budget = { context, output, omittedTokens: originalTokens - total };
+  trace.budget = { context, output, omittedTokens: Math.max(0, originalTokens - total) };
   trace.reads = [...new Set(trace.reads)];
   trace.writes = [...new Set(trace.writes)];
   const messages = pieces.map(({ role, content }) => ({ role, content }));
-  return { messages, trace, state };
+  return { messages, trace, state, ...(outputTool ? { outputTool } : {}) };
 }

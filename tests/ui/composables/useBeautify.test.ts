@@ -84,6 +84,43 @@ describe('useBeautify rule resolution', () => {
     expect(beautify.getBeautifierRules()).toHaveLength(1);
   });
 
+  it('楼层美化只激活当前选中的核心、角色和附加条目，不读旧存档或禁用角色', () => {
+    const ids = [
+      'fated:system_core/core',
+      'fated:character/active',
+      'fated:character/extra',
+      'fated:character/disabled',
+    ];
+    stores.game.activeSave = { metadata: { enabledWorldBookEntries: [ids[3]] } };
+    stores.beautifier.presetRules = ids.map((uid) =>
+      rule({
+        id: uid,
+        enabled: false,
+        isBuiltin: true,
+        autoEnable: { worldBookEntryUids: [uid] },
+      }),
+    );
+    const [core, active, extra, disabled] = ids.map((uid) => ({
+      uid,
+      name: uid,
+      keys: [],
+      order: 0,
+    }));
+    const rules = useBeautify({
+      notes: {},
+      creation: {
+        persona: '',
+        name: '主角',
+        openingPrompt: '开场',
+        core,
+        characters: [active],
+        extraEntries: [extra],
+        disabledCharacters: [disabled],
+      },
+    }).getBeautifierRules();
+    expect(rules.map((item) => item.enabled)).toEqual([true, true, true, false]);
+  });
+
   it('gates installed workshop regexes by the current save project selection', () => {
     stores.beautifier.userRules = [
       rule({
@@ -122,6 +159,29 @@ describe('useBeautify rule resolution', () => {
       'workshop.p1:creative_workshop/second',
     );
     expect(useBeautify().getBeautifierRules()[0].enabled).toBe(true);
+    const entries = stores.game.activeSave.metadata.enabledWorldBookEntries.map((uid: string) => ({
+      uid,
+      name: uid,
+      keys: [],
+      order: 0,
+    }));
+    const notes = { workshopEntries: entries.slice(0, 1) };
+    const floor = useBeautify({
+      creation: {
+        name: '甲',
+        persona: '',
+        openingPrompt: '开始',
+        characters: [],
+        disabledCharacters: [],
+        extraEntries: entries,
+      },
+      notes,
+    });
+    expect(floor.getBeautifierRules()[0].enabled).toBe(false);
+    notes.workshopEntries = entries;
+    expect(floor.getBeautifierRules()[0].enabled).toBe(true);
+    notes.workshopEntries = [];
+    expect(floor.getBeautifierRules()[0].enabled).toBe(false);
   });
 
   it('同 ID 用户规则在渲染路径上替换预设（F15 用户优先契约）', () => {

@@ -120,7 +120,7 @@ function lastOpts(): Record<string, unknown> {
   return listMock.mock.calls[listMock.mock.calls.length - 1][1] as Record<string, unknown>;
 }
 
-/** 「加载更多」按钮 —— 只在 total 大于已加载条数时存在 */
+/** 「加载更多」按钮 */
 function loadMoreButton(): HTMLButtonElement {
   return document.body.querySelector('.wk-more button') as HTMLButtonElement;
 }
@@ -176,6 +176,7 @@ describe('WorkshopBrowseModal', () => {
     await flushPromises();
     // 「刷新」是用户说「我要最新的」的唯一入口 —— 唯一一处 force
     expect(lastOpts()).toMatchObject({ force: true });
+    expect(lastQuery()).toMatchObject({ page: 0 });
     wrapper.unmount();
   });
 
@@ -231,6 +232,42 @@ describe('WorkshopBrowseModal', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('防抖期间关窗，不再发送挂起的搜索', async () => {
+    vi.useFakeTimers();
+    try {
+      const wrapper = await open();
+      listMock.mockClear();
+      const input = document.body.querySelector('.wk-search') as HTMLInputElement;
+      input.value = '旅途';
+      input.dispatchEvent(new Event('input'));
+      await vi.advanceTimersByTimeAsync(10);
+      await wrapper.setProps({ open: false });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(listMock).not.toHaveBeenCalled();
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('切换标签失败后重试第一页，不把不同查询的结果合并', async () => {
+    listMock.mockResolvedValue(page([meta()], { total: null, hasMore: true }));
+    const wrapper = await open();
+    listMock.mockResolvedValueOnce({
+      ok: false,
+      error: { kind: 'network', message: 'offline', url: 'u' },
+    });
+    const chip = document.body.querySelector('.wk-tagchip') as HTMLButtonElement;
+    chip.click();
+    await flushPromises();
+    expect(loadMoreButton()).toBeNull();
+    expect(document.body.querySelector('.wk-card')).toBeNull();
+    (document.body.querySelector('.wk-failure button') as HTMLButtonElement).click();
+    await flushPromises();
+    expect(lastQuery()).toMatchObject({ page: 0, tag: chip.textContent?.trim() });
+    wrapper.unmount();
   });
 
   it('点标签 → 带上 tag 重拉；再点一次 → 清除筛选', async () => {
@@ -325,6 +362,32 @@ describe('WorkshopBrowseModal', () => {
     expect(
       [...document.body.querySelectorAll('.wk-tagchip')].map((c) => c.textContent?.trim()),
     ).toEqual(['系统', '扩展', '角色', '事件']);
+    wrapper.unmount();
+  });
+
+  it('筛选结果未报总数时按 hasMore 追加，最后一页不再翻页', async () => {
+    listMock.mockResolvedValue(page([meta()], { total: null, hasMore: true }));
+    const wrapper = await open();
+    expect(loadMoreButton().textContent?.trim()).toBe('加载更多');
+    expect(document.body.querySelector('.wk-pager-info')?.textContent).toBe('已加载 1 个项目');
+    listMock.mockResolvedValue(
+      page([meta({ id: 'p2' })], { total: null, hasMore: false, page: 1 }),
+    );
+    loadMoreButton().click();
+    await flushPromises();
+    expect(lastQuery()).toMatchObject({ page: 1 });
+    expect(loadMoreButton()).toBeNull();
+    expect(document.body.querySelector('.wk-pager-info')?.textContent).toBe('已加载 2 个项目');
+    await wrapper.setProps({ open: false });
+    await wrapper.setProps({ open: true });
+    expect(lastQuery()).toMatchObject({ page: 0 });
+    wrapper.unmount();
+  });
+
+  it('服务端明确结束时不因去重或缺 id 导致的数量差继续请求', async () => {
+    listMock.mockResolvedValue(page([meta()], { total: 2, hasMore: false, droppedCount: 1 }));
+    const wrapper = await open();
+    expect(loadMoreButton()).toBeNull();
     wrapper.unmount();
   });
 
@@ -625,6 +688,7 @@ describe('WorkshopBrowseModal', () => {
   });
 
   it('★ 「订阅与已装」不发请求，且已装项目一定在里面', async () => {
+    listMock.mockResolvedValue(page([meta()], { socials: { p1: { userSubscribed: true } } }));
     const installed = [
       { ...meta({ id: 'inst1', name: '已装的' }), installState: 'installed' },
     ] as unknown as WorkshopProject[];
@@ -638,6 +702,7 @@ describe('WorkshopBrowseModal', () => {
     expect(listMock).not.toHaveBeenCalled();
     expect(myMock).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('已装的');
+    expect(document.body.textContent).toContain('维拉的旅途');
     wrapper.unmount();
   });
 

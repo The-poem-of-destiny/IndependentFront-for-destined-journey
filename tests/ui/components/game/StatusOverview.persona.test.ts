@@ -89,10 +89,11 @@ beforeEach(() => {
 });
 
 describe('StatusOverview — 编辑玩家人设', () => {
-  it('主角姓名下方提供文字入口，生成或战斗中禁用', async () => {
+  it('点击玩家画像可编辑人设，生成或战斗中禁用', async () => {
     const wrapper = mountOverview();
-    const entry = wrapper.find('.persona-edit-button');
-    expect(entry.text()).toBe('编辑人设');
+    const entry = wrapper.find('button.portrait-slot');
+    expect(entry.attributes('title')).toBe('编辑人设');
+    expect(wrapper.find('.persona-edit-button').exists()).toBe(false);
     expect(entry.attributes('disabled')).toBeUndefined();
 
     mockGame.isGenerating = true;
@@ -107,9 +108,9 @@ describe('StatusOverview — 编辑玩家人设', () => {
     expect(entry.attributes('title')).toContain('战斗');
   });
 
-  it('保存成功调用 store、关闭弹窗并提示下一次行动生效', async () => {
+  it('保存成功调用 store、关闭弹窗并提示成功', async () => {
     const wrapper = mountOverview();
-    await wrapper.find('.persona-edit-button').trigger('click');
+    await wrapper.find('button.portrait-slot').trigger('click');
     const modal = wrapper.findComponent(PlayerPersonaEditorModal);
     expect(modal.props('open')).toBe(true);
     expect(modal.props('persona')).toEqual({
@@ -124,13 +125,13 @@ describe('StatusOverview — 编辑玩家人设', () => {
 
     expect(mockGame.updatePlayerPersona).toHaveBeenCalledWith(draft);
     expect(wrapper.findComponent(PlayerPersonaEditorModal).props('open')).toBe(false);
-    expect(toast).toHaveBeenCalledWith('人设已更新，将从下一次行动起生效', 'success');
+    expect(toast).toHaveBeenCalledWith('人设已更新', 'success');
   });
 
   it('保存失败保留弹窗和草稿，并把原因交给弹窗与 toast', async () => {
     mockGame.updatePlayerPersona.mockResolvedValue({ ok: false, error: '人设保存失败，请重试' });
     const wrapper = mountOverview();
-    await wrapper.find('.persona-edit-button').trigger('click');
+    await wrapper.find('button.portrait-slot').trigger('click');
     const modal = wrapper.findComponent(PlayerPersonaEditorModal);
 
     modal.vm.$emit('save', {

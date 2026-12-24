@@ -139,13 +139,14 @@ describe('BeautifierFrame persistent storage bridge', () => {
   });
 
   describe('加固档（relay 牢笼）', () => {
-    async function mountHardened() {
+    async function mountHardened(scripts: 'allow' | 'block' = 'allow') {
       const wrapper = mount(BeautifierFrame, {
         attachTo: document.body,
         props: {
           markup: '<div>card</div>',
           ruleName: 'Hardened rule',
           hardened: true,
+          scripts,
         },
       });
       await flushPromises();
@@ -163,6 +164,24 @@ describe('BeautifierFrame persistent storage bridge', () => {
       // relay 模式下宿主看到的来源是牢笼窗口 —— 正是这个 iframe 元素的 contentWindow。
       window.dispatchEvent(new MessageEvent('message', { source: element.contentWindow, data }));
     }
+
+    it('静态卡片切换右键状态后使用新窗口，接收新文档的实际高度', async () => {
+      const { wrapper, element, id } = await mountHardened('block');
+      await wrapper.setProps({ forwardContextMenu: true });
+      const current = wrapper.get('iframe').element as HTMLIFrameElement;
+      expect(current).not.toBe(element);
+      const next = JSON.parse(current.srcdoc.match(/const config = (\{.*\});\n/)![1]).channel;
+      expect(next).not.toBe(id);
+      fromFrame(current, {
+        source: 'fated-poem-beautifier',
+        bridgeId: next,
+        type: 'height',
+        height: 133,
+      });
+      await flushPromises();
+      expect(current.style.height).toBe('133px');
+      wrapper.unmount();
+    });
 
     it('srcdoc 是 relay 牢笼文档，内层的桥 id 与宿主一致', async () => {
       const { wrapper, srcdoc, id, link } = await mountHardened();

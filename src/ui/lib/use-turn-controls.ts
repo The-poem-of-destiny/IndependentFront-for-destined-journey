@@ -1,0 +1,354 @@
+import { computed, nextTick, ref, watch, type Ref } from 'vue';
+import { row } from '@engine/turn/actions/shared';
+import type { GiftIntent } from '@engine/turn/gift';
+import { useUIStore } from '../stores/ui-store';
+import { confirmDialog } from './confirm-dialog';
+import { useTurnGame } from './use-turn-game';
+import { useNsfwText } from '../composables/useNsfwText';
+import type { TurnChatBinding } from './turn-chat';
+
+type Chat = { focusInput(): void; scrollToFloor(index: number): void };
+type TurnPanel = 'actions' | 'journal' | 'branches' | 'records' | 'preset';
+
+/** 同一个游戏页只挂一种存档。楼层与聊天区直接对接，不把角色或消息复制进旧档。 */
+export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => void) {
+  const ui = useUIStore();
+  const filter = useNsfwText();
+  // 先记下离页时的选择。空字符串表示明确跟随首个连接，不能被上一楼绑定覆盖。
+  const returnEndpoint = ui.turnEndpointId;
+  const game = useTurnGame();
+  const {
+    active,
+    view,
+    input,
+    draft,
+    stale,
+    busy,
+    blocked,
+    unsaved,
+    endpoints,
+    selection,
+    gift,
+    stageGift,
+    generate,
+    generationMode,
+    clearError,
+    openJournal,
+    openLibrary,
+    canCancel,
+    status,
+  } = game;
+  const panel = ref<TurnPanel>();
+  const ready = computed(() => game.compatible(active.value?.data.contentId));
+  const revise = ref(false);
+  const editor = ref(false);
+  const confirming = ref(false);
+  const savedEdit = ref<string>();
+  const currentModel = computed(
+    () =>
+      (selection.value
+        ? endpoints.value.find((ep) => ep.id === selection.value)
+        : endpoints.value[0]
+      )?.defaultModel,
+  );
+  const partialDraft = computed(
+    () => draft.value?.stage === 'generate' && !!draft.value.raw.trim(),
+  );
+  const editableDraft = computed(
+    () =>
+      ready.value &&
+      !stale.value &&
+      !!draft.value &&
+      !draft.value.data &&
+      (draft.value.stage === 'settle' || partialDraft.value),
+  );
+  const options = computed(() => {
+    const runtime = active.value?.data.runtime;
+    if (!runtime) return [];
+    if (runtime.kind === 'local') {
+      // 加点、记忆等本地操作没有生成下一轮，仍可选择上一段剧情提供的行动。
+      const history = view.value?.history ?? [];
+      for (let i = history.length - 1; i >= 0; i--)
+        if (history[i].kind !== 'local') return history[i].presentation?.choices ?? [];
+      return [];
+    }
+    const report = runtime.correction ? {} : row(runtime.report);
+    if (Array.isArray(report.choices)) return report.choices;
+    return Array.isArray(runtime.choices)
+      ? runtime.choices.filter((c) => typeof c === 'string')
+      : [];
+  });
+  const hasChildren = computed(
+    () => view.value?.floors.some((f) => f.parentId === active.value?.id) ?? false,
+  );
+  const canLeave = computed(() => !busy.value && !unsaved.value);
+  const endpointMissing = computed(
+    () => !!selection.value && !endpoints.value.some((e) => e.id === selection.value),
+  );
+  const canSend = computed(
+    () =>
+      !blocked.value && !!input.value.trim() && !endpointMissing.value && !!endpoints.value.length,
+  );
+  const hint = computed(() => (revise.value ? '编辑上轮行动' : '接下来，你想做什么？'));
+  const inputKey = computed(
+    () => active.value?.saveId + '/' + active.value?.id + '/' + view.value?.head.revision,
+  );
+  const chat = computed<TurnChatBinding | undefined>(() => {
+    if (!ready.value || !view.value) return;
+    return {
+      history: view.value.history,
+      interactiveProgression: game.interactiveProgression.value,
+      draftProfiles: game.draftProfiles.value,
+      hasChildren: hasChildren.value,
+      generatedFloorId:
+        game.mediaSaveId.value === active.value?.saveId &&
+        active.value?.id === game.generatedFloorId.value
+          ? game.generatedFloorId.value
+          : undefined,
+      rewrites: row(view.value.notes?.rewrites) as Record<string, string>,
+      input: input.value,
+      blocked: blocked.value,
+      canSend: canSend.value,
+      canCancel: canCancel.value,
+      hint: hint.value,
+      revising: revise.value,
+      status: status.value,
+    };
+  });
+  watch(inputKey, () => {
+    revise.value = false;
+    const saved = ui.turnComposer;
+    if (view.value && saved) {
+      const { floor, head } = view.value;
+      if (
+        saved.saveId === floor.saveId &&
+        saved.headId === head.headId &&
+        saved.revision === head.revision
+      ) {
+        selection.value = returnEndpoint;
+        if ((!draft.value || stale.value) && !saved.pendingDraft) {
+          input.value = saved.input;
+          gift.value = saved.gift ? { ...saved.gift } : undefined;
+          revise.value = saved.revise;
+        }
+      }
+      ui.turnComposer = undefined;
+    }
+    editor.value = false;
+    savedEdit.value = undefined;
+    if (active.value?.data.runtime.kind !== 'local') showStory();
+  });
+  watch(
+    ready,
+    (enabled) => {
+      // 授权过期时保留正在编辑的修正，允许先复制或确认放弃。
+      if (!enabled) panel.value = undefined;
+    },
+    { flush: 'sync' },
+  );
+  watch(draft, (value) => {
+    if (!value) editor.value = false;
+  });
+  function openTool(id: string) {
+    if (!ready.value) return;
+    switch (id) {
+      case 'journal':
+        if (blocked.value) return;
+        clearError();
+        void openJournal();
+        break;
+      case 'preset':
+        if (!canLeave.value) return;
+        break;
+      case 'actions':
+      case 'records':
+      case 'branches':
+        break;
+      default:
+        return;
+    }
+    panel.value = id;
+  }
+  async function locateJournal(floorId: string) {
+    const index = view.value?.history.findIndex((floor) => floor.id === floorId) ?? -1;
+    if (index < 0) return false;
+    panel.value = undefined;
+    showStory();
+    await nextTick();
+    if (!chatFlow.value || view.value?.history[index]?.id !== floorId) return false;
+    chatFlow.value.scrollToFloor(index);
+    return true;
+  }
+  function focus() {
+    showStory();
+    void nextTick(() => chatFlow.value?.focusInput());
+  }
+  function choose(text: string) {
+    input.value = text;
+    gift.value = undefined;
+    focus();
+  }
+  async function pickChoice(text: string, immediate: boolean) {
+    if (blocked.value || revise.value) return;
+    if (immediate) {
+      if (
+        endpointMissing.value ||
+        !endpoints.value.length ||
+        !(await confirmReplace('选中的行动会立即发送。'))
+      )
+        return;
+      if (blocked.value || revise.value) return;
+    }
+    choose(text);
+    if (immediate) send();
+  }
+  async function offer(intent: GiftIntent) {
+    const head = view.value?.head;
+    if (
+      input.value.trim() &&
+      !(await confirmDialog({
+        title: '改为赠礼行动？',
+        message: '赠礼会替换还没发出的文字。确认后仍可检查，再自行发送。',
+        confirmLabel: '填入赠礼',
+        cancelLabel: '保留原文',
+      }))
+    )
+      return;
+    if (head !== view.value?.head || blocked.value) return;
+    revise.value = false;
+    stageGift(intent);
+    if (gift.value) {
+      panel.value = undefined;
+      focus();
+      return true;
+    }
+  }
+  function send() {
+    if (ready.value && canSend.value) void generate(revise.value ? 'rebuild' : 'next');
+  }
+  async function confirmReplace(reason: string) {
+    if (!input.value.trim()) return true;
+    const head = view.value?.head;
+    const original = input.value;
+    return (
+      (await confirmDialog({
+        title: '放弃尚未发送的行动？',
+        message: reason + '行动框中的文字和待赠礼选择将被替换。',
+        confirmLabel: '继续',
+        cancelLabel: '保留行动',
+      })) &&
+      head === view.value?.head &&
+      original === input.value &&
+      !blocked.value
+    );
+  }
+  async function regenerate() {
+    const previous = active.value;
+    if (!previous?.parentId || previous.data.runtime.kind !== 'story' || blocked.value) return;
+    const endpoint = selection.value;
+    if (!(await restoreAction())) return;
+    // 回退会加载父楼绑定，重新生成仍使用本轮选中的连接和最新预设。
+    selection.value = endpoint;
+    await generate('next');
+  }
+  async function switchFloor(id: string) {
+    if (blocked.value || !ready.value || !(await confirmReplace('切换楼层会恢复当时的状态。')))
+      return;
+    await game.checkout(id);
+    if (active.value?.id === id) panel.value = undefined;
+  }
+  /** 回退恢复这一轮实际提交的行动，分支和快照切换则保留目标楼自己的输入。 */
+  async function restoreAction() {
+    const previous = active.value;
+    if (!previous?.parentId) return;
+    await switchFloor(previous.parentId);
+    if (
+      active.value?.saveId !== previous.saveId ||
+      active.value.id !== previous.parentId ||
+      previous.data.runtime.kind !== 'story' ||
+      blocked.value ||
+      game.error.value
+    )
+      return;
+    choose(filter(previous.data.input));
+    const originalGift = previous.data.runtime.gift as GiftIntent | undefined;
+    if (originalGift && input.value === previous.data.input) gift.value = { ...originalGift };
+    return !!input.value.trim();
+  }
+  async function rollback() {
+    await restoreAction();
+  }
+  function keepComposer() {
+    if (view.value) {
+      const { head, floor } = view.value;
+      ui.turnComposer = {
+        saveId: floor.saveId,
+        headId: head.headId,
+        revision: head.revision,
+        contentId: floor.data.contentId,
+        generationMode: generationMode.value,
+        pendingDraft: !!draft.value && !stale.value,
+        input: input.value,
+        revise: revise.value,
+        ...(gift.value ? { gift: { ...gift.value } } : {}),
+      };
+    }
+  }
+  function settings(section: 'api' | 'content-pack') {
+    if (!canLeave.value) return;
+    keepComposer();
+    ui.openSettings(section);
+  }
+  async function newGame() {
+    if (!canLeave.value) return;
+    if ((!draft.value || stale.value) && !(await confirmReplace('开始新旅程后将切换存档。')))
+      return;
+    keepComposer();
+    ui.navigate('create');
+  }
+  async function navigate(destination: 'saves' | 'settings' | 'extensions' | 'home') {
+    if (!canLeave.value) return;
+    if (destination === 'saves') return void openLibrary();
+    if (destination === 'settings') return settings('api');
+    if (
+      destination === 'home' &&
+      (!draft.value || stale.value) &&
+      !(await confirmReplace('返回首页后不会保留输入框中的文字。'))
+    )
+      return;
+    if (destination === 'extensions') keepComposer();
+    ui.navigate(destination);
+  }
+  return {
+    ...game,
+    newGame,
+    ready,
+    panel,
+    canLeave,
+    hasChildren,
+    chat,
+    options,
+    revise,
+    editor,
+    confirming,
+    savedEdit,
+    partialDraft,
+    editableDraft,
+    endpointMissing,
+    currentModel,
+    openTool,
+    choose,
+    locateJournal,
+    pickChoice,
+    offer,
+    send,
+    regenerate,
+    switchFloor,
+    rollback,
+    settings,
+    navigate,
+    confirmReplace,
+  };
+}
+
+export type TurnControls = ReturnType<typeof useTurnControls>;

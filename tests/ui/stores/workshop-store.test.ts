@@ -50,6 +50,10 @@ import { useWorkshopStore } from '../../../src/ui/stores/workshop-store';
 import { useWorldBookStore } from '../../../src/ui/stores/worldbook-store';
 import { useBeautifierStore } from '../../../src/ui/stores/beautifier-store';
 import { useSettingsStore } from '../../../src/ui/stores/settings-store';
+import { floorSupplements } from '@ui/lib/floor-supplements';
+import { useBeautify } from '@ui/composables/useBeautify';
+import { FloorStore } from '@engine/turn/floor-store';
+import Dexie from 'dexie';
 
 // ═══════════════════════════════════════════════════════════
 // 环境替身
@@ -263,6 +267,99 @@ describe('workshop-store', () => {
     vi.clearAllMocks();
   });
 
+  it('楼层档按项目读取本机版本，常驻、主副关键词、停用、更新与卸载同时约束后续请求', async () => {
+    const dbName = '工坊楼层-' + crypto.randomUUID();
+    const floors = new FloorStore(dbName);
+    const store = await freshStore();
+    const project = 'P1';
+    const ref = { uid: 'workshop:P1', name: '工坊核心', keys: [], order: 0 };
+    const create = (id: string, enabled: boolean) =>
+      floors.start(id, {
+        text: '启程',
+        input: '',
+        raw: '',
+        contentId: '卡',
+        operations: [],
+        stat: {},
+        runtime: { kind: 'opening' },
+        creation: {
+          name: id,
+          openingPrompt: '出发',
+          persona: '',
+          characters: [],
+          disabledCharacters: [],
+          extraEntries: [],
+          ...(enabled ? { core: ref } : {}),
+        },
+      });
+    try {
+      await create('甲', true);
+      await create('乙', false);
+      const card = {
+        user: '玩家',
+        character: '向导',
+        preset: '测试',
+        context: 4096,
+        sampling: {},
+        blocks: [],
+        lore: [],
+        regex: [],
+        projection: 1,
+      };
+      const extra = floorSupplements(card);
+      const read = async (id: string, input: string) => {
+        const view = (await floors.branch(id))!;
+        const result = await extra(view, input, new AbortController().signal, false);
+        const rules = useBeautify({
+          creation: view.history[0].data.creation,
+          notes: view.notes ?? {},
+        }).getBeautifierRules();
+        return {
+          text: result.lore?.join(''),
+          enabled: rules.some((r) => r.enabled && r.id === 'workshop-rule:P1:r'),
+        };
+      };
+      publish(project, { entries: [], withDownload: false, regexes: [regexEntry('r', '标记')] });
+      const data = upstream.get(buildProjectUrl(project)) as { worldbookEntriesPreview: unknown[] };
+      data.worldbookEntriesPreview = [
+        { ...previewEntry('常驻', '<% throw Error() %>旧正文', 1), constant: true },
+        { ...previewEntry('湖畔', '关键词正文', 2), constant: false, keysecondary: ['船'] },
+        { ...previewEntry('隐藏', '不应发送', 3), constant: true, enabled: false },
+      ];
+      expect((await store.install(project)).status).toBe('installed');
+      expect((await floors.list()).find((s) => s.saveId === '甲')?.workshopEntries).toEqual([ref]);
+      const first = await read('甲', '去湖畔');
+      expect(first.enabled).toBe(true);
+      expect(first.text).toContain('旧正文');
+      expect(first.text).not.toContain('<%');
+      expect(first.text).not.toContain('不应发送');
+      expect(first.text).not.toContain('关键词正文');
+      expect((await read('甲', '在湖畔乘船')).text).toContain('关键词正文');
+      expect(await read('乙', '在湖畔乘船')).toEqual({ text: '', enabled: false });
+      publish(project, { version: '2', entries: [['新条目', '新版正文']], withDownload: false });
+      expect((await store.install(project, { refresh: true })).status).toBe('installed');
+      const updated = await read('甲', '新条目');
+      expect(updated.text).toContain('新版正文');
+      expect(updated.text).not.toContain('旧正文');
+      expect(updated.enabled).toBe(false);
+      await store.uninstall(project);
+      expect(await read('甲', '新条目')).toEqual({ text: '', enabled: false });
+      publish(project, { entries: [], withDownload: false, regexes: [regexEntry('r', '新规则')] });
+      expect((await store.install(project, { refresh: true })).status).toBe('installed');
+      const again = await store.prepareInstall(project);
+      expect(again.ok && again.prepared.plan.isUpdate).toBe(true);
+      expect(await read('甲', '新条目')).toEqual({ text: '', enabled: true });
+      const head = (await floors.branch('甲'))!.head;
+      await floors.annotate('甲', head, (notes) => {
+        notes.workshopEntries = [];
+      });
+      expect(await read('甲', '新条目')).toEqual({ text: '', enabled: false });
+    } finally {
+      floors.close();
+      await Dexie.delete(dbName);
+    }
+  });
+
   // ── 安装：三处落库 ────────────────────────────────────
   it('安装把三处都写进 Dexie，命名空间 UID 与项目字段正确', async () => {
     publish('P1', {
@@ -330,7 +427,7 @@ describe('workshop-store', () => {
     expect(notes.some((n) => n.text.includes('promptOnly'))).toBe(true);
     // 客户端侧裸串经 normalize 落成结构化 —— 新写入的行不再有裸字符串
     expect(notes.every((n) => typeof n === 'object' && typeof n.kind === 'string')).toBe(true);
-    expect(notes.find((n) => n.text.includes('详情预览'))!.kind).toBe('dropped');
+    expect(notes.find((n) => n.text.includes('详情预览'))!.kind).toBe('degraded');
     // promptOnly 那条整条没导入 → 没有规则落库
     expect(await dbRuleIds('P2')).toEqual([]);
   });
@@ -477,6 +574,54 @@ describe('workshop-store', () => {
   });
 
   // ── 更新 ──────────────────────────────────────────────
+  it.each(['更新', '卸载'])('%s 中途写入失败时三张表和内存投影都保持原版', async (action) => {
+    const store = await freshStore();
+    publish('A', { regexes: [regexEntry('old', '原规则')] });
+    expect((await store.install('A')).status).toBe('installed');
+    const db = getDatabase();
+    const read = async () => ({
+      project: await dbRow('A'),
+      book: await db.worldBooks.get('workshop:A'),
+      rules: await db.beautifierRules.toArray(),
+    });
+    const before = await read();
+    const view = () => ({
+      project: store.getProject('A'),
+      book: useWorldBookStore().getBook('workshop:A'),
+      rules: useBeautifierStore().userRules,
+    });
+    expect(view()).toEqual(before);
+    let during;
+    const fail = () => {
+      during = JSON.parse(JSON.stringify(view()));
+      throw new Error('模拟写入失败');
+    };
+    const spy =
+      action === '更新'
+        ? vi.spyOn(db.beautifierRules, 'bulkPut').mockImplementationOnce(fail)
+        : vi.spyOn(db.workshopProjects, 'delete').mockImplementationOnce(fail);
+    try {
+      if (action === '更新') {
+        publish('A', {
+          version: '2',
+          entries: [['新版', '新正文']],
+          regexes: [regexEntry('new', '新规则')],
+        });
+        expect(await store.install('A', { refresh: true })).toMatchObject({
+          status: 'failed',
+          error: { message: expect.stringContaining('模拟写入失败') },
+        });
+      } else {
+        await expect(store.uninstall('A')).rejects.toThrow('模拟写入失败');
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(during).toEqual(before);
+    expect(await read()).toEqual(before);
+    expect(view()).toEqual(before);
+  });
+
   it('无冲突更新直接覆盖：存活 UID 不变，新增独立身份，移除的删掉', async () => {
     publish('U', {
       entries: [
@@ -619,6 +764,42 @@ describe('workshop-store', () => {
     expect(await getDatabase().worldBooks.count()).toBe(0);
   });
 
+  it('转换后没有可用内容的项目不能覆盖旧版或留下空安装', async () => {
+    const store = await freshStore();
+    publish('K');
+    await store.install('K');
+    for (const id of ['K', 'L']) {
+      publish(id, {
+        entries: [],
+        withDownload: false,
+        regexes: [regexEntry('r', '忽略', { promptOnly: true })],
+      });
+      const result = await store.install(id, { refresh: true });
+      expect(result).toMatchObject({ status: 'failed', error: { kind: 'no_source' } });
+    }
+    expect(store.getProject('L')).toBeUndefined();
+    expect(useWorldBookStore().getBook('workshop:K')?.entries[0].content).toBe('甲的正文');
+  });
+
+  it('检查更新时卸载，迟到的详情不能重新写入项目', async () => {
+    publish('V');
+    const store = await freshStore();
+    await store.install('V');
+    let resume!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    setWorkshopFetch(async (url) => {
+      await waiting;
+      return { ok: true, status: 200, text: async () => JSON.stringify(upstream.get(url)) };
+    });
+    const check = store.checkUpdate('V', { force: true });
+    await store.uninstall('V');
+    resume();
+    expect(await check).toMatchObject({ ok: false, error: { kind: 'cancelled' } });
+    expect(await dbRow('V')).toBeUndefined();
+  });
+
   it('checkUpdate 刷新版本对比，失败时置 broken', async () => {
     publish('V', { entries: [['甲', 'x']] });
     const store = await freshStore();
@@ -640,6 +821,61 @@ describe('workshop-store', () => {
     const failed = await store.checkUpdate('V');
     expect(failed.ok).toBe(false);
     expect((await dbRow('V'))!.installState).toBe('broken');
+  });
+
+  it('查更新不改变已安装项目的名称和分类，确认更新后才发布新内容', async () => {
+    publish('V');
+    const store = await freshStore();
+    await store.install('V');
+    const local = (await dbRow('V'))!;
+    publish('V', { version: '2' });
+    const detail = upstream.get(buildProjectUrl('V')) as {
+      project: ReturnType<typeof projectJson>;
+    };
+    Object.assign(detail.project, { name: '新名称', description: '新简介', tags: ['系统'] });
+    const check = await store.checkUpdate('V', { force: true });
+    expect(check).toMatchObject({ ok: true, hasUpdate: true });
+    const expected = {
+      ...local,
+      version: '2',
+      installState: 'update_available',
+      fetchedAt: expect.any(Number),
+      updatedAt: expect.any(Number),
+    };
+    expect(await dbRow('V')).toEqual(expected);
+    expect(store.getProject('V')).toEqual(expected);
+    expect((await store.install('V')).status).toBe('installed');
+    expect(store.getProject('V')).toMatchObject({
+      name: '新名称',
+      description: '新简介',
+      tags: ['系统'],
+      installedVersion: '2',
+    });
+  });
+
+  it.each(['已完成', '进行中'])('卸载%s时，确认旧更新预览也不能重装', async (state) => {
+    publish('V');
+    const store = await freshStore();
+    await store.install('V');
+    const prepared = await store.prepareInstall('V');
+    if (!prepared.ok) throw new Error('准备更新失败');
+    const removing = store.uninstall('V');
+    if (state === '已完成') await removing;
+    const result = await store.confirmInstall(prepared.prepared);
+    await removing;
+    expect(result.status).toBe('failed');
+    expect(await dbRow('V')).toBeUndefined();
+    expect(store.getProject('V')).toBeUndefined();
+  });
+
+  it('同一浏览器另一页已卸载，查更新也不能在库中重建项目', async () => {
+    publish('V');
+    const first = await freshStore();
+    await first.install('V');
+    const second = await freshStore();
+    await second.uninstall('V');
+    expect(await first.checkUpdate('V')).toMatchObject({ ok: false, error: { kind: 'cancelled' } });
+    expect(await dbRow('V')).toBeUndefined();
   });
 
   // ── 与既有 store 的关系 ────────────────────────────────

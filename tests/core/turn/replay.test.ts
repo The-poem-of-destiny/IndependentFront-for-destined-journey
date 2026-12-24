@@ -17,6 +17,41 @@ function sample(): ReplayRules {
   };
 }
 describe('离线回放', () => {
+  it('更新完成后只清除顶层的 MVU 临时字段，不影响嵌套同名字段或自动化返回值', () => {
+    const rules = sample();
+    rules.apply = (stat, _previous, runtime) => ({
+      stat: Object.freeze({ ...stat, $internal: { 本楼: true }, 扩展: { $internal: '保留' } }),
+      runtime,
+      warnings: [],
+    });
+    const { data } = openReference(rules);
+    const next = replay(rules, data, '继续', reply('[]'), 42);
+    for (const floor of [data, next]) {
+      expect(floor.stat).not.toHaveProperty('$internal');
+      expect(floor.stat.扩展).toEqual({ $internal: '保留' });
+      expect(floor.runtime.changes).not.toContainEqual(
+        expect.objectContaining({ path: '/$internal' }),
+      );
+    }
+  });
+  it('建档和后续回放都保留原卡未声明的顶层分区，已声明的分区仍按规则转换', () => {
+    const rules = sample();
+    rules.initial = { 主角: { 金钱: 0, 临时值: true }, 城镇: { 声望: 1 } };
+    rules.normalize = (stat) => ({ 主角: { 金钱: (stat.主角 as { 金钱: number }).金钱 } });
+    const { base, data } = openReference(rules);
+    expect(base).toEqual({ 主角: { 金钱: 0 }, 城镇: { 声望: 1 } });
+    expect(data.stat).toEqual({ 主角: { 金钱: 10 }, 城镇: { 声望: 1 } });
+    const next = replay(
+      rules,
+      data,
+      '帮助居民',
+      reply('[{"op":"delta","path":"/城镇/声望","value":2}]'),
+      1,
+    );
+    expect(next.stat.城镇).toEqual({ 声望: 3 });
+    expect(data.stat.城镇).toEqual({ 声望: 1 });
+    expect(rules.initial).toEqual({ 主角: { 金钱: 0, 临时值: true }, 城镇: { 声望: 1 } });
+  });
   it('父楼与同级结果独立，失败候选不执行自动化', () => {
     const rules = sample();
     const { data, base } = openReference(rules);

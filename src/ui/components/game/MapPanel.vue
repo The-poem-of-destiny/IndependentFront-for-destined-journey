@@ -23,6 +23,11 @@ import { useNsfwText } from '../../composables/useNsfwText';
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import OpenSeadragon from 'openseadragon';
 import { useGameStore } from '../../stores/game-store';
+import { useUIStore } from '../../stores/ui-store';
+import { row } from '@engine/turn/actions/shared';
+import { useFloorUI } from '../../lib/floor-ui';
+import { floorCharacters } from '../../lib/floor-characters';
+import MapTravelTab from './MapTravelTab.vue';
 import { useMapViewer, resolveMapSources } from '../../composables/useMapViewer';
 import AppTabs from '../shared/AppTabs.vue';
 import MapPoliticalTab from './MapPoliticalTab.vue';
@@ -43,6 +48,9 @@ const nsfw = useNsfwText();
 
 // ═══ Stores ═══
 const game = useGameStore();
+const floor = useFloorUI();
+const ui = useUIStore();
+const mountedSaveId = floor?.saveId;
 
 // ═══ 内容注册表（D23 / D25①） ═══
 /**
@@ -121,13 +129,19 @@ function matchLocationToMarker(location: string, markers: MapMarker[]): MapMarke
 
 /** 玩家在地图上的位置标记 */
 const playerMarker = computed<MapMarker | null>(() => {
-  if (!game.player?.location) return null;
-  return matchLocationToMarker(game.player.location, markers.value);
+  const location = playerLocationId.value;
+  return location ? matchLocationToMarker(location, markers.value) : null;
 });
 
 /** NPC 们的位置标记 (去重，同位置只显示一个) */
 const npcLocationMarkers = computed(() => {
-  const npcs = game.npcs || [];
+  const npcs = floor
+    ? (floor.active &&
+        floorCharacters(floor.active, floor.creation).characters.filter(
+          (c) => c.type !== 'player',
+        )) ||
+      []
+    : game.npcs || [];
   const seen = new Set<string>();
   const result: { name: string; marker: MapMarker; npcNames: string[] }[] = [];
   for (const npc of npcs) {
@@ -147,11 +161,12 @@ const npcLocationMarkers = computed(() => {
 });
 
 // ═══ 页签 ═══
-type MapTabKey = 'markers' | 'political';
+type MapTabKey = 'markers' | 'political' | 'travel';
 const MAP_TABS: { key: MapTabKey; label: string }[] = [
   { key: 'markers', label: '标记地图' },
   { key: 'political', label: '势力地图' },
 ];
+if (floor) MAP_TABS.push({ key: 'travel', label: '旅行路线' });
 const activeMapTab = ref<MapTabKey>('markers');
 /**
  * 势力页签**进过一次就一直挂着**（此后靠 v-show 切换），直到 Modal 关闭。
@@ -238,11 +253,15 @@ const {
 // (上面的 playerMarker 和 npcLocationMarkers 已替代旧的 playerLocationNode)
 
 // 玩家位置对应的预设标记
-const playerLocationId = computed(() => game.player?.location ?? null);
+const playerLocationId = computed(() => {
+  if (!floor) return game.player?.location ?? null;
+  const location = row(floor.stat.世界).地点;
+  return typeof location === 'string' ? nsfw(location) : null;
+});
 const playerLocationNode = computed(() => {
   const locId = playerLocationId.value;
   if (!locId) return null;
-  return getLocationNode(locationNodes.value, locId) ?? null;
+  return getLocationNode(locationNodes.value, locId) ?? (floor ? { name: locId } : null);
 });
 
 // ═══ 持久化 ═══
@@ -282,9 +301,9 @@ function snapshotOf(list: MapMarker[]): Map<string, string> {
 }
 
 async function flushPersist(): Promise<void> {
-  const profile = game.saveProfile;
+  const profile = floor ? undefined : game.saveProfile;
   const baseline = persistedSnapshot;
-  if (!profile || baseline === null) return;
+  if ((!profile && !floor) || baseline === null) return;
 
   const current = plainMarkers();
   const next = snapshotOf(current);
@@ -293,6 +312,16 @@ async function flushPersist(): Promise<void> {
   if (changed.length === 0 && removed.length === 0) return;
 
   try {
+    if (floor) {
+      if (mountedSaveId !== floor.saveId) return;
+      await floor.annotate((notes) => {
+        // 只保存工作台可编辑的内容，图片始终取自当前内容包。
+        notes.mapMarkers = current.map(({ imageUrls: _images, ...marker }) => marker);
+      });
+      persistedSnapshot = next;
+      return;
+    }
+    if (!profile) return;
     await persistMapMarkers(profile.saveId, current);
     // 库里已是这一份：同步回内存，下次挂载按「存档里有就用存档的」取到它。
     // 写锁排队期间 store 可能整份换掉了 saveProfile（refreshFromDb），所以 await 之后重取、核对同一存档再写回
@@ -300,6 +329,7 @@ async function flushPersist(): Promise<void> {
     if (live && live.saveId === profile.saveId) live.worldFlags.mapMarkers = current;
     persistedSnapshot = next;
   } catch (err) {
+    ui.toast('地图标记保存失败，请重试', 'error');
     // 落库失败不打断编辑：基线不动，下一次改动会把这次的一起重试
     console.error('[MapPanel] 地图标记落库失败', err);
   }
@@ -453,7 +483,34 @@ onMounted(async () => {
 
   // 预设标记：存档里的 worldFlags 优先，否则用注册表供给的预设标记
   const raw = presetMarkers.value;
-  if (game.saveProfile) {
+  if (floor) {
+    const saved = floor.notes.mapMarkers;
+    // 空列表表示玩家已删光标记，仅首次打开时采用内容包预设。
+    if (!Array.isArray(saved)) setMarkers(raw);
+    else {
+      const byId = new Map(raw.map((marker) => [marker.id, marker]));
+      const restored: MapMarker[] = [];
+      for (const value of saved) {
+        const { id, name, group, description, color, icon, position } = row(value);
+        const { nx, ny } = row(position);
+        if (
+          typeof id !== 'string' ||
+          typeof name !== 'string' ||
+          typeof nx !== 'number' ||
+          typeof ny !== 'number'
+        )
+          continue;
+        const marker: MapMarker = { id, name, position: { nx, ny } };
+        if (typeof group === 'string') marker.group = group;
+        if (typeof description === 'string') marker.description = description;
+        if (typeof color === 'string') marker.color = color;
+        marker.icon = MARKER_ICON_OPTIONS.find((option) => option === icon);
+        marker.imageUrls = byId.get(id)?.imageUrls;
+        restored.push(marker);
+      }
+      setMarkers(restored);
+    }
+  } else if (game.saveProfile) {
     const existing = getMapMarkers(game.saveProfile);
     setMarkers(existing.length > 0 ? existing : raw);
   } else {
@@ -486,6 +543,7 @@ onBeforeUnmount(() => {
   <div class="map-panel">
     <!-- ═══ 页签（标记地图 / 势力地图） ═══ -->
     <AppTabs :tabs="MAP_TABS" :active="activeMapTab" @select="activeMapTab = $event" />
+    <MapTravelTab v-if="floor && activeMapTab === 'travel'" :floor="floor" />
 
     <!-- ═══ 标记地图（v-show：OSD 的挂载容器不能被拆掉，见文件头） ═══ -->
     <div v-show="activeMapTab === 'markers'" class="map-tab-body">

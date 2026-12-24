@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue';
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from 'vue';
 import { useCreateStore } from '../../stores/create-store';
 import { useUIStore } from '../../stores/ui-store';
 import CreateSteps from './CreateSteps.vue';
@@ -11,10 +19,20 @@ import { useContentStore } from '../../stores/content-store';
 import { checkJourneyReadiness } from '../../lib/journey-readiness';
 import PresetModal from './PresetModal.vue';
 import { initializeCachedDirectSettings } from '../../lib/direct-settings';
-import { MISSING_FIELDS_PREFIX, type BlockedHint } from '../../lib/create-options';
+import {
+  creationStepDisabled,
+  MISSING_FIELDS_PREFIX,
+  type BlockedHint,
+} from '../../lib/create-options';
 import { isDirectMode } from '@engine/story/generation-mode';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
+import { turnCardEnabled } from '../../lib/turn-route';
+import { useTurnCreation } from '../../lib/use-turn-creation';
+import AppButton from '../shared/AppButton.vue';
+import AppModal from '../shared/AppModal.vue';
+import FormSelect from '../shared/form/FormSelect.vue';
+import TurnPresetPanel from '../settings/TurnPresetPanel.vue';
 
 const store = useCreateStore();
 const ui = useUIStore();
@@ -24,13 +42,18 @@ const checking = ref(true);
 const checkError = ref('');
 const creationError = ref('');
 const accepted = ref(false);
-const issues = computed(() =>
-  checkJourneyReadiness(
-    settings.settings,
-    settings.projectAgentDefaults.agents,
-    store.plotMode,
-    store.generationMode,
-  ),
+const turn = turnCardEnabled ? useTurnCreation() : undefined;
+const editingDefaults = ref(false);
+const assistant = ref<InstanceType<typeof TurnPresetPanel>>();
+const issues = computed(
+  () =>
+    turn?.issues ??
+    checkJourneyReadiness(
+      settings.settings,
+      settings.projectAgentDefaults.agents,
+      store.plotMode,
+      store.generationMode,
+    ),
 );
 const blocked = computed(
   () =>
@@ -41,6 +64,10 @@ const blocked = computed(
     issues.value.some((issue) => issue.blocking),
 );
 const ready = computed(() => accepted.value && !blocked.value);
+const stepBusy = computed(() => store.isCreating || !!(turn && store.isPlotGenerating));
+onBeforeUnmount(() => {
+  if (turn && store.isPlotGenerating) store.abortPlotGeneration();
+});
 
 // 只处理未完成的建档草稿。老档继续按各自的生成模式读取。
 watch(
@@ -76,23 +103,35 @@ watch(ready, (isReady) => {
   if (isReady) void nextTick(resetContentScroll);
 });
 
-async function checkReadiness() {
+async function checkReadiness(resetMode = false) {
   checking.value = true;
   checkError.value = '';
   try {
     const result = await settings.initApiSecrets();
     if (result.status === 'failed') throw new Error('API 配置未能加载，请到 API 设置重试。');
+    if (turn) return await turn.check(resetMode);
     await Promise.all([
       store.initContent(true),
       settings.loadAgentProjectDefaults(),
       store.loadWorldBookEntries(),
     ]);
     initializeCachedDirectSettings(settings.settings, settings.projectAgentDefaults.agents);
-  } catch {
-    checkError.value = '配置未能加载，请重新检查；若仍失败，请打开 API 设置。';
+  } catch (error) {
+    checkError.value =
+      turn && error instanceof Error
+        ? error.message
+        : '配置未能加载，请重新检查；若仍失败，请打开 API 设置。';
   } finally {
     checking.value = false;
   }
+}
+
+async function closeAssistant() {
+  if (!assistant.value || (await assistant.value.canClose())) editingDefaults.value = false;
+}
+function defaultsApplied() {
+  editingDefaults.value = false;
+  void checkReadiness(true);
 }
 
 // 懒加载步骤组件
@@ -110,27 +149,37 @@ const stepComponents = [Step0, Step1, Step2, Step3, Step4, Step5, Step6, Step7] 
 const currentComponent = computed(() => stepComponents[store.currentStep]);
 
 const nextLabel = computed(() =>
-  store.isCreating ? '正在创建…' : store.currentStep === 7 ? '✦ 开始命运之旅 ✦' : '下一步 →',
+  store.isCreating
+    ? '正在创建…'
+    : store.currentStep !== 7
+      ? '下一步 →'
+      : turn && !turn.connection.model
+        ? '先保存角色'
+        : '✦ 开始命运之旅 ✦',
 );
 
 // Step 7 特殊处理: 点击"下一步" → 执行 startJourney
 async function handleNext() {
-  if (store.isCreating || !ready.value) return;
+  if (stepBusy.value || !ready.value) return;
   creationError.value = '';
   if (store.currentStep === 7) {
     try {
-      const saveId = await store.startJourney();
+      const autoOpen = !!turn?.connection.model;
+      const saveId = turn ? await store.startJourney(turn.save) : await store.startJourney();
       // 建档成功即清空草稿（含步骤、选择、大纲与生成模式）：否则回首页再点「新建存档」
       // 会直接落在第 8 步、上一个角色完整有效，一键就建出重复存档。
       // 只在成功后重置 —— 经「← 返回」离开而未建档时草稿保留是有意为之。
       store.resetAll();
-      ui.navigate('game', saveId);
+      ui.navigate(turn ? 'turn' : 'game', saveId);
+      if (autoOpen) ui.turnOpeningId = saveId;
     } catch (err) {
       console.error('[CreatePage] 创建存档失败:', err);
       // 必填项缺失：store 已跳回第一个缺项的步骤，这里把缺什么原样告诉玩家
       creationError.value = isMissingFieldsError(err)
         ? `${err.message}。已跳转到需要补全的步骤。`
-        : '创建未完成，未保存新旅程。你的填写仍在，请重试。';
+        : turn && err instanceof Error && err.name === 'Error'
+          ? '创建未完成，已保留草稿。' + err.message
+          : '创建未完成，未保存新旅程。你的填写仍在，请重试。';
     }
   } else {
     store.nextStep();
@@ -179,11 +228,15 @@ async function handleRestart() {
   if (!confirmed) return;
   creationError.value = '';
   store.resetAll();
-  void store.loadWorldBookEntries();
+  if (turn) {
+    accepted.value = false;
+    void checkReadiness(true);
+  } else void store.loadWorldBookEntries();
 }
 
 function handleStepSelect(step: number) {
-  if (store.isCreating || step < 0 || step >= stepComponents.length) return;
+  if (stepBusy.value || step < 0 || step >= stepComponents.length || creationStepDisabled(step))
+    return;
   store.currentStep = step;
 }
 
@@ -208,7 +261,7 @@ onMounted(() => {
       v-if="ready"
       :current="store.currentStep"
       :total="8"
-      :disabled="store.isCreating"
+      :disabled="stepBusy"
       @select="handleStepSelect"
     />
 
@@ -230,10 +283,51 @@ onMounted(() => {
         :content-source="content.contentStatus"
         :blocked="blocked"
         @accept="accepted = true"
-        @recheck="checkReadiness"
+        @recheck="checkReadiness()"
         @open-settings="ui.openSettings"
-      />
+      >
+        <div v-if="turn" class="turn-defaults">
+          <FormSelect
+            v-model="ui.creationEndpointId"
+            label="对话连接"
+            :options="turn.options"
+            :disabled="checking"
+          />
+          <div class="turn-preset">
+            <span>开场预设 · {{ turn.presetName || (checking ? '读取中…' : '尚未就绪') }}</span>
+            <AppButton
+              v-if="turn.presetAvailable"
+              size="sm"
+              :disabled="checking"
+              @click="editingDefaults = true"
+            >
+              {{ turn.presetName ? '默认预设' : '检查预设' }}
+            </AppButton>
+            <AppButton v-if="checkError" size="sm" @click="ui.openSettings('content-pack')"
+              >管理内容包</AppButton
+            >
+          </div>
+          <label v-if="store.interactiveProgression !== undefined" class="progression-choice">
+            <input v-model="store.interactiveProgression" type="checkbox" :disabled="checking" />
+            <span>
+              互动式推进
+              <small>自动开启正文分节和演出。点击正文或按空格逐节阅读，读完后显示行动选项。</small>
+            </span>
+          </label>
+        </div>
+      </CreateReadiness>
       <p v-if="creationError" class="creation-error" role="alert">{{ creationError }}</p>
+      <p v-if="turn && ready && store.currentStep === 7" class="opening-note" role="status">
+        {{
+          turn.connection.model
+            ? '保存后使用 ' +
+              turn.presetName +
+              '，向 ' +
+              turn.connection.model +
+              ' 发送开局提示词并生成第一幕。'
+            : '将先保存角色和开局提示词。配置对话连接后，在游戏中发送即可生成第一幕。'
+        }}
+      </p>
       <!-- 内容加载门（D24）：三态。加载失败与「内容确实为空」在这里不可区分，
            也不必区分 —— 两者都是「没有可选内容」，画同一个空态。**不崩**。 -->
       <div
@@ -254,9 +348,9 @@ onMounted(() => {
 
     <CreateFooter
       v-if="ready"
-      :busy="store.isCreating"
-      :can-prev="!store.isCreating && store.currentStep > 0"
-      :can-next="!store.isCreating && (store.stepValid[store.currentStep] ?? true)"
+      :busy="stepBusy"
+      :can-prev="!stepBusy && store.currentStep > 0"
+      :can-next="!stepBusy && (store.stepValid[store.currentStep] ?? true)"
       :next-label="nextLabel"
       :blocked="blockedHint"
       @prev="store.prevStep"
@@ -267,10 +361,56 @@ onMounted(() => {
     />
 
     <PresetModal :visible="store.showPresetModal" @close="store.showPresetModal = false" />
+    <AppModal
+      v-if="turn && editingDefaults"
+      open
+      title="预设助手 · 新档默认设置"
+      size="lg"
+      @update:open="!$event && closeAssistant()"
+    >
+      <TurnPresetPanel
+        ref="assistant"
+        :current-model="turn.connection.model"
+        :endpoint-id="ui.creationEndpointId"
+        @saved="defaultsApplied"
+      />
+    </AppModal>
   </div>
 </template>
 
 <style scoped>
+.turn-defaults {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--theme-spacing-sm);
+  margin-top: var(--theme-spacing-lg);
+}
+.progression-choice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--theme-spacing-sm);
+  padding-block: var(--theme-spacing-sm);
+  cursor: pointer;
+}
+.progression-choice input {
+  accent-color: var(--theme-primary);
+}
+.progression-choice small {
+  display: block;
+  color: var(--theme-text-secondary);
+  line-height: 1.6;
+}
+.turn-preset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--theme-spacing-sm);
+  align-items: center;
+}
+.opening-note {
+  text-align: center;
+  line-height: 1.6;
+  color: var(--theme-text-secondary);
+}
 .creation-error {
   color: var(--theme-error);
 }
@@ -280,6 +420,8 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
+  min-width: 0;
   background: var(--theme-window-bg);
 }
 .back-btn {
@@ -304,12 +446,23 @@ onMounted(() => {
 }
 .create-content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   max-width: 70rem;
   margin: 0 auto;
   width: 100%;
   padding: var(--theme-spacing-lg) var(--theme-spacing-xl);
   padding-bottom: calc(var(--theme-spacing-lg) + env(safe-area-inset-bottom, 20px));
+}
+@media (max-width: 960px) {
+  .create-content:has(.readiness) {
+    margin-top: 2.5rem;
+  }
+}
+@media (max-width: 560px) {
+  .create-content {
+    padding-inline: var(--theme-spacing-md);
+  }
 }
 .step-loading {
   display: flex;

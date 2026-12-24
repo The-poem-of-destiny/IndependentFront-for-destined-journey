@@ -5,14 +5,9 @@ import { useContentStore } from '../stores/content-store';
 
 function copyCatalog(value: unknown): TurnPresetCatalog | undefined {
   if (value === undefined) return undefined;
-  if (!isTurnPresetCatalog(value)) throw new Error('原卡预设目录损坏，请检查默认项和条目顺序');
-  // 已安装的旧包可能同时列出旧版 Prime。只改变读到的目录，不改包、个人导入或存档。
-  const items = value.items.filter((item) => item.id !== 'prime-1.18s');
-  if (!items.length) throw new Error('此包仅提供已停用的旧版预设，请更新至含 Prime 2.4.2 的内容包');
-  const defaultId = items.some((item) => item.id === value.defaultId)
-    ? value.defaultId
-    : (items.find((item) => item.id === 'prime-2.4.2') ?? items[0]).id;
-  return structuredClone({ defaultId, items });
+  if (!isTurnPresetCatalog(value))
+    throw new Error('原卡预设目录损坏或缺少兼容的预设插件，请更新内容包');
+  return structuredClone({ defaultId: value.defaultId, items: value.items });
 }
 
 /** 只读当前内容源，受保护的原始预设不得另写入旧预设库或常规应用备份。 */
@@ -33,6 +28,14 @@ export async function loadTurnPresets() {
       source: copyCatalog(pack ? pack.turnPresets : source),
       scope: pack?.packId ?? 'local-overlay',
       protectedPack,
+      async ensureActive() {
+        if (
+          !(await store.ensurePackLeaseActive()) ||
+          getActivePackPayload() !== pack ||
+          protectedPack !== isProtectedContentInstalled()
+        )
+          throw new Error('当前内容包已切换或锁定，请重新读取预设');
+      },
       ensureCurrent() {
         if (getActivePackPayload() !== pack || protectedPack !== isProtectedContentInstalled())
           throw new Error('内容包已切换或锁定，请重新读取预设');

@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { shallowMount, flushPromises } from '@vue/test-utils';
 import { defineComponent, h, reactive } from 'vue';
 import CreatePage from '../../../../src/ui/components/create/CreatePage.vue';
+import * as turnRoute from '@ui/lib/turn-route';
+import { loadNewGamePreset } from '@ui/lib/turn-presets';
+import { installRuntimePack } from '@engine/content/pack-runtime';
 
 let create: any;
 let settings: any;
@@ -10,17 +13,32 @@ const navigate = vi.fn();
 const back = vi.fn();
 const openSettings = vi.fn();
 const toast = vi.fn();
+const ui = reactive({
+  navigate,
+  back,
+  openSettings,
+  toast,
+  creationEndpointId: '',
+  turnOpeningId: undefined as string | undefined,
+});
 vi.mock('../../../../src/ui/stores/create-store', () => ({ useCreateStore: () => create }));
 vi.mock('../../../../src/ui/stores/settings-store', () => ({ useSettingsStore: () => settings }));
 vi.mock('../../../../src/ui/stores/content-store', () => ({
-  useContentStore: () => ({ contentStatus: 'pack' }),
+  useContentStore: () => ({ contentStatus: 'pack', ensurePackLeaseActive: async () => true }),
 }));
+vi.mock('@ui/stores/api-source-store', () => ({
+  useApiSourceStore: () => ({ initialize: async () => {} }),
+}));
+vi.mock('@ui/lib/turn-rules', () => ({
+  loadReferenceRules: async () => ({ presetFromPack: true, plan: { version: '测试' } }),
+}));
+vi.mock('@ui/lib/turn-presets', () => ({ loadNewGamePreset: vi.fn() }));
 const confirmDialog = vi.fn(async (_opts: { danger?: boolean }) => true);
 vi.mock('../../../../src/ui/lib/confirm-dialog', () => ({
   confirmDialog: (opts: { danger?: boolean }) => confirmDialog(opts),
 }));
 vi.mock('../../../../src/ui/stores/ui-store', () => ({
-  useUIStore: () => ({ navigate, back, openSettings, toast }),
+  useUIStore: () => ui,
 }));
 
 // Vue Test Utils 的布尔异步组件 stub 仍会调用 __asyncLoader() 来登记真实组件。
@@ -54,8 +72,12 @@ function mountCreatePage(renderStubDefaultSlot = false) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  ui.creationEndpointId = '';
+  ui.turnOpeningId = undefined;
   create = reactive({
     currentStep: 0,
+    reincarnationPoints: 1000,
+    totalCost: 0,
     generationMode: 'direct',
     contentStatus: 'ready',
     stepValid: Array(8).fill(true),
@@ -76,6 +98,141 @@ beforeEach(() => {
     projectAgentDefaults: { agents: {} },
     initApiSecrets: vi.fn(async () => ({ status: 'ready' })),
     loadAgentProjectDefaults: vi.fn(),
+  });
+});
+
+describe('原卡创建向导', () => {
+  beforeEach(() => {
+    vi.spyOn(turnRoute, 'turnCardEnabled', 'get').mockReturnValue(true);
+    vi.mocked(loadNewGamePreset).mockResolvedValue({
+      name: '测试预设',
+      mode: 'direct_cached',
+      warnings: [],
+    });
+    create.generationMode = '';
+    create.currentStep = 7;
+    create.startJourney.mockResolvedValue('card-test');
+    create.abortPlotGeneration = vi.fn();
+    return () => {
+      vi.restoreAllMocks();
+      installRuntimePack(undefined, false);
+    };
+  });
+  it('支持 beat 的预设在准备页提供本档开关，默认关闭，重新检查保留选择', async () => {
+    vi.mocked(loadNewGamePreset).mockResolvedValue({
+      name: '测试预设',
+      mode: 'direct',
+      warnings: [],
+      interactiveProgression: false,
+    });
+    const wrapper = mountCreatePage(true);
+    await flushPromises();
+    const toggle = wrapper.get<HTMLInputElement>('.progression-choice input');
+    expect(toggle.element.checked).toBe(false);
+    await toggle.setValue(true);
+    expect(create.interactiveProgression).toBe(true);
+    expect(wrapper.get('.progression-choice').text()).toContain('自动开启正文分节和演出');
+    expect(wrapper.text()).not.toContain('设置 → 消息显示');
+    wrapper.getComponent({ name: 'CreateReadiness' }).vm.$emit('recheck');
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('.progression-choice input').element.checked).toBe(true);
+    wrapper
+      .findAllComponents({ name: 'AppButton' })
+      .find((button) => button.text() === '默认预设')!
+      .vm.$emit('click');
+    await flushPromises();
+    wrapper.getComponent({ name: 'TurnPresetPanel' }).vm.$emit('saved');
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('.progression-choice input').element.checked).toBe(true);
+    wrapper.unmount();
+  });
+
+  it.each([true, false])(
+    '新档使用预设的生成模式，按连接状态决定是否自动开场（已连接 %s）',
+    async (connected) => {
+      if (connected)
+        settings.settings.apiPool = [
+          {
+            id: 'chat',
+            baseUrl: 'http://localhost:1234/v1',
+            model: 'gemini-helium',
+            apiType: 'chat',
+          },
+        ];
+      const wrapper = mountCreatePage(true);
+      await flushPromises();
+      const readiness = wrapper.getComponent({ name: 'CreateReadiness' });
+      expect(settings.loadAgentProjectDefaults).not.toHaveBeenCalled();
+      expect(readiness.props('blocked')).toBe(false);
+      expect(readiness.props('generationMode')).toBe('direct_cached');
+      expect(wrapper.find('.progression-choice').exists()).toBe(false);
+      readiness.vm.$emit('accept');
+      await flushPromises();
+      expect(wrapper.get('.opening-note').text()).toContain(
+        connected ? 'gemini-helium' : '先保存角色',
+      );
+      wrapper.getComponent({ name: 'CreateFooter' }).vm.$emit('next');
+      await flushPromises();
+      expect(create.startJourney).toHaveBeenCalledWith(expect.any(Function));
+      expect(navigate).toHaveBeenCalledWith('turn', 'card-test');
+      expect(ui.turnOpeningId).toBe(connected ? 'card-test' : undefined);
+      expect(create.resetAll).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    },
+  );
+  it('从本机目录切到锁定的内容包时，即使两边都没有解锁数据也要重新检查', async () => {
+    const wrapper = mountCreatePage(true);
+    await flushPromises();
+    wrapper.getComponent({ name: 'CreateReadiness' }).vm.$emit('accept');
+    await flushPromises();
+    expect(wrapper.findComponent({ name: 'CreateFooter' }).exists()).toBe(true);
+    installRuntimePack(undefined, true);
+    await flushPromises();
+    expect(wrapper.getComponent({ name: 'CreateReadiness' }).props('blocked')).toBe(true);
+    expect(create.startJourney).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+  it('默认配置损坏时可以就地修复，编辑助手不接收旧档标识', async () => {
+    ui.creationEndpointId = 'chosen';
+    settings.settings.apiPool = [
+      { id: 'default', model: '默认模型', baseUrl: 'https://default.invalid' },
+      { id: 'chosen', model: '创角模型', baseUrl: 'https://chosen.invalid' },
+    ];
+    vi.mocked(loadNewGamePreset).mockRejectedValueOnce(new Error('默认偏好损坏'));
+    const wrapper = mountCreatePage(true);
+    await flushPromises();
+    expect(wrapper.text()).toContain('默认偏好损坏');
+    expect(wrapper.getComponent({ name: 'CreateReadiness' }).props('blocked')).toBe(true);
+    wrapper
+      .findAllComponents({ name: 'AppButton' })
+      .find((b) => b.text() === '检查预设')!
+      .vm.$emit('click');
+    await flushPromises();
+    const editor = wrapper.getComponent({ name: 'TurnPresetPanel' });
+    expect(editor.props('saveId')).toBeUndefined();
+    expect(editor.props('turn')).toBeUndefined();
+    expect(editor.props('endpointId')).toBe('chosen');
+    expect(editor.props('currentModel')).toBe('创角模型');
+    editor.vm.$emit('saved');
+    await flushPromises();
+    expect(wrapper.getComponent({ name: 'CreateReadiness' }).props('blocked')).toBe(false);
+    expect(wrapper.text()).toContain('测试预设');
+    wrapper.unmount();
+  });
+  it('大纲在生成中时阻止建档与跨步，离开向导时取消', async () => {
+    const wrapper = mountCreatePage(true);
+    await flushPromises();
+    wrapper.getComponent({ name: 'CreateReadiness' }).vm.$emit('accept');
+    create.isPlotGenerating = true;
+    await flushPromises();
+    const footer = wrapper.getComponent({ name: 'CreateFooter' });
+    expect(footer.props('canNext')).toBe(false);
+    footer.vm.$emit('next');
+    wrapper.getComponent({ name: 'CreateSteps' }).vm.$emit('select', 1);
+    expect(create.currentStep).toBe(7);
+    expect(create.startJourney).not.toHaveBeenCalled();
+    wrapper.unmount();
+    expect(create.abortPlotGeneration).toHaveBeenCalledOnce();
   });
 });
 
@@ -125,7 +282,7 @@ describe('first journey readiness', () => {
     wrapper.unmount();
   });
 
-  it('clicking a step indicator jumps directly to that step', async () => {
+  it('允许按步骤跳转，禁用的剧情规划不能通过步骤事件进入', async () => {
     settings.settings.apiPool = [
       { id: 'chat', baseUrl: 'http://localhost:1234/v1', model: 'local', apiType: 'chat' },
     ];
@@ -137,9 +294,10 @@ describe('first journey readiness', () => {
       .vm.$emit('click');
     await flushPromises();
 
+    wrapper.findComponent({ name: 'CreateSteps' }).vm.$emit('select', 5);
+    expect(create.currentStep).toBe(5);
     wrapper.findComponent({ name: 'CreateSteps' }).vm.$emit('select', 6);
-
-    expect(create.currentStep).toBe(6);
+    expect(create.currentStep).toBe(5);
     wrapper.unmount();
   });
 

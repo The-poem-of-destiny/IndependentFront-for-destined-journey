@@ -39,6 +39,9 @@
  */
 
 import { checkQuota } from '@engine/image/image-quota';
+import { DEFAULT_IMAGE_PROMPT_SYSTEM } from '@engine/image/image-defaults';
+import { formatImagePromptRequest, parseImagePromptOutput } from '@engine/image/image-prompt-agent';
+import { APPEARANCE_PROMPT_RULES } from '@engine/character/character-appearance-agent';
 import { composePrompt, effectiveMaxRating } from '@engine/image/image-prompt';
 import { buildWorldTags } from '@engine/image/image-world-tags';
 import { buildNaiRequest } from '@engine/image/providers/novelai';
@@ -71,6 +74,33 @@ import {
   type ImageGenerateResult,
 } from './image-client';
 import { hashMediaBytes } from './media-hash';
+
+/** 限额通过后，楼层会话使用当前对话连接，仅发送插画所需的可见资料。 */
+export async function runFloorImagePrompt(
+  ask: (system: string, input: string, signal?: AbortSignal) => Promise<string>,
+  request: ImagePromptRequest,
+  signal: AbortSignal,
+  systemPrompt?: string,
+): Promise<ImagePromptOutput | ImageGenFailure> {
+  try {
+    const raw = await ask(
+      (systemPrompt || DEFAULT_IMAGE_PROMPT_SYSTEM) + '\n\n' + APPEARANCE_PROMPT_RULES,
+      formatImagePromptRequest(request),
+      signal,
+    );
+    const parsed = parseImagePromptOutput(raw);
+    if (parsed.ok) return parsed.value;
+    // 模型输出可能含思考或其他不应展示的上下文，失败页只显示可重试文案。
+    return { ...parsed, detail: undefined };
+  } catch {
+    return {
+      ok: false,
+      kind: 'prompt-agent',
+      message: signal.aborted ? '配图已取消' : '生成插画提示词失败，请重试或手动填写',
+      retryable: true,
+    };
+  }
+}
 
 /**
  * 本模块真正会读的设置字段。

@@ -1037,6 +1037,9 @@ function verifyContract(
 
   let heroDebited: number;
   if (inventory !== undefined) {
+    if (heroFlow?.creditAfterDebit) {
+      throw new Error(`任务「${contract.quest}」交付异常：扣减后存在回补，请核对结算结果`);
+    }
     const expectedHeroAfter = heroFlow ? heroFlow.after : heroBefore;
     if (heroAfter !== expectedHeroAfter) {
       throw new Error(`任务「${contract.quest}」的交付物品数量被规则间接改写，请核对结算结果`);
@@ -1567,6 +1570,9 @@ function verifyItemObligations(
   const heroDebited =
     inventory !== undefined
       ? (() => {
+          if (heroFlow?.creditAfterDebit) {
+            throw new Error(`任务${names}交付异常：扣减后存在回补，请核对结算结果`);
+          }
           const expectedHeroAfter = heroFlow ? heroFlow.after : heroBefore;
           if (heroAfter !== expectedHeroAfter) {
             throw new Error(`任务${names}的交付物品数量被规则间接改写，请核对结算结果`);
@@ -2023,6 +2029,7 @@ function verifiedTurnHeroDebit(
   const heroFlow = inventory?.find((f) => f.owner === '主角' && f.item === item);
   let debited: number;
   if (inventory !== undefined) {
+    if (heroFlow?.creditAfterDebit) return null;
     const expectedHeroAfter = heroFlow ? heroFlow.after : heroBefore;
     if (heroAfter !== expectedHeroAfter) return null;
     debited = heroFlow?.debited ?? 0;

@@ -23,11 +23,25 @@ type PackUninstallResult =
 interface UninstallTarget {
   /** 当前是否为在线授权内容包（content-store 的 protectedPack） */
   protectedPack: boolean;
+  cardSession?: boolean;
   uninstallPack: (opts?: { confirmEdits?: boolean }) => Promise<PackUninstallOutcome>;
 }
 
 /** 第一道确认的文案（措辞由 ContentPackSection 测试钉住） */
-function buildUninstallConfirm(protectedPack: boolean) {
+function buildUninstallConfirm({ protectedPack, cardSession }: UninstallTarget) {
+  if (cardSession)
+    return {
+      title: '卸载内容包？',
+      message: '卸载会移除包内的原卡资料和预设，已保存的剧情、角色和分支会保留。',
+      details: [
+        '你仍可以在「数据与备份」查阅或导出存档。继续游玩需要匹配的原卡、规则和预设。',
+        protectedPack
+          ? '本机已解密的内容会被清除。恢复时需要重新登录 Discord 并下载内容包。'
+          : '请保留原内容包文件，以便重新安装。',
+      ],
+      confirmLabel: '卸载内容包',
+      danger: true,
+    };
   const details = [
     '已有存档不会被删除，剧情、角色与记忆都保留；但存档里勾选的内容包世界书条目会被标记为需要重新选择，重新导入内容包之前它们只能用占位内容继续。',
     'Agent 的默认设置回落到占位默认；你自己改过的 Agent 设置会保留。内容包自带的预设会被删除，正在使用时自动切回占位预设。',
@@ -49,7 +63,7 @@ function buildUninstallConfirm(protectedPack: boolean) {
 export async function confirmAndUninstallPack(
   target: UninstallTarget,
 ): Promise<PackUninstallResult> {
-  if (!(await confirmDialog(buildUninstallConfirm(target.protectedPack)))) {
+  if (!(await confirmDialog(buildUninstallConfirm(target)))) {
     return { status: 'cancelled' };
   }
   const outcome = await target.uninstallPack();

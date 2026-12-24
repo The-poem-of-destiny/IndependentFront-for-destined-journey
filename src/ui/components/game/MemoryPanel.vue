@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import { indexFloorMemory } from '../../lib/floor-recall';
+import { useFloorUI } from '../../lib/floor-ui';
+import { floorMemories } from '@engine/turn/floor-context';
+import type { TurnControls } from '../../lib/use-turn-controls';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { turnScene } from '../../lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { deleteMemory } from '@engine/persistence/database';
 import type { MemoryRecord } from '@engine/types/types';
@@ -7,10 +13,36 @@ import { isStoryContextV2Save } from '@engine/story/story-context-mode';
 import AppButton from '../shared/AppButton.vue';
 import StoryMemoryV2Panel from './StoryMemoryV2Panel.vue';
 
+const props = defineProps<{ session?: TurnControls }>();
+const floor = useFloorUI();
+const filter = useNsfwText();
 const game = useGameStore();
+const failure = ref('');
+const pending = ref(false);
+const editing = ref(false);
+const lifetime = new AbortController();
+onBeforeUnmount(() => lifetime.abort());
+const content = ref('');
+const keywords = ref('');
+const importance = ref(5);
+const entries = computed(() =>
+  (props.session?.journal.value ?? []).filter(
+    (e) => e.kind !== 'discussion' && (!e.status || e.status === 'done') && !e.hidden,
+  ),
+);
+watch(
+  () => floor?.floorId,
+  () => {
+    if (floor)
+      void props.session?.refreshJournal().catch(() => {
+        failure.value = '未能读取分支总结';
+      });
+  },
+  { immediate: true },
+);
 
 /** 测试档（Story 上下文新模式）用新的三层记忆展示；普通存档保留旧记忆卡片墙（计划 §12.2） */
-const isV2Save = computed(() => isStoryContextV2Save(game.activeSave));
+const isV2Save = computed(() => !floor && isStoryContextV2Save(game.activeSave));
 
 // ===== 列表态 =====
 const searchQuery = ref('');
@@ -22,11 +54,80 @@ const currentPage = ref(1);
 // ===== 详情态 =====
 const selectedId = ref<string | null>(null);
 
-const allMemories = computed(() => [...(game.recentMemories || [])]);
+const allMemories = computed<MemoryRecord[]>(() => {
+  if (!floor) return [...(game.recentMemories || [])];
+  return [
+    ...floorMemories(floor.meta, floor.saveId).map((m) => ({
+      ...m,
+      content: filter(m.content),
+      keywords: m.keywords.map(filter),
+    })),
+    ...entries.value.map((entry) => ({
+      id: 'summary/' + entry.id,
+      saveId: floor.saveId,
+      realTimestamp: entry.createdAt,
+      createdAt: entry.createdAt,
+      timeRange: { start: '', end: '' },
+      content: filter(entry.text),
+      hiddenLine: '',
+      keywords: [entry.kind === 'large' ? '大总结' : '总结'],
+      relatedCharacterIds: [],
+      importance: 0,
+    })),
+  ];
+});
+function isSummary(mem: MemoryRecord) {
+  return !!floor && entries.value.some((e) => 'summary/' + e.id === mem.id);
+}
+
+async function append() {
+  if (!floor?.active || floor.blocked || pending.value || !content.value.trim()) return;
+  const time = turnScene(floor.active.data, filter).clock;
+  const now = Date.now();
+  const record: MemoryRecord = {
+    id: 'MEM-' + crypto.randomUUID(),
+    saveId: floor.saveId,
+    createdAt: now,
+    realTimestamp: now,
+    timeRange: { start: time, end: time },
+    hiddenLine: '',
+    content: content.value.trim(),
+    keywords: [
+      ...new Set(
+        keywords.value
+          .split(/[,，、\n]/)
+          .map((t) => t.trim())
+          .filter(Boolean),
+      ),
+    ],
+    relatedCharacterIds: [],
+    importance: importance.value,
+  };
+  pending.value = true;
+  failure.value = '';
+  try {
+    const base = floor.view?.head;
+    const indexed = await indexFloorMemory(record, lifetime.signal);
+    if (lifetime.signal.aborted) return;
+    if (!base || base !== floor.view?.head) throw new Error('存档已变化，请确认后再保存');
+    await floor.edit('添加记忆', ({ meta }) => {
+      meta.memories = [...floorMemories(meta, floor.saveId), indexed];
+    });
+    editing.value = false;
+    content.value = '';
+    keywords.value = '';
+    currentPage.value = 1;
+  } catch (e) {
+    failure.value = e instanceof Error ? e.message : '未能添加记忆';
+  } finally {
+    pending.value = false;
+  }
+}
 
 const filtered = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   return allMemories.value.filter((mem) => {
+    if (importanceFilter.value !== 'all' && isSummary(mem)) return false;
     if (importanceFilter.value === 'high' && mem.importance < 7) return false;
     if (importanceFilter.value === 'mid' && (mem.importance < 4 || mem.importance > 6))
       return false;
@@ -71,7 +172,9 @@ const characterNames = computed(() => {
 const emptyText = computed(() =>
   filtered.value.length === 0 && (searchQuery.value || importanceFilter.value !== 'all')
     ? '无匹配记忆'
-    : '书页尚空 —— 冒险几轮后记忆会在这里沉淀',
+    : floor
+      ? '暂无记忆。可记下重要线索，或在讨论中生成分支总结。'
+      : '书页尚空 —— 冒险几轮后记忆会在这里沉淀',
 );
 
 function characterNameOf(id: string): string {
@@ -117,6 +220,38 @@ async function copyContent() {
 async function removeSelected() {
   const mem = selected.value;
   if (!mem) return;
+  if (floor) {
+    if (
+      floor.blocked ||
+      pending.value ||
+      !window.confirm(
+        isSummary(mem)
+          ? '删除这条分支总结？引用此总结的同源分支也会受到影响。'
+          : '删除记忆？可通过切回上一楼恢复。',
+      )
+    )
+      return;
+    pending.value = true;
+    failure.value = '';
+    try {
+      const entry = entries.value.find((e) => 'summary/' + e.id === mem.id);
+      if (entry && props.session) {
+        await props.session.saveJournalEntry(entry, true);
+        if (props.session.error.value) throw new Error(props.session.error.value);
+      } else {
+        await floor.edit('删除记忆', ({ meta }) => {
+          meta.memories = floorMemories(meta, floor.saveId).filter((item) => item.id !== mem.id);
+        });
+      }
+      selectedId.value = null;
+      currentPage.value = Math.min(currentPage.value, totalPages.value);
+    } catch (e) {
+      failure.value = e instanceof Error ? e.message : '未能删除记忆';
+    } finally {
+      pending.value = false;
+    }
+    return;
+  }
   const ok = window.confirm(`删除记忆「${mem.id}」？删除后不可恢复。`);
   if (!ok) return;
   try {
@@ -134,6 +269,7 @@ async function removeSelected() {
 
 <template>
   <div class="memory-panel">
+    <p v-if="failure" role="alert">{{ failure }}</p>
     <StoryMemoryV2Panel v-if="isV2Save" />
 
     <!-- ========== 详情视图 ========== -->
@@ -141,7 +277,8 @@ async function removeSelected() {
       <div class="detail-toolbar">
         <button class="back-btn" aria-label="返回列表" @click="backToList">← 返回</button>
         <span class="detail-title">记忆详情</span>
-        <span class="detail-importance">
+        <span v-if="isSummary(selected)" class="imp-text">分支总结</span>
+        <span v-else class="detail-importance">
           <span class="imp-chip" :class="importanceClass(selected.importance)">
             <span class="imp-star" aria-hidden="true">★</span>{{ selected.importance }}
           </span>
@@ -149,7 +286,7 @@ async function removeSelected() {
         </span>
       </div>
       <div class="detail-meta">
-        <span v-if="selected.timeRange" class="detail-time">
+        <span v-if="selected.timeRange?.start" class="detail-time">
           {{ selected.timeRange.start }} → {{ selected.timeRange.end }}
         </span>
         <span v-if="selected.relatedCharacterIds?.length" class="detail-chars">
@@ -170,12 +307,51 @@ async function removeSelected() {
       </div>
       <div class="detail-actions">
         <AppButton variant="secondary" size="sm" @click="copyContent">复制内容</AppButton>
-        <AppButton variant="danger" size="sm" @click="removeSelected">删除这条</AppButton>
+        <AppButton
+          :disabled="pending || floor?.blocked"
+          variant="danger"
+          size="sm"
+          @click="removeSelected"
+          >删除这条</AppButton
+        >
       </div>
     </div>
 
     <!-- ========== 卡片墙视图 ========== -->
     <div v-else class="memory-wall">
+      <div v-if="floor" class="detail-actions">
+        <AppButton variant="secondary" size="sm" :disabled="pending" @click="editing = !editing">{{
+          editing ? '取消记录' : '添加记忆'
+        }}</AppButton>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          :disabled="floor.blocked"
+          @click="floor.open('journal')"
+          >讨论与总结</AppButton
+        >
+      </div>
+      <form v-if="editing" class="memory-entry" @submit.prevent="append">
+        <textarea
+          v-model="content"
+          class="search-input"
+          rows="3"
+          placeholder="记下今后需要回忆的事情"
+          aria-label="记忆正文"
+        />
+        <input
+          v-model="keywords"
+          class="search-input"
+          placeholder="关键词，用逗号分隔"
+          aria-label="关键词"
+        />
+        <label
+          >重要度 {{ importance }}<input v-model.number="importance" type="range" min="0" max="10"
+        /></label>
+        <AppButton type="submit" size="sm" :disabled="floor?.blocked || pending || !content.trim()"
+          >保存记忆</AppButton
+        >
+      </form>
       <div class="wall-toolbar">
         <input
           v-model="searchQuery"
@@ -206,7 +382,8 @@ async function removeSelected() {
           @click="openDetail(mem.id)"
         >
           <span class="card-topline">
-            <span class="imp-chip" :class="importanceClass(mem.importance)">
+            <span v-if="isSummary(mem)" class="imp-chip">总结</span>
+            <span v-else class="imp-chip" :class="importanceClass(mem.importance)">
               <span class="imp-star" aria-hidden="true">★</span>{{ mem.importance }}
             </span>
             <span class="card-id">{{ mem.id }}</span>
@@ -254,7 +431,7 @@ async function removeSelected() {
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 37.5rem;
+  min-height: min(37.5rem, 54dvh);
   padding: var(--theme-spacing-sm);
   gap: var(--theme-spacing-sm);
 }
@@ -266,7 +443,20 @@ async function removeSelected() {
   gap: var(--theme-spacing-sm);
 }
 /* ===== 卡片墙 ===== */
+.memory-entry {
+  display: grid;
+  gap: var(--theme-spacing-sm);
+}
+.memory-entry textarea {
+  min-height: 5rem;
+}
+.memory-entry label {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-sm);
+}
 .wall-toolbar {
+  flex-wrap: wrap;
   display: flex;
   gap: var(--theme-spacing-sm);
   align-items: center;

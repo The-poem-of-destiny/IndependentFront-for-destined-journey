@@ -108,11 +108,9 @@ function restoreDialectDefault() {
   <div class="image-card-head">
     <h4>提示词生成</h4>
     <p class="image-card-scope">
-      这里配的是<strong>把中文场景转成出图提示词</strong>的那个 LLM
-      Agent：模型、温度、世界书，以及<strong>按方言分档</strong>的那段系统提示词。
+      在这里选择<strong>把中文场景转成出图提示词</strong>的模型，调整温度和<strong>按方言分档</strong>的系统提示词。
       <br />
-      想改「每张图都带上的画质词与负向词」请去下面那张「出图」卡 ——
-      那是<strong>图</strong>的提示词，不是 Agent 的提示词。
+      每张图都带上的画质词与负向词在下面的「出图」卡中设置。
     </p>
   </div>
 

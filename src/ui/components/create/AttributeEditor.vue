@@ -150,4 +150,13 @@ function commit(e: Event) {
   font-size: 0.7rem;
   color: var(--theme-text-muted);
 }
+@media (max-width: 480px) {
+  .attr-editor {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .attr-label:empty {
+    display: none;
+  }
+}
 </style>

@@ -18,10 +18,19 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import type { SceneImageUsage } from '@engine/types/types-image';
 
+const route = vi.hoisted(() => ({ turnCardEnabled: false }));
+vi.mock('@ui/lib/turn-route', () => ({
+  get turnCardEnabled() {
+    return route.turnCardEnabled;
+  },
+  TURN_LIST: '@list',
+}));
+
 // settings-store：本组件只用到用量查询与 resetAll，绕开启动期的 IndexedDB / fetch
+const getStorageUsage = vi.fn<() => Promise<{ used: number; quota: number; pct: number } | null>>();
 vi.mock('../../../../src/ui/stores/settings-store', () => ({
   useSettingsStore: () => ({
-    getStorageUsage: async () => ({ used: 1024, quota: 10240, pct: 10 }),
+    getStorageUsage,
     resetAll: () => {},
     reloadApiEntries: async () => {},
   }),
@@ -39,6 +48,7 @@ vi.mock('../../../../src/ui/stores/game-store', () => ({
 }));
 
 const getSceneImageUsage = vi.fn<(saveId: string) => Promise<SceneImageUsage>>();
+const getSaveProfile = vi.fn(async () => ({ saveId: 'x', experienceMode: 'normal' }));
 const listCleanableSceneImageIds = vi.fn<(saveId: string) => Promise<string[]>>();
 const dropSceneImageBlobs = vi.fn<(ids: readonly string[]) => Promise<number>>();
 const importAllData = vi.fn<(data: unknown) => Promise<void>>();
@@ -51,10 +61,11 @@ vi.mock('@engine/persistence/database', () => ({
   importAllData: (data: unknown) => importAllData(data),
   clearAllData: () => clearAllData(),
   // 经验档位读取（loadExperienceMode）—— 返回一个含 experienceMode 的假 profile
-  getSaveProfile: async () => ({ saveId: 'x', experienceMode: 'normal' }),
+  getSaveProfile: () => getSaveProfile(),
 }));
 
 import DataSection from '../../../../src/ui/components/settings/DataSection.vue';
+import { FloorStore } from '@engine/turn/floor-store';
 import { useUIStore } from '../../../../src/ui/stores/ui-store';
 import {
   acquireSaveTabLock,
@@ -86,11 +97,67 @@ async function mountWithSave(saveId: string | null) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  route.turnCardEnabled = false;
+  getStorageUsage.mockResolvedValue({ used: 1024, quota: 10240, pct: 10 });
   getSceneImageUsage.mockResolvedValue(usage());
   listCleanableSceneImageIds.mockResolvedValue([]);
   dropSceneImageBlobs.mockResolvedValue(0);
   importAllData.mockResolvedValue(undefined);
   clearAllData.mockResolvedValue(undefined);
+});
+
+describe('DataSection —— 原卡存档', () => {
+  it('从游戏另开创角再进设置，不读取旧档经验和插画，也不给出清理入口', async ({
+    onTestFinished,
+  }) => {
+    route.turnCardEnabled = true;
+    setActivePinia(createPinia());
+    const ui = useUIStore();
+    ui.navigate('turn', '甲');
+    ui.navigate('create');
+    ui.openSettings('api');
+    ui.navigate('extensions');
+    ui.openSettings('data');
+    const branch = vi.spyOn(FloorStore.prototype, 'branch').mockResolvedValue(undefined);
+    onTestFinished(() => branch.mockRestore());
+    const wrapper = mount(DataSection, { global: { stubs: { teleport: true } } });
+    await flushPromises();
+    expect(wrapper.text()).not.toMatch(/经验档位|本存档插画|清理图片文件/);
+    expect(branch).not.toHaveBeenCalled();
+    expect(getSceneImageUsage).not.toHaveBeenCalled();
+    expect(getSaveProfile).not.toHaveBeenCalled();
+    expect(ui.turnSaveId).toBe('甲');
+    wrapper.unmount();
+  });
+  it('默认展开查阅和备份，不加载旧存档数据或提供整库操作', async () => {
+    route.turnCardEnabled = true;
+    const w = await mountWithSave('save_1');
+    const archive = w.get('details.archive-access');
+    expect(archive.attributes('open')).toBeDefined();
+    expect(archive.text()).toContain('查阅原卡存档');
+    expect(archive.text()).toContain('导出全部原卡存档');
+    expect(archive.text()).toContain('预检单档或批量备份');
+    expect(w.text()).toContain('存档备份不含内容包、素材和音频');
+    expect(w.text()).toContain('前往内容包');
+    expect(w.text()).toContain('1.0 KB / 10.0 KB');
+    expect(w.text()).not.toMatch(
+      /旧档|旧版存档|经验档位|本存档插画|导出全部数据|导入数据|清除所有数据/,
+    );
+    expect(w.find('.danger-zone').exists()).toBe(false);
+    expect(getSaveProfile).not.toHaveBeenCalled();
+    expect(getSceneImageUsage).not.toHaveBeenCalled();
+    expect(importAllData).not.toHaveBeenCalled();
+    expect(clearAllData).not.toHaveBeenCalled();
+  });
+
+  it('浏览器不给用量时，仍可预检备份，且不误报为零或一直等待', async () => {
+    route.turnCardEnabled = true;
+    getStorageUsage.mockResolvedValue(null);
+    const w = await mountWithSave(null);
+    expect(w.text()).toContain('浏览器无法提供存储用量');
+    expect(w.text()).toContain('预检单档或批量备份');
+    expect(w.text()).not.toContain('获取中');
+  });
 });
 
 describe('DataSection —— 内容包搬走后的指路与危险区（S-01）', () => {

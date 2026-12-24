@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  discussionText,
   historyText,
   settle,
   storyPreview,
@@ -13,6 +14,31 @@ const update = (s: string) => '<UpdateVariable>' + s + '</UpdateVariable>';
 const gain = block('[{"op":"delta","path":"/主角/金钱","value":1}]');
 
 describe('原卡更新区域', () => {
+  it('展示与讨论只读取真正的答复，跳过示例、代码、内部推理和状态更新', () => {
+    for (const name of ['example', 'reasoning', 'analyze', 'code', 'pre', 'thinking']) {
+      const before =
+        '<' +
+        name +
+        '><gametxt>例</gametxt><action_options>1. 隐藏</action_options></' +
+        name +
+        '>';
+      expect(historyText(before + '<gametxt>故事</gametxt>' + update(gain))).toBe(
+        '<gametxt>故事</gametxt>',
+      );
+      expect(discussionText(before + '回答' + update(gain))).toBe('回答');
+      expect(discussionText('回答<' + name + '>未闭合')).toBe('回答');
+    }
+  });
+  it('多个正文或两份相同文档无法重复执行状态更新，示例里的标签不计入', () => {
+    const raw = '<letter_output><gametxt>正文</gametxt>' + update(gain) + '</letter_output>';
+    const validate = vi.fn(normalize);
+    for (const source of [raw + raw, '<gametxt>其他</gametxt>' + raw])
+      expect(() => settle(initial, source, validate)).toThrow('多份正文');
+    expect(validate).not.toHaveBeenCalled();
+    expect(
+      settle(initial, '<x-test_thinking>' + raw + '</x-test_thinking>' + raw, normalize).stat,
+    ).toHaveProperty('主角.金钱', 11);
+  });
   it('行动选项支持属性，损坏的模块只提示，不扣住整楼或污染下一轮', () => {
     const story = '<gametxt>前往港口。</gametxt>';
     const options = '<options id="next">1. 进城\n2. 等待</options>';
@@ -120,6 +146,12 @@ describe('原卡更新区域', () => {
     expect(result.operations).toHaveLength(4);
   });
 
+  it('只清理 JSONPatch 内容外层的代码围栏，保留字段内的反引号', () => {
+    const payload = JSON.stringify([{ op: 'replace', path: '/主角/种族', value: '```文字```' }]);
+    const result = settle(initial, update(block('\n```json\n' + payload + '\n```\n')), normalize);
+    expect(result.stat.主角).toEqual({ 金钱: 10, 种族: '```文字```' });
+  });
+
   it('区分空更新和缺少更新，空更新不重跑转换', () => {
     const fn = vi.fn(normalize);
     const result = settle(initial, '拒绝。' + update(block('[]')), fn);
@@ -145,9 +177,23 @@ describe('原卡更新区域', () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
-  it('未知操作标出序号和路径，保留基准', () => {
-    const raw = update(gain + block('[{"op":"未知","path":"/主角/金钱"}]'));
-    expect(() => settle(initial, raw, normalize)).toThrow(/操作 2 .*金钱.*未知/);
+  it.each([null, [], { path: '/主角' }, { op: 'replace', to: '/主角', value: {} }])(
+    '结构损坏时按原卡忽略该块，前后完整块继续执行 %#',
+    (invalid) => {
+      const broken = block(JSON.stringify([invalid, { op: 'remove', path: '/主角/金钱' }]));
+      const result = settle(initial, update(gain + broken + gain), normalize);
+      expect(result.stat).toEqual({ 主角: { 金钱: 12, 种族: '' } });
+      expect(result.operations).toHaveLength(2);
+      expect(result.warnings).toEqual([expect.stringMatching(/第 2 个 JSONPatch .*跳过该块/)]);
+    },
+  );
+
+  it('未知操作标出序号和路径，不影响前后有效的更新，保留基准', () => {
+    const raw = update(gain + block('[{"op":"未知","path":"/主角/金钱"}]') + gain);
+    const result = settle(initial, raw, normalize);
+    expect(result.warnings).toEqual([expect.stringMatching(/操作 2 .*金钱.*未知.*跳过/)]);
+    expect(result.stat).toEqual({ 主角: { 金钱: 12, 种族: '' } });
+    expect(result.operations).toHaveLength(3);
     expect(initial.主角.金钱).toBe(10);
   });
 });

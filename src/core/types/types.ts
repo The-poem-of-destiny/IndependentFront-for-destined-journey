@@ -75,6 +75,7 @@ export interface WorldBookEntry {
       projectName: string;
       sourceUid: string | number; // 上游原始 uid，仅溯源
       sourceComment: string; // 上游 comment（= 本引擎的 name）
+      constant?: boolean; // 常驻条目不要求关键词命中
       sourceHash: string; // 安装时正文哈希 —— 供 D15 精确判定是否被改过
     };
     /** 条目路由元数据（内容计划 §3.1）：读取范围、Story 放置、激活规则与稳定身份 */
@@ -1960,7 +1961,7 @@ export interface CreatePreset {
     customGender?: string;
     age: number;
     /**
-     * 主角生日（12 个月 × 30 天历法，月 1-12、日 1-30）。可选；旧预设缺省或 null 读作「未填」，
+     * 主角生日（原卡按公历月长，允许闰日）。可选；旧预设缺省或 null 读作「未填」，
      * 建档时由 `ensureCharacterAge` 兜底为 1 月 1 日。
      */
     birthday?: { month: number; day: number } | null;

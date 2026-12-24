@@ -16,7 +16,14 @@ import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import FormSelect from '../shared/form/FormSelect.vue';
 import { turnCardEnabled } from '@ui/lib/turn-route';
+import { turnSettingsScope } from './turn-settings-scope';
+import { getPersona } from '@ui/lib/floor-characters';
+import { FloorStore, type Head } from '@engine/turn/floor-store';
+import { activeRole } from '@engine/turn/creation';
+import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 import TurnArchivePanel from './TurnArchivePanel.vue';
+import FloorImageExport from '../shared/FloorImageExport.vue';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useGameStore } from '../../stores/game-store';
@@ -43,7 +50,7 @@ onMounted(() => {
 });
 
 const showClearConfirm = ref(false);
-const storageInfo = ref<{ used: number; quota: number; pct: number } | null>(null);
+const storageInfo = ref<{ used: number; quota: number; pct: number } | null>();
 async function loadStorageUsage() {
   try {
     storageInfo.value = await cfg.getStorageUsage();
@@ -62,13 +69,118 @@ async function loadStorageUsage() {
 const experienceMode = ref<'normal' | 'easy'>('normal');
 
 /**
- * 按存档生效的卡片标明作用对象（UIL-20）：「经验档位」「本存档插画」都写到 ui.activeSaveId，
- * 不写名字的话用户分不清改的是哪一个存档。
+ * 按存档生效的卡片标明作用对象（UIL-20）。与预设助手使用同一入口判断，
+ * 避免从游戏另开创角向导时读写返回用的存档。
  */
-const activeSaveLabel = computed(() => ui.activeSaveName ?? '当前存档');
+const saveContext = computed(() =>
+  turnCardEnabled ? (turnSettingsScope(ui).saveId ?? null) : ui.activeSaveId,
+);
+const floorName = ref('');
+const activeSaveLabel = computed(() =>
+  turnCardEnabled
+    ? floorName.value || saveContext.value || '当前存档'
+    : (ui.activeSaveName ?? '当前存档'),
+);
+const modeSaving = ref(false);
+const modeHead = shallowRef<Head>();
+const modeIssue = ref('');
+
+async function loadFloorExperience(saveId: string) {
+  const store = new FloorStore();
+  modeHead.value = undefined;
+  modeIssue.value = '';
+  try {
+    const branch = await store.branch(saveId);
+    if (!branch) throw new Error('存档不存在，请重新打开');
+    const role = activeRole(branch.history[0]?.data.creation, branch.floor.data.runtime.meta);
+    floorName.value = typeof branch.notes?.name === 'string' ? branch.notes.name : role?.name || '';
+    if (!LOCAL_COMBAT_ENABLED) return;
+    const persona = getPersona(role?.persona);
+    if (!role || !Object.keys(persona).length) throw new Error('当前存档没有结构化创建资料。');
+    experienceMode.value = String(persona.经验档位).startsWith('简单') ? 'easy' : 'normal';
+    const draft = await store.readDraft(saveId);
+    const composer = ui.turnComposer;
+    if (
+      draft &&
+      draft.expected.headId === branch.head.headId &&
+      draft.expected.revision === branch.head.revision
+    )
+      throw new Error('请先返回游戏处理当前草稿。');
+    if (
+      composer &&
+      (composer.saveId !== saveId ||
+        composer.pendingDraft ||
+        composer.revise ||
+        composer.headId !== branch.head.headId ||
+        composer.revision !== branch.head.revision)
+    )
+      throw new Error('请先返回游戏处理当前行动。');
+    modeHead.value = branch.head;
+  } catch (reason) {
+    modeIssue.value = reason instanceof Error ? reason.message : '经验档位读取失败';
+  } finally {
+    store.close();
+  }
+}
+
+async function saveFloorExperience(saveId: string, mode: 'normal' | 'easy') {
+  const head = modeHead.value;
+  if (!head || modeSaving.value || mode === experienceMode.value) return;
+  modeSaving.value = true;
+  const store = new FloorStore();
+  try {
+    if (isProtectedContentInstalled()) {
+      const { useContentStore } = await import('@ui/stores/content-store');
+      if (!(await useContentStore().ensurePackLeaseActive()))
+        throw new Error('请先解锁当前内容包。');
+    }
+    const { loadReferenceRules } = await import('@ui/lib/turn-rules');
+    const { TurnSession } = await import('@engine/turn/session');
+    const rules = await loadReferenceRules();
+    const [creation, floor] = await Promise.all([
+      store.creation(saveId),
+      store.floor(saveId, head.headId),
+    ]);
+    const contentId = floor?.data.contentId;
+    if (!contentId || (contentId !== rules.contentId && !rules.compatibleIds?.includes(contentId)))
+      throw new Error('请先加载匹配的内容包。');
+    if (saveId !== saveContext.value) return;
+    const session = new TurnSession(store, { ...rules, contentId });
+    const changed = await session.edit(saveId, head, '变更经验档位', ({ meta }) => {
+      const persona = getPersona(activeRole(creation, meta)?.persona);
+      if (!Object.keys(persona).length) throw new Error('当前存档没有结构化创建资料。');
+      persona.经验档位 = mode === 'easy' ? '简单（战斗经验提升，随层级提高逐渐回归普通）' : '普通';
+      meta.persona = JSON.stringify(persona);
+    });
+    if (!changed) return;
+    const next = await store.branch(saveId);
+    const draft = ui.turnComposer;
+    // 只将本次编辑的直接父楼所留输入带到新楼，其他标签页已切换分支时不移动。
+    if (
+      next &&
+      draft &&
+      draft.saveId === saveId &&
+      draft.headId === head.headId &&
+      draft.revision === head.revision &&
+      next.floor.parentId === head.headId &&
+      next.head.revision === head.revision + 1
+    ) {
+      ui.turnComposer = { ...draft, ...next.head };
+    }
+    await loadFloorExperience(saveId);
+    ui.toast('经验档位已更新，将从下一次行动起生效', 'success');
+  } catch (reason) {
+    ui.toast(reason instanceof Error ? reason.message : '经验档位保存失败', 'error');
+  } finally {
+    store.close();
+    modeSaving.value = false;
+  }
+}
 
 /** 读当前存档的经验档位（旧档缺字段兜底 normal） */
 async function loadExperienceMode() {
+  if (turnCardEnabled)
+    return saveContext.value ? loadFloorExperience(saveContext.value) : undefined;
   const saveId = ui.activeSaveId;
   if (!saveId) {
     experienceMode.value = 'normal';
@@ -84,6 +196,8 @@ async function loadExperienceMode() {
 
 /** 切换当前存档经验档位 —— 走命名写入口；成功后轻量回读 game-store（战斗分档立即生效） */
 async function changeExperienceMode(mode: 'normal' | 'easy') {
+  if (turnCardEnabled)
+    return saveContext.value ? saveFloorExperience(saveContext.value, mode) : undefined;
   const saveId = ui.activeSaveId;
   if (!saveId) return;
   const next = mode === 'easy' ? 'easy' : 'normal';
@@ -137,7 +251,7 @@ const droppedCount = computed(() =>
   sceneUsage.value ? sceneUsage.value.records - sceneUsage.value.storedCount : 0,
 );
 async function loadSceneUsage() {
-  const saveId = ui.activeSaveId;
+  const saveId = saveContext.value;
   // 没有活跃存档时不去查（查了也只会得到别人存档的 0），照实显示"未载入存档"
   if (!saveId) {
     sceneUsage.value = null;
@@ -148,7 +262,7 @@ async function loadSceneUsage() {
 }
 onMounted(loadSceneUsage);
 async function cleanSceneImages() {
-  const saveId = ui.activeSaveId;
+  const saveId = saveContext.value;
   if (!saveId) return;
   cleaningImages.value = true;
   try {
@@ -264,48 +378,54 @@ async function clearAll() {
 <template>
   <section class="section centered">
     <h3>数据与备份</h3>
-    <p class="section-desc">原卡存档独立保存。请按存档类型分别备份。</p>
+    <p v-if="!turnCardEnabled" class="section-desc">原卡存档独立保存。请按存档类型分别备份。</p>
     <details class="archive-access" :open="turnCardEnabled">
       <summary>原卡存档 · 查阅、备份与恢复</summary>
       <TurnArchivePanel />
     </details>
-    <h3>旧档与应用数据</h3>
-    <p class="data-note">以下导入、导出及清除操作均不包含原卡存档和预设助手偏好。</p>
-    <!--
+    <p v-if="turnCardEnabled" class="data-note">
+      存档备份不含内容包、素材和音频。换设备时请安装匹配的内容包，重新配置 API。
+      上传的素材和音频可在「素材」中单独导出。
+    </p>
+    <template v-else>
+      <h3>旧档与应用数据</h3>
+      <p class="data-note">以下导入、导出及清除操作均不包含原卡存档和预设助手偏好。</p>
+      <!--
     两处遗漏必须明说（素材设计 §4.5）: 存档导出是一份 JSON，字节类的库进不去，
     所以音频与素材都不在里面 —— 各自另有出口。写在分区正文里而不是 tooltip 里，
     是因为换设备时才发现"东西没跟过来"已经太晚了。
   -->
-    <p class="data-note">
-      存档导出/导入<strong>不包含音频库与素材库</strong> —— 两者是全局资源，不随存档走。
-      它们各有出口：素材与上传的音频可在「素材」分区打包成 zip
-      导出；「音频」分区的音乐文件夹本就把文件留在磁盘上。
-      <span class="data-note-em">「清除所有数据」会一并删除这两个库。</span>
-    </p>
-    <!--
+      <p class="data-note">
+        存档导出/导入<strong>不包含音频库与素材库</strong> —— 两者是全局资源，不随存档走。
+        它们各有出口：素材与上传的音频可在「素材」分区打包成 zip
+        导出；「音频」分区的音乐文件夹本就把文件留在磁盘上。
+        <span class="data-note-em">「清除所有数据」会一并删除这两个库。</span>
+      </p>
+      <!--
     内容-引擎分离波 1 / D18：存档备份同样不含**内容包本体**（contentPacks.payload）——
     payload 进备份 = 每份日常备份都是可自由转发的完整内容包 + 体积翻倍。恢复后引擎会自动
     对账（reconcilePackState）：内容包拥有的世界书 / 预设若在恢复中缺失或被替换，会在内容
     状态横幅提示需要处理，给你「本地重放 / 卸载回占位」二选，不会自动改你的东西。
   -->
-    <p class="data-note">
-      存档导出<strong>不含内容包本体</strong> ——
-      恢复后若发现内容包拥有的世界书或预设与本地不一致，会在内容状态处提示，可一键从本地内容包重放。
-    </p>
-    <p class="data-note">
-      <strong>API 端点与 API 密钥不包含在备份中。</strong>
-      导入不会覆盖本机已保存的 API 凭据；换到新设备后需要重新配置 API。
-    </p>
+      <p class="data-note">
+        存档导出<strong>不含内容包本体</strong> ——
+        恢复后若发现内容包拥有的世界书或预设与本地不一致，会在内容状态处提示，可一键从本地内容包重放。
+      </p>
+      <p class="data-note">
+        <strong>API 端点与 API 密钥不包含在备份中。</strong>
+        导入不会覆盖本机已保存的 API 凭据；换到新设备后需要重新配置 API。
+      </p>
+    </template>
     <!-- S-01：内容包卡搬去独立分区后，留一行指路给按旧习惯来这里找的人 -->
     <p class="pack-pointer">
       <i class="fa-solid fa-box-open" aria-hidden="true"></i>
-      <span>内容包已移至「内容包」分区。</span>
+      <span v-if="!turnCardEnabled">内容包已移至「内容包」分区。</span>
       <AppButton variant="ghost" size="sm" @click="ui.openSettings('content-pack')"
         >前往内容包</AppButton
       >
     </p>
     <div class="data-actions">
-      <AppCard padding="md"
+      <AppCard v-if="!turnCardEnabled" padding="md"
         ><h4>导出数据</h4>
         <p class="text-muted text-sm">
           将所有存档、角色、记忆、剧情导出为 JSON 文件（不含音频库、素材库、API 端点与密钥）
@@ -313,7 +433,7 @@ async function clearAll() {
         <AppButton variant="secondary" size="sm" class="card-action" @click="exportAll"
           >导出全部数据</AppButton
         ></AppCard
-      ><AppCard padding="md"
+      ><AppCard v-if="!turnCardEnabled" padding="md"
         ><h4>导入数据</h4>
         <p class="text-muted text-sm">
           从 JSON 文件恢复数据；备份中的数据会替换现有内容，本机 API 凭据不会被覆盖
@@ -337,11 +457,19 @@ async function clearAll() {
           </p>
           <p class="text-xs text-muted">IndexedDB + localStorage</p>
         </div>
-        <p v-else class="text-muted text-sm">获取中…</p></AppCard
-      ><AppCard padding="md" class="mode-card"
+        <p v-else class="text-muted text-sm">
+          {{ storageInfo === undefined ? '获取中…' : '浏览器无法提供存储用量' }}
+        </p></AppCard
+      ><AppCard
+        v-if="!turnCardEnabled || (LOCAL_COMBAT_ENABLED && saveContext)"
+        padding="md"
+        class="mode-card"
         ><h4>经验档位</h4>
-        <p v-if="ui.activeSaveId" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
-        <p class="text-muted text-sm">
+        <p v-if="saveContext" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
+        <p v-if="turnCardEnabled" class="text-muted text-sm">
+          简单模式提示模型提高低层级战斗经验。更改保存在当前分支，可通过楼层回退。
+        </p>
+        <p v-else class="text-muted text-sm">
           简单模式升级更快：一层约2倍、二层约1.8倍、三层约1.5倍战斗经验，层级越高差距越小，六层起与普通持平。
         </p>
         <FormSelect
@@ -350,15 +478,16 @@ async function clearAll() {
             { label: '普通', value: 'normal' },
             { label: '简单', value: 'easy' },
           ]"
-          :disabled="!ui.activeSaveId"
+          :disabled="!saveContext || modeSaving || (turnCardEnabled && !modeHead)"
           @update:model-value="(v) => changeExperienceMode(v as 'normal' | 'easy')"
         />
-        <p v-if="!ui.activeSaveId" class="text-muted text-sm">
+        <p v-if="modeIssue" class="text-muted text-sm" role="status">{{ modeIssue }}</p>
+        <p v-else-if="!saveContext" class="text-muted text-sm">
           未载入存档 —— 经验档位按存档保存，进入游戏后可在此切换。
         </p></AppCard
-      ><AppCard padding="md"
+      ><AppCard v-if="!turnCardEnabled || saveContext" padding="md"
         ><h4>本存档插画</h4>
-        <p v-if="ui.activeSaveId" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
+        <p v-if="saveContext" class="save-scope text-xs">作用于存档「{{ activeSaveLabel }}」</p>
         <!-- 一张都没有时照常显示「0 张 / 0 B」，不把这一行藏起来 ——
              它同时在回答"我这存档到底有没有在攒图" -->
         <div v-if="sceneUsage">
@@ -380,6 +509,11 @@ async function clearAll() {
             @click="showImageCleanConfirm = true"
             >清理图片文件</AppButton
           >
+          <FloorImageExport
+            v-if="turnCardEnabled && saveContext"
+            :save-id="saveContext"
+            :disabled="!sceneUsage.storedCount || cleaningImages"
+          />
         </div>
         <p v-else class="text-muted text-sm">
           未载入存档 —— 插画用量按存档统计，进入游戏后可在此查看与清理。
@@ -390,7 +524,12 @@ async function clearAll() {
       危险区（S-01）：全应用破坏力最大的那个按钮单独放到分区底部，用分隔线与红色描边
       和日常卡片拉开 —— 不再与导出 / 导入 / 内容包排在同一个网格里。
     -->
-    <div class="danger-zone" role="group" aria-labelledby="data-danger-zone-title">
+    <div
+      v-if="!turnCardEnabled"
+      class="danger-zone"
+      role="group"
+      aria-labelledby="data-danger-zone-title"
+    >
       <h4 id="data-danger-zone-title" class="danger-zone-title">
         <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> 危险操作
       </h4>
@@ -405,6 +544,7 @@ async function clearAll() {
       >
     </div>
     <AppModal
+      v-if="!turnCardEnabled"
       :open="showClearConfirm"
       title="确认清除"
       size="sm"
@@ -425,6 +565,7 @@ async function clearAll() {
       整库导入确认：备份包含的数据会被替换，设备本地凭据保留，点之前必须先说清楚。
     -->
     <AppModal
+      v-if="!turnCardEnabled"
       :open="showImportConfirm"
       title="确认导入"
       size="sm"
@@ -534,7 +675,7 @@ async function clearAll() {
 }
 .data-actions {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 14px;
 }
 .data-actions h4 {

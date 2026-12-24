@@ -25,7 +25,7 @@
  */
 
 import { lintNsfwMarkup } from './nsfw-filter';
-import { isBodyPool } from '../turn/body-pool';
+import { isPresetPlugin } from '../turn/preset-plugin';
 import { validateLoreProtocol } from './lore-protocol';
 import { isWorldBookUid, uidPartition } from './worldbook-uid';
 import { isMediaHashAvailable, hashMediaBytes } from '../assets/media-hash';
@@ -302,7 +302,16 @@ export function validatePackOrThrow(pack: unknown): PackValidationNote[] {
   }
 
   if (pack.turnPresets !== undefined && !isTurnPresetCatalog(pack.turnPresets)) {
-    notes.push(makeError('bad-turn-presets-section', '原卡预设目录、默认项或 ST 条目顺序无效'));
+    // 旧版以预设家族为适配器名，没有独立的脚本。仅兼容包的解锁与其他分节，
+    // 原卡入口仍通过严格校验，不能用普通 ST 适配器静默执行未知预设。
+    if (validCatalog(pack.turnPresets, true))
+      notes.push({
+        level: 'warning',
+        code: 'legacy-turn-presets',
+        text: '原卡预设需要新版内容包，其他内容仍可使用',
+      });
+    else
+      notes.push(makeError('bad-turn-presets-section', '原卡预设目录、默认项或 ST 条目顺序无效'));
   }
 
   // beautifierRules 分节形状
@@ -710,7 +719,23 @@ export function planPackInstall(
 
 /** ST 原始扩展保留未知字段。只校验选取和排序所依赖的结构，禁止缺失或歧义引用。 */
 export function isTurnPresetCatalog(value: unknown): value is TurnPresetCatalog {
+  return validCatalog(value, false);
+}
+function validCatalog(value: unknown, legacy: boolean) {
   if (!isPlainObject(value) || !Array.isArray(value.items) || !value.items.length) return false;
+  const runtime = value.runtime;
+  if (
+    runtime !== undefined &&
+    (!isPlainObject(runtime) ||
+      runtime.apiVersion !== 1 ||
+      typeof runtime.sample !== 'string' ||
+      !runtime.sample ||
+      runtime.sample.length > 4194304 ||
+      typeof runtime.module !== 'string' ||
+      !runtime.module ||
+      runtime.module.length > 2097152)
+  )
+    return false;
   const ids = new Set<string>();
   for (const item of value.items) {
     if (
@@ -720,10 +745,19 @@ export function isTurnPresetCatalog(value: unknown): value is TurnPresetCatalog 
       ids.has(item.id) ||
       typeof item.name !== 'string' ||
       !item.name.trim() ||
-      (item.adapter !== 'prime' && item.adapter !== 'st')
+      (item.adapter !== 'plugin' &&
+        item.adapter !== 'st' &&
+        !(
+          legacy &&
+          !runtime &&
+          typeof item.adapter === 'string' &&
+          /^[a-z0-9][a-z0-9_.-]*$/.test(item.adapter) &&
+          item.id.startsWith(item.adapter + '-') &&
+          /^\d+\.\d+\.\d+$/.test(item.id.slice(item.adapter.length + 1))
+        ))
     )
       return false;
-    if (item.bodyPool !== undefined && (item.adapter !== 'prime' || !isBodyPool(item.bodyPool)))
+    if (item.adapter === 'plugin' ? !isPresetPlugin(item.plugin) : item.plugin !== undefined)
       return false;
     ids.add(item.id);
     const p = item.preset;

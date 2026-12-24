@@ -250,7 +250,7 @@ function summary(content: string, maxLen = 200): string {
         <span class="axis-badge badge-multi">多选 · 可选</span>
       </h3>
       <p class="axis-desc">
-        来自创意工坊的社区内容，勾选后其全部世界书条目随本存档启用。 标了「系统」的项目不在这里 ——
+        勾选后，工坊内容随本存档启用。 标了「系统」的项目不在这里 ——
         它们是命定核心候选，已并入上方单选名单。
       </p>
       <WorkshopEnableList

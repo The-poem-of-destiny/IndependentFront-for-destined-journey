@@ -3,7 +3,8 @@ import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 import { hashMediaBytes } from '@engine/assets/media-hash';
 import { row } from '@engine/turn/actions/shared';
 import { checkFloorValues } from '@engine/turn/floor-backup';
-import { list, parsePreset, type PresetDraft } from '@engine/turn/presets';
+import { parsePreset, validatePluginDraft, type PresetDraft } from '@engine/turn/presets';
+import { runPresetPlugin } from '@engine/turn/preset-plugin';
 import {
   applyPresetPatch,
   exportEditedPreset,
@@ -11,6 +12,7 @@ import {
   type PresetPatch,
 } from '@engine/turn/preset-config';
 import { compilePreset } from '@engine/turn/preset-adapter';
+import { activeRole, scopedCardPrompt } from '@engine/turn/creation';
 import type { Head } from '@engine/turn/floor-store';
 import type { TurnClient } from '@engine/turn/session';
 import { providerMessages } from '@engine/turn/provider-messages';
@@ -38,7 +40,7 @@ async function fingerprint(data: unknown) {
 
 async function library() {
   const context = await loadTurnPresets();
-  const { source, scope, protectedPack, ensureCurrent } = context;
+  const { source, scope, protectedPack, ensureCurrent, ensureActive } = context;
   const custom = await imports.where('scope').equals(scope).toArray();
   ensureCurrent();
   const bundled = new Set(source?.items ?? []);
@@ -50,53 +52,66 @@ async function library() {
     bundled,
     protectedPack,
     ensureCurrent,
+    ensureActive,
     defaultId: source?.defaultId ?? custom[0]?.id ?? '',
   };
 }
 type Library = Awaited<ReturnType<typeof library>>;
-// 个人导入的同版 Prime 常省略助手默认权重。仅复用公开的同标识槽位，导入原件保持不变。
-function withDefaults(lib: Library, item: TurnPresetItem) {
-  if (lib.protectedPack || lib.bundled.has(item) || item.adapter !== 'prime' || item.bodyPool)
-    return item;
-  const slots = new Set(
-    list(item.preset.prompts)
-      .filter(
-        (p) =>
-          typeof p.content === 'string' &&
-          p.content.includes('<|女性体型池|>') &&
-          p.content.includes('<|男性体型池|>'),
-      )
-      .map((p) => p.identifier),
-  );
-  if (!slots.size) return item;
-  const defaults = [...lib.bundled].find(
-    (candidate) =>
-      candidate.adapter === 'prime' &&
-      candidate.bodyPool &&
-      list(candidate.preset.prompts).some((p) => slots.has(p.identifier)),
-  );
-  return defaults ? { ...item, bodyPool: defaults.bodyPool } : item;
+// 个人预设只能借用当前非保护包中明确匹配的插件，导入文件里的脚本永远不作为模块。
+async function withAdapter(lib: Library, item: TurnPresetItem): Promise<TurnPresetItem> {
+  if (lib.bundled.has(item)) return item;
+  const { id, name, preset } = item;
+  if (!lib.protectedPack)
+    for (const source of lib.bundled) {
+      if (source.plugin && (await runPresetPlugin(source.plugin, 'accepts', { preset })) === true)
+        return { id, name, preset, adapter: 'plugin', plugin: source.plugin };
+    }
+  return { id, name, preset, adapter: 'st' };
 }
-async function open(lib: Library, id: string, patch?: PresetPatch, recover = false) {
-  const item = lib.items.find((x) => x.id === id);
-  if (!item) throw new Error('当前内容包没有指定预设，请安装带原卡预设的内容包或重新选择');
-  const base = parsePreset(withDefaults(lib, item));
-  const version = await fingerprint([item.preset, item.adapter, base.defaultBodyPool]);
+// 只调整内置预设的初始值。玩家在基础采样或模型开关中显式选择低推理时仍照常发送。
+function bundledDefaults(source: PresetDraft): PresetDraft {
+  const values = { ...source.values };
+  if (values.reasoningEffort === 'low') values.reasoningEffort = 'auto';
+  if (values.geminiLowReasoning === true) values.geminiLowReasoning = false;
+  return { ...source, values };
+}
+
+async function open(lib: Library, id: string, patch?: PresetPatch, mode?: 'recover' | 'replay') {
+  const stored = lib.items.find((x) => x.id === id);
+  if (!stored) throw new Error('当前内容包没有指定预设，请安装带原卡预设的内容包或重新选择');
+  const item = await withAdapter(lib, stored);
+  const source = await parsePreset(item);
+  // 偏好相对前端默认值保存。楼层快照始终相对源文件保存和重放，避免默认值变化影响旧楼。
+  const base = mode !== 'replay' && lib.bundled.has(stored) ? bundledDefaults(source) : source;
+  const version = await fingerprint([item.preset, item.adapter, item.plugin]);
   lib.ensureCurrent();
   let draft: PresetDraft;
   try {
     draft = patch ? applyPresetPatch(base, patch, version) : structuredClone(base);
+    await validatePluginDraft(item.plugin, draft);
   } catch (error) {
-    if (!recover) throw error;
+    if (mode !== 'recover') throw error;
     draft = structuredClone(base);
     draft.warnings.push(
       '已保存的设置无法使用，已暂时载入原值。请检查并应用后再生成。' +
         (error instanceof Error ? error.message : ''),
     );
   }
-  draft.origin = JSON.stringify([lib.scope, version, lib.bundled.has(item), lib.protectedPack]);
-  draft.protected = lib.protectedPack && lib.bundled.has(item);
-  return { item, base, draft, version };
+  lib.ensureCurrent();
+  draft.origin = JSON.stringify([lib.scope, version, lib.bundled.has(stored), lib.protectedPack]);
+  draft.protected = lib.protectedPack && lib.bundled.has(stored);
+  return { item, source, base, draft, version };
+}
+
+/** 没有该独立开关的旧包和个人预设继续沿用原来的显示设置。 */
+function beatEntry(draft: PresetDraft) {
+  return draft.entries.find(
+    (entry) =>
+      entry.id === 'beat' &&
+      !entry.locked &&
+      !entry.marker &&
+      !draft.groups.some((group) => group.id === entry.group && group.kind === 'single'),
+  );
 }
 
 async function chosen(lib: Library, saveId?: string, selectId?: string, recover = false) {
@@ -105,11 +120,26 @@ async function chosen(lib: Library, saveId?: string, selectId?: string, recover 
   const patch = selectId && pref?.patch.id !== selectId ? undefined : pref?.patch;
   const id = selectId ?? patch?.id ?? lib.defaultId;
   const missing = patch && !lib.items.some((item) => item.id === id) && !selectId;
-  const result = missing ? await open(lib, lib.defaultId) : await open(lib, id, patch, recover);
+  const result = missing
+    ? await open(lib, lib.defaultId)
+    : await open(lib, id, patch, recover ? 'recover' : undefined);
   if (missing)
     result.draft.warnings.push(
       '原预设已停用，现使用包内默认值。旧修改仍保存在本机，不会套用到新预设。',
     );
+  // 建档选择随根楼备份。只在跟随默认时叠加这一项，不冻结其他默认设置。
+  const beat = beatEntry(result.draft);
+  if (saveId && !own && beat && (!selectId || selectId === (pref?.patch.id ?? lib.defaultId))) {
+    const { FloorStore } = await import('@engine/turn/floor-store');
+    const floors = new FloorStore();
+    try {
+      const choice = (await floors.creation(saveId))?.interactiveProgression;
+      if (choice !== undefined) beat.enabled = choice;
+    } finally {
+      floors.close();
+    }
+    lib.ensureCurrent();
+  }
   return { ...result, independent: !!own, configured: !!pref };
 }
 
@@ -133,7 +163,13 @@ export async function loadNewGamePreset() {
   const lib = await library();
   const { draft } = await chosen(lib);
   lib.ensureCurrent();
-  return { name: draft.name, mode: draft.values.newGameMode ?? 'direct', warnings: draft.warnings };
+  const beat = beatEntry(draft);
+  return {
+    name: draft.name,
+    mode: draft.values.newGameMode ?? 'direct',
+    warnings: draft.warnings,
+    ...(beat ? { interactiveProgression: beat.enabled } : {}),
+  };
 }
 
 async function edit(input: PresetDraft) {
@@ -143,11 +179,14 @@ async function edit(input: PresetDraft) {
   if (draft.origin !== fresh.origin) throw new Error('内容包已变化，请重新加载预设');
   const patch = makePatch(base, draft, version);
   checkFloorValues(patch);
+  const checked = applyPresetPatch(base, patch, version);
+  await validatePluginDraft(item.plugin, checked);
+  lib.ensureCurrent();
   return {
     scope: lib.scope,
     patch,
     item,
-    draft: applyPresetPatch(base, patch, version),
+    draft: checked,
     isProtected: fresh.protected,
     ensureCurrent: lib.ensureCurrent,
   };
@@ -204,15 +243,16 @@ export async function importPreset(json: string, name: string) {
   }
   const id = 'local-' + version;
   if (items.some((item) => item.id === id)) throw new Error('已有不同预设使用了此标识');
-  const adapter = row(preset.extensions).destined_author ? 'prime' : 'st';
   const item: LocalPreset = {
     scope,
     id,
-    adapter,
+    adapter: 'st',
     name: name.replace(/\.json$/i, '').trim() || '导入的预设',
     preset,
   };
-  const draft = parsePreset(withDefaults(lib, item));
+  const selected = await withAdapter(lib, item);
+  const draft = await parsePreset(selected);
+  await validatePluginDraft(selected.plugin, draft);
   // 外部脚本、工具绑定和正则按原样保存，仅由显式的数据适配器解释声明。
   checkFloorValues(draft);
   lib.ensureCurrent();
@@ -224,7 +264,35 @@ export async function exportPreset(input: PresetDraft) {
   const { draft, item, isProtected, ensureCurrent } = await edit(input);
   ensureCurrent();
   if (isProtected) throw new Error('受保护的内容包不能导出原始预设');
-  return JSON.stringify(exportEditedPreset(item.preset, draft), null, 2);
+  const preset = exportEditedPreset(item.preset, draft);
+  const output = item.plugin
+    ? await runPresetPlugin(item.plugin, 'export', { preset, draft })
+    : preset;
+  ensureCurrent();
+  return JSON.stringify(output, null, 2);
+}
+
+// 普通旧楼已保留完整请求。私有模块缺失或发生变更时仅使用原请求，不让新版插件解释旧回复。
+export async function resolveArchivedTurnPreset(
+  base: import('@engine/turn/prompt/types').CardPrompt,
+  model: string,
+  saved: PresetPatch,
+) {
+  const lib = await library();
+  if (lib.protectedPack) throw new Error('当前为受保护内容，请重新组装');
+  const stored = lib.items.find((item) => item.id === saved.id);
+  if (!stored) return;
+  const item = await withAdapter(lib, stored);
+  const version = await fingerprint([item.preset, item.adapter, item.plugin]);
+  lib.ensureCurrent();
+  if (!item.plugin || version !== saved.version) return;
+  const original = await parsePreset(item);
+  const draft = applyPresetPatch(original, saved, version);
+  await validatePluginDraft(item.plugin, draft);
+  const selection = await compilePreset(base, item, draft, saved, model);
+  lib.ensureCurrent();
+  selection.ensureCurrent = lib.ensureActive;
+  return selection;
 }
 
 export async function resolveTurnPreset(
@@ -232,20 +300,26 @@ export async function resolveTurnPreset(
   saveId: string,
   model: string,
   discussion = false,
+  saved?: PresetPatch,
 ) {
   const lib = await library();
-  const { draft, item, base: original, version } = await chosen(lib, saveId);
+  const { draft, item, source, version } = saved
+    ? await open(lib, saved.id, saved, 'replay')
+    : await chosen(lib, saveId);
+  if (saved && saved.version !== version) throw new Error('原预设版本不可用，请重新组装');
   lib.ensureCurrent();
-  const selection = compilePreset(
+  const selection = await compilePreset(
     base,
     item,
     draft,
-    makePatch(original, draft, version),
+    makePatch(source, draft, version),
     model,
     discussion,
   );
   // 即使使用个人导入的预设，原卡世界书和模板也可能来自受保护包。
   if (lib.protectedPack) selection.snapshot.protected = true;
+  lib.ensureCurrent();
+  selection.ensureCurrent = lib.ensureActive;
   return selection;
 }
 
@@ -260,16 +334,20 @@ export type TurnPreviewContext = {
 };
 
 /** 只在副本上运行组装，保留当前楼层与真实请求的随机记录。 */
-export async function previewPreset(
+async function inspectPreset(
+  validateOnly: boolean,
   input: PresetDraft,
   saveId?: string,
   model = '',
   turn?: TurnPreviewContext,
+  endpointId?: string,
 ) {
   const { draft, item, patch, ensureCurrent } = await edit(input);
   ensureCurrent();
-  if (isProtectedContentInstalled()) throw new Error('受保护的内容包不开放完整请求预览');
-  const { referenceRules: rules } = await import('./turn-rules');
+  if (!validateOnly && isProtectedContentInstalled())
+    throw new Error('受保护的内容包不开放完整请求预览');
+  const { loadReferenceRules } = await import('./turn-rules');
+  const rules = await loadReferenceRules();
   ensureCurrent();
   if (!rules?.prompt) throw new Error('完整预览需要从原卡入口打开');
   const [{ assemblePrompt }, { FloorStore }, { openReference }] = await Promise.all([
@@ -308,7 +386,14 @@ export async function previewPreset(
         client.transport.budget = connection.transport.budget;
         client.transport.plan = connection.transport.plan;
       }
-      client.preset = compilePreset(rules.prompt, item, draft, patch, client.model);
+      const view = await store.branch(saveId);
+      const base = scopedCardPrompt(
+        rules.prompt,
+        activeRole(view?.history[0]?.data.creation, view?.floor.data.runtime.meta),
+      );
+      client.preset = await compilePreset(base, item, draft, patch, client.model);
+      const { floorSupplements } = await import('./floor-supplements');
+      client.supplements = floorSupplements(client.preset.prompt, true);
       const action = turn.action.trim();
       const { prompt } = await session.prepare({
         saveId,
@@ -323,16 +408,17 @@ export async function previewPreset(
       const { wire, provider } = request;
       const messages =
         provider === 'gemini' || provider === 'anthropic-messages'
-          ? providerMessages(request.messages, provider).messages
+          ? providerMessages(request.messages, provider, request.model).messages
           : request.messages;
       return {
-        messages,
+        messages: validateOnly ? [] : messages,
         estimatedTokens: wire?.estimatedTokens ?? sources.estimatedTokens,
         note: [
           turn.mode === 'rebuild' ? '从上轮回复的父楼重新组装' : '从当前楼层继续',
           action ? '使用行动框内容' : '行动框为空，使用示例行动',
-          wire ? client.model + ' · 已应用连接设置' : '未选择连接，使用预设参数',
+          wire ? client.model + ' · 生成参数来自预设' : '未选择连接，使用预设参数',
           request.cache ? '缓存直出' : '直出',
+          request.outputTool ? '工具返回 · 单次请求' : '文本返回',
           request.stream === false ? '整段回复' : '流式回复',
           '输出上限 ' +
             (wire?.sampling.maxTokens ?? client.preset.prompt.sampling.maxTokens) +
@@ -348,27 +434,101 @@ export async function previewPreset(
     if (parent.contentId !== rules.contentId && !rules.compatibleIds?.includes(parent.contentId))
       throw new Error('此存档需要匹配的原卡规则');
     const history = view?.history ?? [{ kind: 'opening' as const, data: parent }];
-    const { prompt, snapshot } = compilePreset(rules.prompt, item, draft, patch, model);
+    let client: TurnClient | undefined;
+    if (validateOnly) {
+      const [{ createTurnClient }, { useSettingsStore }] = await Promise.all([
+        import('./turn-client'),
+        import('../stores/settings-store'),
+      ]);
+      const pool = useSettingsStore().settings.apiPool;
+      // 创角时没有行动上下文，但本机校验仍须使用向导选择的连接。
+      const selected = turn?.endpointId ?? endpointId;
+      if (selected || pool?.length) client = createTurnClient(pool, selected);
+    }
+    const { prompt, snapshot } = await compilePreset(
+      scopedCardPrompt(rules.prompt, activeRole(history[0]?.data.creation, parent.runtime.meta)),
+      item,
+      draft,
+      patch,
+      client?.model ?? model,
+    );
+    const input = '观察周围的环境。';
+    let supplements;
+    if (view) {
+      const { floorSupplements } = await import('./floor-supplements');
+      supplements = await floorSupplements(prompt, true)(
+        view,
+        input,
+        new AbortController().signal,
+        false,
+      );
+    }
     const result = await assemblePrompt(
       { ...rules, contentId: parent.contentId, prompt },
       parent,
       history,
-      '观察周围的环境。',
-      { seed: 1 },
+      input,
+      {
+        ...supplements,
+        seed: 1,
+        context: Math.min(prompt.context, client?.context ?? prompt.context),
+      },
     );
+    const wire = await client?.transport.plan?.({
+      model: client.model,
+      provider: client.provider,
+      messages: result.messages,
+      sampling: { ...prompt.sampling, ...client.sampling },
+      outputTool: result.outputTool,
+      stream: prompt.stream,
+      stop: prompt.stop,
+      contextLimit: Math.min(prompt.context, client.context ?? prompt.context),
+      legacySource: false,
+    });
+    if (
+      wire &&
+      wire.estimatedTokens + (wire.sampling.maxTokens ?? 0) >
+        Math.min(prompt.context, client?.context ?? prompt.context)
+    )
+      throw new Error('适配后的消息超出连接上下文，请检查生成设置');
     ensureCurrent();
     return {
-      messages: result.messages,
-      estimatedTokens: result.trace.estimatedTokens,
+      messages: validateOnly ? [] : result.messages,
+      estimatedTokens: wire?.estimatedTokens ?? result.trace.estimatedTokens,
       note:
         (view ? '当前存档' : '原卡开场') +
         ' · ' +
         snapshot.model +
+        (result.outputTool ? ' · 工具返回 · 单次请求' : ' · 文本返回') +
+        (wire ? ' · 已核对连接协议' : ' · 未验证连接协议') +
         (draft.values.newGameMode === 'direct_cached' ? ' · 新档默认缓存直出' : ' · 新档默认直出') +
         (draft.values.stream === false ? ' · 整段回复' : ' · 流式回复') +
-        ' · 使用示例行动和固定随机种子，未应用连接覆盖，未发送请求。',
+        ' · 使用预设参数、示例行动和固定随机种子，未发送请求。',
     };
   } finally {
     store.close();
   }
+}
+
+export function previewPreset(
+  input: PresetDraft,
+  saveId?: string,
+  model = '',
+  turn?: TurnPreviewContext,
+) {
+  return inspectPreset(false, input, saveId, model, turn);
+}
+
+/** 仅返回本地规划结果。即使检测保护包也不开放原始请求和插件内容。 */
+export async function validatePresetRequest(
+  input: PresetDraft,
+  saveId?: string,
+  model = '',
+  turn?: TurnPreviewContext,
+  endpointId?: string,
+) {
+  const report = await inspectPreset(true, input, saveId, model, turn, endpointId);
+  return (
+    '本机校验通过，未发送请求。预估输入 ' + report.estimatedTokens + ' tokens · ' + report.note
+  );
 }

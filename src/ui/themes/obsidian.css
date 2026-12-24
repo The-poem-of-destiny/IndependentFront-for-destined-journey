@@ -198,7 +198,7 @@
 
 :root[data-theme='obsidian'] body .game-page-layout .side-toolbar .tool-btn {
   margin-inline: var(--theme-spacing-xs);
-  padding-block: 7px;
+  padding-block: var(--rail-button-padding, 7px);
   background-color: rgba(12, 15, 20, 0.7);
   border-color: rgba(151, 124, 66, 0.13);
   color: #bda76f;

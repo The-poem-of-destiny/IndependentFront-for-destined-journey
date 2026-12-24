@@ -8,7 +8,7 @@ import { extractLoreAge, parseAgeHint } from './character-age';
 import { applyNsfwMode, isNsfwFlagged, nsfwEnabled } from '../content/nsfw-filter';
 
 /** Content boundary: bad definitions are diagnosed independently, never evaluated as scripts. */
-export function readCharacterDefinitions(raw: unknown): CharacterDefinition[] {
+export function readCharacterDefinitions(raw: unknown, card = false): CharacterDefinition[] {
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
     console.warn('[characters] 原生角色定义必须为数组');
@@ -60,7 +60,7 @@ export function readCharacterDefinitions(raw: unknown): CharacterDefinition[] {
       });
     }
     // 年龄线索写坏了只丢这一项（实例化时走兜底），不连累整份定义
-    const ageHint = parseAgeHint(row);
+    const ageHint = parseAgeHint(row, card);
     if (
       (row.age !== undefined && ageHint.age === undefined) ||
       (row.birthday !== undefined && !ageHint.birthday)
@@ -124,16 +124,19 @@ export function legacyCharacterDefinitions(books: readonly WorldBook[]): Charact
   return definitions;
 }
 
-export function availableCharacterDefinitions(books: readonly WorldBook[]): CharacterDefinition[] {
-  const all = allCharacterDefinitions(books);
+export function availableCharacterDefinitions(
+  books: readonly WorldBook[],
+  card = false,
+): CharacterDefinition[] {
+  const all = allCharacterDefinitions(books, card);
   if (nsfwEnabled()) return all;
   // 露骨内容关：整条标记的角色、或链接到整条标记人设条目的角色，不进建档候选
   const nsfwEntries = nsfwEntryUids(books);
   return all.filter((d) => !d.nsfw && !nsfwEntries.has(characterLoreEntryUid(d) ?? ''));
 }
 
-function allCharacterDefinitions(books: readonly WorldBook[]): CharacterDefinition[] {
-  const native = readCharacterDefinitions(getContentRegistry().characters);
+function allCharacterDefinitions(books: readonly WorldBook[], card = false): CharacterDefinition[] {
+  const native = readCharacterDefinitions(getContentRegistry().characters, card);
   const legacy = legacyCharacterDefinitions(books);
   const covers = (n: CharacterDefinition, l: CharacterDefinition) =>
     n.name === l.name || (!!n.loreEntry && n.loreEntry === l.legacyEntry?.uid);

@@ -53,6 +53,9 @@ export const useUIStore = defineStore('ui', () => {
   // 设置页通过 activeSaveId 操作旧库。原卡档独立记住返回目标，不能借用旧档上下文。
   const turnSaveId = ref<string | null>(null);
   const turnEndpointId = ref('');
+  const creationEndpointId = ref('');
+  // 只有刚确认创建的档案可以自动发起开场。读档、回退和刷新不会再发送。
+  const turnOpeningId = ref<string>();
   // 只跨设置页临时保留。正式生成草稿由楼层库管理，未发送的文字不写入磁盘。
   const turnComposer = ref<{
     saveId: string;
@@ -104,6 +107,7 @@ export const useUIStore = defineStore('ui', () => {
 
   function navigate(view: AppView, saveId?: string) {
     let origin = currentView.value;
+    turnOpeningId.value = undefined;
     if (view === 'turn') {
       if (activeSaveId.value || currentView.value === 'game') {
         leaveSaveContext();
@@ -263,6 +267,8 @@ export const useUIStore = defineStore('ui', () => {
     activeSaveId,
     turnSaveId,
     turnEndpointId,
+    creationEndpointId,
+    turnOpeningId,
     turnComposer,
     activeSaveName,
     requestedSettingsSection,

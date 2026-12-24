@@ -117,6 +117,25 @@ describe('resolveBeatBreaks / resolveStoryStage', () => {
     expect(resolveBeatBreaks('甲。\n\n<action_info>\n|a|\n\n|b|')).toEqual([4]);
   });
 
+  it.each([
+    '<letter>第一段\n\n第二段</letter>',
+    '<voice mood="高兴">第一段\n\n第二段</voice>',
+    '<collection><card>甲</card>\n\n<card>乙</card></collection>',
+    '<box>甲<box>乙</box>\n\n丙</box>',
+  ])('闭合美化块不按空行或内部标记切开：%s', (block) => {
+    const text = '前文\n\n' + block + '\n\n后文';
+    expect(resolveBeatBreaks(text)).toEqual([4, text.indexOf('后文')]);
+    const marked = extractStoryBeats(block.replace('\n\n', '<beat/>') + '<beat/>后文');
+    expect(marked.breaks).toEqual([marked.content.indexOf('后文')]);
+  });
+
+  it('整楼外壳、排版和未闭合的自定义标签不妨碍正常分节', () => {
+    const text = '<maintext><div>甲<unfinished>乙\n\n丙</div></maintext>';
+    expect(resolveBeatBreaks(text)).toEqual([text.indexOf('丙')]);
+    const marked = extractStoryBeats(text.replace('\n\n', '<beat/>'));
+    expect(marked.breaks).toEqual([text.indexOf('丙')]);
+  });
+
   it('单段正文没有断点', () => {
     expect(resolveBeatBreaks('只有一段。')).toEqual([]);
     expect(resolveBeatBreaks('')).toEqual([]);

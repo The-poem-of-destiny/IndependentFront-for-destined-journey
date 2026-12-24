@@ -1,11 +1,29 @@
 import { hashMediaBytes } from '../assets/media-hash';
 import { isDirectMode } from '../story/generation-mode';
+import { createdRole } from './creation';
 import { DANGEROUS_PATH_SEGMENTS } from '../variables/var-resolver';
-import type { Floor, FloorStore, Head } from './floor-store';
+import type { Floor, FloorStore, Head, JournalEntry } from './floor-store';
+import {
+  checkFloorMedia,
+  mediaForBackup,
+  readFloorMedia,
+  restoredMedia,
+  type FloorMedia,
+} from './floor-media';
 
 const FORMAT = 'pod-if-turn-floors';
-const VERSION = 1;
-type Payload = { saveId: string; head: Head; floors: Floor[] };
+const JOURNAL_VERSION = 2;
+const NOTES_VERSION = 3;
+const MEDIA_VERSION = 4;
+const floorKeys = ['rewrites', 'bookmarks'] as const;
+type Payload = {
+  saveId: string;
+  head: Head;
+  floors: Floor[];
+  journal?: JournalEntry[];
+  notes?: Record<string, unknown>;
+  media?: FloorMedia;
+};
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -21,8 +39,10 @@ const credentialKey =
 const credentialValue =
   /\b(?:sk|rk|pk)-[a-z0-9_-]{8,}|\bbearer\s+[a-z0-9._~+/=-]+|(?:authorization|x-api-key|cookie)\s*:\s*\S|[?&](?:api[_-]?key|key|token|access_token|signature)=\S|https?:\/\/[^\s/?#@]+@/i;
 
+export const MAX_FLOOR_DEPTH = 128;
+
 export function checkFloorValues(value: unknown, depth = 0): void {
-  if (depth > 128) throw new Error('楼层数据嵌套过深');
+  if (depth > MAX_FLOOR_DEPTH) throw new Error('楼层数据嵌套过深');
   if (typeof value === 'string' && credentialValue.test(value)) throw new Error('楼层中含有凭据');
   if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('楼层含非有限数值');
   if (!value || typeof value !== 'object') return;
@@ -32,6 +52,167 @@ export function checkFloorValues(value: unknown, depth = 0): void {
       throw new Error('楼层中含有凭据字段');
     }
     checkFloorValues(child, depth + 1);
+  }
+}
+
+const journalKeys = new Set([
+  'id',
+  'saveId',
+  'floorId',
+  'kind',
+  'createdAt',
+  'text',
+  'input',
+  'hidden',
+  'covers',
+  'metrics',
+  'status',
+  'error',
+  'sourceIds',
+  'pluginId',
+  'hideCovered',
+  'manual',
+  'claim',
+]);
+const journalId = (key: unknown): key is string =>
+  typeof key === 'string' &&
+  /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(key);
+
+/** 只持久化发送指标。扩展返回的任意对象、请求体和模板一律不进记录。 */
+function validMetrics(value: unknown, top = true): boolean {
+  if (!record(value) || Object.prototype.toString.call(value) !== '[object Object]') return false;
+  return Object.entries(value).every(([key, v]) => {
+    if (v === undefined) return true;
+    switch (key) {
+      case 'mainRequests':
+      case 'backgroundRequests':
+      case 'firstTokenMs':
+      case 'durationMs':
+      case 'toolCalls':
+        return typeof v === 'number';
+      case 'toolFallback':
+        return typeof v === 'boolean';
+      case 'responseId':
+      case 'model':
+      case 'modelVersion':
+      case 'finishReason':
+        return typeof v === 'string' && /^[\w.:/+=-]{1,192}$/u.test(v) && !v.includes('://');
+      case 'requests':
+        return top && Array.isArray(v) && v.length <= 3 && v.every((r) => validMetrics(r, false));
+      case 'usage':
+        return (
+          record(v) &&
+          Object.entries(v).every(
+            ([name, count]) =>
+              count === undefined ||
+              (name === 'cacheHit'
+                ? typeof count === 'boolean'
+                : /^(?:input|output|total|cacheRead|cacheMiss|cacheWrite|reasoning)Tokens$/u.test(
+                    name,
+                  ) && typeof count === 'number'),
+          )
+        );
+      case 'sampling':
+        return (
+          record(v) &&
+          Object.entries(v).every(
+            ([name, n]) =>
+              n === undefined ||
+              (name === 'reasoningEffort'
+                ? typeof n === 'string' && /^(minimal|low|medium|high)$/u.test(n)
+                : /^(temperature|topP|topK|maxTokens|frequencyPenalty|presencePenalty)$/u.test(
+                    name,
+                  ) && typeof n === 'number'),
+          )
+        );
+      default:
+        return false;
+    }
+  });
+}
+
+export function checkJournal(
+  entries: unknown,
+  saveId: string,
+  parents: Map<string, string | null>,
+): asserts entries is JournalEntry[] {
+  if (!Array.isArray(entries)) throw new Error('讨论或总结列表损坏');
+  checkFloorValues(entries);
+  const records = new Map<string, JournalEntry>();
+  for (const entry of entries) {
+    if (
+      !record(entry) ||
+      Object.keys(entry).some((key) => !journalKeys.has(key)) ||
+      entry.saveId !== saveId ||
+      !journalId(entry.id) ||
+      records.has(entry.id) ||
+      !id(entry.floorId) ||
+      !parents.has(entry.floorId) ||
+      !['discussion', 'normal', 'large'].includes(entry.kind as string) ||
+      (entry.claim !== undefined &&
+        (entry.kind === 'discussion' ||
+          entry.status !== 'pending' ||
+          !record(entry.claim) ||
+          Object.keys(entry.claim).some((k) => k !== 'id' && k !== 'expiresAt') ||
+          !journalId(entry.claim.id) ||
+          typeof entry.claim.expiresAt !== 'number' ||
+          !Number.isSafeInteger(entry.claim.expiresAt) ||
+          entry.claim.expiresAt <= 0)) ||
+      (entry.status !== undefined &&
+        !['pending', 'failed', 'done'].includes(entry.status as string)) ||
+      typeof entry.createdAt !== 'number' ||
+      !Number.isSafeInteger(entry.createdAt) ||
+      entry.createdAt < 0 ||
+      typeof entry.text !== 'string' ||
+      ((entry.status ?? 'done') === 'done' && !entry.text.trim()) ||
+      [entry.input, entry.error, entry.text].some(
+        (s) =>
+          s !== undefined && (typeof s !== 'string' || s.length > 1048576 || /<script\b/iu.test(s)),
+      ) ||
+      (entry.pluginId !== undefined && (!id(entry.pluginId) || entry.pluginId.length > 256)) ||
+      [entry.hidden, entry.hideCovered, entry.manual].some(
+        (x) => x !== undefined && typeof x !== 'boolean',
+      ) ||
+      (entry.metrics !== undefined && !validMetrics(entry.metrics)) ||
+      (entry.sourceIds !== undefined &&
+        (!Array.isArray(entry.sourceIds) ||
+          (entry.kind !== 'large' && entry.sourceIds.length > 0) ||
+          entry.sourceIds.includes(entry.id) ||
+          !entry.sourceIds.every(journalId) ||
+          new Set(entry.sourceIds).size !== entry.sourceIds.length)) ||
+      (entry.covers !== undefined &&
+        (!Array.isArray(entry.covers) ||
+          !entry.covers.every(id) ||
+          new Set(entry.covers).size !== entry.covers.length))
+    )
+      throw new Error('讨论或总结损坏，或记录不属于本分支');
+    records.set(entry.id, entry as JournalEntry);
+  }
+  for (const entry of records.values()) {
+    const covered = new Set(entry.covers);
+    const remaining = new Set(covered);
+    for (const sourceId of entry.sourceIds ?? []) {
+      // 已删除的普通总结不会连带删除大总结。仍存在的来源必须属于同一插件和父链。
+      const source = records.get(sourceId);
+      if (!source) continue;
+      if (
+        source.kind !== 'normal' ||
+        source.pluginId !== entry.pluginId ||
+        (source.status ?? 'done') !== 'done' ||
+        source.covers?.some((key) => !covered.has(key))
+      )
+        throw new Error('总结来源缺失或不属于本分支');
+      remaining.add(source.floorId);
+    }
+    // 覆盖范围只能沿附着楼向上追溯，不允许混入兄弟楼或未来的剧情。
+    if (remaining.size) {
+      let cursor: string | null | undefined = entry.floorId;
+      while (cursor && remaining.size) {
+        remaining.delete(cursor);
+        cursor = parents.get(cursor);
+      }
+      if (remaining.size) throw new Error('总结覆盖范围不属于本分支');
+    }
   }
 }
 
@@ -76,7 +257,25 @@ function validate(payload: unknown): asserts payload is Payload {
     ) {
       throw new Error('楼层快照损坏');
     }
+    if (
+      data.creation !== undefined &&
+      (row.id !== '0' || !createdRole.safeParse(data.creation).success)
+    )
+      throw new Error('角色创建资料损坏或不在起始楼层');
     if (contentId && contentId !== data.contentId) throw new Error('存档内容版本不一致');
+    const { presetSnapshot, request, template } = data.runtime;
+    if (
+      record(presetSnapshot) &&
+      presetSnapshot.protected === true &&
+      ((record(request) &&
+        (!Array.isArray(request.messages) ||
+          request.messages.length ||
+          request.outputTool !== undefined ||
+          request.stop !== undefined)) ||
+        (record(template) && record(template.macros) && Object.keys(template.macros).length))
+    ) {
+      throw new Error('受保护预设含请求正文或临时宏，不能备份。');
+    }
     // 旧版原卡档没有此字段，始终按普通直出读取。切换到兄弟楼也不能切换模式。
     const saved = data.runtime.generationMode;
     const current = saved === undefined ? 'direct' : saved;
@@ -100,6 +299,18 @@ function validate(payload: unknown): asserts payload is Payload {
     }
     for (const node of path) connected.add(node);
   }
+  if (payload.notes !== undefined) {
+    if (!record(payload.notes)) throw new Error('存档标记格式无效');
+    for (const key of floorKeys) {
+      const entries = payload.notes[key];
+      if (entries === undefined) continue;
+      if (!record(entries) || Object.keys(entries).some((floorId) => !parents.has(floorId))) {
+        throw new Error('存档标记引用了不存在的楼层');
+      }
+    }
+  }
+  if (payload.journal !== undefined) checkJournal(payload.journal, saveId, parents);
+  if (payload.media !== undefined) checkFloorMedia(payload.media, saveId, parents);
 }
 
 async function checksum(payload: Payload): Promise<string> {
@@ -108,18 +319,38 @@ async function checksum(payload: Payload): Promise<string> {
   return digest;
 }
 
-/** 只导出一个存档的已提交楼层。排除草稿、连接配置和旧版数据库。 */
-export async function exportFloorBackup(store: FloorStore, saveId: string): Promise<string> {
+/** 删除预检还需保留未标记清理的原始媒体快照，以辨认预检后发生的编辑。 */
+export async function prepareFloorBackup(store: FloorStore, saveId: string) {
   const view = await store.read(saveId);
   if (!view) throw new Error('存档不存在');
-  const payload = { saveId, head: view.head, floors: view.floors };
+  const original = await readFloorMedia(saveId);
+  const media = mediaForBackup(original);
+  const payload = {
+    saveId,
+    head: view.head,
+    floors: view.floors,
+    ...(view.journal ? { journal: view.journal } : {}),
+    ...(view.notes ? { notes: view.notes } : {}),
+    ...(media ? { media } : {}),
+  };
   validate(payload);
-  return JSON.stringify({
+  const backup = JSON.stringify({
     format: FORMAT,
-    formatVersion: VERSION,
+    formatVersion: media
+      ? MEDIA_VERSION
+      : view.notes
+        ? NOTES_VERSION
+        : view.journal
+          ? JOURNAL_VERSION
+          : 1,
     payload,
     digest: await checksum(payload),
   });
+  return { backup, original };
+}
+
+export async function exportFloorBackup(store: FloorStore, saveId: string): Promise<string> {
+  return (await prepareFloorBackup(store, saveId)).backup;
 }
 
 /** 校验及重映射全部放在写事务外。摘要识别内容损坏和精确重复导入，不证明来源可信。 */
@@ -130,11 +361,30 @@ export async function parseFloorBackup(json: string) {
   } catch {
     throw new Error('楼层备份 JSON 无效');
   }
-  if (!record(file) || file.format !== FORMAT || file.formatVersion !== VERSION) {
+  if (
+    !record(file) ||
+    file.format !== FORMAT ||
+    (file.formatVersion !== 1 &&
+      file.formatVersion !== JOURNAL_VERSION &&
+      file.formatVersion !== NOTES_VERSION &&
+      file.formatVersion !== MEDIA_VERSION)
+  ) {
     throw new Error('不支持此备份格式或版本');
   }
   const { payload, digest } = file;
   validate(payload);
+  if ((file.formatVersion === MEDIA_VERSION) !== (payload.media !== undefined))
+    throw new Error('媒体备份版本不匹配');
+  if (
+    file.formatVersion < MEDIA_VERSION &&
+    (file.formatVersion === NOTES_VERSION) !== (payload.notes !== undefined)
+  )
+    throw new Error('存档标记备份版本不匹配');
+  if (
+    file.formatVersion < NOTES_VERSION &&
+    (file.formatVersion === JOURNAL_VERSION) !== (payload.journal !== undefined)
+  )
+    throw new Error('讨论或总结备份版本不匹配');
   if (digest !== (await checksum(payload))) throw new Error('备份校验失败，文件可能已损坏');
   const saveId = 'restore-' + digest;
   const ids = new Map(payload.floors.map(({ id }, i) => [id, id === '0' ? '0' : 'restored-' + i]));
@@ -145,7 +395,69 @@ export async function parseFloorBackup(json: string) {
     data,
   }));
   const head = { headId: ids.get(payload.head.headId)!, revision: payload.head.revision };
-  return { saveId, head, floors, digest };
+  for (const floor of floors) {
+    const meta = floor.data.runtime.meta;
+    if (record(meta) && id(meta.editorUndo)) {
+      const updated = ids.get(meta.editorUndo);
+      if (updated) meta.editorUndo = updated;
+      else delete meta.editorUndo;
+    }
+  }
+  const journal = (payload.journal ?? []).map((entry) => {
+    const restored: JournalEntry = {
+      ...entry,
+      saveId,
+      floorId: ids.get(entry.floorId)!,
+      ...(entry.covers ? { covers: entry.covers.map((key) => ids.get(key)!) } : {}),
+    };
+    // 恢复档与原请求互不关联，不能继承活跃租约或自动补发。
+    if (restored.status === 'pending' && restored.kind !== 'discussion') {
+      delete restored.claim;
+      restored.status = 'failed';
+      restored.error = '备份时总结尚未完成，请确认后手动重试';
+    }
+    return restored;
+  });
+  const { notes } = payload;
+  // 本地插件的运行授权只对原存档生效，导入备份不得自行获得执行权限。
+  if (notes) delete notes.enabledPluginIds;
+  if (notes && record(notes.pluginData)) {
+    for (const [id, versions] of Object.entries(notes.pluginData)) {
+      if (!record(versions)) throw new Error('插件存储格式无效');
+      notes.pluginData[id] = Object.fromEntries(
+        Object.entries(versions).map(([oldId, value]) => {
+          const target = ids.get(oldId);
+          if (!target) throw new Error('插件存储引用了不存在的楼层');
+          return [target, value];
+        }),
+      );
+    }
+  }
+  for (const key of ['pluginNotes', 'pluginNotices']) {
+    if (!notes || notes[key] === undefined) continue;
+    if (!Array.isArray(notes[key])) throw new Error('插件告知格式无效');
+    notes[key] = notes[key].map((note) => {
+      if (!record(note) || !id(note.floorId) || !ids.has(note.floorId))
+        throw new Error('插件告知引用了不存在的楼层');
+      return { ...note, floorId: ids.get(note.floorId) };
+    });
+  }
+  for (const key of floorKeys) {
+    if (notes && record(notes[key])) {
+      notes[key] = Object.fromEntries(
+        Object.entries(notes[key]).map(([id, entry]) => [ids.get(id)!, entry]),
+      );
+    }
+  }
+  return {
+    saveId,
+    head,
+    floors,
+    digest,
+    journal,
+    ...(notes ? { notes } : {}),
+    ...(payload.media ? { media: restoredMedia(payload.media, saveId, ids) } : {}),
+  };
 }
 
 export function importFloorBackup(store: FloorStore, json: string): Promise<string> {

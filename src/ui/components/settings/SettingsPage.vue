@@ -10,7 +10,7 @@
  * 自己的模板与子组件的**根节点**，够不到根节点里面，所以那份共用规则由各分区
  * （含本页）各自 `<style scoped src>` 引入 —— 一份源码，各自作用域。
  */
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, provide } from 'vue';
 import { getActivePackPayload, subscribePackRuntime } from '@engine/content/pack-runtime';
 import { useUIStore } from '../../stores/ui-store';
 import type { SettingsAnchor, SettingsSection } from '../../stores/ui-store';
@@ -38,6 +38,7 @@ import {
   type AgentBindingState,
 } from '../../lib/endpoint-resolver';
 import ApiSection from './ApiSection.vue';
+import { cardSettingsKey } from './card-settings';
 import ContentPackSection from './ContentPackSection.vue';
 import WorldBookSection from './WorldBookSection.vue';
 import PlotSection from './PlotSection.vue';
@@ -50,7 +51,8 @@ import AssetSection from './AssetSection.vue';
 import ImageSection from './image/ImageSection.vue';
 import DataSection from './DataSection.vue';
 import TurnPresetPanel from './TurnPresetPanel.vue';
-import { turnCardEnabled, TURN_LIST } from '@ui/lib/turn-route';
+import { turnCardEnabled } from '@ui/lib/turn-route';
+import { turnSettingsScope } from './turn-settings-scope';
 import DeveloperSection from './DeveloperSection.vue';
 
 const ui = useUIStore();
@@ -115,13 +117,9 @@ const unsubscribePresets = subscribePackRuntime(() => {
 });
 onUnmounted(unsubscribePresets);
 
-// 从原卡首页或原卡档进入时只用预设助手。旧版建档/读档保留自己的生成设置，
-// 不把内容包的原卡预设误当作旧版直出预设。全局内容偏好始终可用。
-const inLegacyGame = computed(
-  () => !!game.activeSave || !!ui.activeSaveId || ui.previousView === 'create',
-);
-const cardSettings = computed(() => turnCardEnabled && !inLegacyGame.value);
-const legacySections: readonly Section[] = ['agent', 'worldbook', 'plot', 'memory'];
+// 安装的原卡内容决定生成入口。创建向导和游戏内返回设置不切换配置体系。
+const cardSettings = computed(() => hasTurnPresets.value);
+provide(cardSettingsKey, cardSettings);
 const allItems: { key: Section; label: string; icon: string }[] = [
   { key: 'api', label: 'API 配置', icon: 'fa-solid fa-plug' },
   // S-01：内容包是新玩家必装的东西，紧跟 API 配置，不再埋在「数据与备份」底部
@@ -143,8 +141,8 @@ const allItems: { key: Section; label: string; icon: string }[] = [
 ];
 const navItems = computed(() =>
   allItems.filter(({ key }) => {
-    if (key === 'turn-preset') return hasTurnPresets.value && !inLegacyGame.value;
-    return !cardSettings.value || !legacySections.includes(key);
+    if (key === 'turn-preset') return hasTurnPresets.value;
+    return !cardSettings.value || key !== 'agent';
   }),
 );
 
@@ -224,9 +222,17 @@ async function goExtensions() {
  *    现在与运行时同一个解析器：跟随默认是中性的，只有绑定失效才是红的。
  */
 const llmPool = computed(() => buildApiEndpoints(s.apiPool));
+const turnScope = computed(() => turnSettingsScope(ui));
+const currentModel = computed(() => {
+  const { endpointId } = turnScope.value;
+  const pool = llmPool.value;
+  return (endpointId ? pool.find((ep) => ep.id === endpointId) : pool[0])?.defaultModel.trim();
+});
 const turnPreview = computed(() => {
+  const { saveId, endpointId } = turnScope.value;
+  if (!saveId) return;
   const saved = ui.turnComposer;
-  if (!saved || saved.saveId !== ui.turnSaveId) return;
+  if (!saved || saved.saveId !== saveId) return;
   return {
     generationMode: saved.generationMode,
     contentId: saved.contentId,
@@ -234,7 +240,7 @@ const turnPreview = computed(() => {
     expected: { headId: saved.headId, revision: saved.revision },
     mode: saved.revise ? ('rebuild' as const) : ('next' as const),
     pendingDraft: saved.pendingDraft,
-    endpointId: ui.turnEndpointId || llmPool.value.length ? ui.turnEndpointId : undefined,
+    endpointId: endpointId || llmPool.value.length ? endpointId : undefined,
   };
 });
 const agentBindings = computed<Record<string, AgentBindingState>>(() => {
@@ -394,19 +400,21 @@ onMounted(() => {
           <div :key="activeSection" class="section-wrapper">
             <!-- ========== API 池 ========== -->
             <!-- motion-stagger：分区根（单根 section.section）的直接子块依次入场（动效 v1） -->
-            <ApiSection v-if="activeSection === 'api'" class="motion-stagger" />
+            <ApiSection
+              v-if="activeSection === 'api'"
+              :key="cardSettings ? 'card-api' : 'legacy-api'"
+              class="motion-stagger"
+            />
 
             <!-- ========== 内容包 ========== -->
             <ContentPackSection v-if="activeSection === 'content-pack'" class="motion-stagger" />
             <TurnPresetPanel
               v-if="activeSection === 'turn-preset' && hasTurnPresets"
               ref="presetPanel"
-              :save-id="ui.turnSaveId && ui.turnSaveId !== TURN_LIST ? ui.turnSaveId : undefined"
+              :save-id="turnScope.saveId"
+              :endpoint-id="turnScope.endpointId"
               :turn="turnPreview"
-              :current-model="
-                (ui.turnEndpointId ? llmPool.find((ep) => ep.id === ui.turnEndpointId) : llmPool[0])
-                  ?.defaultModel
-              "
+              :current-model="currentModel"
             />
 
             <!-- ========== Agent 详情 ========== -->

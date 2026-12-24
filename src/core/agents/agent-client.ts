@@ -102,6 +102,8 @@ export interface AgentClientOptions {
   saveId: string;
   timeout?: number;
   maxRetries?: number;
+  /** 受保护的提示可能被上游错误正文回显。常规报错不携带这段正文。 */
+  protectedContent?: boolean;
 }
 
 export interface ChatWithToolsOptions {
@@ -332,6 +334,7 @@ export class AgentClient {
   private saveId: string;
   private timeout: number;
   private maxRetries: number;
+  private readonly protectedContent: boolean;
 
   constructor(options: AgentClientOptions) {
     // One business call (including retries and tool rounds) owns one immutable
@@ -341,6 +344,7 @@ export class AgentClient {
     this.saveId = options.saveId;
     this.timeout = options.timeout ?? 60000;
     this.maxRetries = options.maxRetries ?? 1;
+    this.protectedContent = !!options.protectedContent;
     // 引擎日志精确脱敏：密钥与自定义请求头的值一律登记（日志器只做精确替换，不做启发式）
     registerLogSecret(this.endpoint.apiKey);
     for (const value of Object.values(this.endpoint.headerOverrides ?? {})) {
@@ -1234,7 +1238,7 @@ export class AgentClient {
     });
 
     if (!res.ok) {
-      const errorText = await res.text().catch(() => '');
+      const errorText = this.protectedContent ? '' : await res.text().catch(() => '');
       console.error(
         '[AgentClient] API error — status:',
         res.status,

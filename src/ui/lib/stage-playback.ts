@@ -15,6 +15,8 @@
  */
 
 import { panelBlockRanges } from '@engine/story/story-beats';
+import { compileBeautifierSegments } from '@engine/story/beautifier';
+import type { BeautifierRule } from '@engine/types/types';
 
 /** 登场标记（对应 `<beat enter="名"/>`，`at` 为剥标记后正文里的字符偏移）。
  * 📌 T1 会在 `src/core/story/story-beats.ts` 定义同形类型，届时改为从那里导入。 */
@@ -28,6 +30,8 @@ export interface StagePlaybackInput {
   readonly content: string;
   /** 节起点的字符偏移；空数组 = 按段落临时切 */
   readonly breaks: readonly number[];
+  /** 所有候选断点均落在同一张卡片中时，不能再按段落切一次。 */
+  readonly whole?: boolean;
   readonly enters: readonly StageEnterMark[];
   /** 流是否已结束（落库的消息恒为 true） */
   readonly closed: boolean;
@@ -94,6 +98,32 @@ export function paragraphBreaks(content: string): number[] {
   return breaks;
 }
 
+/** 美化规则可将多段正文或多个相邻标签合成一卡。只在楼层定稿时按实际命中剔除卡内断点。 */
+export function protectStageCards(
+  input: StagePlaybackInput,
+  rules: BeautifierRule[],
+  depth: number,
+): StagePlaybackInput {
+  const cuts = input.breaks.length ? input.breaks : paragraphBreaks(input.content);
+  if (!cuts.length) return input;
+  const segments = compileBeautifierSegments(input.content, 'maintext', rules, {
+    depth,
+    protectTags: true,
+  });
+  const breaks: number[] = [];
+  let cursor = 0;
+  let index = 0;
+  for (const segment of segments) {
+    const end = cursor + (segment.kind === 'match' ? segment.source : segment.text).length;
+    while (index < cuts.length && cuts[index] <= end) {
+      const cut = cuts[index++];
+      if (segment.kind === 'text' || cut === end || cut === cursor) breaks.push(cut);
+    }
+    cursor = end;
+  }
+  return breaks.length === cuts.length ? input : { ...input, breaks, whole: !breaks.length };
+}
+
 /** 断点规整：去掉越界、首位 0 与重复，升序 */
 function normalizeBreaks(breaks: readonly number[], length: number): number[] {
   const valid = breaks.filter((at) => Number.isInteger(at) && at > 0 && at < length);
@@ -106,7 +136,7 @@ export function splitStageSections(input: StagePlaybackInput): StageSection[] {
   if (!content.trim()) return [];
   const starts = [
     0,
-    ...(input.breaks.length > 0
+    ...(input.whole || input.breaks.length > 0
       ? normalizeBreaks(input.breaks, content.length)
       : paragraphBreaks(content)),
   ];

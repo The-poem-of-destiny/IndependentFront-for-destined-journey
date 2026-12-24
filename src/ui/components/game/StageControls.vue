@@ -20,7 +20,6 @@ withDefaults(
 );
 
 const emit = defineEmits<{
-  'show-full': [];
   'fast-forward': [];
   'skip-all': [];
   'update:collapsed': [value: boolean];
@@ -45,14 +44,6 @@ const emit = defineEmits<{
       </button>
       <div v-else key="bar" class="stage-bar" role="group" aria-label="正文演出">
         <span v-if="canAdvance" class="stage-hint">点击正文或按空格继续</span>
-        <span class="stage-mode" role="group" aria-label="正文显示方式">
-          <button type="button" class="stage-btn" :aria-pressed="false" @click="emit('show-full')">
-            全文
-          </button>
-          <button type="button" class="stage-btn is-current" :aria-pressed="true" disabled>
-            演出
-          </button>
-        </span>
         <button
           type="button"
           class="stage-btn"
@@ -83,6 +74,7 @@ const emit = defineEmits<{
 /* 高度 0 的锚：控制条浮在输入框上沿，不参与布局，出现与收起都不挤动正文 */
 .stage-dock {
   position: relative;
+  container-type: inline-size;
   height: 0;
   z-index: 2;
 }
@@ -118,18 +110,6 @@ const emit = defineEmits<{
   margin-right: 4px;
   letter-spacing: 0.04em;
 }
-.stage-mode {
-  display: inline-flex;
-}
-.stage-mode .stage-btn:first-child {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-.stage-mode .stage-btn:last-child {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left-width: 0;
-}
 .stage-btn {
   display: inline-flex;
   align-items: center;
@@ -146,7 +126,7 @@ const emit = defineEmits<{
     border-color var(--motion-duration-fast) var(--motion-ease-standard),
     background-color var(--motion-duration-fast) var(--motion-ease-standard);
 }
-.stage-btn:hover:not(:disabled) {
+.stage-btn:hover {
   color: var(--theme-text-primary);
   border-color: color-mix(in srgb, var(--theme-primary) 40%, var(--theme-card-border));
 }
@@ -155,12 +135,27 @@ const emit = defineEmits<{
   border-color: color-mix(in srgb, var(--theme-primary) 30%, var(--theme-card-border));
   color: var(--theme-text-primary);
 }
-.stage-btn:disabled {
-  cursor: default;
-}
 .stage-collapse {
   padding: 2px 7px;
   border-color: transparent;
+}
+@container (max-width: 31rem) {
+  .stage-bar {
+    gap: var(--theme-spacing-xs);
+    padding: var(--theme-spacing-xs);
+  }
+  .stage-hint {
+    display: none;
+  }
+  .stage-btn {
+    padding-inline: var(--theme-spacing-sm);
+    min-height: 2.25rem;
+  }
+}
+@container (max-width: 22rem) {
+  .stage-btn {
+    padding-inline: var(--theme-spacing-xs);
+  }
 }
 
 .stage-dock-tab {

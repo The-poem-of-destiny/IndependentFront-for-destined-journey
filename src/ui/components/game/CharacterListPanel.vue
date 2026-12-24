@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { useNsfwText } from '../../composables/useNsfwText';
-import { ref, computed, watch, nextTick } from 'vue';
+import { ref, shallowRef, computed, watch, nextTick, onBeforeUnmount } from 'vue';
+import { row } from '@engine/turn/actions/shared';
+import { floorCharacters } from '@ui/lib/floor-characters';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import { removeFloorEntry, rewriteFloorEntry } from '@ui/lib/floor-loadout';
+import { turnScene } from '@ui/lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useTweenedNumber } from '../../composables/useTweenedNumber';
@@ -12,10 +17,8 @@ import ResourceBar from '../shared/ResourceBar.vue';
 import BuffChip from '../shared/BuffChip.vue';
 // 装备/技能/背包详情与玩家背包面板（ItemsPanel）**共用**同一份渲染（数据结构等价，避免显示分叉）
 import ItemDetailBody from './ItemDetailBody.vue';
-import { skillRewriteEntry, type PanelEntry } from '../../lib/item-view';
+import type { PanelEntry } from '../../lib/item-view';
 import { statusChipDuration, statusDurationLabel } from '../../lib/status-view';
-// 🆕 重铸（2026-08-24）：单条目重铸 —— NPC 的装备/技能/背包条目都能重写
-import type { RewriteTarget } from '@engine/agents/entity-gen-agent';
 // 登神三档的渲染与 CharacterViewerModal 共用同一条判定入口（别各写一套 —— 一处跟了新形状、
 // 另一处没跟，症状就是本面板把要素对象 `JSON.stringify` 成一坨原始数据）
 import { buildAscensionTracks, hasAnyAscension } from './character-viewer';
@@ -25,6 +28,7 @@ const nsfw = useNsfwText();
 
 const game = useGameStore();
 const ui = useUIStore();
+const floor = useFloorUI();
 
 // ═══ NPC 列表 ═══
 /**
@@ -37,18 +41,27 @@ const detailTab = ref<'equipment' | 'skills' | 'overview' | 'ascension' | 'statu
 );
 const selStatusInspected = ref<string | null>(null);
 
-const npcs = computed(() => game.npcs || []);
+const npcs = computed(() =>
+  floor
+    ? (floor.active && floorCharacters(floor.active, floor.creation).characters.slice(1)) || []
+    : game.npcs || [],
+);
 /** 命运点变化时数字滚到新值、按涨跌短暂着色（动效 v1；只改显示，见 useTweenedNumber） */
-const { display: fpShown, trend: fpTrend } = useTweenedNumber(() => game.fp);
-const affections = computed(() => game.saveProfile?.affections || {});
-const contracts = computed(() => game.saveProfile?.contracts || []);
+const { display: fpShown, trend: fpTrend } = useTweenedNumber(() => {
+  if (!floor) return game.fp;
+  const fp = floor.stat.命运点数;
+  return typeof fp === 'number' ? fp : undefined;
+});
+const scene = computed(() => floor?.active && turnScene(floor.active.data, nsfw));
 
 const selected = computed(
   () => npcs.value.find((n) => n.name === selectedName.value) ?? npcs.value[0] ?? null,
 );
 // 年龄不落库：按年龄锚点与当前游戏时间现算，时间推进后自动变化
 const selectedAge = computed(() =>
-  selected.value ? formatCharacterAge(selected.value, game.gameTime) : '',
+  selected.value
+    ? formatCharacterAge(selected.value, floor ? scene.value?.time : game.gameTime, !!floor)
+    : '',
 );
 
 // 登神长阶：与 CharacterViewerModal 共用 buildAscensionTracks（唯一判定处）
@@ -96,6 +109,15 @@ function onNpcListKeydown(event: KeyboardEvent): void {
  * 关掉回到本列表。AppModal 支持叠层，所以开在角色列表这个弹窗之上没问题。
  */
 const viewingName = ref<string | null>(null);
+watch(
+  () => floor?.target,
+  (name) => {
+    if (!name || !npcs.value.some((npc) => npc.name === name)) return;
+    selectNpc(name);
+    viewingName.value = name;
+  },
+  { immediate: true },
+);
 
 // ═══ NPC 标签 ═══
 function getTags(npc: any): string[] {
@@ -103,7 +125,11 @@ function getTags(npc: any): string[] {
   if (npc.present === true) {
     tags.push('在场');
   }
-  if (contracts.value.some((c: any) => c.targetId === npc.id)) {
+  if (floor) {
+    const data = row(row(floor.stat.关系列表)[npc.name]);
+    if (data.命定契约 === true) tags.push('契约');
+    for (const tag of npc.customFields.tags) if (!tags.includes(tag)) tags.push(tag);
+  } else if (game.saveProfile?.contracts?.some((c) => c.targetId === npc.id)) {
     tags.push('契约');
   }
   return tags;
@@ -112,7 +138,9 @@ function getTags(npc: any): string[] {
 // ═══ 好感度 ═══
 // M6 收官修: profile.affections 自 M2/M5 起按角色名 key（rename_character 随迁），UUID 索引恒 0（#15 读点收口）
 function getAffection(npcName: string): number {
-  return affections.value[npcName] ?? 0;
+  if (!floor) return game.saveProfile?.affections?.[npcName] ?? 0;
+  const value = row(row(floor.stat.关系列表)[npcName]).好感度;
+  return typeof value === 'number' ? value : 0;
 }
 function getAffectionLabelText(npcName: string): string {
   const v = getAffection(npcName);
@@ -150,19 +178,26 @@ const removing = ref(false);
 
 async function deleteSelectedNpc() {
   const npc = selected.value;
-  if (!npc) return;
+  if (!npc || removing.value || floor?.blocked) return;
   const name = npc.name;
   const ok = window.confirm(
-    `删除角色「${name}」？\n该角色将从存档中移除（不会清除涉及它的记忆/剧情记录）。删除后不可恢复。`,
+    floor
+      ? `从当前分支删除角色「${name}」？已有剧情会保留，可回退到上一楼。`
+      : `删除角色「${name}」？\n该角色将从存档中移除（不会清除涉及它的记忆/剧情记录）。删除后不可恢复。`,
   );
   if (!ok) return;
   removing.value = true;
-  const result = await game.removeCharacter(name);
-  removing.value = false;
-  if (result.ok) {
+  try {
+    if (floor) await removeFloorEntry(floor, '关系列表', name);
+    else {
+      const result = await game.removeCharacter(name);
+      if (!result.ok) throw new Error(result.error || '删除失败');
+    }
     ui.toast(`已删除角色「${name}」`, 'info');
-  } else {
-    ui.toast(result.error || '删除失败', 'error');
+  } catch (error) {
+    ui.toast(error instanceof Error ? error.message : '删除失败', 'error');
+  } finally {
+    removing.value = false;
   }
 }
 
@@ -171,14 +206,23 @@ async function deleteSelectedNpc() {
 /** 正在展开重铸输入区的条目（kind + 名字）；null = 未展开 */
 const rewriteOf = ref<{ kind: 'equipment' | 'skills' | 'bag'; name: string } | null>(null);
 const rewriteDesc = ref('');
-const rewriting = ref(false);
+const pendingRewrite = shallowRef<AbortController>();
+const rewriting = computed(() => !!pendingRewrite.value);
+function cancelRewrite() {
+  pendingRewrite.value?.abort();
+  pendingRewrite.value = undefined;
+}
+onBeforeUnmount(cancelRewrite);
 
-watch(detailTab, () => {
+watch([detailTab, () => selected.value?.name], cancelRewrite);
+watch([detailTab, () => selected.value?.name, () => floor?.floorId], () => {
+  selStatusInspected.value = null;
   rewriteOf.value = null;
   rewriteDesc.value = '';
 });
 
 function toggleRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) {
+  cancelRewrite();
   if (rewriteOf.value?.kind === kind && rewriteOf.value.name === name) {
     rewriteOf.value = null;
     rewriteDesc.value = '';
@@ -192,65 +236,29 @@ function isRewriting(kind: 'equipment' | 'skills' | 'bag', name: string): boolea
   return rewriteOf.value?.kind === kind && rewriteOf.value.name === name;
 }
 
-/** 从当前 NPC 的存档数据里找条目并转成 RewriteTarget（喂给 entity_gen 当 <重铸目标>） */
-function buildNpcRewriteTarget(
-  kind: 'equipment' | 'skills' | 'bag',
-  name: string,
-): RewriteTarget | null {
-  const c = selected.value as any;
-  if (!c) return null;
-  if (kind === 'skills') {
-    const sk = (c.skills ?? []).find((s: any) => s.name === name);
-    if (!sk) return null;
-    return { kind: 'skill', entry: skillRewriteEntry(sk) };
-  }
-  const inv = (c.inventory ?? []).find((i: any) => i.name === name);
-  if (!inv) return null;
-  if (inv.equippedSlot) {
-    return {
-      kind: 'equipment',
-      entry: {
-        slot: inv.equippedSlot,
-        name: inv.name,
-        description: inv.description ?? '',
-        stats: inv.stats ?? {},
-        ...(inv.durability !== undefined ? { durability: inv.durability } : {}),
-        ...(inv.rarity ? { quality: inv.rarity } : {}),
-        ...(inv.effects ? { effects: inv.effects } : {}),
-      },
-    };
-  }
-  return {
-    kind: 'inventory',
-    entry: {
-      name: inv.name,
-      description: inv.description ?? '',
-      quantity: inv.quantity ?? 1,
-      type: inv.type ?? '物品',
-      ...(inv.rarity ? { rarity: inv.rarity } : {}),
-      ...(inv.effects ? { effects: inv.effects } : {}),
-    },
-  };
-}
-
-/** 执行 NPC 单条目重铸（remove 旧 + add 新同一事务，引擎侧） */
 async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) {
-  if (!selected.value?.name) return;
-  const target = buildNpcRewriteTarget(kind, name);
-  if (!target) return;
-  rewriting.value = true;
-  const result = await game.rewriteLoadoutItem(
-    selected.value.name,
-    target,
-    rewriteDesc.value.trim(),
-  );
-  rewriting.value = false;
-  rewriteOf.value = null;
-  rewriteDesc.value = '';
-  if (result.ok) {
+  if (!floor || !selected.value?.name || rewriting.value || removing.value || floor.blocked) return;
+  const task = new AbortController();
+  pendingRewrite.value = task;
+  const group = kind === 'skills' ? '技能' : kind === 'equipment' ? '装备' : '背包';
+  try {
+    await rewriteFloorEntry(
+      floor,
+      selected.value.name,
+      group,
+      name,
+      rewriteDesc.value,
+      task.signal,
+    );
+    if (task.signal.aborted) return;
+    rewriteOf.value = null;
+    rewriteDesc.value = '';
     ui.toast(`已重铸「${name}」`, 'success');
-  } else {
-    ui.toast(result.reason || '重铸失败', 'error');
+  } catch (error) {
+    if (!task.signal.aborted)
+      ui.toast(error instanceof Error ? error.message : '重铸失败', 'error');
+  } finally {
+    if (pendingRewrite.value === task) pendingRewrite.value = undefined;
   }
 }
 </script>
@@ -352,7 +360,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
           </button>
           <button
             class="d-remove-btn"
-            :disabled="removing"
+            :disabled="removing || rewriting || floor?.blocked"
             title="删除该角色（清理龙套）"
             @click="deleteSelectedNpc"
           >
@@ -431,9 +439,9 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
             </div>
 
             <!-- 心里话卡片 — 唯一真源 CharacterState.thoughts 正式字段（M6 T1） -->
-            <div v-if="game.getThoughts(selected)" class="ov-card">
+            <div v-if="nsfw(selected.thoughts)" class="ov-card">
               <div class="ov-card-title">心里话</div>
-              <p class="ov-thoughts">{{ game.getThoughts(selected) }}</p>
+              <p class="ov-thoughts">{{ nsfw(selected.thoughts) }}</p>
             </div>
 
             <!-- 基础信息卡片 -->
@@ -596,8 +604,19 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
             <div v-if="selEquipment.length === 0" class="empty-tab">暂无装备</div>
             <div v-for="eq in equipmentEntries" :key="eq.row.name" class="equip-card">
               <ItemDetailBody :entry="eq" category="equipment" />
-              <button class="rewrite-btn" @click="toggleRewrite('equipment', eq.row.name)">
-                {{ isRewriting('equipment', eq.row.name) ? '收起重铸' : '重铸' }}
+              <button
+                v-if="floor"
+                class="rewrite-btn"
+                :disabled="floor.blocked || removing"
+                @click="toggleRewrite('equipment', eq.row.name)"
+              >
+                {{
+                  isRewriting('equipment', eq.row.name)
+                    ? rewriting
+                      ? '取消重铸'
+                      : '收起重铸'
+                    : '重铸'
+                }}
               </button>
               <div v-if="isRewriting('equipment', eq.row.name)" class="rewrite-body">
                 <textarea
@@ -608,7 +627,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
                 />
                 <button
                   class="rewrite-confirm"
-                  :disabled="rewriting"
+                  :disabled="rewriting || removing || floor?.blocked"
                   @click="doNpcRewrite('equipment', eq.row.name)"
                 >
                   {{ rewriting ? '重铸中…' : '确认重铸' }}
@@ -622,8 +641,19 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
             <div v-if="selSkills.length === 0" class="empty-tab">暂无技能</div>
             <div v-for="sk in skillEntries" :key="sk.row.name" class="skill-card">
               <ItemDetailBody :entry="sk" category="skills" />
-              <button class="rewrite-btn" @click="toggleRewrite('skills', sk.row.name)">
-                {{ isRewriting('skills', sk.row.name) ? '收起重铸' : '重铸' }}
+              <button
+                v-if="floor"
+                class="rewrite-btn"
+                :disabled="floor.blocked || removing"
+                @click="toggleRewrite('skills', sk.row.name)"
+              >
+                {{
+                  isRewriting('skills', sk.row.name)
+                    ? rewriting
+                      ? '取消重铸'
+                      : '收起重铸'
+                    : '重铸'
+                }}
               </button>
               <div v-if="isRewriting('skills', sk.row.name)" class="rewrite-body">
                 <textarea
@@ -634,7 +664,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
                 />
                 <button
                   class="rewrite-confirm"
-                  :disabled="rewriting"
+                  :disabled="rewriting || removing || floor?.blocked"
                   @click="doNpcRewrite('skills', sk.row.name)"
                 >
                   {{ rewriting ? '重铸中…' : '确认重铸' }}
@@ -648,8 +678,15 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
             <div v-if="selBag.length === 0" class="empty-tab">行囊空空</div>
             <div v-for="item in bagEntries" :key="item.row.name" class="equip-card">
               <ItemDetailBody :entry="item" category="inventory" />
-              <button class="rewrite-btn" @click="toggleRewrite('bag', item.row.name)">
-                {{ isRewriting('bag', item.row.name) ? '收起重铸' : '重铸' }}
+              <button
+                v-if="floor"
+                class="rewrite-btn"
+                :disabled="floor.blocked || removing"
+                @click="toggleRewrite('bag', item.row.name)"
+              >
+                {{
+                  isRewriting('bag', item.row.name) ? (rewriting ? '取消重铸' : '收起重铸') : '重铸'
+                }}
               </button>
               <div v-if="isRewriting('bag', item.row.name)" class="rewrite-body">
                 <textarea
@@ -660,7 +697,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
                 />
                 <button
                   class="rewrite-confirm"
-                  :disabled="rewriting"
+                  :disabled="rewriting || removing || floor?.blocked"
                   @click="doNpcRewrite('bag', item.row.name)"
                 >
                   {{ rewriting ? '重铸中…' : '确认重铸' }}
@@ -717,6 +754,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
 <style scoped>
 /* ═══ 根 — 书页面板 ═══ */
 .char-panel {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -909,6 +947,8 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
 
 /* ═══ 右: 角色详情 — 书卷内页 ═══ */
 .detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   overflow-y: auto;
   display: flex;
@@ -922,6 +962,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
 }
 .d-header {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   align-items: center;
   padding-bottom: 10px;
@@ -1030,6 +1071,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
 
 /* ═══ Tab — 书签导航 ═══ */
 .tab-row {
+  flex-wrap: wrap;
   display: flex;
   gap: 0;
   border-bottom: 2px solid var(--theme-card-border);
@@ -1472,5 +1514,22 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
   color: var(--theme-text-muted);
   font-size: 0.875rem;
   font-style: italic;
+}
+@container (max-width: 43rem) {
+  .master-detail {
+    flex-direction: column;
+  }
+  .npc-list {
+    width: 100%;
+    max-height: 14rem;
+    box-sizing: border-box;
+  }
+  .detail {
+    flex: none;
+    max-height: none;
+  }
+  .d-view-btn {
+    margin-left: 0;
+  }
 }
 </style>

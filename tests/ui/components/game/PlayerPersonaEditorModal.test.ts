@@ -1,5 +1,5 @@
 /**
- * PlayerPersonaEditorModal — 本地草稿、费用警告与保存/关闭契约。
+ * PlayerPersonaEditorModal — 本地草稿、角色档案与保存/关闭契约。
  *
  * @vitest-environment jsdom
  */
@@ -17,6 +17,9 @@ function mountModal(overrides: Record<string, unknown> = {}) {
   return mount(PlayerPersonaEditorModal, {
     props: {
       open: true,
+      name: '苏婉',
+      identity: '人族 · 水手',
+      hasPortrait: false,
       persona: PERSONA,
       saving: false,
       error: '',
@@ -44,15 +47,27 @@ beforeEach(() => {
 });
 
 describe('PlayerPersonaEditorModal', () => {
-  it('打开时带入三项权威人设，并显示缓存与费用警告', () => {
+  it('打开时带入三项权威人设，并显示缓存与角色档案', () => {
     const wrapper = mountModal();
 
     const fields = wrapper.findAll('textarea');
     expect(fields.map((field) => field.element.value)).toEqual(['天真', '身形纤细', '来自异世界']);
-    expect(wrapper.text()).toContain('可能降低提示词缓存命中');
-    expect(wrapper.text()).toContain('额外模型费用');
-    expect(wrapper.text()).toContain('不会改写已经发生的剧情');
-    expect(wrapper.text()).toContain('不会修改画像生成使用的外貌预设');
+    expect(wrapper.get('.persona-heading').text()).toContain('苏婉');
+    expect(wrapper.get('.persona-heading').text()).toContain('人族 · 水手');
+    expect(wrapper.find('.persona-warning').exists()).toBe(false);
+    expect(wrapper.find('.portrait-frame-button').exists()).toBe(false);
+  });
+
+  it('上传肖像与调整取景独立于人设保存，切换素材时保留草稿', async () => {
+    const wrapper = mountModal();
+    await wrapper.get('#persona-background').setValue('海边长大');
+    await wrapper.get('.portrait-upload').trigger('click');
+    expect(wrapper.emitted('upload')).toHaveLength(1);
+    await wrapper.setProps({ hasPortrait: true });
+    await wrapper.get('.portrait-frame-button').trigger('click');
+    expect(wrapper.emitted('frame')).toHaveLength(1);
+    expect(wrapper.emitted('save')).toBeUndefined();
+    expect(wrapper.get<HTMLTextAreaElement>('#persona-background').element.value).toBe('海边长大');
   });
 
   it('未修改时保存禁用；修改后提交完整草稿', async () => {
@@ -100,12 +115,12 @@ describe('PlayerPersonaEditorModal', () => {
     await wrapper.find('#persona-background').setValue('新的背景');
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
 
-    await wrapper.findAll('button')[0].trigger('click');
+    await wrapper.get('footer button').trigger('click');
     expect(confirm).toHaveBeenCalledWith('放弃未保存的人设修改？');
     expect(wrapper.emitted('close')).toBeUndefined();
 
     confirm.mockReturnValue(true);
-    await wrapper.findAll('button')[0].trigger('click');
+    await wrapper.get('footer button').trigger('click');
     expect(wrapper.emitted('close')).toHaveLength(1);
   });
 
@@ -115,7 +130,7 @@ describe('PlayerPersonaEditorModal', () => {
     expect(wrapper.find('.modal-stub').attributes('data-closable')).toBe('false');
     expect(wrapper.find('[role="alert"]').text()).toContain('人设保存失败，请重试');
     expect(wrapper.text()).toContain('保存中…');
-    await wrapper.findAll('button')[0].trigger('click');
+    await wrapper.get('footer button').trigger('click');
     expect(wrapper.emitted('close')).toBeUndefined();
   });
 });

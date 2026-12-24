@@ -8,6 +8,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { computed, ref, shallowRef } from 'vue';
+import type { TurnControls } from '@ui/lib/use-turn-controls';
 import type { GenerationMode } from '@engine/story/generation-mode';
 import SaveManager from '../../../../src/ui/components/shared/SaveManager.vue';
 import {
@@ -160,13 +162,13 @@ afterEach(() => {
 });
 
 describe('SaveManager 应用级窗口', () => {
-  it('原卡配置从旧档窗口新建也跳过旧创角入口', async () => {
+  it('原卡配置从旧档窗口新建也进入原创建向导', async () => {
     mocks.turnCardEnabled = true;
     await mountManager();
     expect(document.querySelector('.save-panel-title')?.textContent).toBe('旧档管理');
     findButton('新建原卡存档')!.click();
     expect(mocks.ui.closeSaveManager).toHaveBeenCalledOnce();
-    expect(mocks.ui.navigate).toHaveBeenCalledWith('turn');
+    expect(mocks.ui.navigate).toHaveBeenCalledWith('create');
   });
 
   it('原卡配置仍能手动进入旧游戏', async () => {
@@ -502,5 +504,151 @@ describe('SaveManager 与插件', () => {
     const messages = mocks.ui.toast.mock.calls.map((c) => String(c[0]));
     expect(messages).toContain('存档导入成功');
     expect(messages.some((m) => m.includes('重新确认'))).toBe(true);
+  });
+});
+
+describe('SaveManager 原卡存档', () => {
+  async function mountTurnManager(appManagerOpen = false) {
+    mocks.ui.saveManagerOpen = appManagerOpen;
+    mocks.ui.currentView = 'turn';
+    mocks.ui.activeSaveId = null;
+    const busy = ref(false);
+    const turn = {
+      library: ref(true),
+      busy,
+      canLeave: computed(() => !busy.value),
+      rules: shallowRef<object | undefined>({}),
+      error: ref(''),
+      input: ref('未发送的行动'),
+      active: shallowRef({ saveId: 'current' }),
+      directory: shallowRef([
+        { saveId: 'other', contentId: 'ok', text: '第二段旅程' },
+        {
+          saveId: 'current',
+          contentId: 'ok',
+          text: '河岸<nsfw>私密段落</nsfw><think>草稿</think>',
+        },
+        { saveId: 'older', contentId: 'old', text: '去往旧城' },
+      ]),
+      compatible: (id: string) => id === 'ok',
+      confirmReplace: vi.fn().mockResolvedValue(false),
+      backup: vi.fn(),
+      restore: vi.fn(),
+      resume: vi.fn(),
+      newGame: vi.fn(),
+      openLibrary: vi.fn(),
+      settings: vi.fn(),
+    };
+    wrapper = mount(SaveManager, {
+      attachTo: document.body,
+      props: { turn: turn as unknown as TurnControls },
+      global: {
+        stubs: {
+          TurnArchiveReader: {
+            props: ['saveId'],
+            template: '<div class="reader">{{ saveId }}</div>',
+          },
+        },
+      },
+    });
+    await flushPromises();
+    return turn;
+  }
+
+  const row = (index: number) =>
+    document.querySelectorAll<HTMLButtonElement>('.save-select')[index]!;
+
+  it('优先选中原卡活动档，过滤正文，继续当前档不重读，且禁止删除', async () => {
+    const turn = await mountTurnManager();
+    expect(mocks.game.loadSaves).not.toHaveBeenCalled();
+    expect(row(1).getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('.save-preview-header')?.textContent).toContain('current');
+    expect(document.querySelector('.turn-preview')?.textContent?.trim()).toBe('河岸');
+    expect(findButton('删除存档')!.disabled).toBe(true);
+    findButton('继续')!.click();
+    expect(turn.resume).not.toHaveBeenCalled();
+    expect(turn.confirmReplace).not.toHaveBeenCalled();
+    expect(wrapper?.emitted('closeTurn')).toHaveLength(1);
+    expect(mocks.ui.closeSaveManager).not.toHaveBeenCalled();
+  });
+
+  it('新建使用原卡预设流程，规则失效后仍可查阅或管理内容包', async () => {
+    const turn = await mountTurnManager();
+    findButton('新建存档')!.click();
+    expect(turn.newGame).toHaveBeenCalledOnce();
+    expect(turn.confirmReplace).not.toHaveBeenCalled();
+    turn.rules.value = undefined;
+    turn.error.value = '请先重新读取内容包';
+    await flushPromises();
+    expect(document.querySelector('.save-error')?.textContent).toContain('请先重新读取内容包');
+    expect(findButton('新建存档')).toBeUndefined();
+    findButton('管理内容包')!.click();
+    expect(turn.settings).toHaveBeenCalledWith('content-pack');
+    expect(mocks.ui.navigate).not.toHaveBeenCalled();
+  });
+
+  it('切换原卡档先确认未发行动，拒绝后停在原档，备份与继续都归选中的存档', async () => {
+    const turn = await mountTurnManager();
+    row(0).click();
+    await flushPromises();
+    expect(findButton('删除存档')!.disabled).toBe(false);
+    findButton('导出备份')!.click();
+    expect(turn.backup).toHaveBeenCalledWith('other');
+    findButton('继续')!.click();
+    await flushPromises();
+    expect(turn.confirmReplace).toHaveBeenCalledOnce();
+    expect(turn.resume).not.toHaveBeenCalled();
+    turn.confirmReplace.mockResolvedValue(true);
+    findButton('继续')!.click();
+    await flushPromises();
+    expect(turn.resume).toHaveBeenCalledWith('other');
+    expect(mocks.ui.navigate).not.toHaveBeenCalled();
+  });
+
+  it('不兼容存档进入只读查看，删除回调后目录选择自动回到有效项', async () => {
+    const turn = await mountTurnManager();
+    row(2).click();
+    await flushPromises();
+    expect(findButton('继续')).toBeUndefined();
+    findButton('只读查看')!.click();
+    await flushPromises();
+    expect(document.querySelector('.reader')?.textContent).toBe('older');
+    expect(turn.resume).not.toHaveBeenCalled();
+    turn.directory.value = turn.directory.value.slice(0, 2);
+    await flushPromises();
+    expect(row(1).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('忙碌时锁定操作，导入备份经未发确认且不发送到旧档导入器', async () => {
+    const turn = await mountTurnManager();
+    turn.busy.value = true;
+    await flushPromises();
+    for (const label of ['继续', '导入备份', '导出备份', '新建存档'])
+      expect(findButton(label)!.disabled).toBe(true);
+    expect(document.querySelector<HTMLButtonElement>('.save-panel-close')!.disabled).toBe(true);
+    turn.busy.value = false;
+    await flushPromises();
+    const picker = document.querySelector<HTMLInputElement>('.save-panel input[type="file"]')!;
+    const file = new File(['{}'], 'test.json');
+    Object.defineProperty(picker, 'files', { value: [file] });
+    picker.dispatchEvent(new Event('change'));
+    await flushPromises();
+    expect(turn.restore).not.toHaveBeenCalled();
+    turn.confirmReplace.mockResolvedValue(true);
+    picker.dispatchEvent(new Event('change'));
+    await flushPromises();
+    expect(turn.restore).toHaveBeenCalledWith(file);
+    expect(mocks.importSessionSave).not.toHaveBeenCalled();
+    expect(mocks.database.importAllData).not.toHaveBeenCalled();
+  });
+
+  it('应用级存档开关不会在原卡窗口里触发额外的存档加载', async () => {
+    const turn = await mountTurnManager(true);
+    expect(mocks.game.loadSaves).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('.save-panel')).toHaveLength(1);
+    expect(mocks.database.getSave).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('.save-select')).toHaveLength(turn.directory.value.length);
+    expect(document.querySelector('.turn-details .save-preview-actions')).toBeNull();
+    expect(document.querySelector('.save-preview-actions')?.textContent).toContain('继续');
   });
 });

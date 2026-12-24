@@ -165,6 +165,21 @@ describe('WorkshopDetailModal 装前检视', () => {
     wrapper.unmount();
   });
 
+  it('预览说明按条目常驻标记和关键词展示，区分未提供标记的旧版项目', async () => {
+    fetchMock.mockResolvedValue(
+      detail(
+        [entry({ constant: true }), entry({ constant: false, key: [] }), entry({ key: [] })],
+        [],
+      ),
+    );
+    const wrapper = await open();
+    const rows = [...document.body.querySelectorAll('.wk-row-body')];
+    expect(rows[0].textContent).toContain('启用时常驻');
+    expect(rows[1].textContent).toContain('无法触发');
+    expect(rows[2].textContent).toContain('启用时常驻');
+    wrapper.unmount();
+  });
+
   it('没有次要关键词时不显示 selectiveLogic —— 那时它对结果毫无影响，显示只会误导', async () => {
     const wrapper = await open();
     heads()[0].click();

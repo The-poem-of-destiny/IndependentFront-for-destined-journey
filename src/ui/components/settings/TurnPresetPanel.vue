@@ -19,6 +19,7 @@ import {
   importPreset,
   exportPreset,
   previewPreset,
+  validatePresetRequest,
   type TurnPreviewContext,
 } from '@ui/lib/turn-presets';
 import AppButton from '../shared/AppButton.vue';
@@ -32,11 +33,18 @@ import TurnPresetEditor from './TurnPresetEditor.vue';
 const props = withDefaults(
   defineProps<{
     saveId?: string;
+    endpointId?: string;
     currentModel?: string;
     disabled?: boolean;
     turn?: TurnPreviewContext;
   }>(),
-  { saveId: undefined, currentModel: undefined, disabled: false, turn: undefined },
+  {
+    saveId: undefined,
+    endpointId: undefined,
+    currentModel: undefined,
+    disabled: false,
+    turn: undefined,
+  },
 );
 const emit = defineEmits<{ saved: [] }>();
 const draft = ref<PresetDraft>();
@@ -47,11 +55,14 @@ const name = ref('');
 const input = ref<HTMLInputElement>();
 const busy = ref('');
 const status = ref('');
+const validationLabel = '正在本机验证预设';
+const checked = ref(false);
 const error = ref('');
-const page = ref('daily');
+const page = ref('tools');
 const preview = shallowRef<Awaited<ReturnType<typeof previewPreset>>>();
 const baseline = ref('');
-const dirty = computed(() => !!draft.value && baseline.value !== JSON.stringify(draft.value));
+const draftState = computed(() => JSON.stringify(draft.value));
+const dirty = computed(() => !!draft.value && baseline.value !== draftState.value);
 const blocked = computed(() => props.disabled || !!busy.value);
 const canPreview = turnCardEnabled;
 const ownership = computed(() => {
@@ -74,7 +85,7 @@ const tabs = computed(() => [
   ...(draft.value?.pages
     .filter(
       (p) =>
-        draft.value?.adapter === 'prime' ||
+        draft.value?.adapter === 'plugin' ||
         p.id === 'tools' ||
         draft.value?.groups.some((g) => g.page === p.id && !['structure', 'models'].includes(g.id)),
     )
@@ -133,6 +144,7 @@ async function run<T>(
   if (busy.value) return;
   const ticket = ++epoch;
   busy.value = label;
+  checked.value = label === validationLabel;
   status.value = '';
   error.value = '';
   try {
@@ -147,11 +159,12 @@ async function run<T>(
 function edit(next: PresetDraft) {
   draft.value = next;
   preview.value = undefined;
-  page.value = tabs.value[0].key;
+  page.value = tabs.value[0]?.key ?? 'tools';
 }
 function clear() {
   epoch++;
   busy.value = '';
+  checked.value = false;
   status.value = '';
   error.value = '';
   draft.value = undefined;
@@ -194,7 +207,7 @@ async function discard() {
 }
 async function canClose() {
   return (
-    (!busy.value || busy.value === '正在读取预设' || busy.value === '正在本机组装消息') &&
+    (!busy.value || ['正在读取预设', '正在本机组装消息', validationLabel].includes(busy.value)) &&
     (await discard())
   );
 }
@@ -224,7 +237,7 @@ function apply() {
       if (catalog.value) catalog.value = { ...catalog.value, independent: true, configured: true };
       current.warnings = [];
       baseline.value = JSON.stringify(current);
-      status.value = '已应用。下一次生成将使用新设置，同条件重抽仍沿用原请求。';
+      status.value = '已应用。';
       emit('saved');
     },
   );
@@ -369,6 +382,38 @@ function download() {
     },
   );
 }
+// 本机检查结果仅适用于本次草稿、模型和待提交行动。
+watch(
+  [draftState, () => props.endpointId, () => props.currentModel, () => JSON.stringify(props.turn)],
+  () => {
+    if (!checked.value) return;
+    if (busy.value === validationLabel) {
+      epoch++;
+      busy.value = '';
+    }
+    status.value = '';
+    error.value = '';
+    checked.value = false;
+  },
+);
+function verify() {
+  const current = draft.value;
+  if (!canPreview || !current || issue.value || props.turn?.pendingDraft || blocked.value) return;
+  return run<string>(
+    validationLabel,
+    () =>
+      validatePresetRequest(
+        current,
+        props.saveId,
+        props.currentModel,
+        props.turn,
+        props.endpointId,
+      ),
+    (result) => {
+      status.value = result;
+    },
+  );
+}
 function inspect() {
   const current = draft.value;
   if (
@@ -456,7 +501,7 @@ function inspect() {
       <p v-if="draft.protected">受保护的预设可调整选项，不开放原文编辑、导出或完整请求预览。</p>
       <p v-else-if="protectedPack">当前内容包受保护，完整请求预览已停用。</p>
       <p v-for="(warning, i) of draft.warnings" :key="i" class="warning">{{ warning }}</p>
-      <AppTabs :tabs="tabs" :active="page" @select="page = $event" />
+      <AppTabs class="preset-pages" :tabs="tabs" :active="page" @select="page = $event" />
       <TurnPresetEditor
         v-if="page === 'advanced' && !draft.protected"
         v-model="draft"
@@ -473,13 +518,27 @@ function inspect() {
     </fieldset>
     <div class="action-bar">
       <p v-if="error || issue" role="alert" class="problem">{{ error || issue }}</p>
-      <p v-if="busy || status" role="status">{{ busy || status }}</p>
+      <details v-if="checked && !busy && status.length > 70" class="validation-result">
+        <summary>
+          <span role="status">{{ status.split(' · ').slice(0, 2).join(' · ') }}</span>
+        </summary>
+        <p>{{ status.split(' · ').slice(2).join(' · ') }}</p>
+      </details>
+      <p v-else-if="busy || status" role="status">{{ busy || status }}</p>
       <p v-if="turn?.pendingDraft">请先处理当前草稿，再预览新行动。重试草稿会沿用原请求。</p>
-      <p v-if="!canPreview">请从本机原卡入口预览请求和生成剧情。旧档沿用建档时的配置。</p>
+      <p v-if="!canPreview">请从本机原卡入口验证预设、预览请求和生成剧情。旧档沿用建档时的配置。</p>
       <div v-if="draft" class="toolbar">
         <span class="state">{{ dirty ? '尚未应用' : '已加载' }}</span>
         <AppButton size="sm" variant="ghost" :disabled="blocked || !dirty" @click="reload"
           >撤销修改</AppButton
+        >
+        <AppButton
+          size="sm"
+          title="仅在本机组装并检查，不发送给模型"
+          :loading="busy === validationLabel"
+          :disabled="!canPreview || blocked || !!issue || turn?.pendingDraft"
+          @click="verify"
+          >验证预设</AppButton
         >
         <AppButton
           size="sm"
@@ -635,6 +694,51 @@ summary {
   display: grid;
   gap: var(--theme-spacing-sm);
   padding-block: var(--theme-spacing-sm);
+}
+/* 弹窗的滚动容器有内边距，固定工具栏要贴到可视区域底边。 */
+.modal-body .action-bar {
+  bottom: calc(0px - var(--theme-spacing-xl));
+}
+.controls :deep(input),
+.controls :deep(select),
+.controls :deep(textarea),
+.controls :deep(button) {
+  scroll-margin-bottom: min(35vh, 11rem);
+}
+.validation-result summary {
+  padding: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.validation-result p {
+  max-height: 18vh;
+  overflow: auto;
+  padding-top: var(--theme-spacing-xs);
+}
+/* 助手也嵌在游戏的窄弹窗内。所有分组都要能直接看见。 */
+.preset-pages :deep(.tab-list) {
+  flex-wrap: wrap;
+}
+.preset-pages :deep(.tab-item) {
+  flex: 1 0 5rem;
+  min-height: 2.75rem;
+  padding-inline: var(--theme-spacing-xs);
+}
+@media (max-width: 520px) {
+  .assistant,
+  .controls {
+    gap: var(--theme-spacing-sm);
+  }
+  .toolbar {
+    gap: var(--theme-spacing-xs);
+  }
+  .toolbar :deep(.app-btn) {
+    padding-inline: var(--theme-spacing-sm);
+  }
+  .action-bar {
+    max-height: 43vh;
+    overflow: auto;
+  }
 }
 .action-bar .toolbar {
   align-items: center;

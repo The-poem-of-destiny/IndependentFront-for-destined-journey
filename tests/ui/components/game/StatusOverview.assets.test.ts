@@ -6,12 +6,10 @@
  * - 有素材 → `<img>` 铺满画像框（名字严格 `===`，D2）
  * - 🔴 **按命中的档位分叉呈现**: `立绘` / `立绘bg` → 顶对齐的大画像；
  *   只有 `头像` → 留在 1:1 小方框（把一张脸的特写拉满整栏看起来像 bug）
- * - 🔴 **点画像的去处按"有没有东西可调"分叉**（这次改版的核心）:
- *   · 已是大画像（立绘 / 立绘bg）→ 开 `PortraitSettingsDialog`（取景滑块 + 更换图片）；
- *   · 没素材、或只有一张头像 → **直接**开文件选择框，不弹一个只有一个按钮可点的窗
+ * - 画像统一打开人设档案，档案内可以上传肖像或给已有立绘调整取景。
  * - 画像上**没有任何家具**: 相机徽章与取景旋钮都已删除（它们盖在图上，
  *   而旋钮的浮层还会盖住画像自己）
- * - 点击 / Enter / 空格 都走同一条去处（空格必须 preventDefault，否则页面滚动）
+ * - 原生按钮支持点击、Enter 和空格。
  * - 选中**图片** → 开裁剪台（`AssetCropEditor`），一张源图烘出 `立绘` + `头像`。
  *   🔴 名字传的是**玩家名**，不是文件名 —— 这条路径上文件名只贡献扩展名，
  *   否则库里会长出一个叫 `IMG_1234` 的幽灵角色组
@@ -30,6 +28,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { reactive } from 'vue';
 import { mount, flushPromises } from '@vue/test-utils';
+import PlayerPersonaEditorModal from '../../../../src/ui/components/game/PlayerPersonaEditorModal.vue';
 import StatusOverview from '../../../../src/ui/components/game/StatusOverview.vue';
 import AssetCropEditor from '../../../../src/ui/components/shared/AssetCropEditor.vue';
 import PortraitSettingsDialog from '../../../../src/ui/components/shared/PortraitSettingsDialog.vue';
@@ -361,7 +360,7 @@ describe('StatusOverview — 身份条落位（有大画像才 overlay）', () =
    * 反过来，若把它做成槽的兄弟再靠 `pointer-events: none` 让开，
    * 这条断言就会红（事件根本不会经过槽）。
    */
-  it('🔴 点身份条 = 点画像：照样开设置弹窗，且不会顺手弹文件框', async () => {
+  it('🔴 点身份条 = 点画像：照样开人设档案，且不会顺手弹文件框', async () => {
     const wrapper = await mountLarge();
     const input = wrapper.find('input.portrait-file');
     const click = vi.spyOn(input.element as HTMLInputElement, 'click');
@@ -369,7 +368,7 @@ describe('StatusOverview — 身份条落位（有大画像才 overlay）', () =
     expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(false);
     await wrapper.find('.identity-strip').trigger('click');
 
-    expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(true);
+    expect(wrapper.findComponent(PlayerPersonaEditorModal).props('open')).toBe(true);
     expect(click).not.toHaveBeenCalled();
   });
 
@@ -381,40 +380,25 @@ describe('StatusOverview — 身份条落位（有大画像才 overlay）', () =
   });
 });
 
-describe('StatusOverview — 画像槽的导入入口（GOAL C）', () => {
-  it('画像槽可聚焦、说明照实说结果是「立绘与头像」，点击打开文件选择框', async () => {
-    const wrapper = mount(StatusOverview);
-    const slot = wrapper.find('.portrait-slot');
-
-    expect(slot.attributes('role')).toBe('button');
-    expect(slot.attributes('tabindex')).toBe('0');
-    expect(slot.attributes('aria-label')).toContain('苏婉');
-    // 文案要说清这一下会同时定下立牌位与头像位，不是含糊的"导入"
-    expect(slot.attributes('aria-label')).toContain('立绘');
-    expect(slot.attributes('aria-label')).toContain('头像');
-    expect(slot.attributes('title')).toContain('立绘');
-    expect(slot.attributes('title')).toContain('头像');
-
-    const input = wrapper.find('input.portrait-file');
-    const click = vi.spyOn(input.element as HTMLInputElement, 'click');
+describe('StatusOverview — 从人设档案上传肖像', () => {
+  it('点击画像只打开档案，上传肖像才触发文件选择，退出裁剪时草稿保留', async () => {
+    const wrapper = mount(StatusOverview, { global: { stubs: { teleport: true } } });
+    const slot = wrapper.get('button.portrait-slot');
+    expect(slot.attributes('aria-label')).toBe('编辑人设 · 苏婉');
+    expect(slot.attributes('aria-haspopup')).toBe('dialog');
+    const click = vi.spyOn(wrapper.get<HTMLInputElement>('input.portrait-file').element, 'click');
     await slot.trigger('click');
+    expect(click).not.toHaveBeenCalled();
+    await wrapper.get('#persona-personality').setValue('聪敏');
+    await wrapper.get('.portrait-upload').trigger('click');
     expect(click).toHaveBeenCalledTimes(1);
-  });
-
-  it('Enter 与空格都能触发；空格必须 preventDefault（否则页面滚动）', async () => {
-    const wrapper = mount(StatusOverview);
-    const slot = wrapper.find('.portrait-slot');
-    const input = wrapper.find('input.portrait-file');
-    const click = vi.spyOn(input.element as HTMLInputElement, 'click');
-
-    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
-    slot.element.dispatchEvent(enter);
-    expect(click).toHaveBeenCalledTimes(1);
-
-    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    slot.element.dispatchEvent(space);
-    expect(click).toHaveBeenCalledTimes(2);
-    expect(space.defaultPrevented).toBe(true);
+    await chooseFile(wrapper, png());
+    expect(wrapper.getComponent(AssetCropEditor).props('open')).toBe(true);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushPromises();
+    expect(wrapper.getComponent(AssetCropEditor).props('open')).toBe(false);
+    expect(wrapper.get<HTMLTextAreaElement>('#persona-personality').element.value).toBe('聪敏');
+    wrapper.unmount();
   });
 
   it('没选文件（取消对话框）→ 什么都不做，裁剪台也不开', async () => {
@@ -430,22 +414,28 @@ describe('StatusOverview — 画像槽的导入入口（GOAL C）', () => {
   });
 });
 
-// ═══════════════════════════════════════════════════════════
-// 点画像的去处：有东西可调才弹窗
-// ═══════════════════════════════════════════════════════════
-
-describe('StatusOverview — 点画像分叉（有大画像 → 弹窗；否则直接开文件框）', () => {
+describe('StatusOverview — 取景与更换图片', () => {
   async function mountWithLargePortrait() {
     mockAssets.assets = [
       makeRow('苏婉', { id: 'st', type: '立绘', framing: { x: 40, y: 15, scale: 1.4 } }),
     ];
     mockAssets.assetUrl = vi.fn(async () => 'blob:st');
-    const wrapper = mount(StatusOverview);
+    const wrapper = mount(StatusOverview, { global: { stubs: { teleport: true } } });
     await flushPromises();
     return wrapper;
   }
 
-  it('🔴 大画像 → 点击开设置弹窗，**不**直接开文件框', async () => {
+  async function openFraming(wrapper: Awaited<ReturnType<typeof mountWithLargePortrait>>) {
+    await wrapper.get('.portrait-slot').trigger('click');
+    expect(wrapper.getComponent(PlayerPersonaEditorModal).props('open')).toBe(true);
+    expect(wrapper.getComponent(PortraitSettingsDialog).props('open')).toBe(false);
+    await wrapper
+      .getComponent(PlayerPersonaEditorModal)
+      .get('.portrait-frame-button')
+      .trigger('click');
+  }
+
+  it('大画像通过人设档案开取景窗，不直接开文件框', async () => {
     const wrapper = await mountWithLargePortrait();
     expect(wrapper.find('.character-portrait').exists()).toBe(true);
 
@@ -455,7 +445,7 @@ describe('StatusOverview — 点画像分叉（有大画像 → 弹窗；否则�
     const dialog = wrapper.findComponent(PortraitSettingsDialog);
     expect(dialog.props('open')).toBe(false);
 
-    await wrapper.find('.portrait-slot').trigger('click');
+    await openFraming(wrapper);
     expect(dialog.props('open')).toBe(true);
     expect(click).not.toHaveBeenCalled();
 
@@ -466,68 +456,21 @@ describe('StatusOverview — 点画像分叉（有大画像 → 弹窗；否则�
     expect(dialog.props('name')).toBe('苏婉');
   });
 
-  it('大画像下 Enter / 空格同样开弹窗，空格 preventDefault（否则页面滚动）', async () => {
-    const wrapper = await mountWithLargePortrait();
-    const slot = wrapper.find('.portrait-slot');
-
-    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
-    slot.element.dispatchEvent(enter);
-    await flushPromises();
-    expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(true);
-
-    wrapper.findComponent(PortraitSettingsDialog).vm.$emit('close');
-    await flushPromises();
-    expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(false);
-
-    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    slot.element.dispatchEvent(space);
-    await flushPromises();
-    expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(true);
-    expect(space.defaultPrevented).toBe(true);
-  });
-
-  it('🔴 没有素材 → 直接开文件框，弹窗一眼都不露（没东西可调，弹窗只是多一次点击）', async () => {
-    const wrapper = mount(StatusOverview);
-    await flushPromises();
-
-    const input = wrapper.find('input.portrait-file');
-    const click = vi.spyOn(input.element as HTMLInputElement, 'click');
-
-    await wrapper.find('.portrait-slot').trigger('click');
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(false);
-  });
-
-  it('🔴 只有头像 → 同样直接开文件框（头像是圆形脸位，没有取景可言）', async () => {
+  it('只有头像时仍进入档案，不显示取景操作', async () => {
     mockAssets.assets = [makeRow('苏婉', { id: 'av', type: '头像' })];
     mockAssets.assetUrl = vi.fn(async () => 'blob:av');
-
-    const wrapper = mount(StatusOverview);
+    const wrapper = mount(StatusOverview, { global: { stubs: { teleport: true } } });
     await flushPromises();
-    expect(wrapper.find('.character-portrait').exists()).toBe(false);
-
-    const input = wrapper.find('input.portrait-file');
-    const click = vi.spyOn(input.element as HTMLInputElement, 'click');
-
-    await wrapper.find('.portrait-slot').trigger('click');
-    expect(click).toHaveBeenCalledTimes(1);
-    expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(false);
-  });
-
-  it('两种去处的说明文案不同（点之前就该知道会发生什么）', async () => {
-    const plain = mount(StatusOverview);
-    await flushPromises();
-    expect(plain.find('.portrait-slot').attributes('aria-label')).toContain('立绘');
-    expect(plain.find('.portrait-slot').attributes('aria-label')).toContain('头像');
-
-    const large = await mountWithLargePortrait();
-    expect(large.find('.portrait-slot').attributes('aria-label')).toContain('取景');
-    expect(large.find('.portrait-slot').attributes('title')).toContain('取景');
+    await wrapper.get('.portrait-slot').trigger('click');
+    const editor = wrapper.getComponent(PlayerPersonaEditorModal);
+    expect(editor.props('open')).toBe(true);
+    expect(editor.find('.portrait-frame-button').exists()).toBe(false);
+    expect(editor.get('.portrait-preview img').attributes('src')).toBe('blob:av');
   });
 
   it('🔴 弹窗里的「更换图片」走同一条文件路径：图片进裁剪台，名字仍是玩家名', async () => {
     const wrapper = await mountWithLargePortrait();
-    await wrapper.find('.portrait-slot').trigger('click');
+    await openFraming(wrapper);
 
     const input = wrapper.find('input.portrait-file');
     const click = vi.spyOn(input.element as HTMLInputElement, 'click');
@@ -544,7 +487,7 @@ describe('StatusOverview — 点画像分叉（有大画像 → 弹窗；否则�
 
   it('「更换图片」选中 mp4 → 绕开裁剪台，直通 importForCharacter(…, 立绘bg)', async () => {
     const wrapper = await mountWithLargePortrait();
-    await wrapper.find('.portrait-slot').trigger('click');
+    await openFraming(wrapper);
     wrapper.findComponent(PortraitSettingsDialog).vm.$emit('replace');
     await flushPromises();
 
@@ -560,7 +503,7 @@ describe('StatusOverview — 点画像分叉（有大画像 → 弹窗；否则�
    */
   it('🔴 裁剪台开着时设置弹窗先收起（一次 Esc 只关一层），裁剪台一关它原样回来', async () => {
     const wrapper = await mountWithLargePortrait();
-    await wrapper.find('.portrait-slot').trigger('click');
+    await openFraming(wrapper);
     expect(wrapper.findComponent(PortraitSettingsDialog).props('open')).toBe(true);
 
     wrapper.findComponent(PortraitSettingsDialog).vm.$emit('replace');

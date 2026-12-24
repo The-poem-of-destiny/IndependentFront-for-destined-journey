@@ -16,8 +16,6 @@ const legacyHashes = {
   schema: hashes.schema,
   automation: hashes.automation,
 };
-const presetId = 'prime-2.4.2';
-const presetHash = 'bba07a93b77bc9fecdfaf8f456b5e2777e6db84552ce8f5348b5931d236230e1';
 const digest = (b) => createHash('sha256').update(b).digest('hex');
 export function presetCatalogPath() {
   return resolve(
@@ -27,19 +25,12 @@ export function presetCatalogPath() {
 }
 function readLabPreset() {
   const data = JSON.parse(readFileSync(presetCatalogPath(), 'utf8'));
-  const item = data?.items?.[0];
-  if (
-    data?.defaultId !== presetId ||
-    !Array.isArray(data.items) ||
-    data.items.length !== 1 ||
-    item?.id !== presetId ||
-    item.adapter !== 'prime' ||
-    item.name !== 'Prime 2.4.2'
-  )
-    throw new Error('离线对照需要仅含 Prime 2.4.2 的原卡预设目录，请核对内容来源');
-  // 与游戏中原件、适配器和默认权重共同决定的预设版本一致，忽略目录文件的缩进与换行。
-  if (digest(JSON.stringify([item.preset, item.adapter, item.bodyPool])) !== presetHash)
-    throw new Error('Prime 2.4.2 或助手默认权重摘要不匹配，请重新审查参考版本');
+  const item = data?.items?.find((p) => p.id === data.defaultId);
+  if (!item || (item.adapter === 'plugin' && item.plugin?.apiVersion !== 1))
+    throw new Error('离线对照需要可用的默认原卡预设');
+  const actual = digest(JSON.stringify([item.preset, item.adapter, item.plugin]));
+  if (process.env.POD_PRESET_HASH && process.env.POD_PRESET_HASH !== actual)
+    throw new Error('预设或插件与指定参考摘要不同');
   return item;
 }
 function checked(dir, name, key) {
@@ -70,6 +61,8 @@ export function reference({ lab = false } = {}) {
   const card = readCard(checked(ref, 'v4.3_character card.png', 'card'));
   // 仅隔离回放固定预设。游戏在读档时按当前内容来源解析。
   const preset = lab ? readLabPreset() : null;
+  const presetHash =
+    preset && digest(JSON.stringify([preset.preset, preset.adapter, preset.plugin]));
   const schema = checked(cache, 'schema-1.9.26.js', 'schema').toString();
   const automation = checked(cache, 'automation-3.4.6.js', 'automation').toString();
   const entries = card.character_book.entries;
@@ -79,7 +72,9 @@ export function reference({ lab = false } = {}) {
   const plan = {
     version: card.character_version,
     hashes: lab ? { ...hashes, preset: presetHash } : hashes,
-    ...(lab ? { presetId, model: 'Gemini', seed: 125 } : {}),
+    ...(lab
+      ? { presetId: preset.id, model: process.env.POD_TURN_MODEL || 'gemini-3.8-flash', seed: 125 }
+      : {}),
     openingIndex: 1,
     enabled: [567846, 796045, 827154],
     disabled: [282568, 156640],
@@ -96,7 +91,13 @@ export function reference({ lab = false } = {}) {
     loader.content.split('const data = ')[1].split(';\n  insertOrAssignVariables')[0],
   );
   const clean = (text = '') => text.replace(/\r\n?/g, '\n');
+  const profile = Object.fromEntries(
+    ['description', 'personality', 'scenario']
+      .filter((k) => typeof card[k] === 'string' && card[k].trim())
+      .map((k) => [k, clean(card[k])]),
+  );
   const prompt = {
+    ...(Object.keys(profile).length ? { profile } : {}),
     user: '旅人',
     character: card.name,
     preset: '',
@@ -173,10 +174,8 @@ export function reference({ lab = false } = {}) {
   );
   if (!definitions.startsWith('const t=z') || !rules.startsWith('var e,r,') || !rules.endsWith('}'))
     throw new Error('规则入口已变化');
-  const moduleSource = [
+  const rulesSource = [
     "import * as z from 'zod'; import _ from 'lodash';",
-    'export const sample = JSON.parse(' + JSON.stringify(JSON.stringify(sample)) + ');',
-    'export const labPreset = JSON.parse(' + JSON.stringify(JSON.stringify(preset)) + ');',
     'export const normalize = (()=>{' + definitions + ' return value=>k.parse(value)})();',
     'export function afterUpdate(host){',
     'const {getLastMessageId,getVariables,insertVariables,insertOrAssignVariables,deleteVariable,uninjectPrompts,injectPrompts,toastr}=host;',
@@ -184,5 +183,10 @@ export function reference({ lab = false } = {}) {
     rules.replaceAll('Math.random()', 'host.random()'),
     ';return {update:gt,inject:vt}}',
   ].join('\n');
-  return { sample, moduleSource };
+  const moduleSource = [
+    rulesSource,
+    'export const sample = JSON.parse(' + JSON.stringify(JSON.stringify(sample)) + ');',
+    'export const labPreset = JSON.parse(' + JSON.stringify(JSON.stringify(preset)) + ');',
+  ].join('\n');
+  return { sample, rulesSource, moduleSource };
 }

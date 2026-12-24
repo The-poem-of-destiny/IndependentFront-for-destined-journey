@@ -13,17 +13,14 @@ import PluginSaveEnableList from '../../../../src/ui/components/workshop/PluginS
 
 const h = vi.hoisted(() => ({
   plugin: null as unknown as Record<string, unknown>,
-  game: null as unknown as Record<string, unknown>,
   ui: { toast: vi.fn() },
   confirmDialog: vi.fn(async () => true),
   clearPluginSaveData: vi.fn(async () => {}),
 }));
 
 vi.mock('../../../../src/ui/stores/plugin-store', () => ({ usePluginStore: () => h.plugin }));
-vi.mock('../../../../src/ui/stores/game-store', () => ({ useGameStore: () => h.game }));
 vi.mock('../../../../src/ui/stores/ui-store', () => ({ useUIStore: () => h.ui }));
 vi.mock('../../../../src/ui/lib/confirm-dialog', () => ({ confirmDialog: h.confirmDialog }));
-vi.mock('@engine/state/save-profile', () => ({ clearPluginSaveData: h.clearPluginSaveData }));
 
 const RiskModalStub = {
   props: ['variant', 'manifest'],
@@ -63,12 +60,10 @@ function row(w: VueWrapper, id: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   h.confirmDialog.mockImplementation(async () => true);
-  h.game = reactive({
-    saves: [{ id: SAVE_ID, metadata: { enabledPluginIds: ['on'] } }],
-    loadSaves: vi.fn(async () => {}),
-    refreshFromDb: vi.fn(async () => {}),
-  });
   h.plugin = reactive({
+    floorSaves: [{ saveId: SAVE_ID, enabledPluginIds: ['on'] }],
+    loadFloorSaves: vi.fn(async () => {}),
+    clearFloorData: h.clearPluginSaveData,
     records: [record('on', '已开插件'), record('off', '未开插件')],
     needsReconfirm: vi.fn(() => []),
     enabledButNotInstalled: vi.fn(() => []),
@@ -139,7 +134,7 @@ describe('PluginSaveEnableList', () => {
     expect(h.plugin.enableForSave).toHaveBeenCalledWith(SAVE_ID, 'on', { confirmed: true });
   });
 
-  it('清除本存档插件数据要先确认，确认后清除并回读当前存档', async () => {
+  it('清除本存档插件数据要先确认，确认后仅清除选中楼层档', async () => {
     const w = await mountList();
     h.confirmDialog.mockImplementationOnce(async () => false);
     await row(w, 'off').get('[data-clear-id="off"]').trigger('click');
@@ -150,12 +145,11 @@ describe('PluginSaveEnableList', () => {
     await flushPromises();
     expect(h.confirmDialog).toHaveBeenLastCalledWith(expect.objectContaining({ danger: true }));
     expect(h.clearPluginSaveData).toHaveBeenCalledWith(SAVE_ID, 'off');
-    expect(h.game.refreshFromDb).toHaveBeenCalledWith(SAVE_ID);
   });
 
-  it('存档不在 game.saves 里时先 loadSaves', async () => {
-    h.game.saves = [];
+  it('存档不在列表里时先读取楼层档', async () => {
+    h.plugin.floorSaves = [];
     await mountList();
-    expect(h.game.loadSaves).toHaveBeenCalledTimes(1);
+    expect(h.plugin.loadFloorSaves).toHaveBeenCalledTimes(1);
   });
 });

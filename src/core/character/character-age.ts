@@ -8,11 +8,12 @@
  * 漏一条路径（快照恢复 / 回退 / 跳时）就静默走偏。只存锚点则没有这个账要记。
  *
  * 开局时刻 = `GAME_EPOCH_YEAR` 年 1 月 1 日（`createDefaultTime` 的日期）。
- * 历法沿用 `time-system.ts`：12 个月 × 30 天。
+ * 楼层档按原卡公历校验生日，旧角色仍沿用每月 30 天。
  */
 import type { CharacterState } from '../types/types';
 import type { CharacterAgeAnchor, CharacterAgeHint } from '../types/types-character';
 import { GAME_EPOCH_YEAR, type GameTime } from '../time/time-system';
+import { cardMonthLength } from '../time/card-date';
 
 /** 没有任何年龄线索时的兜底年龄（指角色实例化那一刻） */
 export const DEFAULT_CHARACTER_AGE = 18;
@@ -36,11 +37,18 @@ function toInt(value: unknown): number | null {
   return match ? parseInt(match[0], 10) : null;
 }
 
-/** 月 1-12、日 1-30；现实历法的 31 日并到 30 日，其余越界视为无效。 */
-function monthDay(month: unknown, day: unknown): Birthday | null {
-  const m = toInt(month);
-  const d = toInt(day);
+function datePart(value: unknown): number | null {
+  if (typeof value === 'string' && /^\d{1,2}$/.test(value.trim())) return Number(value);
+  return typeof value === 'number' && Number.isInteger(value) ? value : null;
+}
+
+/** 原卡生日没有出生年份，接受闰日；导入的无效日期不改作另一天。 */
+function monthDay(month: unknown, day: unknown, card: boolean): Birthday | null {
+  const parsePart = card ? datePart : toInt;
+  const m = parsePart(month);
+  const d = parsePart(day);
   if (m === null || d === null || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  if (card) return d <= cardMonthLength(m) ? { month: m, day: d } : null;
   return { month: m, day: Math.min(d, DAYS_PER_MONTH) };
 }
 
@@ -51,29 +59,29 @@ function parseAge(raw: unknown): number | undefined {
   return age !== null && age >= 0 ? age : undefined;
 }
 
-function parseBirthday(raw: unknown): Birthday | undefined {
-  if (isRecord(raw)) return monthDay(raw.month, raw.day) ?? undefined;
+function parseBirthday(raw: unknown, card: boolean): Birthday | undefined {
+  if (isRecord(raw)) return monthDay(raw.month, raw.day, card) ?? undefined;
   if (typeof raw !== 'string') return undefined;
   // "03-15" / "3/15" / "3月15日"；不接受年份 —— 出生年不是本模型的概念
   const match = raw.trim().match(/^(\d{1,2})\s*[-/月]\s*(\d{1,2})\s*日?$/);
-  return match ? (monthDay(match[1], match[2]) ?? undefined) : undefined;
+  return match ? (monthDay(match[1], match[2], card) ?? undefined) : undefined;
 }
 
 /**
  * 宽容解析年龄线索：坏掉的那一半直接丢弃（由兜底接手），不连累另一半，也不抛错。
  * 接受 `{ age, birthday }`，其中 `birthday` 可以是 `{ month, day }` 或日期文本。
  */
-export function parseAgeHint(raw: unknown): CharacterAgeHint {
+export function parseAgeHint(raw: unknown, card = false): CharacterAgeHint {
   if (!isRecord(raw)) return {};
   const age = parseAge(raw.age);
-  const birthday = parseBirthday(raw.birthday);
+  const birthday = parseBirthday(raw.birthday, card);
   return {
     ...(age !== undefined ? { age } : {}),
     ...(birthday ? { birthday } : {}),
   };
 }
 
-function isValidAnchor(value: unknown): value is CharacterAgeAnchor {
+function isValidAnchor(value: unknown, card = false): value is CharacterAgeAnchor {
   return (
     isRecord(value) &&
     Number.isInteger(value.startAge) &&
@@ -82,7 +90,7 @@ function isValidAnchor(value: unknown): value is CharacterAgeAnchor {
     (value.month as number) >= 1 &&
     (value.month as number) <= 12 &&
     (value.day as number) >= 1 &&
-    (value.day as number) <= DAYS_PER_MONTH
+    (value.day as number) <= (card ? cardMonthLength(value.month as number) : DAYS_PER_MONTH)
   );
 }
 
@@ -160,18 +168,31 @@ export function ensureCharacterAge(character: CharacterState, now: Now): boolean
 export function characterAge(
   character: Pick<CharacterState, 'ageAnchor'>,
   now: Now | null | undefined,
+  card = false,
 ): number | null {
-  return now && isValidAnchor(character.ageAnchor) ? ageAt(character.ageAnchor, now) : null;
+  return now && isValidAnchor(character.ageAnchor, card) ? ageAt(character.ageAnchor, now) : null;
 }
 
-/** 「24岁（生日3月15日）」；拿不到年龄时返回空串。 */
+/** 原卡只显示明确给出的生日，年龄计算用的 1 月 1 日锚点不代表已知生日。 */
+type BirthdaySource = Partial<Pick<CharacterState, 'definition' | 'customFields'>>;
+export function cardBirthday(character: BirthdaySource): Birthday | undefined {
+  return (
+    parseAgeHint(character.customFields, true).birthday ??
+    parseAgeHint(character.definition, true).birthday
+  );
+}
+
+/** 「24岁（生日3月15日）」；原卡支持仅知道年龄或仅知道生日。 */
 export function formatCharacterAge(
-  character: Pick<CharacterState, 'ageAnchor'>,
+  character: Pick<CharacterState, 'ageAnchor'> & BirthdaySource,
   now: Now | null | undefined,
+  card = false,
 ): string {
-  const age = characterAge(character, now);
-  if (age === null || !character.ageAnchor) return '';
-  return `${age}岁（生日${character.ageAnchor.month}月${character.ageAnchor.day}日）`;
+  const age = characterAge(character, now, card);
+  const date = card ? cardBirthday(character) : age !== null ? character.ageAnchor : undefined;
+  const birthday = date ? `生日${date.month}月${date.day}日` : '';
+  if (age === null) return birthday;
+  return birthday ? `${age}岁（${birthday}）` : `${age}岁`;
 }
 
 /**

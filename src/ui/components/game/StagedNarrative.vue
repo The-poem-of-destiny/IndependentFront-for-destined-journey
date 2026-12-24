@@ -15,6 +15,7 @@
  */
 import { computed } from 'vue';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
+import { floorProse } from '../../lib/turn-chat';
 import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import type { NameIndex } from '../../lib/narrative-names';
 import type { StagePlaybackView, StageSection } from '../../lib/stage-playback';
@@ -26,6 +27,8 @@ const props = withDefaults(
     view: StagePlaybackView;
     /** 整条正文（剥过 `<beat/>`），用于插画计数与名字首现定位 */
     content: string;
+    floor?: boolean;
+    instant?: boolean;
     /** 本实例挂载前读者已看到的正文末尾偏移；起点在它之前的节静默显示 */
     settledEnd?: number;
     /** 节序号 → 该节之前要登场的人物名 */
@@ -87,12 +90,13 @@ const imageCounts = computed(() => {
   return counts;
 });
 
-const strippedNarrative = computed(() =>
-  splitSceneImageSegments(props.content)
+const strippedNarrative = computed(() => {
+  if (props.floor) return floorProse(props.content);
+  return splitSceneImageSegments(props.content)
     .map((segment) => (segment.kind === 'text' ? segment.text : ''))
     .join('')
-    .trim(),
-);
+    .trim();
+});
 
 function imageSliceOf(section: StageSection) {
   if (props.messageId === undefined) return undefined;
@@ -144,6 +148,7 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
       />
       <BeautifiedNarrative
         class="stage-section"
+        :floor="floor"
         :text="textOf(section)"
         :depth="depth"
         :forward-context-menu="forwardContextMenu"
@@ -154,7 +159,12 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
         :image-blur-by-default="imageBlurByDefault"
         :image-dialect-id="imageDialectId"
         :image-slice="imageSliceOf(section)"
-        :reveal="isSettled(section) ? 'off' : 'once'"
+        :staged-floor="floor"
+        :reveal="
+          isSettled(section) || (floor && (instant || section.index !== view.revealedCount - 1))
+            ? 'off'
+            : 'once'
+        "
         :mentions="mentionsOf(section)"
         :seal="sealOf(section)"
         @resize="emit('resize', $event)"

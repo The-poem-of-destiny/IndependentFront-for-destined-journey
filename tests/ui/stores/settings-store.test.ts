@@ -150,32 +150,22 @@ describe('settings-store', () => {
     expect(store.settings.stateProtocol).toBe('legacy');
   });
 
-  it('正文演出默认开启，随设置袋持久化，恢复默认后回到开', async () => {
-    expect(store.settings.stagedNarrative).toBe(true);
-
-    store.settings.stagedNarrative = false;
+  it('移除旧版全局正文演出开关，保留演出控制条的收起偏好', async () => {
+    store.$dispose();
+    store_.clear();
+    store_.set(
+      'fated-poem-settings',
+      JSON.stringify({ stagedNarrative: false, stagedControlsCollapsed: true }),
+    );
+    setActivePinia(createPinia());
+    store = useSettingsStore();
+    expect(store.settings).not.toHaveProperty('stagedNarrative');
+    expect(store.settings.stagedControlsCollapsed).toBe(true);
+    store.settings.stagedControlsCollapsed = false;
     await nextTick();
     const saved = JSON.parse(localStorage.getItem('fated-poem-settings')!);
-    expect(saved.stagedNarrative).toBe(false);
-
-    store.resetAll();
-    expect(store.settings.stagedNarrative).toBe(true);
-  });
-
-  it('旧设置缺 stagedNarrative 时取默认开，已存的关保持关', () => {
-    store.$dispose();
-    store_.clear();
-    store_.set('fated-poem-settings', JSON.stringify({ developerMode: true }));
-    setActivePinia(createPinia());
-    store = useSettingsStore();
-    expect(store.settings.stagedNarrative).toBe(true);
-
-    store.$dispose();
-    store_.clear();
-    store_.set('fated-poem-settings', JSON.stringify({ stagedNarrative: false }));
-    setActivePinia(createPinia());
-    store = useSettingsStore();
-    expect(store.settings.stagedNarrative).toBe(false);
+    expect(saved).not.toHaveProperty('stagedNarrative');
+    expect(saved.stagedControlsCollapsed).toBe(false);
   });
 
   it('行动面板样式默认对决条，修改后落 localStorage，恢复默认回到对决条', async () => {

@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
+import { lookup, row } from '@engine/turn/actions/shared';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { useFloorUI } from '../../lib/floor-ui';
+import { turnScene } from '../../lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
@@ -13,9 +17,22 @@ import type { Quest } from '@engine/types/types';
 
 const game = useGameStore();
 const ui = useUIStore();
+const floor = useFloorUI();
+const filter = useNsfwText();
+const quests = computed(() => {
+  if (!floor) return game.saveProfile?.quests;
+  return floor.active && turnScene(floor.active.data, filter).quests;
+});
+const savedFocus = computed(() => {
+  if (!floor) return game.saveProfile?.focusQuest ?? '';
+  const name = floor.meta.focusQuest;
+  return typeof name === 'string' && Object.prototype.hasOwnProperty.call(quests.value ?? {}, name)
+    ? name
+    : '';
+});
 
 const activeFilter = ref('全部');
-const focusQuest = ref(game.saveProfile?.focusQuest || '');
+const focusQuest = ref(savedFocus.value);
 const inspectQuest = ref<string | null>(null);
 
 // #14: 焦点任务选择回写 SaveProfile 持久化（此前仅存于本地 ref，刷新即丢）。
@@ -26,6 +43,19 @@ const inspectQuest = ref<string | null>(null);
 //    否则这次写会与 commitChatState 的整档 flush 互相覆盖（详见该函数注释）。
 //    顺带也不必再 JSON 克隆：跨过边界的只有 saveId 与一个字符串，没有 Vue Proxy。
 watch(focusQuest, async (v) => {
+  if (floor) {
+    if (v === savedFocus.value) return;
+    try {
+      await floor.edit('设置焦点任务', ({ meta, stat }) => {
+        if (v) lookup(stat.任务列表, v);
+        meta.focusQuest = v;
+      });
+    } catch {
+      focusQuest.value = savedFocus.value;
+      ui.toast('焦点任务保存失败，已还原，请重试', 'error');
+    }
+    return;
+  }
   const profile = game.saveProfile;
   if (!profile || profile.focusQuest === v) return;
   const prev = profile.focusQuest;
@@ -42,21 +72,17 @@ watch(focusQuest, async (v) => {
 });
 
 // profile 整体被替换（loadSave / refreshFromDb）时，从档案回填选择，避免面板存活期间脱钩
-watch(
-  () => game.saveProfile?.focusQuest,
-  (v) => {
-    if (v !== undefined && v !== focusQuest.value) focusQuest.value = v;
-  },
-);
+watch(savedFocus, (v) => {
+  focusQuest.value = v;
+});
 
 const inspected = computed(() => {
   if (!inspectQuest.value) return null;
-  const quests = game.saveProfile?.quests;
-  return quests?.[inspectQuest.value] || null;
+  return quests.value?.[inspectQuest.value] || null;
 });
 
 const grouped = computed(() =>
-  game.saveProfile ? getGroupedQuests(game.saveProfile) : { active: [], done: [] },
+  quests.value ? getGroupedQuests({ quests: quests.value }) : { active: [], done: [] },
 );
 
 /** 平铺合并（分组内已按关注度排序），供概览计数 / 筛选 / 焦点下拉使用 */
@@ -101,9 +127,8 @@ const questSections = computed(() => [
 const activeCount = computed(() => grouped.value.active.length);
 
 const focusQuestData = computed(() => {
-  const quests = game.saveProfile?.quests;
-  if (!quests || !focusQuest.value) return null;
-  return quests[focusQuest.value] || null;
+  if (!quests.value || !focusQuest.value) return null;
+  return quests.value[focusQuest.value] || null;
 });
 
 /**
@@ -120,6 +145,18 @@ function isSettled(q: Quest): boolean {
  */
 async function markDone(name: string | null) {
   if (!name) return;
+  if (floor) {
+    const task = quests.value?.[name];
+    if (!task || isSettled(task)) return;
+    try {
+      await floor.edit('完成任务「' + name + '」', ({ stat }) => {
+        lookup(stat.任务列表, name).状态 = '已完成';
+      });
+    } catch {
+      ui.toast('任务状态保存失败，请重试', 'error');
+    }
+    return;
+  }
   const profile = game.saveProfile;
   const quest = profile?.quests?.[name];
   if (!profile || !quest || isSettled(quest)) return;
@@ -140,17 +177,33 @@ async function markDone(name: string | null) {
  */
 async function removeQuestEntry(name: string | null) {
   if (!name) return;
-  const profile = game.saveProfile;
-  const quest = profile?.quests?.[name];
-  if (!profile || !quest) return;
+  const profile = floor ? undefined : game.saveProfile;
+  const floorId = floor?.floorId;
+  const quest = quests.value?.[name];
+  if (!quest || !isSettled(quest)) return;
   const ok = await confirmDialog({
     title: '删除任务',
     message: `删除任务「${name}」？`,
-    details: ['删除后无法恢复。'],
+    details: [floor ? '删除只影响当前分支，回退到上一楼即可恢复。' : '删除后无法恢复。'],
     confirmLabel: '删除',
     danger: true,
   });
   if (!ok) return;
+  if (floor) {
+    if (floor.floorId !== floorId) return;
+    try {
+      await floor.edit('删除任务「' + name + '」', ({ stat, meta }) => {
+        lookup(stat.任务列表, name);
+        delete row(stat.任务列表)[name];
+        if (meta.focusQuest === name) meta.focusQuest = '';
+      });
+      if (inspectQuest.value === name) inspectQuest.value = null;
+    } catch {
+      ui.toast('删除失败，请重试', 'error');
+    }
+    return;
+  }
+  if (!profile) return;
   // 确认期间档案可能被替换（回合提交 / 换档），以当前那份为准
   const current = game.saveProfile;
   if (!current || current.saveId !== profile.saveId || !current.quests?.[name]) return;
@@ -185,7 +238,7 @@ async function removeQuestEntry(name: string | null) {
       </div>
       <div class="ov-focus">
         <p class="focus-hint">选择一个任务作为焦点，追踪其进展</p>
-        <select v-model="focusQuest" class="focus-select">
+        <select v-model="focusQuest" class="focus-select" :disabled="floor?.blocked">
           <option value="">未设置焦点</option>
           <option v-for="[name] in questEntries" :key="name" :value="name">{{ name }}</option>
         </select>
@@ -254,12 +307,18 @@ async function removeQuestEntry(name: string | null) {
           </div>
 
           <div class="qc-actions">
-            <button v-if="!isSettled(q)" class="qc-action-btn" @click.stop="markDone(name)">
+            <button
+              v-if="!isSettled(q)"
+              class="qc-action-btn"
+              :disabled="floor?.blocked"
+              @click.stop="markDone(name)"
+            >
               标记完成
             </button>
             <button
               v-else
               class="qc-action-btn qc-action-danger"
+              :disabled="floor?.blocked"
               @click.stop="removeQuestEntry(name)"
             >
               删除
@@ -325,10 +384,20 @@ async function removeQuestEntry(name: string | null) {
               <div class="im-text">{{ inspected.reward || '暂无奖励' }}</div>
             </div>
             <div class="im-actions">
-              <button v-if="!isSettled(inspected)" class="im-btn" @click="markDone(inspectQuest)">
+              <button
+                v-if="!isSettled(inspected)"
+                class="im-btn"
+                :disabled="floor?.blocked"
+                @click="markDone(inspectQuest)"
+              >
                 标记完成
               </button>
-              <button v-else class="im-btn im-btn-danger" @click="removeQuestEntry(inspectQuest)">
+              <button
+                v-else
+                class="im-btn im-btn-danger"
+                :disabled="floor?.blocked"
+                @click="removeQuestEntry(inspectQuest)"
+              >
                 删除
               </button>
             </div>

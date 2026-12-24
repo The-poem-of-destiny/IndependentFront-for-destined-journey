@@ -5,6 +5,7 @@ import { useAudioStore } from '../../stores/audio-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { usePluginContributions } from '../../composables/usePluginContributions';
 
+defineProps<{ busy?: boolean; blocked?: boolean }>();
 const game = useGameStore();
 const audio = useAudioStore();
 const settings = useSettingsStore().settings;
@@ -30,9 +31,12 @@ const allTools = [
   { id: 'gallery', label: '图鉴', icon: 'fa-solid fa-images' },
   { id: 'preset', label: '预设', icon: 'fa-solid fa-sliders' },
   { id: 'audio', label: '音乐', icon: 'fa-solid fa-music' },
+  { id: 'actions', label: '行动', icon: 'fa-solid fa-hand-sparkles' },
+  { id: 'journal', label: '讨论', icon: 'fa-solid fa-comments' },
+  { id: 'branches', label: '分支', icon: 'fa-solid fa-code-branch' },
+  { id: 'records', label: '记录', icon: 'fa-solid fa-clipboard-list' },
   { id: 'debug', label: '调试', icon: 'fa-solid fa-bug' },
 ];
-// 原始请求、响应、思维链与工具参数只在用户明确开启开发者模式后出现。
 const tools = computed(() =>
   settings.developerMode ? allTools : allTools.filter((tool) => tool.id !== 'debug'),
 );
@@ -57,6 +61,11 @@ function handleClick(id: string) {
       :key="tool.id"
       class="tool-btn"
       :data-tool="tool.id"
+      :disabled="
+        tool.id === 'actions' ||
+        (tool.id === 'journal' && blocked) ||
+        (tool.id === 'preset' && busy)
+      "
       :title="tool.label"
       :aria-label="tool.label"
       @click="handleClick(tool.id)"
@@ -128,7 +137,25 @@ function handleClick(id: string) {
   padding: 8px 2px;
   margin: 0 2px;
 }
-.tool-btn:hover {
+/* 首屏优先放下全部常规工具。极矮窗口和额外的插件按钮仍由工具栏独立滚动。 */
+@media (min-width: 900px) and (max-height: 1040px) {
+  .side-toolbar {
+    padding-block: var(--theme-spacing-sm);
+    gap: 2px;
+  }
+  .side-toolbar:not(.collapsed) .tool-btn {
+    flex-shrink: 0;
+    gap: 2px;
+    --rail-button-padding: clamp(1px, 2.4dvh - 18px, 7px);
+    padding-block: var(--rail-button-padding);
+    line-height: 1.2;
+  }
+}
+.tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tool-btn:enabled:hover {
   background: var(--theme-tab-hover-bg);
   color: var(--theme-tab-active-text);
 }

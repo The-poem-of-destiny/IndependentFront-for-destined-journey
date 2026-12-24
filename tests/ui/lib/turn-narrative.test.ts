@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { splitTurnNarrative, turnNarrativeText } from '@ui/lib/turn-narrative';
+import { floorProse, floorStory } from '@ui/lib/turn-chat';
 
 describe('原卡正文只读展示', () => {
   it('保留图文顺序、语义卡片和行动表，将注释和外部样式排除在检索之外', () => {
@@ -32,9 +33,45 @@ describe('原卡正文只读展示', () => {
   ])('未收到闭合的 %s 不闪现', (suffix) => {
     expect(splitTurnNarrative('正文' + suffix, true)).toEqual([{ kind: 'story', text: '正文' }]);
   });
+  it('角色面板内部的空行、分节标记都不会拆卡或生成登场锚点', () => {
+    const story = floorStory(
+      '甲<beat enter="路人"/><char_info>姓名: 乙\n\n<beat/>技能: []</char_info>丙',
+    );
+    expect(story.enters).toEqual([]);
+    expect(story.breaks).toEqual([3]);
+    expect(story.content).not.toContain('<beat');
+    expect(splitTurnNarrative('<char_info>姓名: 乙', true)).toEqual([]);
+    expect(splitTurnNarrative('<char_info>姓名: 乙')).toMatchObject([
+      { kind: 'card', character: false },
+    ]);
+  });
   it('转义的标签保持字面量，纯文本比较符与换行保留', () => {
     expect(turnNarrativeText('A < B，1 < 2\n&lt;style&gt; &#x7532;')).toBe(
       'A < B，1 < 2\n<style> 甲',
     );
+  });
+});
+
+describe('楼层可见文字', () => {
+  it('复制时保留卡片文字，排除图意、思考与分节标记', () => {
+    const anchors = [
+      '<item_info>剑</item_info>',
+      '<scene_info>城门</scene_info>',
+      '<task_info>进城</task_info>',
+      '<skill_visual>发光</skill_visual>',
+      '<beat enter="甲"/>',
+      '<scene_image>图意</scene_image>',
+    ].join('\n');
+    const text = floorProse(
+      floorStory('早晨  \n' + anchors + '\n  入城<think>测试</think>').content,
+    );
+    expect(text).toContain('剑');
+    expect(text).toContain('入城');
+    expect(text).not.toMatch(/图意|测试|beat|scene_image/);
+  });
+  it('转义标签保持字面量', () => {
+    const text = '&lt;beat/&gt; A &amp; B';
+    expect(floorStory(text).breaks).toEqual([]);
+    expect(floorProse(floorStory(text).content)).toBe('<beat/> A & B');
   });
 });

@@ -13,14 +13,16 @@ import {
   maskedChapterLabel,
 } from './plot-thread-view';
 
+import { useFloorPlot } from '../../lib/floor-plot';
 const game = useGameStore();
+const floor = useFloorPlot();
 
-const outline = computed(() => game.plotOutline);
-const events = computed(() => game.activePlotEvents);
+const outline = computed(() => (floor.value ? floor.value.outline : game.plotOutline));
+const events = computed(() => floor.value?.events ?? game.activePlotEvents);
 
 /** 🧵 主线明线（事件线）：有节点数据时才挂面板（无大纲但有历史节点仍可查看） */
 const threadFlags = computed(() =>
-  game.saveProfile ? getPlotThreadFlags(game.saveProfile) : null,
+  floor.value ? floor.value.flags : game.saveProfile ? getPlotThreadFlags(game.saveProfile) : null,
 );
 const hasThreads = computed(() => Object.keys(threadFlags.value?.nodes ?? {}).length > 0);
 
@@ -31,6 +33,7 @@ const hasAny = computed(() => !!outline.value || hasThreads.value || events.valu
 const view = ref<'timeline' | 'list'>('timeline');
 
 const plotMode = computed<string>(() => {
+  if (floor.value) return floor.value.mode;
   return (game.activeSave?.metadata as any)?.plotSettings?.mode ?? 'off';
 });
 
@@ -160,7 +163,7 @@ function badgeOf(ev: PlotEvent) {
 
 const EMPTY_TEXT: Record<string, string> = {
   off: '剧情系统未启用——本档创建时选择了「关闭」模式，命运的书页由你亲手书写…',
-  side: '支线模式——年度支线剧情将在游戏进行中自动生成，书页尚待落墨…',
+  side: '支线模式下尚未记录事件。',
   main: '主线模式——剧情大纲尚未生成，命运之诗即将开篇…',
 };
 const emptyText = computed(() => EMPTY_TEXT[plotMode.value] ?? EMPTY_TEXT.off);
@@ -195,9 +198,9 @@ const emptyText = computed(() => EMPTY_TEXT[plotMode.value] ?? EMPTY_TEXT.off);
 
     <!-- 列表视图：原章节手风琴 + 事件线竖向列表（尽量保留） -->
     <template v-else>
-      <template v-if="outline">
+      <template v-if="outline || events.length">
         <!-- ═══ 头部 ═══ -->
-        <div class="outline-header">
+        <div v-if="outline" class="outline-header">
           <div class="oh-title-row">
             <span class="oh-title">{{ outline.title || '未命名大纲' }}</span>
             <button

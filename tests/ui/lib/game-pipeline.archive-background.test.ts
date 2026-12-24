@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { GamePipeline } from '../../../src/ui/lib/game-pipeline';
-import { useGameStore } from '../../../src/ui/stores/game-store';
+import { setRetryStoryArchivesImpl, useGameStore } from '../../../src/ui/stores/game-store';
 import { presentArchiveRefinementState } from '../../../src/ui/lib/story-archive-status';
 import { AgentClient } from '@engine/agents/agent-client';
 import {
@@ -664,8 +664,13 @@ describe('CTX-03: 简要归档前台先落库，详情细化异步后台运行',
     expect(failedUi.canRetry).toBe(true);
     expect(failedUi.text).toContain('1 项待重试');
 
-    // 手动重试：只重做任务乙，任务甲调用次数保持 1
-    await pipeline.retryBackgroundArchiveRefinements();
+    // 手动重试：经 store 注入缝触发，只重做任务乙，任务甲调用次数保持 1
+    setRetryStoryArchivesImpl(() => pipeline.retryBackgroundArchiveRefinements());
+    try {
+      await game.retryStoryArchiveRefinements();
+    } finally {
+      setRetryStoryArchivesImpl(null);
+    }
     await pipeline.waitForBackgroundArchiveRefinement();
 
     expect(callsByEvent).toEqual({ 任务甲: 1, 任务乙: 2 });

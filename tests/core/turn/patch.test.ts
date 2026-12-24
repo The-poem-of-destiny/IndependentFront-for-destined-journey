@@ -1,312 +1,319 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { applyPatches } from '../../../src/core/turn/patch';
+import { changesBetween } from '../../../src/core/turn/changes';
+import { assertQuestDeliveries } from '../../../src/core/turn/delivery';
 
-const source = '/主角/背包/药';
-const target = '/关系列表/同伴/背包/药';
-const item = { 数量: 3, 品质: '普通', 标签: ['恢复'], _隐藏: false };
-const move = { op: 'move', from: source, to: target };
-const time = { op: 'replace', path: '/世界/时间', value: '中午' };
-const debit = { op: 'delta', path: source + '/数量', value: -1 };
-const gift = { op: 'insert', path: target, value: { 数量: 1, 品质: '普通', 标签: ['恢复'] } };
-const initial = {
-  世界: { 时间: '早晨' },
-  事件: { 信号: [], 结束: false },
+// 只模拟本组用到的原卡行为。真实规则的隔离执行见 turn-rules.test.ts。
+const item = z.object({
+  数量: z.number(),
+  品质: z.string().default('普通'),
+  _隐藏: z.boolean().default(false),
+});
+const bag = z
+  .record(z.string(), item)
+  .transform((items) =>
+    Object.fromEntries(Object.entries(items).filter(([, value]) => value.数量 > 0)),
+  );
+const schema = z.object({
+  主角: z.object({
+    等级: z.number().default(1),
+    金钱: z.number().default(0),
+    生命值: z
+      .number()
+      .transform((v) => Math.min(10, v))
+      .default(10),
+    属性: z.object({ 力量: z.number(), 敏捷: z.number().default(1) }).optional(),
+    职业: z.array(z.string()).optional(),
+    背包: bag.default({}),
+  }),
+  关系列表: z
+    .record(
+      z.string(),
+      z.object({
+        在场: z.boolean().default(false),
+        _隐藏: z.boolean().default(false),
+        背包: bag.default({}),
+      }),
+    )
+    .default({}),
+  事件: z.object({ 信号: z.array(z.string()).optional() }).default({}),
+});
+const initial = schema.parse({
   主角: {
     等级: 1,
-    生命层级: '初级',
-    升级所需经验: 120,
-    生命值: { 当前: 8, 上限: { _基础: 10, 额外: 0 } },
-    背包: { 药: item },
+    金钱: 50,
+    生命值: 8,
+    属性: { 力量: 5, 敏捷: 4 },
     职业: ['甲', '乙'],
+    背包: { 药: { 数量: 3, _隐藏: true } },
   },
-  关系列表: { 同伴: { 在场: true, 好感度: 95, 背包: {} as Record<string, typeof item> } },
-  任务列表: { '任务.A/~': { 进展: '未开始' } },
-};
-
-// 脱敏小样本，仅模拟本组测试涉及的逐步转换。
-function normalize(stat: Record<string, unknown>) {
-  const copy = structuredClone(stat) as typeof initial;
-  const hero = copy.主角;
-  Reflect.deleteProperty(hero, '身份');
-  hero.生命值.当前 = Math.min(hero.生命值.当前, hero.生命值.上限._基础 + hero.生命值.上限.额外);
-  const npc = copy.关系列表.同伴;
-  npc.好感度 = Math.min(100, npc.好感度);
-  for (const bag of [hero.背包, npc.背包]) {
-    if (bag.药?.数量 <= 0) Reflect.deleteProperty(bag, '药');
-    if (bag.药) bag.药._隐藏 ??= false;
-  }
-  return copy;
-}
-const apply = (operations: unknown[], state = initial) =>
-  applyPatches(state, operations, normalize, false);
-
-it('残缺父对象不能把遗漏的属性或嵌套装备交给 Schema 重置', () => {
-  const state = {
-    ...initial,
-    主角: { ...initial.主角, 属性: { 力量: 5, 敏捷: 4 }, 装备: { 剑: { 威力: 3, 耐久: 7 } } },
-  };
-  const replace = (path: string, value: unknown) => apply([{ op: 'replace', path, value }], state);
-  expect(() => replace('/主角/属性', { 力量: 6 })).toThrow('残缺对象');
-  expect(() => replace('/主角/装备', { 剑: { 威力: 4 } })).toThrow('残缺对象');
-  expect(replace('/主角/属性/力量', 6).stat.主角).toMatchObject({ 属性: { 力量: 6, 敏捷: 4 } });
-  expect(replace('/主角/属性', { 力量: 6, 敏捷: 4 }).stat.主角).toMatchObject({
-    属性: { 力量: 6, 敏捷: 4 },
-  });
-  expect(state.主角.属性).toEqual({ 力量: 5, 敏捷: 4 });
+  关系列表: { 同伴: { 在场: false, _隐藏: true, 背包: { 原料: { 数量: 6 } } } },
+  事件: { 信号: ['原文'] },
 });
+const run = (...operations: unknown[]) => applyPatches(initial, operations, schema.parse);
+const replace = (path: string, value: unknown) => ({ op: 'replace', path, value });
+const insert = (path: string, value: unknown) => ({ op: 'insert', path, value });
+const delta = (path: string, value: unknown) => ({ op: 'delta', path, value });
+const remove = (path: string) => ({ op: 'remove', path });
+const move = (from: string, to: string) => ({ op: 'move', from, to });
+const source = '/主角/背包/药';
+const target = '/关系列表/同伴/背包/原料';
 
-describe('MVU 补丁', () => {
-  it.each([
-    { op: 'remove', path: '/主角/金钱' },
-    { op: 'move', from: '/主角/金钱', to: '/事件/意外入账' },
-  ])('拒绝 Schema 给 $op 的来源字段重新补默认值，其他操作也不提交', (command) => {
-    const base = { ...initial, 主角: { ...initial.主角, 金钱: 50 } };
-    const fill = (candidate: Record<string, unknown>) => {
-      const copy = structuredClone(candidate) as typeof base;
-      copy.主角.金钱 ??= 0;
-      return copy;
-    };
-    expect(() => applyPatches(base, [time, command], fill, false)).toThrow(/操作 2 .*金钱.*恢复/);
-    expect(base.主角.金钱).toBe(50);
-    expect(base.世界.时间).toBe('早晨');
-    expect(base.事件).not.toHaveProperty('意外入账');
-  });
-
-  it('数组删除和同数组移动允许索引移位，跨数组插入被去重不能丢来源', () => {
-    const base = { ...initial, 事件: { ...initial.事件, 记录: ['甲'] } };
-    const unique = (candidate: Record<string, unknown>) => {
-      const copy = structuredClone(candidate) as typeof base;
-      copy.主角.职业 = [...new Set(copy.主角.职业)];
-      return copy;
-    };
-    const first = '/主角/职业/0';
-    const run = (op: unknown) => applyPatches(base, [op], unique, false).stat;
-    expect(run({ op: 'remove', path: first })).toMatchObject({ 主角: { 职业: ['乙'] } });
-    expect(run({ op: 'move', from: first, to: '/主角/职业/-' })).toMatchObject({
-      主角: { 职业: ['乙', '甲'] },
-    });
-    expect(() => run({ op: 'move', from: '/事件/记录/0', to: first })).toThrow('筛除');
-    expect(base.事件.记录).toEqual(['甲']);
-  });
-
-  it('保留同值写入，不能用未变的字段或默认值掩盖新增字段被全部筛除', () => {
-    const path = '/任务列表/任务.A~1~0';
-    const filter = (candidate: Record<string, unknown>) => {
-      const copy = structuredClone(candidate) as typeof initial;
-      for (const task of Object.values(copy.任务列表)) {
-        Reflect.deleteProperty(task, '未知');
-        task.进展 ??= '';
-      }
-      return copy;
-    };
-    const run = (value: unknown) =>
-      applyPatches(initial, [{ op: 'replace', path, value }], filter, false);
-    expect(run({ 进展: '未开始' }).stat).toEqual(initial);
-    expect(() => run({ 进展: '未开始', 未知: 1 })).toThrow('筛除');
-    expect(run({ 进展: '继续', 未知: 1 }).warnings).toHaveLength(1);
-    expect(() =>
-      applyPatches(
-        initial,
-        [{ op: 'insert', path: '/任务列表/新任务', value: { 未知: 1 } }],
-        filter,
-        false,
-      ),
-    ).toThrow('筛除');
-  });
-
-  it('索引插入、末尾追加、对象指针转义和含点键', () => {
-    expect(
-      apply([
-        { op: 'insert', path: '/主角/职业/1', value: '丙' },
-        { op: 'add', path: '/主角/职业/-', value: '丁' },
-        { op: 'replace', path: '/任务列表/任务.A~1~0/进展', value: '完成' },
-      ]).stat,
-    ).toMatchObject({
-      主角: { 职业: ['甲', '丙', '乙', '丁'] },
-      任务列表: { '任务.A/~': { 进展: '完成' } },
-    });
-  });
-
-  it('逐步读取 Schema 已钳制的值，允许库存归零清理并给出记录', () => {
-    const hp = '/主角/生命值/当前';
-    const result = apply([
-      { op: 'delta', path: hp, value: 10 },
-      { op: 'delta', path: hp, value: -1 },
-      { op: 'delta', path: '/关系列表/同伴/好感度', value: 10 },
-      { ...debit, value: -3 },
+describe('按原卡逐条处理变量', () => {
+  it('对象可以整体或部分替换，由规则补默认值、筛除多余字段并保留转换记录', () => {
+    const result = run(
+      replace('/主角/属性', { 力量: 6, 额外: 8 }),
+      replace('/主角/属性/敏捷', 3),
+      remove('/主角/金钱'),
+      replace('/主角/等级', 7),
+      replace('/主角/背包', {}),
+    );
+    expect(result.stat.主角).toMatchObject({ 属性: { 力量: 6, 敏捷: 3 }, 金钱: 0, 等级: 7 });
+    expect(result.stat.主角).not.toHaveProperty('属性.额外');
+    expect(result.stat.主角).toHaveProperty('背包', {});
+    expect(result.conversions).toEqual([
+      {
+        operation: 1,
+        changes: expect.arrayContaining([
+          { path: '/主角/属性/敏捷', after: 1 },
+          { path: '/主角/属性/额外', before: 8 },
+        ]),
+      },
+      { operation: 3, changes: [{ path: '/主角/金钱', after: 0 }] },
     ]);
-    expect(result.stat).toMatchObject({
-      主角: { 生命值: { 当前: 9 } },
-      关系列表: { 同伴: { 好感度: 100 } },
-    });
-    expect(result.stat).not.toHaveProperty('主角.背包.药');
-    expect(result.warnings).toHaveLength(3);
+    expect(initial.主角.属性).toEqual({ 力量: 5, 敏捷: 4 });
+    expect(initial.主角.金钱).toBe(50);
   });
 
-  it('只接受宿主指定的开场权限并标记身份被筛除', () => {
-    const operations = [
-      { op: 'insert', path: '/主角/身份/-', value: '旅人' },
-      { op: 'replace', path: '/主角/等级', value: 2 },
-      { op: 'replace', path: '/主角/生命值', value: { 当前: 14, 上限: { _基础: 14, 额外: 0 } } },
-    ];
-    const result = applyPatches(initial, operations, normalize, true);
-    expect(result.stat).toMatchObject({ 主角: { 等级: 2, 生命值: { 当前: 14 } } });
-    expect(result.stat).not.toHaveProperty('主角.身份');
-    expect(result.warnings.join('')).toMatch(/身份.*移除/);
-    expect(() => apply(operations)).toThrow();
+  it('逐步读取上一条转换后的数值，保留原卡允许的负数、小数和数字字符串增量', () => {
+    const result = run(
+      delta('/主角/生命值', 5),
+      delta('/主角/生命值', '-2'),
+      delta('/主角/金钱', -55),
+      replace(source + '/数量', 1.5),
+    );
+    expect(result.stat.主角).toMatchObject({ 生命值: 8, 金钱: -5, 背包: { 药: { 数量: 1.5 } } });
+    expect(result.conversions).toEqual([
+      { operation: 1, changes: [{ path: '/主角/生命值', before: 13, after: 10 }] },
+    ]);
+    expect(run(delta(source + '/数量', -4)).stat.主角).toHaveProperty('背包', {});
   });
 
-  it('已初始化信号只允许追加，事件结束仍可写', () => {
-    const operations = [
-      { op: 'insert', path: '/事件/信号/-', value: '结束' },
-      { op: 'replace', path: '/事件/结束', value: true },
-    ];
-    expect(apply(operations).stat.事件).toEqual({ 信号: ['结束'], 结束: true });
-  });
-
-  it.each([
-    { op: 'delta', path: '/世界/时间', value: 1 },
-    { op: 'delta', path: '/主角/生命值', value: 1 },
-    { op: 'delta', path: '/主角/生命值/当前', value: '1' },
-    { op: 'delta', path: '/主角/生命值/当前', value: Infinity },
-    { op: 'replace', path: '/主角/等级', value: 2, source: 'opening' },
-    { op: 'replace', path: '/主角/生命层级', value: '高级' },
-    { op: 'insert', path: '/主角/_等级', value: 2 },
-    { op: 'replace', path: '/主角/生命值/上限', value: { 额外: 20 } },
-    { op: 'remove', path: '/主角/生命值' },
-    { op: 'replace', path: '/事件/信号', value: [] },
-    { op: 'insert', path: '/任务列表/任务', value: { 资料: { _隐藏: true } } },
-    { op: 'insert', path: '/任务列表/任务', value: JSON.parse('{"__proto__":{}}') },
-    { op: 'insert', path: '/主角/constructor', value: {} },
-    { op: 'replace', path: '/世界/时间', value: null },
-    { op: 'insert', path: '/主角/职业/3', value: '丙' },
-    { op: 'remove', path: '/主角/职业/01' },
-    { op: 'insert', path: '/任务列表/坏~2', value: 1 },
-    { op: 'move', from: '/任务列表/任务.A~1~0', to: '/任务列表/任务.A~1~0/详情' },
-    { op: 'move', from: '/主角/等级', to: '/任务列表/变量' },
-    { op: 'insert', path: '/date/脚本', value: '无' },
-    { op: 'replace', path: '', value: {} },
-  ])('拒绝越权、错误类型及非法指针 $op $path', (row) => {
-    expect(() => apply([row])).toThrow();
-  });
-});
-
-describe('原卡的隐藏控制字段', () => {
-  const records = {
-    技能: { 斩击: { _隐藏: false, 描述: '可见' }, 暗步: { _隐藏: true, 描述: '隐藏' } },
-    资产: { 商铺: { _隐藏: false, 标签: ['公开'] }, 仓库: { _隐藏: true, 标签: ['私有'] } },
-  };
-  const state = {
-    ...initial,
-    主角: { ...initial.主角, ...records },
-    关系列表: {
-      同伴: { ...initial.关系列表.同伴, ...records },
-      访客: { ...initial.关系列表.同伴, ...records, _隐藏: true },
-    },
-  };
-
-  it.each(['/主角', '/关系列表/同伴'])('允许删除 %s 的可见技能和资产', (owner) => {
-    const result = apply(
-      [
-        { op: 'remove', path: owner + '/技能/斩击' },
-        { op: 'remove', path: owner + '/资产/商铺' },
-      ],
+  it('保留无关字段的转换明细，只为实际被转换的命令目标提示玩家', () => {
+    const state = { ...initial, 主角: { ...initial.主角, 临时: true } };
+    const result = applyPatches(
       state,
+      [delta('/主角/金钱', 1), delta('/主角/生命值', 5)],
+      schema.parse,
     );
-    const key = owner.slice(1).replace('/', '.');
-    expect(result.stat).toHaveProperty(key + '.技能', { 暗步: records.技能.暗步 });
-    expect(result.stat).toHaveProperty(key + '.资产', { 仓库: records.资产.仓库 });
+    expect(result.conversions?.[0]).toEqual({
+      operation: 1,
+      changes: [{ path: '/主角/临时', before: true }],
+    });
+    expect(result.warnings).toEqual([expect.stringMatching(/操作 2 .*生命值.*转换/)]);
   });
 
-  it('可见的整项资产可以转给伙伴，不能借转移把控制字段写到其他分区', () => {
-    const transfer = { op: 'move', from: '/主角/资产/商铺', to: '/关系列表/同伴/资产/店面' };
-    const result = apply([transfer], state);
-    expect(result.stat).not.toHaveProperty('主角.资产.商铺');
-    expect(result.stat).toHaveProperty('关系列表.同伴.资产.店面', records.资产.商铺);
-    expect(() => apply([{ ...transfer, to: '/事件/店面' }], state)).toThrow('同类条目');
+  it('原卡未声明的顶层分区在命令间保留，按指针转义键，缺少的中间路径可以创建', () => {
+    const path = '扩展/任务.A~1~0/进度';
+    const result = run(
+      replace(path, 1),
+      delta('/' + path, 2),
+      insert('/扩展/记录', null),
+      replace('/扩展/键/01', '不转成数组'),
+      replace('/扩展/另一个~名', false),
+      replace('/扩展/多层/0/名称', '甲'),
+      replace('/toString', '同名字段'),
+    );
+    expect(result.stat.扩展).toEqual({
+      '任务.A/~': { 进度: 3 },
+      记录: null,
+      键: { '01': '不转成数组' },
+      '另一个~名': false,
+      多层: [{ 名称: '甲' }],
+    });
+    expect(changesBetween(initial, result.stat)).toContainEqual({
+      path: '/toString',
+      after: '同名字段',
+    });
+    expect(result.warnings).toEqual([]);
   });
 
-  it.each([
-    { op: 'replace', path: '/主角/技能/暗步/描述', value: '改名' },
-    { op: 'move', from: '/关系列表/同伴/技能/暗步', to: '/主角/技能/夜行' },
-    { op: 'insert', path: '/关系列表/同伴/资产/仓库/标签/-', value: '公开' },
-    { op: 'remove', path: '/主角/资产/仓库' },
-    { op: 'delta', path: '/关系列表/访客/好感度', value: 1 },
-    { op: 'remove', path: '/关系列表/访客/技能/斩击' },
-    { op: 'move', from: source, to: '/关系列表/访客/背包/药' },
-    { op: 'move', from: '/主角/资产/商铺/标签/0', to: '/主角/资产/仓库/标签/-' },
-  ])('不允许改动隐藏实体或其下属字段 $op $path', (op) => {
-    const before = structuredClone(state);
-    expect(() => apply([time, op], state)).toThrow(/操作 2 .*隐藏/);
-    expect(state).toEqual(before);
+  it('整根写入合并分区，移动到根时不会复活已删除的嵌套来源', () => {
+    const data = { 其他: 1, 附加: { 旧值: 2, 新值: { 记录: 3 } } };
+    const result = applyPatches(
+      data,
+      [replace('', { 自定义: 4 }), move('/附加/新值', ''), remove('/其他')],
+      structuredClone,
+    );
+    expect(result.stat).toEqual({ 附加: { 旧值: 2 }, 记录: 3, 自定义: 4 });
+    expect(data.附加.新值).toEqual({ 记录: 3 });
   });
 
-  it('不放宽控制键写入、父节点替换或其他只读字段的检查', () => {
-    expect(() =>
-      apply([{ op: 'replace', path: '/主角/技能/斩击/_隐藏', value: true }], state),
-    ).toThrow('只读');
-    expect(() => apply([{ op: 'replace', path: '/关系列表/同伴/资产', value: {} }], state)).toThrow(
-      '只读',
+  it('数组插入遵守 splice 语义，只有 insert 和 add 把末尾的短横线当作追加', () => {
+    const path = '/主角/职业/';
+    const result = run(
+      insert(path + '1', '丙'),
+      { op: 'add', path: path + '-', value: '丁' },
+      insert(path + '-1', '戊'),
+      insert(path + '90', '己'),
+      remove(path + '1'),
+      replace(path + '01', '无效'),
+      replace(path + '-', '无效'),
+      move(path + '0', path + '1'),
     );
-    const protectedSkill = structuredClone(state);
-    Object.assign(protectedSkill.主角.技能.斩击, { 效果: { _内部: '保留' } });
-    expect(() => apply([{ op: 'remove', path: '/主角/技能/斩击' }], protectedSkill)).toThrow(
-      '只读',
+    expect(result.stat.主角).toHaveProperty('职业', ['乙', '甲', '丁', '己']);
+    expect(initial.主角.职业).toEqual(['甲', '乙']);
+  });
+
+  it('插入缺失容器时先试对象，原卡只接受数组时再按数组追加', () => {
+    const result = run(
+      remove('/事件/信号'),
+      insert('/事件/信号/-', '第一条'),
+      insert('/扩展/-', '键值'),
     );
+    expect(result.stat.事件).toEqual({ 信号: ['第一条'] });
+    expect(result.stat.扩展).toEqual({ '-': '键值' });
+    expect(result.warnings).toEqual([]);
+    expect(run(replace('/事件/信号', ['新信号'])).stat.事件).toEqual({ 信号: ['新信号'] });
+  });
+
+  it('只读检查适用于命令目标，插入只检查容器，整项对象可携带隐藏标记', () => {
+    const result = run(
+      replace(source + '/_隐藏', false),
+      move(source + '/_隐藏', '/扩展/标记'),
+      remove('/关系列表/同伴/_隐藏'),
+      insert('/扩展/_内部/值', 1),
+      insert(source + '/_隐藏', false),
+      replace('/关系列表/同伴/在场', true),
+      insert('/关系列表/新人物', { _隐藏: true, 背包: { 物品: { 数量: 1 } } }),
+    );
+    expect(result.warnings.filter((w) => w.includes('字段只读'))).toHaveLength(4);
+    expect(result.stat.主角).toHaveProperty('背包.药._隐藏', false);
+    expect(result.stat.关系列表).toMatchObject({
+      同伴: { 在场: true, _隐藏: true },
+      新人物: { _隐藏: true, 背包: { 物品: { 数量: 1 } } },
+    });
+    expect(result.stat).not.toHaveProperty('扩展');
+    expect(run(remove('/关系列表/同伴')).stat.关系列表).toEqual({});
   });
 });
 
-describe('库存与赠礼', () => {
-  it.each([move, { op: 'move', from: source, path: target }, { ...move, path: target }])(
-    '整项转移保留原属性',
-    (row) => {
-      const result = apply([row]);
-      expect(result.stat).not.toHaveProperty('主角.背包.药');
-      expect(result.stat).toHaveProperty('关系列表.同伴.背包.药', item);
+describe('物品和人物沿用通用命令', () => {
+  it.each([move(source, target), { op: 'move', from: source, path: target }])(
+    '允许改名移动到隐藏、离场的角色，覆盖已有物品 %#',
+    (command) => {
+      const result = run(command);
+      expect(result.stat.主角).toHaveProperty('背包', {});
+      expect(result.stat.关系列表).toHaveProperty('同伴.背包.原料', initial.主角.背包.药);
       expect(initial.主角.背包.药.数量).toBe(3);
+      expect(initial.关系列表.同伴.背包.原料.数量).toBe(6);
     },
   );
 
-  it('部分转移支持新增和同属性合并', () => {
-    const first = apply([debit, gift]).stat as typeof initial;
-    expect(first.主角.背包.药.数量).toBe(2);
-    expect(first.关系列表.同伴.背包.药).toEqual({ ...item, 数量: 1 });
-    const second = apply([debit, { op: 'delta', path: target + '/数量', value: 1 }], first)
-      .stat as typeof initial;
-    expect(second.主角.背包.药.数量).toBe(1);
-    expect(second.关系列表.同伴.背包.药.数量).toBe(2);
+  it('同名物品可单边增减、合并消耗与转移、改变属性，不核对总量', () => {
+    const give = insert('/关系列表/同伴/背包/药', { 数量: 1, 品质: '不同' });
+    const result = run(delta(source + '/数量', -2), give, insert(target, { 数量: 20 }));
+    expect(result.stat.关系列表).toMatchObject({
+      同伴: { 背包: { 药: { 数量: 1, 品质: '不同' }, 原料: { 数量: 20 } } },
+    });
+    expect(result.stat.主角).toHaveProperty('背包.药.数量', 1);
+    expect(run(give).stat.主角).toEqual(initial.主角);
+    expect(run(remove(source)).stat.关系列表).toEqual(initial.关系列表);
   });
+});
 
-  it('目标已占用时拒收整堆，属性不同也不能合并', () => {
-    const state = structuredClone(initial);
-    state.关系列表.同伴.背包.药 = { ...item, 品质: '优质' };
-    expect(() => apply([move], state)).toThrow(/已存在/);
-    expect(() => apply([debit, { op: 'delta', path: target + '/数量', value: 1 }], state)).toThrow(
-      /属性/,
+describe('按命令隔离错误', () => {
+  it('失败的移动不丢来源，校验失败、无效增量和未知命令不影响有效写入', () => {
+    const result = run(
+      delta('/主角/金钱', 1),
+      move(source, '/主角/生命值'),
+      replace('/主角/背包', '非法'),
+      delta('/主角/职业', 1),
+      delta('/主角/金钱', { toString: 1 }),
+      { op: '未知', path: '/' },
+      move('/不存在', target),
+      delta('/主角/金钱', 2),
     );
-    expect(state.关系列表.同伴.背包.药.品质).toBe('优质');
+    expect(result.stat).toEqual({ ...initial, 主角: { ...initial.主角, 金钱: 53 } });
+    expect(result.warnings).toHaveLength(6);
+    expect(result.warnings[0]).toMatch(/操作 2 .*药.*生命值.*原卡字段校验.*跳过/);
+    expect(result.conversions).toBeUndefined();
   });
 
-  it.each(
-    [
-      [{ ...move, path: '/世界/时间' }],
-      [{ ...move, from: '/主角/背包/缺失' }],
-      [{ ...move, to: '/关系列表/缺失/背包/药' }],
-      [{ ...move, to: '/关系列表/同伴/背包/其他' }],
-      [{ ...debit, value: -4 }],
-      [debit, debit, gift],
-      [debit, { ...gift, value: { 数量: 1 } }],
-      [{ op: 'remove', path: source + '/数量' }],
-      [{ op: 'replace', path: '/主角/背包', value: {} }],
-      [move, { op: 'remove', path: target }],
-      [move, { ...gift, path: source }],
-      [move, { op: 'delta', path: target + '/数量', value: 1 }],
-      [debit, move],
-    ].map((ops) => ({ ops })),
-  )('不完整转移、重复结算或超扣拒收整楼 $ops', ({ ops }) => {
-    const snapshot = structuredClone(initial);
-    expect(() => apply([time, ...ops])).toThrow();
-    expect(initial).toEqual(snapshot);
+  it('字符串移动按原版再次解码，类型不匹配时撤销移动，不覆盖已有元素', () => {
+    const result = run(
+      replace('/主角/职业', ['123', '甲', '乙']),
+      move('/主角/职业/0', '/主角/职业/1'),
+      replace('/扩展/原文', '{"数值":5}'),
+      move('/扩展/原文', '/扩展/目标'),
+    );
+    expect(result.stat.主角).toHaveProperty('职业', ['123', '甲', '乙']);
+    expect(result.stat.扩展).toEqual({ 目标: { 数值: 5 } });
+    expect(result.warnings).toEqual([expect.stringMatching(/操作 2 .*字段校验/)]);
+    expect(() =>
+      run(replace('/扩展/原文', '{"__proto__":{}}'), move('/扩展/原文', '/扩展/目标')),
+    ).toThrow('非法');
+  });
+
+  it('移动到来源的子路径时，单独记录删除后补回的默认对象', () => {
+    const result = run(move('/主角/背包', '/主角/背包/原料'));
+    expect(result.stat.主角).toHaveProperty('背包', initial.主角.背包);
+    expect(result.conversions).toBeUndefined();
+    const nested = applyPatches({ 记录: { 甲: 1 } }, [move('/记录', '/记录/旧数据')], (v) => ({
+      记录: v.记录 ?? {},
+    }));
+    expect(nested.stat).toEqual({ 记录: { 旧数据: { 甲: 1 } } });
+    expect(nested.conversions).toEqual([{ operation: 1, changes: [{ path: '/记录', after: {} }] }]);
+  });
+
+  it('默认值、数组长度和删除下标服从原卡的赋值与删除语义', () => {
+    const result = run(
+      { op: 'replace', path: '/主角/金钱' },
+      replace('/主角/职业', ['甲', '乙', '丙', '丁']),
+      remove('/主角/职业/01'),
+      replace('/主角/职业/length', 2),
+    );
+    expect(result.stat.主角).toMatchObject({ 金钱: 0, 职业: ['甲', '丙'] });
+  });
+
+  it('全部无效时仍可返回未变的独立副本，原命令和外部引用不被修改', () => {
+    const result = run(
+      null,
+      {},
+      move('/不存在', target),
+      replace('/主角', null),
+      delta('/主角/金钱', '无效'),
+    );
+    expect(result.stat).toEqual(initial);
+    expect(result.stat).not.toBe(initial);
+    expect(result.warnings).toHaveLength(5);
+    const command = insert('/扩展/记录', { 名称: '原值' });
+    const edited = run(command, replace('/扩展/记录/名称', '新值'));
+    expect(edited.stat.扩展).toEqual({ 记录: { 名称: '新值' } });
+    expect(command.value).toEqual({ 名称: '原值' });
+  });
+
+  it('不会吞掉内容包切换、超时或脚本错误，也不会将这些错误视为尝试数组的理由', () => {
+    let calls = 0;
+    const broken = () => {
+      calls++;
+      throw new Error('当前内容包已切换或锁定');
+    };
+    expect(() => applyPatches(initial, [insert('/新容器/0', '内容')], broken)).toThrow('锁定');
+    expect(calls).toBe(1);
+  });
+
+  it.each([
+    replace('/扩展/__proto__/值', 1),
+    insert('/扩展/constructor', 1),
+    move('/prototype/值', target),
+    insert('/扩展', JSON.parse('{"深层":{"__proto__":{}}}')),
+    replace('/扩展', Infinity),
+    replace('/嵌套'.repeat(129), true),
+    replace('/主角/职业/4294967294', '超大数组'),
+  ])('宿主不能安全保存的值或路径不会生效 %#', (command) => {
+    expect(() => run(command)).toThrow(/非法|非有限|过深|过大/);
   });
 });
 
@@ -373,7 +380,6 @@ describe('同回合先采集后转交（CTX-01a）', () => {
         ...questDone,
       ],
       normalizeHerb,
-      false,
     );
     expect(result.stat).not.toHaveProperty('主角.背包.草药');
     expect(result.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
@@ -409,7 +415,6 @@ describe('同回合先采集后转交（CTX-01a）', () => {
         { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
       ],
       normalizeHerb,
-      false,
     );
     expect(viaRemove.stat).not.toHaveProperty('主角.背包.草药');
     expect(viaRemove.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
@@ -421,10 +426,29 @@ describe('同回合先采集后转交（CTX-01a）', () => {
         { op: 'move', from: heroHerb, to: merchantHerb },
       ],
       normalizeHerb,
-      false,
     );
     expect(viaMove.stat).not.toHaveProperty('主角.背包.草药');
     expect(viaMove.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
+    expect(viaMove.inventory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          owner: '主角',
+          item: '草药',
+          before: 12,
+          after: 0,
+          acquired: 8,
+          debited: 20,
+        }),
+        expect.objectContaining({
+          owner: '药商',
+          item: '草药',
+          before: 0,
+          after: 20,
+          debited: 0,
+          credited: 20,
+        }),
+      ]),
+    );
   });
 
   it('支持零库存采集后整堆转交、留存余量、分步采集与药商已有同名堆叠合并', () => {
@@ -435,7 +459,6 @@ describe('同回合先采集后转交（CTX-01a）', () => {
         { op: 'move', from: heroHerb, to: merchantHerb },
       ],
       normalizeHerb,
-      false,
     );
     expect(fromZero.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 20);
 
@@ -448,13 +471,12 @@ describe('同回合先采集后转交（CTX-01a）', () => {
         { op: 'delta', path: merchantHerb + '/数量', value: 20 },
       ],
       normalizeHerb,
-      false,
     );
     expect(keepSurplus.stat).toHaveProperty('主角.背包.草药.数量', 2);
     expect(keepSurplus.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 25);
   });
 
-  it('同回合接力转交（主角 → 同伴 → 药商）仍保持全局守恒', () => {
+  it('同回合接力转交（主角 → 同伴 → 药商）准确记录各持有方轨迹', () => {
     const relay = applyPatches(
       makeState(12),
       [
@@ -468,126 +490,121 @@ describe('同回合先采集后转交（CTX-01a）', () => {
         { op: 'insert', path: merchantHerb, value: { 数量: 5, 品质: '普通', 标签: ['材料'] } },
       ],
       normalizeHerb,
-      false,
     );
     expect(relay.stat).toHaveProperty('主角.背包.草药.数量', 7);
     expect(relay.stat).not.toHaveProperty('关系列表.同伴.背包.草药');
     expect(relay.stat).toHaveProperty('关系列表.药商.背包.草药.数量', 5);
+    expect(relay.inventory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ owner: '主角', item: '草药', before: 12, after: 7, debited: 5 }),
+        expect.objectContaining({ owner: '药商', item: '草药', before: 0, after: 5, credited: 5 }),
+      ]),
+    );
   });
 
-  it('继续拒绝无前置采集的少扣多给、先采后少扣、重复扣除与先扣成负值', () => {
-    // 12 直接扣 12 却给药商 20（无 +8 来源）
+  it('在交付结算校验中拒绝少扣多给、先采后少扣、先扣不足以及扣后回补与属性篡改', () => {
+    // 12 直接扣 12 却给药商 20 并结单（实际仅扣减 12 < 20）
+    const shortBefore = makeState(12);
+    const shortPatched = applyPatches(
+      shortBefore,
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: -12 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+    );
     expect(() =>
-      applyPatches(
-        makeState(12),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: -12 },
-          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('数量或属性不一致');
+      assertQuestDeliveries(shortBefore, shortPatched.stat, shortPatched.inventory),
+    ).toThrow('交付未结清');
 
-    // 先 +8，却只扣 12、给药商 20
+    // 先 +8，却只扣 12、给药商 20 并结单
+    const acquireShortBefore = makeState(12);
+    const acquireShortPatched = applyPatches(
+      acquireShortBefore,
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: 8 },
+        { op: 'delta', path: heroHerb + '/数量', value: -12 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+    );
     expect(() =>
-      applyPatches(
-        makeState(12),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: 8 },
-          { op: 'delta', path: heroHerb + '/数量', value: -12 },
-          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ],
-        normalizeHerb,
-        false,
+      assertQuestDeliveries(
+        acquireShortBefore,
+        acquireShortPatched.stat,
+        acquireShortPatched.inventory,
       ),
-    ).toThrow('数量或属性不一致');
+    ).toThrow('交付未结清');
 
-    // 重复扣除：15 + 8 - 20 - 2 却只给药商 20
+    // 中间态不足：12 先扣 20（被原卡清零，仅实际扣 12）再补 8 并结单
+    const underBefore = makeState(12);
+    const underPatched = applyPatches(
+      underBefore,
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: -20 },
+        { op: 'insert', path: heroHerb, value: { 数量: 8, 品质: '普通', 标签: ['材料'] } },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+    );
     expect(() =>
-      applyPatches(
-        makeState(15),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: 8 },
-          { op: 'delta', path: heroHerb + '/数量', value: -20 },
-          { op: 'delta', path: heroHerb + '/数量', value: -2 },
-          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('数量或属性不一致');
+      assertQuestDeliveries(underBefore, underPatched.stat, underPatched.inventory),
+    ).toThrow(/回补|交付未结清/);
 
-    // 中间态为负：12 先扣 20 再补 8
+    // 扣后回补：20 -> -20 -> 药商 +20 -> 主角 +20 并结单
+    const replenishBefore = makeState(20);
+    const replenishPatched = applyPatches(
+      replenishBefore,
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: -20 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+    );
+    expect(replenishPatched.inventory).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ owner: '主角', item: '草药', creditAfterDebit: true }),
+      ]),
+    );
     expect(() =>
-      applyPatches(
-        makeState(12),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: -20 },
-          { op: 'delta', path: heroHerb + '/数量', value: 8 },
-          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('库存不足');
-  });
+      assertQuestDeliveries(replenishBefore, replenishPatched.stat, replenishPatched.inventory),
+    ).toThrow('回补');
 
-  it('拒绝扣减后回补刷物以及先采后交中的属性篡改', () => {
-    // 扣后回补：12 -> -10 -> 药商 +10 -> 主角 +10
+    // 初始 12 品质普通，入药商背包改成稀有并结单
+    const tamperBefore = makeState(12);
+    const tamperPatched = applyPatches(
+      tamperBefore,
+      [
+        { op: 'delta', path: heroHerb + '/数量', value: 8 },
+        { op: 'delta', path: heroHerb + '/数量', value: -20 },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+    );
     expect(() =>
-      applyPatches(
-        makeState(12),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: -10 },
-          { op: 'insert', path: merchantHerb, value: { 数量: 10, 品质: '普通', 标签: ['材料'] } },
-          { op: 'delta', path: heroHerb + '/数量', value: 10 },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('数量或属性不一致');
+      assertQuestDeliveries(tamperBefore, tamperPatched.stat, tamperPatched.inventory),
+    ).toThrow('属性不一致');
 
-    // 初始 12 品质普通，入药商背包改成稀有
+    // 零库存入包普通、删空后入药商稀有并结单（即使初始与最终主角均无该条目也要拦截）
+    const zeroTamperBefore = makeState(0);
+    const zeroTamperPatched = applyPatches(
+      zeroTamperBefore,
+      [
+        { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
+        { op: 'remove', path: heroHerb },
+        { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
+        ...questDone,
+      ],
+      normalizeHerb,
+    );
     expect(() =>
-      applyPatches(
-        makeState(12),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: 8 },
-          { op: 'delta', path: heroHerb + '/数量', value: -20 },
-          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('数量或属性不一致');
-
-    // 零库存入包普通、删空后入药商稀有（即使初始与最终主角均无该条目也要拦截）
-    expect(() =>
-      applyPatches(
-        makeState(0),
-        [
-          { op: 'insert', path: heroHerb, value: { 数量: 20, 品质: '普通', 标签: ['材料'] } },
-          { op: 'remove', path: heroHerb },
-          { op: 'insert', path: merchantHerb, value: { 数量: 20, 品质: '稀有', 标签: ['材料'] } },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('数量或属性不一致');
-
-    // move 后仍不允许继续写入来源或目标
-    expect(() =>
-      applyPatches(
-        makeState(12),
-        [
-          { op: 'delta', path: heroHerb + '/数量', value: 8 },
-          { op: 'move', from: heroHerb, to: merchantHerb },
-          { op: 'delta', path: merchantHerb + '/数量', value: 1 },
-        ],
-        normalizeHerb,
-        false,
-      ),
-    ).toThrow('整项转移');
+      assertQuestDeliveries(zeroTamperBefore, zeroTamperPatched.stat, zeroTamperPatched.inventory),
+    ).toThrow('属性不一致');
   });
 });
