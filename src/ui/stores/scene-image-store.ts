@@ -54,6 +54,7 @@ import {
   saveSceneImage,
 } from '@engine/persistence/database';
 import { FALLBACK_IMAGE_DIALECT } from '@engine/image/image-dialect';
+import { getBffRuntimeConfig } from '@engine/api/bff-base';
 import { detach } from './db-write';
 
 // ═══════════════════════════════════════════════════════════
@@ -821,6 +822,26 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
       let current = await patch(id, { status: 'generating', startedAt: Date.now() });
       if (owner !== queueGeneration || !sessionLive.has(id)) return discardUnsent(id);
       if (!current || abort.signal.aborted) return;
+
+      // 🔴 公网网页版默认关闭受控代理且官方 NovelAI 不支持浏览器直连：
+      //    在调用 LLM 提示词侧链之前提前拦截，避免白烧侧链 token 后再报 CORS 失败。
+      const bffRuntime = getBffRuntimeConfig();
+      const effectiveProvider = current.provider ?? seams.runtimeInfo?.()?.provider ?? 'novelai';
+      if (
+        bffRuntime.isWebDeploy &&
+        !bffRuntime.proxyFallbackEnabled &&
+        effectiveProvider === 'novelai'
+      ) {
+        await fail(
+          id,
+          failureOf(
+            'network',
+            '网页版默认未开放服务端转发，无法浏览器直连官方 NovelAI；请改用本地 ComfyUI 或 Windows 便携版',
+            false,
+          ),
+        );
+        return;
+      }
 
       // ── 中文 → danbooru（§8.5）──
       const resolved = await resolveScenePrompt(current, abort.signal);

@@ -271,7 +271,8 @@ export async function prepareDirectContext(input: {
           ? 'repeated_rejection'
           : previous.signature !== signature
             ? 'configuration_or_lore_changed'
-            : previous.source.some(
+            : previous.source.length !== currentSource.length ||
+                previous.source.some(
                   (m, i) => serializeDirectContext(m) !== serializeDirectContext(currentSource[i]),
                 )
               ? 'history_changed'
@@ -392,4 +393,12 @@ export function invalidateDirectContext(saveId: string): void {
   sessions.delete(saveId);
   for (const ticket of pending.keys()) if (ticket.saveId === saveId) pending.delete(ticket);
   void store?.delete(saveId).catch(() => undefined);
+}
+
+/** 清空进程内全部缓存直出会话状态（整库恢复 / 清库后防止旧内存前缀跨恢复复用）。 */
+export function invalidateAllDirectContexts(): void {
+  generations.clear();
+  discards.clear();
+  sessions.clear();
+  pending.clear();
 }

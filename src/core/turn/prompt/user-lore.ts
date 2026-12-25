@@ -8,11 +8,13 @@ import { resolveLoreDependenciesForAgent } from '../../content/lore-routing';
 import { matchKeyword } from '../../content/worldbook-loader';
 import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import type { LoreReadContext, WorldBook, WorldBookEntry } from '../../types/types';
+import { extractBuilderProfiles, stripBuilderBlocks } from '../visual-profile';
 import type { CardPrompt } from './types';
 import type { CreationOverrides } from './creation-lore';
 
-function plainLore(entry: WorldBookEntry) {
-  const text = filterNsfwText(entry.content);
+function plainLore(entry: WorldBookEntry, stripBuilder = false) {
+  const source = stripBuilder ? stripBuilderBlocks(entry.content) : entry.content;
+  const text = filterNsfwText(source);
   return text.trim()
     ? JSON.stringify({ 世界书: filterNsfwText(entry.name), 资料: text }).replace(/</g, '\\u003c')
     : '';
@@ -33,7 +35,8 @@ export function userLore(
   const excluded = new Set<number>();
   const creationOverrides: CreationOverrides = {};
   const local: WorldBook[] = [];
-  const chosen = new Map<string, WorldBookEntry>();
+  const chosen = new Map<string, { entry: WorldBookEntry; workshop?: boolean }>();
+  const workshopProfiles: Record<string, Record<string, unknown>> = {};
   const removeOriginal = (entry: WorldBookEntry) => {
     const matching = card.lore.filter(
       (e) => e.order === entry.order && deepEqualVars(e.keys, entry.key),
@@ -52,9 +55,12 @@ export function userLore(
       if (!workshopBooks.has(book.id)) continue;
       for (const entry of book.entries) {
         if (!entry.enabled || (!nsfwEnabled() && isNsfwEntry(entry))) continue;
+        // 静态提取启用工坊角色的视觉档案（配色、台词与立绘），不执行脚本也不污染提示词。
+        Object.assign(workshopProfiles, extractBuilderProfiles(entry.content));
         // 旧版安装未保存常驻标记，沿用无关键词时常驻的兼容口径。
         const constant = entry.extra?.workshop?.constant ?? !entry.key.length;
-        if (constant || matchKeyword(entry, ctx.recentText)) chosen.set(entry.uid, entry);
+        if (constant || matchKeyword(entry, ctx.recentText))
+          chosen.set(entry.uid, { entry, workshop: true });
       }
       continue;
     }
@@ -120,16 +126,17 @@ export function userLore(
         activation?.characters?.length ||
         activation?.keywords?.length;
       if (conditional && !explicit && !matchKeyword(entry, ctx.recentText)) continue;
-      for (const dep of closures.get(key) ?? []) chosen.set(dep.key, dep.entry);
+      for (const dep of closures.get(key) ?? []) chosen.set(dep.key, { entry: dep.entry });
     }
   }
   const lore = [...chosen.values()]
-    .sort((a, b) => a.order - b.order)
-    .map(plainLore)
+    .sort((a, b) => a.entry.order - b.entry.order)
+    .map(({ entry, workshop }) => plainLore(entry, workshop))
     .filter(Boolean);
   return {
     lore,
     excludedLore: [...excluded],
     ...(Object.keys(creationOverrides).length ? { creationOverrides } : {}),
+    ...(Object.keys(workshopProfiles).length ? { workshopProfiles } : {}),
   };
 }

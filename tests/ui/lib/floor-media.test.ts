@@ -236,7 +236,7 @@ it('恢复时提交目标指针失败只回退本次新增的媒体，再次导�
   await expect(importFloorBackup(store, backup)).resolves.toBe(saveId);
 });
 
-it('模型告知、玩家通知与插画引用同一条新楼层，恢复不授予插件运行权限', async () => {
+it('模型告知、玩家通知与插画引用同一条新楼层，恢复保留勾选插件列表供重新确认', async () => {
   await store.annotate('旅行', { headId: '乙', revision: 2 }, (notes) => {
     notes.pluginNotes = [{ floorId: '甲', text: '模型告知' }];
     notes.pluginNotices = [{ floorId: '甲', text: '玩家通知' }];
@@ -246,6 +246,7 @@ it('模型告知、玩家通知与插画引用同一条新楼层，恢复不授�
   const { messageId } = (await getSceneImages(saveId))[0];
   expect((await store.read(saveId))?.notes).toEqual({
     name: '访客',
+    enabledPluginIds: ['示例'],
     pluginNotes: [{ floorId: messageId, text: '模型告知' }],
     pluginNotices: [{ floorId: messageId, text: '玩家通知' }],
   });

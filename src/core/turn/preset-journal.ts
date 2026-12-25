@@ -6,7 +6,7 @@ import { selectLore } from './prompt/world';
 import { creationLore } from './prompt/creation-lore';
 import { activeRole, scopedCardPrompt, withoutWorkshopSnapshots } from './creation';
 import { createMacros } from './prompt/macros';
-import { applyNsfwMode } from '../content/nsfw-filter';
+import { applyNsfwMode, filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
 import { runPresetPlugin } from './preset-plugin';
 import { TransportError, type TurnRequest } from './transport';
 import { outputToolSchema } from './output-tool';
@@ -183,7 +183,10 @@ function summaryBackground(
   const group = (position: 0 | 1) =>
     selected
       .filter((s) => s.entry.position === position)
-      .map((s) => overrides.get(s.entry.id) ?? s.content)
+      .map((s) => {
+        const override = overrides.get(s.entry.id);
+        return override !== undefined ? applyNsfwMode(override, explicit) : s.content;
+      })
       .filter(Boolean)
       .join('\n');
   return {
@@ -286,10 +289,13 @@ export async function summarizeBranch(
           overrides,
         )
       : scoped.lore;
+    const explicit = client.preset
+      ? client.preset.snapshot.explicit === true && nsfwEnabled()
+      : nsfwEnabled();
     const background = summaryBackground(
       { ...scoped, lore: lore.filter((e) => !ignored.has(e.id)) },
       query.data.backgroundQuery,
-      client.preset?.snapshot.explicit === true,
+      explicit,
       overrides,
     );
     plan = await runPresetPlugin(plugin.definition, 'summary', { ...input, background });
@@ -319,7 +325,7 @@ export async function summarizeBranch(
       endpointId,
       endpointRevision,
     },
-    messages: next.messages,
+    messages: filterNsfwMessages(next.messages, nsfwEnabled()),
     outputTool: next.outputTool,
     stop: next.stop,
     contextLimit: Math.min(card.context, client.context ?? card.context),

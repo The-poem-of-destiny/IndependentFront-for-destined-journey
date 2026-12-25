@@ -172,13 +172,32 @@ function loadDrafts(id: string) {
   markDraftsClean();
 }
 
+function safeDefaultsForDirectCached(layer: AgentDefaultsLayer): AgentDefaultsLayer {
+  if (!isProtectedContentInstalled()) return layer;
+  const out: AgentDefaultsLayer = {};
+  for (const [id, entry] of Object.entries(layer)) {
+    if (!entry || typeof entry !== 'object') {
+      out[id] = entry;
+      continue;
+    }
+    const {
+      systemPrompt: _sp,
+      template: _tpl,
+      tailPrompt: _tp,
+      ...rest
+    } = entry as Record<string, unknown>;
+    out[id] = rest as Partial<import('../../../stores/agent-settings').AgentSettingsEntry>;
+  }
+  return out;
+}
+
 // immediate 必须留着 —— 理由见文件头
 watch(() => props.agentId, loadDrafts, { immediate: true });
 watch(
   () => [props.agentId, defaultsLayer.value, s.apiPool],
   () => {
     if (isDirectSettingsProfile(props.agentId) && Object.keys(defaultsLayer.value).length)
-      initializeCachedDirectSettings(s, defaultsLayer.value);
+      initializeCachedDirectSettings(s, safeDefaultsForDirectCached(defaultsLayer.value));
   },
   { immediate: true, deep: true },
 );
@@ -244,6 +263,7 @@ function restorePromptDefaults() {
 }
 
 async function saveAsDefault() {
+  if (isProtectedPromptReadonly.value) return;
   const agentId = props.agentId;
 
   // 🔴 非 story 分支的这次 patch **不能省**：「保存为项目默认」除了写
@@ -313,7 +333,7 @@ function restoreAgentDefaults() {
     delete s.directCacheRebuildTurns;
     delete s.directCacheGrowthLimit;
     s.directCachedInitialized = false;
-    initializeCachedDirectSettings(s, defaultsLayer.value);
+    initializeCachedDirectSettings(s, safeDefaultsForDirectCached(defaultsLayer.value));
   }
   loadDrafts(id);
   s.agentPromptEdited = false;

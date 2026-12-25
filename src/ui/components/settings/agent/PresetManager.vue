@@ -26,7 +26,7 @@ import { isDirectSettingsProfile } from '../../../lib/direct-settings';
  *    互斥组成员从平铺列表里收走，放在列表顶部的组块里（PresetKnobGroup 单选），
  *    组内条目仍可展开、编辑文本。
  */
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import AppCard from '../../shared/AppCard.vue';
 import AppButton from '../../shared/AppButton.vue';
 import AppModal from '../../shared/AppModal.vue';
@@ -90,6 +90,7 @@ const showStoryResolvedPreview = ref(false);
 
 // Phase 10h: 预设解析预览 — setvar/getvar 展开，系统占位符/random/char/user 保留
 const resolvedPresetTemplate = computed(() => {
+  if (isProtectedActivePreset.value) return '';
   const preset = activePreset.value;
   if (!preset) return '';
   return preprocessPresetForPreview(preset as any);
@@ -97,6 +98,7 @@ const resolvedPresetTemplate = computed(() => {
 
 // Get the context template for Story agent (from injected entries or default block)
 function getStoryContextTemplate(): string {
+  if (isProtectedActivePreset.value) return '';
   if (isDirectSettingsProfile(props.agentId))
     return buildDirectProtocol(isDirectStructuredCombatEnabled()) + '\n' + DIRECT_TEMPLATE;
   const preset = activePreset.value;
@@ -119,6 +121,15 @@ const activePreset = computed(
 );
 const isProtectedActivePreset = computed(() =>
   Boolean(activePreset.value && isProtectedPackPresetId(activePreset.value.id)),
+);
+watch(
+  () => isProtectedActivePreset.value,
+  (isProtected) => {
+    if (isProtected) {
+      showStoryPreview.value = false;
+      showStoryResolvedPreview.value = false;
+    }
+  },
 );
 
 /** 🔴 条目列表按**生效顺序**（injection_order）渲染 —— 引擎 `assemblePresetContent` 就是这么排的。
@@ -327,6 +338,10 @@ async function toggleEntryEnabled(idx: number) {
       await knobs.toggleEntry(entry.identifier);
       return;
     }
+    if (isProtectedPackPresetId(p.id)) {
+      ui.toast('受保护内容包的官方预设不支持修改无标识条目开关', 'warning');
+      return;
+    }
     // 老式无 identifier 条目：覆写层按 identifier 寻址够不着，退回整行写（只读预设仍写时复制）
     await persistPreset(updatePresetEntry(p, idx, { enabled: !(entry.enabled !== false) }));
   } catch {
@@ -506,6 +521,10 @@ const prefillField = computed(() => {
 async function patchPrefill(patch: { enabled?: boolean; field?: string }): Promise<void> {
   const p = activePreset.value;
   if (!p) return;
+  if (isProtectedActivePreset.value) {
+    ui.toast('受保护内容包的官方预设为只读，无法修改预填充设置', 'warning');
+    return;
+  }
   const st = (p.settings ?? {}) as Record<string, any>;
   const prev = (st.prefill ?? {}) as Record<string, unknown>;
   await persistPreset({
@@ -650,6 +669,7 @@ onMounted(() => {
                   <input
                     type="checkbox"
                     :checked="row.sp.enabled !== false"
+                    :disabled="isProtectedActivePreset && !row.sp.identifier"
                     class="toggle-input"
                     :aria-label="`启用「${entryLabel(row)}」`"
                   />
@@ -826,7 +846,12 @@ onMounted(() => {
           </p>
           <label class="prefill-field">
             <span class="prefill-field-label">填充位置</span>
-            <select class="form-input" :value="prefillField" @change="onPrefillFieldChange">
+            <select
+              class="form-input"
+              :value="prefillField"
+              :disabled="isProtectedActivePreset"
+              @change="onPrefillFieldChange"
+            >
               <option value="content">正文前缀（模型从条目文字后面接着写）</option>
               <option value="reasoning_content">思维链种子（content 留空）</option>
             </select>
@@ -840,8 +865,8 @@ onMounted(() => {
       <p class="text-muted">没有可用的预设：请在上方「预设」一栏导入一份</p>
     </div>
 
-    <!-- Phase 10e: Story Agent template preview -->
-    <div class="preset-actions">
+    <!-- Phase 10e: Story Agent template preview（受保护预设禁止展开完整模板与解析预览，对齐原卡预设保护） -->
+    <div v-if="!isProtectedActivePreset" class="preset-actions">
       <AppButton variant="ghost" size="sm" @click="showStoryPreview = !showStoryPreview">
         {{ showStoryPreview ? '收起模板预览' : '模板预览' }}
       </AppButton>
@@ -855,7 +880,7 @@ onMounted(() => {
     </div>
 
     <div
-      v-if="showStoryPreview"
+      v-if="showStoryPreview && !isProtectedActivePreset"
       class="template-preview-panel"
       style="
         margin-top: 10px;
@@ -872,7 +897,7 @@ onMounted(() => {
     </div>
 
     <div
-      v-if="showStoryResolvedPreview"
+      v-if="showStoryResolvedPreview && !isProtectedActivePreset"
       class="template-preview-panel"
       style="
         margin-top: 10px;

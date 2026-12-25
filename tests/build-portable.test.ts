@@ -6,6 +6,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import {
   filesContaining,
   findDevLaunchers,
+  findForbiddenPortableEnv,
   findPackServerEnv,
   ignoredPublicTargets,
   parseNulSeparated,
@@ -242,5 +243,33 @@ describe('VITE_PACK_SERVER_URL 守卫', () => {
     expect(filesContaining([js, html, png], ['https://leak.example'])).toEqual([js]);
     expect(filesContaining([js, html, png], [])).toEqual([]);
     expect(filesContaining([js, html, png], ['https://other.example'])).toEqual([]);
+  });
+
+  it('findForbiddenPortableEnv 允许验签公钥与显式 false/0，仍拦截开启的公网开关与 URL', async () => {
+    writeFileSync(
+      join(dir, '.env.production'),
+      [
+        'VITE_OFFICIAL_PACK_SIGNING_PUBKEY=MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest',
+        'VITE_WEB_DEPLOY=false',
+        'VITE_ENABLE_PROXY_FALLBACK=0',
+        'VITE_WEB_PREVIEW_LOCK=false',
+        'VITE_STRICT_PACK_VERIFICATION=false',
+      ].join('\n') + '\n',
+    );
+    expect(await findForbiddenPortableEnv(dir, ['production'])).toEqual([]);
+
+    writeFileSync(
+      join(dir, '.env.production'),
+      [
+        'VITE_WEB_DEPLOY=true',
+        'VITE_BFF_BASE_URL=https://bff.example.com',
+        'VITE_WEB_PREVIEW_LOCK=1',
+      ].join('\n') + '\n',
+    );
+    expect(await findForbiddenPortableEnv(dir, ['production'])).toEqual([
+      { mode: 'production', key: 'VITE_BFF_BASE_URL', value: 'https://bff.example.com' },
+      { mode: 'production', key: 'VITE_WEB_DEPLOY', value: 'true' },
+      { mode: 'production', key: 'VITE_WEB_PREVIEW_LOCK', value: '1' },
+    ]);
   });
 });

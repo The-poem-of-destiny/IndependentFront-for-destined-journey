@@ -447,6 +447,30 @@ describe('planPackUninstall — 卸载编辑检测（§5.2）', () => {
     const uninstallPlan = planPackUninstall(installedPack, current, {});
     expect(uninstallPlan.confirmations).toEqual([]);
   });
+
+  it('P1-7: planPackUninstall 返回 ownedBeautifierRuleIds 供锁包态隔离识别', () => {
+    const installedPack: ContentPack = {
+      ...minimalPack(),
+      beautifierRules: {
+        version: 1,
+        rules: [
+          {
+            id: 'pack-rule-a',
+            name: '规则A',
+            scope: 'maintext',
+            pattern: 'a',
+            flags: 'g',
+            replacement: 'b',
+            enabled: true,
+            order: 0,
+            isBuiltin: true,
+          },
+        ],
+      },
+    };
+    const uninstallPlan = planPackUninstall(installedPack, {}, {});
+    expect(uninstallPlan.ownedBeautifierRuleIds).toEqual(['pack-rule-a']);
+  });
 });
 
 // ═══════════════════════════════════════════════════════════

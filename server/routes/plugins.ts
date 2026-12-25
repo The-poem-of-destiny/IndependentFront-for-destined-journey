@@ -211,7 +211,13 @@ export function createPluginRoutes(options: PluginRoutesOptions): Hono {
   app.get('/__selfcheck/register', (c) => {
     const nonces = parseNonceList(c.req.query('n'));
     if (nonces === null) return jsonError(c, 400, 'INVALID_NONCES', 'nonce 列表为空或超过上限');
-    if (!canaryStore.register(nonces)) {
+    const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+    const bucketKey =
+      c.req.header('cf-connecting-ip')?.trim() ||
+      forwarded ||
+      c.req.header('x-real-ip')?.trim() ||
+      'local';
+    if (!canaryStore.register(nonces, bucketKey)) {
       return jsonError(c, 400, 'REGISTER_REJECTED', 'nonce 格式不合法或登记数已达上限');
     }
     return c.json({ ok: true, count: nonces.length });

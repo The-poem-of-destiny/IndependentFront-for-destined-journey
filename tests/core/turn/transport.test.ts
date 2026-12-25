@@ -286,4 +286,90 @@ describe('单次主生成', () => {
     await attempt;
     expect(fetch).toHaveBeenCalledOnce();
   });
+
+  it('出口安全网过滤 <nsfw> 标签，识别完整受控代理错误码并拒绝 200 HTML SPA 兜底', async () => {
+    const fetch = fakeResponse(
+      JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: '干净正文' }, finish_reason: 'stop' }],
+      }),
+    );
+    await send(
+      {
+        ...request,
+        stream: false,
+        messages: [{ role: 'user', content: '前缀<nsfw>露骨密文</nsfw><sfw>正常内容</sfw>' }],
+      },
+      signal(),
+      vi.fn(),
+    );
+    const sentBody = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(sentBody.messages[0].content).toBe('前缀正常内容');
+    expect(sentBody.messages[0].content).not.toContain('露骨密文');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: false, code: 'CONCURRENCY_LIMITED' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '9' },
+        }),
+      ),
+    );
+    await expect(send({ ...request, stream: false }, signal(), vi.fn())).rejects.toThrow(
+      '公网代理并发已满，请约 9 秒后重试（HTTP 429）',
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: false, code: 'NOT_IN_GUILD' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+    await expect(send({ ...request, stream: false }, signal(), vi.fn())).rejects.toThrow(
+      'Discord 社区资格',
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<!doctype html><html><body>SPA</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    );
+    await expect(send({ ...request, stream: false }, signal(), vi.fn())).rejects.toThrow(
+      /HTML 页面/u,
+    );
+  });
+
+  it('Claude 连接下回传实际发送的 topK 与 reasoningEffort', async () => {
+    const fetch = fakeResponse(
+      JSON.stringify({
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'text', text: '答复' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 2 },
+      }),
+    );
+    const transport = createTurnTransport({ ...endpoint, protocol: 'anthropic-messages' });
+    const res = await transport(
+      {
+        ...request,
+        provider: 'anthropic-messages',
+        stream: false,
+        sampling: { endpointId: 'a', maxTokens: 128, topK: 32, reasoningEffort: 'high' },
+      },
+      signal(),
+      vi.fn(),
+    );
+    const body = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(body.top_k).toBe(32);
+    expect(body.output_config).toEqual({ effort: 'high' });
+    expect(res.metrics.sampling).toMatchObject({ topK: 32, reasoningEffort: 'high' });
+  });
 });

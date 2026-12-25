@@ -12,12 +12,14 @@ import { computed, onMounted } from 'vue';
 import AppButton from '../shared/AppButton.vue';
 import { useUIStore } from '../../stores/ui-store';
 import { useWorkshopStore } from '../../stores/workshop-store';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 import CommunityExtensionSettings from './CommunityExtensionSettings.vue';
 import InstalledExtensionList from './InstalledExtensionList.vue';
 import PluginManagerSection from './PluginManagerSection.vue';
 
 const ui = useUIStore();
 const workshop = useWorkshopStore();
+const webPreviewLocked = computed(() => isWebPreviewLocked());
 
 const installedSummary = computed(() => {
   if (workshop.ready) return `已安装 ${workshop.projects.length} 项`;
@@ -25,7 +27,17 @@ const installedSummary = computed(() => {
   return '正在读取已安装项目…';
 });
 
-const showInstalledList = computed(() => workshop.ready && workshop.projects.length > 0);
+const showInstalledList = computed(
+  () => !webPreviewLocked.value && workshop.ready && workshop.projects.length > 0,
+);
+
+function openWorkshop() {
+  if (webPreviewLocked.value) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  ui.navigate('workshop');
+}
 
 function loadWorkshop() {
   workshop.init().catch(() => {
@@ -63,7 +75,7 @@ function goBack() {
             <p>浏览和更新社区项目，或投稿自己的作品。</p>
             <span class="extension-meta">{{ installedSummary }}</span>
           </div>
-          <AppButton variant="primary" @click="ui.navigate('workshop')">
+          <AppButton variant="primary" :disabled="webPreviewLocked" @click="openWorkshop">
             进入创意工坊
             <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
           </AppButton>

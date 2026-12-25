@@ -1,5 +1,13 @@
 import { createQuickJsBackend } from '../../ejs/ejs-quickjs-backend';
+import type { LoreLookup } from '../../ejs/ejs-capabilities';
 import type { TemplateState, PromptTrace } from './types';
+
+export interface TemplateEvalContext {
+  lore?: LoreLookup;
+  pluginVars?: Record<string, unknown>;
+  turn?: number;
+  weather?: string;
+}
 
 const backend = createQuickJsBackend({ budget: { entryTimeoutMs: 400 } });
 
@@ -25,7 +33,11 @@ String.prototype.localeCompare = function (other, locale) {
 };
 globalThis.getMessageVar = (path, options) => {
   vars.reads.push('message.' + path);
-  return _.get(stats.message, path, options?.defaults);
+  const found = _.get(stats.message, path, undefined);
+  if (found !== undefined) return found;
+  const pluginPath = String(path).replace(/^stat_data(?:\.|$)/, '');
+  const fromPlugin = pluginPath ? _.get(stats.pluginVars, pluginPath, undefined) : undefined;
+  return fromPlugin !== undefined ? fromPlugin : options?.defaults;
 };
 // 酒馆助手使用对象路径。这里仅开放本卡所用的点分键和 JSON 字符串下标。
 const localPath = key => {
@@ -67,8 +79,19 @@ globalThis.setLocalVar = (key, value) => {
 };
 globalThis.getvar = (key) => {
   vars.reads.push('chat.' + key);
-  return Object.hasOwn(vars.macros, key) ? vars.macros[key] : undefined;
+  if (Object.hasOwn(vars.macros, key)) return vars.macros[key];
+  const fromPlugin = _.get(stats.pluginVars, String(key), undefined);
+  return fromPlugin !== undefined ? fromPlugin : undefined;
 };
+Object.defineProperty(globalThis, 'variables', {
+  get: () => ({ stat_data: JSON.parse(JSON.stringify(stats.message.stat_data)) }),
+  configurable: true,
+});
+if (globalThis.TavernHelper) {
+  globalThis.TavernHelper.getVariables = () => ({
+    stat_data: JSON.parse(JSON.stringify(stats.message.stat_data)),
+  });
+}
 _.omitBy = (map, func) => _.pickBy(map, (v, k) => !func(v, k));
 _.forEach = _.forOwn;
 const chain = _.chain;
@@ -91,6 +114,7 @@ export async function renderTemplates(
   geo: Record<string, unknown>,
   state: TemplateState,
   trace: PromptTrace,
+  extra?: TemplateEvalContext,
 ) {
   const vars = {
     macros: state.macros,
@@ -104,11 +128,24 @@ export async function renderTemplates(
     .map((p) => String(p.name))
     .sort(new Intl.Collator('zh-Hans-CN').compare);
   const ranks = Object.fromEntries(names.map((name, index) => [name, index]));
+  const capabilities = extra
+    ? {
+        ...(extra.lore ? { lore: extra.lore } : {}),
+        ...(extra.turn !== undefined ? { turn: extra.turn } : {}),
+        ...(extra.weather !== undefined ? { weather: extra.weather } : {}),
+      }
+    : undefined;
   const outcomes = await backend.runPass([{ uid: 'adapter', content: adapter }, ...entries], {
-    stats: { message: { stat_data: stat }, geo, ranks },
+    stats: {
+      message: { stat_data: stat },
+      geo,
+      ranks,
+      pluginVars: extra?.pluginVars ?? {},
+    },
     historyText: '',
     vars,
     seed: String(trace.seed),
+    ...(capabilities && Object.keys(capabilities).length ? { capabilities } : {}),
   });
   const error = outcomes.find((r) => !r.ok);
   if (error) throw new Error('模板 ' + error.uid + ' 无法渲染 · ' + error.error);

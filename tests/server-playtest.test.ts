@@ -29,7 +29,7 @@ describe('playtest BFF', () => {
       `${base}/api/v1/${upstream}`,
       expect.objectContaining({
         method,
-        headers: { ...auth, 'Content-Type': 'application/json' },
+        headers: method === 'POST' ? { ...auth, 'Content-Type': 'application/json' } : { ...auth },
         ...(body ? { body } : {}),
       }),
     );

@@ -10,6 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { App } from 'vue';
+import { installRuntimePack } from '@engine/content/pack-runtime';
 import { installDiagHooks, reportDiag } from '../../../src/ui/lib/diag-log';
 
 type Listener = (e: unknown) => void;
@@ -164,5 +165,43 @@ describe('Vue errorHandler', () => {
     expect(typeof handler).toBe('function');
     expect(() => handler('字符串错误', null, 'setup function')).not.toThrow();
     expect(diag().entries()[0]).toMatchObject({ source: 'vue', message: '字符串错误' });
+  });
+});
+
+describe('凭据脱敏与受保护内容包隔离', () => {
+  afterEach(() => {
+    installRuntimePack(undefined, false);
+  });
+
+  it('message 与 detail 中的 Bearer / sk- 凭据会被自动脱敏', () => {
+    reportDiag(
+      'error',
+      'error',
+      'Authorization: Bearer sk-secret-token-123456',
+      'api_key=sk-detail-secret-999999',
+    );
+    const [entry] = diag().entries();
+    expect(entry?.message).not.toContain('sk-secret-token-123456');
+    expect(entry?.detail).not.toContain('sk-detail-secret-999999');
+  });
+
+  it('受保护内容包激活时省略 detail、不向 console 暴露 raw，并在锁包/卸载时自动清空缓冲', () => {
+    installRuntimePack(
+      {
+        packId: 'protected-fixture',
+        packVersion: '1.0.0',
+        manifest: { name: 'Protected', version: '1.0.0', description: '' },
+      } as never,
+      true,
+    );
+    const raw = new Error('敏感对象');
+    reportDiag('vue', 'error', '组件报错', '敏感世界书片段不应留存', raw);
+    const [entry] = diag().entries();
+    expect(entry?.message).toBe('组件报错');
+    expect(entry?.detail).toBeUndefined();
+    expect(errorSpy).toHaveBeenCalledWith('[vue] 组件报错');
+
+    installRuntimePack(undefined, false);
+    expect(diag().entries()).toEqual([]);
   });
 });

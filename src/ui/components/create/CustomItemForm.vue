@@ -150,8 +150,9 @@ function resetForm() {
   saveToLibrary.value = false;
 }
 
-// 分类切换时重置类型
+// 分类切换时重置类型（编辑已有条目时锁定分类，避免 ID 前缀与分类错位）
 function onCategoryChange(cat: 'equipment' | 'item' | 'skill') {
+  if (props.editItem) return;
   category.value = cat;
   itemType.value = subtypeOptions.value[0]?.value ?? '';
 }
@@ -196,18 +197,21 @@ watch(
         <AppButton
           size="sm"
           :variant="category === 'equipment' ? 'primary' : 'ghost'"
+          :disabled="Boolean(props.editItem) && category !== 'equipment'"
           @click="onCategoryChange('equipment')"
           >装备</AppButton
         >
         <AppButton
           size="sm"
           :variant="category === 'item' ? 'primary' : 'ghost'"
+          :disabled="Boolean(props.editItem) && category !== 'item'"
           @click="onCategoryChange('item')"
           >道具</AppButton
         >
         <AppButton
           size="sm"
           :variant="category === 'skill' ? 'primary' : 'ghost'"
+          :disabled="Boolean(props.editItem) && category !== 'skill'"
           @click="onCategoryChange('skill')"
           >技能</AppButton
         >

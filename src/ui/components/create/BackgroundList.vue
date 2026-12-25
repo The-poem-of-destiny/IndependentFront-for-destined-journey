@@ -9,9 +9,11 @@
  */
 import { computed } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
+import { useNsfwText } from '../../composables/useNsfwText';
 import type { BackgroundTemplate } from '@engine/content/start-catalog';
 
 const store = useCreateStore();
+const nsfwText = useNsfwText();
 
 const props = defineProps<{
   backgrounds: BackgroundTemplate[];
@@ -122,7 +124,7 @@ const selectedId = computed(() => props.modelValue?.id ?? null);
         :aria-pressed="selectedId === bg.id"
         @click.stop="emit('update:modelValue', bg)"
       >
-        <strong class="bg-name">{{ bg.name }}</strong>
+        <strong class="bg-name">{{ nsfwText(bg.name) }}</strong>
         <span v-if="selectedId === bg.id" class="bg-check">✓</span>
       </button>
 
@@ -139,7 +141,7 @@ const selectedId = computed(() => props.modelValue?.id ?? null);
       </div>
 
       <!-- 描述预览 (截断) -->
-      <p class="bg-desc">{{ store.substituteUser(bg.description) }}</p>
+      <p class="bg-desc">{{ nsfwText(store.substituteUser(bg.description)) }}</p>
 
       <!-- 不满足条件警告 -->
       <div v-if="!checkConditions(bg).valid" class="bg-warning">

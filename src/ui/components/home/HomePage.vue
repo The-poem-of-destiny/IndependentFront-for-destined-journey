@@ -19,6 +19,7 @@ import AboutSection from '../settings/AboutSection.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import PlaytestConsentCard from './PlaytestConsentCard.vue';
 import PlaytestRatingBar from './PlaytestRatingBar.vue';
+import { getPlaytestLastSession } from '../../lib/use-turn-controls';
 import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
@@ -69,6 +70,10 @@ function onActionClick(event: Event) {
 const savesLoaded = ref(false);
 const turnSaves = ref<{ id: string; updatedAt: number }[]>([]);
 const latestSave = computed(() => findLatestSave(turnCardEnabled ? turnSaves.value : game.saves));
+const playtestSaveId = computed(
+  () => getPlaytestLastSession()?.saveId ?? latestSave.value?.id ?? null,
+);
+const playtestTurn = computed(() => getPlaytestLastSession()?.turn);
 
 // === 开始前的三步（引导面板）===
 // 完成状态全由真实状态推导（lib/onboarding.ts）：内容包看 content-store、API 看
@@ -187,6 +192,23 @@ function loadGame(saveId: string) {
   ui.navigate(turnCardEnabled ? 'turn' : 'game', saveId);
 }
 
+function openSaves() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  if (turnCardEnabled) ui.navigate('turn', TURN_LIST);
+  else ui.openSaveManager();
+}
+
+function openExtensions() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  ui.navigate('extensions');
+}
+
 let loadingSaves: Promise<void> | undefined;
 const saveIndexFailed = ref(false);
 function ensureSavesLoaded() {
@@ -238,7 +260,7 @@ async function startOrContinue() {
     <!-- 实机测试知情同意（只在测试开着且本机未表态时出现） -->
     <PlaytestConsentCard />
     <!-- 实机测试「本局评价」（本次会话 ≥ 5 回合、每天至多一次） -->
-    <PlaytestRatingBar />
+    <PlaytestRatingBar :save-id="playtestSaveId" :turn="playtestTurn" />
     <!-- 装饰性背景光晕 -->
     <div class="bg-glow bg-glow-1" aria-hidden="true" />
     <div class="bg-glow bg-glow-2" aria-hidden="true" />
@@ -329,13 +351,7 @@ async function startOrContinue() {
           >
             <i class="btn-icon fa-solid fa-plus" aria-hidden="true"></i>新 建 存 档
           </AppButton>
-          <AppButton
-            variant="secondary"
-            size="lg"
-            block
-            class="btn-load"
-            @click="turnCardEnabled ? ui.navigate('turn', TURN_LIST) : ui.openSaveManager()"
-          >
+          <AppButton variant="secondary" size="lg" block class="btn-load" @click="openSaves">
             <i class="btn-icon fa-solid fa-folder-tree" aria-hidden="true"></i>存 档 管 理
           </AppButton>
           <AppButton
@@ -343,7 +359,7 @@ async function startOrContinue() {
             size="lg"
             block
             class="btn-extensions"
-            @click="ui.navigate('extensions')"
+            @click="openExtensions"
           >
             <i class="btn-icon fa-solid fa-puzzle-piece" aria-hidden="true"></i>扩 展 管 理
           </AppButton>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { applyNsfwMode, nsfwEnabled } from '@engine/content/nsfw-filter';
+import { useNsfwText } from '@ui/composables/useNsfwText';
 import type { FloorData } from '@engine/turn/floor-store';
 import { blockedReason, type LocalAction } from '@engine/turn/actions';
 import { row, visible } from '@engine/turn/actions/shared';
@@ -20,7 +20,8 @@ const assets = computed(() => visible(hero.value.资产));
 const people = computed(() => visible(props.floor.stat.关系列表));
 const selectedAsset = ref('');
 const parent = ref('');
-const text = (v: unknown) => applyNsfwMode(String(v ?? ''), nsfwEnabled());
+const filter = useNsfwText();
+const text = (v: unknown) => filter(String(v ?? ''));
 function send(action: LocalAction) {
   if (!props.busy && !blockedReason(props.floor, action.kind)) emit('action', action);
 }

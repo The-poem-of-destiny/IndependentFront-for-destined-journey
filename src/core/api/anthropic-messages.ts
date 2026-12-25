@@ -122,6 +122,11 @@ export function buildAnthropicBody(input: LlmBuildInput): {
   if (converted.system) body.system = converted.system;
   if (input.temperature !== undefined) body.temperature = input.temperature;
   if (input.topP !== undefined) body.top_p = input.topP;
+  if (input.topK !== undefined) body.top_k = input.topK;
+  if (input.reasoningEffort && /^(minimal|low|medium|high)$/u.test(input.reasoningEffort)) {
+    const effort = input.reasoningEffort === 'minimal' ? 'low' : input.reasoningEffort;
+    body.output_config = { effort };
+  }
   if (input.stop !== undefined) body.stop_sequences = input.stop;
   if (input.tools?.length && input.toolChoice !== 'none') {
     body.tools = input.tools.map((tool) => ({

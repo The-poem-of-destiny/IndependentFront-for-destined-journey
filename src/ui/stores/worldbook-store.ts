@@ -30,7 +30,10 @@ import {
 import { loadBuiltInWorldBooks } from '@engine/content/builtin-worldbooks';
 import {
   hasOfficialWorldBookUid,
+  hasWorkshopWorldBookUid,
   isReservedOfficialBookId,
+  isWorkshopBookId,
+  isWorkshopWorldBookRow,
 } from '@engine/content/pack-policy-runtime';
 import type { WorldBook, WorldBookEntry } from '@engine/types/types';
 import { migrateWorldBooksToDexie, type WorldBookMigrationOutcome } from './worldbook-migration';
@@ -47,10 +50,17 @@ export const useWorldBookStore = defineStore('worldbook', () => {
   /** 全部世界书（内置 / 导入 / 工坊）—— Dexie 的响应式投影 */
   const diskBooks = ref<WorldBook[]>([]);
   const packOverlayBooks = shallowRef(getRuntimePackBooks());
-  const books = computed(() => overlayRows(diskBooks.value, packOverlayBooks.value));
+  const protectedLocked = ref(isProtectedContentInstalled() && !getActivePackPayload());
+  const visibleDiskBooks = computed(() =>
+    protectedLocked.value
+      ? diskBooks.value.filter((book) => !isWorkshopWorldBookRow(book))
+      : diskBooks.value,
+  );
+  const books = computed(() => overlayRows(visibleDiskBooks.value, packOverlayBooks.value));
   onScopeDispose(
     subscribePackRuntime(() => {
       packOverlayBooks.value = getRuntimePackBooks();
+      protectedLocked.value = isProtectedContentInstalled() && !getActivePackPayload();
     }),
   );
   function setPackOverlayBooks(rows: WorldBook[]): void {
@@ -148,12 +158,18 @@ export const useWorldBookStore = defineStore('worldbook', () => {
     if (protectedBook(book.id) || isReservedOfficialBookId(book.id)) {
       throw new Error(`世界书 ID「${book.id}」属于官方/内容包保留 ID，不可写入自定义世界书区`);
     }
+    if (isWorkshopWorldBookRow(book) || isWorkshopBookId(book.id)) {
+      throw new Error('自定义世界书不可使用创意工坊保留分区（creative_workshop）或 workshop: ID');
+    }
     if (hasOfficialWorldBookUid(book)) {
       throw new Error('自定义世界书不可包含官方保留条目 UID（fated: / placeholder:）');
     }
+    if (hasWorkshopWorldBookUid(book)) {
+      throw new Error('自定义世界书不可包含创意工坊保留条目 UID（workshop.*:）');
+    }
     const existing = diskBooks.value.find((b) => b.id === book.id);
-    if (existing?.builtIn === true) {
-      throw new Error(`不可用自定义世界书覆盖内置世界书「${existing.name}」`);
+    if (existing && (existing.builtIn === true || isWorkshopWorldBookRow(existing))) {
+      throw new Error(`不可用自定义世界书覆盖内置或创意工坊世界书「${existing.name}」`);
     }
     const row = toRow({ ...book, builtIn: false });
     await getDatabase().worldBooks.put(row);
@@ -266,13 +282,20 @@ export const useWorldBookStore = defineStore('worldbook', () => {
       throw new Error('未能载入任何默认世界书');
     }
     const db = getDatabase();
+    let preservedWorkshopRows: WorldBook[] = [];
     await db.transaction('rw', db.worldBooks, async () => {
+      // 保留创意工坊书，防止单表清空破坏 workshopProjects / beautifierRules 三表一致性。
+      const existing = await db.worldBooks.toArray();
+      preservedWorkshopRows = existing.filter(
+        (book) => book.partition === 'creative_workshop' || book.id.startsWith('workshop:'),
+      );
       await db.worldBooks.clear();
-      if (rows.length > 0) await db.worldBooks.bulkPut(rows);
+      const nextRows = [...rows, ...preservedWorkshopRows];
+      if (nextRows.length > 0) await db.worldBooks.bulkPut(nextRows);
     });
     // 落库成功后才动内存投影与授权包 overlay
     if (overlay) setPackOverlayBooks(overlay);
-    diskBooks.value = rows;
+    diskBooks.value = [...rows, ...preservedWorkshopRows];
     useSettingsStore().settings.activeWorldBookId = null;
     return rows.length + (overlay?.length ?? 0);
   }

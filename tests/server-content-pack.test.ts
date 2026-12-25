@@ -60,10 +60,34 @@ describe('protected content pack BFF', () => {
       expect.objectContaining({
         method,
         redirect: 'error',
-        headers: { ...auth, 'Content-Type': 'application/json' },
+        headers: method === 'POST' ? { ...auth, 'Content-Type': 'application/json' } : { ...auth },
         ...(requestBody ? { body: requestBody } : {}),
       }),
     );
+  });
+  it('rejects loopback HTTP pack server URL in publicDeployMode /config while allowing it locally', async () => {
+    vi.stubEnv('POEM_PACK_SERVER_URL', 'http://127.0.0.1:8787');
+    const localRes = await buildHonoApp({ publicDeployMode: false }).request(
+      '/api/content-pack/config',
+    );
+    expect(localRes.status).toBe(200);
+    expect(await localRes.json()).toEqual({ ok: true, serverUrl: 'http://127.0.0.1:8787' });
+
+    const publicRes = await buildHonoApp({ publicDeployMode: true }).request(
+      '/api/content-pack/config',
+    );
+    expect(publicRes.status).toBe(503);
+    expect(await publicRes.json()).toMatchObject({
+      ok: false,
+      code: 'PACK_SERVER_LOOPBACK_IN_PUBLIC_MODE',
+    });
+
+    vi.stubEnv('POEM_PACK_SERVER_URL', base);
+    const publicHttpsRes = await buildHonoApp({ publicDeployMode: true }).request(
+      '/api/content-pack/config',
+    );
+    expect(publicHttpsRes.status).toBe(200);
+    expect(await publicHttpsRes.json()).toEqual({ ok: true, serverUrl: base });
   });
   it.each([401, 403, 429, 503])('preserves upstream %s and retry hints', async (status) => {
     const body = { ok: false, serverTime: 123, code: 'TEST_ERROR', error: 'try later' };

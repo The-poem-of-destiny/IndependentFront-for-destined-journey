@@ -188,7 +188,7 @@ export const useAudioStore = defineStore('audio', () => {
 
   // ═══ 库加载 ═══════════════════════════════════════════
 
-  /** 拉取内置 manifest；缺文件/解析失败一律静默（对齐 loadBuiltInWorldBooks） */
+  /** 拉取内置 manifest；缺文件 / SPA 200 text/html 回退 / 解析失败一律优雅静默 */
   async function loadManifest(): Promise<void> {
     try {
       const res = await fetch(MANIFEST_URL);
@@ -197,7 +197,20 @@ export const useAudioStore = defineStore('audio', () => {
         void reportManifestFetch('audio-store', res.status);
         return;
       }
-      const raw = (await res.json()) as AudioManifestEntry[];
+      const ct = (res.headers?.get?.('content-type') ?? '').toLowerCase();
+      if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) {
+        // 静态托管缺失 /audio/manifest.json 触发 SPA fallback 返回 200 HTML：按「无内置清单」优雅回退，不误标 error
+        return;
+      }
+      let raw: unknown;
+      if (typeof res.text === 'function') {
+        const text = await res.text();
+        const trimmed = text.trimStart();
+        if (trimmed.startsWith('<')) return;
+        raw = JSON.parse(text) as AudioManifestEntry[];
+      } else {
+        raw = (await res.json()) as AudioManifestEntry[];
+      }
       if (!Array.isArray(raw)) {
         void reportManifestFetch('audio-store', undefined, 'manifest 非数组');
         return;
@@ -308,7 +321,20 @@ export const useAudioStore = defineStore('audio', () => {
    */
   async function loadBlob(trackId: string): Promise<Blob | undefined> {
     const track = findTrack(trackId);
-    if (!track || track.source !== 'file') return getAudioBlob(trackId);
+    if (!track) return getAudioBlob(trackId);
+    if (track.source === 'builtin') {
+      if (track.kind !== 'sfx' || !track.url) return undefined;
+      try {
+        const res = await fetch(track.url);
+        if (!res.ok) return undefined;
+        const ct = (res.headers?.get?.('content-type') ?? '').toLowerCase();
+        if (ct.includes('text/html') || ct.includes('application/xhtml+xml')) return undefined;
+        return await res.blob();
+      } catch {
+        return undefined;
+      }
+    }
+    if (track.source !== 'file') return getAudioBlob(trackId);
 
     if (!folderHandle || !track.relativePath) {
       await markMissing(track);

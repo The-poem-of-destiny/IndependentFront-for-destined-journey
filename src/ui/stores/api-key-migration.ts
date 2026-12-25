@@ -1,6 +1,13 @@
 import { getDatabase } from '@engine/persistence/database';
 import type { ApiEndpoint } from '@engine/types/types';
-import type { ApiTransportMode } from '@engine/types/types-api';
+import type {
+  ApiProtocol,
+  ApiSourceKind,
+  ApiTransportMode,
+  HeaderOverrides,
+  JsonObject,
+  LlmDefaultParameters,
+} from '@engine/types/types-api';
 import { coerceTransportMode } from '@engine/api/source-config';
 
 type AppDatabase = ReturnType<typeof getDatabase>;
@@ -21,6 +28,16 @@ export interface StoredApiEntry {
    *    值一律翻成 `'chat'`，而它跑在每次启动的读取路径上。
    */
   apiType: 'chat' | 'embedding' | 'reranker' | 'image';
+  kind?: ApiSourceKind;
+  protocol?: ApiProtocol;
+  timeoutMs?: number;
+  bodyOverrides?: JsonObject;
+  bodyOmitPaths?: string[];
+  headerOverrides?: HeaderOverrides;
+  defaultParameters?: LlmDefaultParameters;
+  revision?: number;
+  anthropicVersion?: string;
+  anthropicBeta?: string[];
   /** 🆕 2026-08-22 Delta 会话（T4）：上下文窗口 token 上限（非密钥字段，跟着映射走） */
   contextWindowTokens?: number;
   transportMode?: ApiTransportMode;
@@ -95,14 +112,21 @@ function readEntries(settings: Record<string, unknown>): StoredApiEntry[] {
     });
 }
 
+function clonePlain<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
-  const kind = entry.apiType === 'chat' ? 'llm' : entry.apiType;
-  const protocol =
+  const defaultKind = entry.apiType === 'chat' ? 'llm' : entry.apiType;
+  const kind = entry.kind ?? (defaultKind === 'image' ? undefined : defaultKind);
+  const defaultProtocol =
     kind === 'embedding'
       ? 'openai-embeddings'
       : kind === 'reranker'
         ? 'openai-rerank'
         : 'openai-chat';
+  const timeoutMs = entry.timeoutMs ?? 60000;
   return {
     id: entry.id,
     name: entry.name,
@@ -111,13 +135,17 @@ export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
     apiKey: entry.apiKey,
     defaultModel: entry.model,
     models: [...entry.models],
-    timeout: 60000,
-    timeoutMs: 60000,
-    kind: kind === 'image' ? undefined : kind,
-    protocol: kind === 'image' ? undefined : protocol,
-    bodyOverrides: {},
-    bodyOmitPaths: [],
-    revision: 1,
+    timeout: timeoutMs,
+    timeoutMs,
+    kind,
+    protocol: entry.protocol ?? (kind ? defaultProtocol : undefined),
+    bodyOverrides: entry.bodyOverrides ? clonePlain(entry.bodyOverrides) : {},
+    bodyOmitPaths: entry.bodyOmitPaths ? [...entry.bodyOmitPaths] : [],
+    ...(entry.headerOverrides ? { headerOverrides: clonePlain(entry.headerOverrides) } : {}),
+    ...(entry.defaultParameters ? { defaultParameters: clonePlain(entry.defaultParameters) } : {}),
+    revision: entry.revision ?? 1,
+    ...(entry.anthropicVersion !== undefined ? { anthropicVersion: entry.anthropicVersion } : {}),
+    ...(entry.anthropicBeta ? { anthropicBeta: [...entry.anthropicBeta] } : {}),
     contextWindowTokens: entry.contextWindowTokens,
     transportMode: coerceTransportMode(entry.transportMode),
   };
@@ -125,6 +153,23 @@ export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
 
 export function apiEndpointToEntry(endpoint: ApiEndpoint, local?: StoredApiEntry): StoredApiEntry {
   const apiKey = endpoint.apiKey || local?.apiKey || '';
+  const kind = endpoint.kind ?? local?.kind;
+  const protocol = endpoint.protocol ?? local?.protocol;
+  const timeoutMs = endpoint.timeoutMs ?? local?.timeoutMs;
+  const bodyOverrides = endpoint.bodyOverrides ?? local?.bodyOverrides;
+  const bodyOmitPaths = endpoint.bodyOmitPaths ?? local?.bodyOmitPaths;
+  const headerOverrides = endpoint.headerOverrides ?? local?.headerOverrides;
+  const defaultParameters = endpoint.defaultParameters ?? local?.defaultParameters;
+  const revision = endpoint.revision ?? local?.revision;
+  const anthropicVersion = endpoint.anthropicVersion ?? local?.anthropicVersion;
+  const anthropicBeta = endpoint.anthropicBeta ?? local?.anthropicBeta;
+  const apiType =
+    local?.apiType ??
+    (kind === 'llm'
+      ? 'chat'
+      : kind === 'embedding' || kind === 'reranker'
+        ? kind
+        : normalizeApiType(endpoint.provider));
   return {
     id: endpoint.id,
     name: local?.name ?? endpoint.name,
@@ -133,7 +178,19 @@ export function apiEndpointToEntry(endpoint: ApiEndpoint, local?: StoredApiEntry
     maskedKey: maskApiKey(apiKey),
     model: local?.model ?? endpoint.defaultModel,
     models: local?.models?.length ? [...local.models] : [...(endpoint.models ?? [])],
-    apiType: local?.apiType ?? normalizeApiType(endpoint.provider),
+    apiType,
+    ...(kind !== undefined ? { kind } : {}),
+    ...(protocol !== undefined ? { protocol } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(bodyOverrides !== undefined ? { bodyOverrides: clonePlain(bodyOverrides) } : {}),
+    ...(bodyOmitPaths !== undefined ? { bodyOmitPaths: [...bodyOmitPaths] } : {}),
+    ...(headerOverrides !== undefined ? { headerOverrides: clonePlain(headerOverrides) } : {}),
+    ...(defaultParameters !== undefined
+      ? { defaultParameters: clonePlain(defaultParameters) }
+      : {}),
+    ...(revision !== undefined ? { revision } : {}),
+    ...(anthropicVersion !== undefined ? { anthropicVersion } : {}),
+    ...(anthropicBeta !== undefined ? { anthropicBeta: [...anthropicBeta] } : {}),
     contextWindowTokens: local?.contextWindowTokens ?? endpoint.contextWindowTokens,
     transportMode: coerceTransportMode(local?.transportMode ?? endpoint.transportMode),
   };

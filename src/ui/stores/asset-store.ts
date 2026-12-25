@@ -39,7 +39,15 @@
  * - 音频半边写完之后调**音频 store 的公开动作**刷库，绝不伸手进它的内部状态。
  */
 import { defineStore } from 'pinia';
-import { computed, reactive, ref } from 'vue';
+import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
+import {
+  getActivePackPayload,
+  isProtectedContentInstalled,
+  isProtectedPackBookId,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
+import { collectWorldBookRemoteAssets } from '@engine/assets/remote-asset-catalogue';
+import { discordSession } from '../lib/discord-auth-client';
 import { ASSET_TYPES } from '@engine/types/types';
 import type { AssetFraming, AssetMetaRecord, AssetType, AudioTrack } from '@engine/types/types';
 import {
@@ -205,6 +213,8 @@ export interface AssetExportResult {
   skippedBuiltin: number;
   /** 本机音乐文件夹曲目（字节不是本应用的） */
   skippedFile: number;
+  /** 受保护官方包与创意工坊远程素材（禁止随素材包再分发） */
+  skippedProtected?: number;
   /** 导出名撞车而让路的条数（存量重名行的兜底，不抛错） */
   skippedCollision: number;
   /** 元数据还在、字节读不到的条数 */
@@ -524,10 +534,43 @@ function compareRows(a: AssetMetaRecord, b: AssetMetaRecord): number {
  * 配套的另一半在 {@link rememberRemoteTombstone}: 光摘戳只保住了**这一行**，
  * 它腾出来的那个**位**仍会被重新下一份原件。
  */
+type ProtectedAssetOrigin = 'protected-pack' | 'workshop';
+type ManagedAssetMetaRecord = AssetMetaRecord & {
+  protectedOrigin?: ProtectedAssetOrigin;
+};
+
+function readProtectedOrigin(row: AssetMetaRecord | undefined): ProtectedAssetOrigin | undefined {
+  const origin = (row as ManagedAssetMetaRecord | undefined)?.protectedOrigin;
+  return origin === 'protected-pack' || origin === 'workshop' ? origin : undefined;
+}
+
+function isPackLocked(): boolean {
+  return isProtectedContentInstalled() && !getActivePackPayload();
+}
+
+function isProtectedOrWorkshopRow(row: AssetMetaRecord): boolean {
+  if (readProtectedOrigin(row) !== undefined) return true;
+  // 兼容早于 provenance 标记落库的存量远程行：受保护内容包安装态下统一纳入保护
+  return row.remote !== undefined && isProtectedContentInstalled();
+}
+
+function isWorkshopWorldBook(book: { id?: string; partition?: string }): boolean {
+  return (
+    book.partition === 'creative_workshop' ||
+    (typeof book.id === 'string' && book.id.startsWith('workshop:'))
+  );
+}
+
+function isProtectedWorldBook(book: { id?: string; builtIn?: boolean }): boolean {
+  if (!isProtectedContentInstalled()) return false;
+  return book.builtIn === true || (typeof book.id === 'string' && isProtectedPackBookId(book.id));
+}
+
 function claimByUser(row: AssetMetaRecord): AssetMetaRecord {
   // 🔴 detach 而不是 `{ ...row }`：store 里的行是深代理，带 `framing` 的行只展开一层
   //    交给 Dexie 会抛 DataCloneError（改名 / 设主图 / 取景都经过这里）
-  const next: AssetMetaRecord = detach(row);
+  // 受保护官方包/工坊来源标记必须保留，防止通过本地改名或调取景绕过导出与锁包隔离。
+  const next: ManagedAssetMetaRecord = detach(row);
   delete next.remote;
   return next;
 }
@@ -649,12 +692,95 @@ export const useAssetStore = defineStore('asset', () => {
 
   async function refreshAssets(): Promise<void> {
     try {
-      assets.value = await getAssets();
+      const all = await getAssets();
+      assets.value = isPackLocked() ? all.filter((row) => !isProtectedOrWorkshopRow(row)) : all;
     } catch {
       // IndexedDB 不可用 → 空库，界面照样能开（对齐 audio-store 的降级）
       assets.value = [];
     }
   }
+
+  /** 清理持久化的受保护官方包与创意工坊远程素材行（退登 / 切号 / 卸载时调用） */
+  async function purgeProtectedRemoteAssets(includeLegacyRemote: boolean): Promise<void> {
+    revokeAllUrls();
+    const purgedSlots = new Set<string>();
+    try {
+      const all = await getAssets();
+      const protectedTargets = all.filter(
+        (row) =>
+          readProtectedOrigin(row) !== undefined ||
+          (includeLegacyRemote && row.remote !== undefined),
+      );
+      for (const row of protectedTargets) {
+        purgedSlots.add(remoteAssetSlotKey(row.name, row.type, row.variant));
+        try {
+          await dbDeleteAsset(row.id);
+        } catch {
+          /* 单条失败继续清理其余受保护行 */
+        }
+        evictAssetUrl(row.id);
+      }
+      if (purgedSlots.size > 0) {
+        try {
+          const { useSettingsStore } = await import('./settings-store');
+          const s = useSettingsStore().settings;
+          if (Array.isArray(s.remoteAssetTombstones) && s.remoteAssetTombstones.length > 0) {
+            const next = s.remoteAssetTombstones.filter((key) => !purgedSlots.has(key));
+            if (next.length !== s.remoteAssetTombstones.length) {
+              s.remoteAssetTombstones = next;
+            }
+          }
+        } catch {
+          /* 设置 store 不可用时跳过墓碑清理 */
+        }
+      }
+    } catch {
+      /* IndexedDB 不可用时仅清内存投影 */
+    }
+    await refreshAssets();
+  }
+
+  let wasProtectedInstalled = isProtectedContentInstalled();
+
+  onScopeDispose(
+    subscribePackRuntime(() => {
+      const nowProtected = isProtectedContentInstalled();
+      const locked = isPackLocked();
+      if (locked) {
+        revokeAllUrls();
+        assets.value = assets.value.filter((row) => !isProtectedOrWorkshopRow(row));
+        void refreshAssets();
+      } else if (wasProtectedInstalled && !nowProtected) {
+        // 受保护内容包已卸载：立刻释放内存 URL 并清理持久化的受保护/工坊远程素材
+        assets.value = assets.value.filter(
+          (row) => readProtectedOrigin(row) === undefined && row.remote === undefined,
+        );
+        void purgeProtectedRemoteAssets(true);
+      } else {
+        void refreshAssets();
+      }
+      wasProtectedInstalled = nowProtected;
+    }),
+  );
+
+  let lastDiscordUserId: string | null = discordSession.value?.user?.id ?? null;
+  watch(
+    () => discordSession.value?.user?.id ?? null,
+    (nextUserId) => {
+      const prev = lastDiscordUserId;
+      lastDiscordUserId = nextUserId;
+      if (prev !== null && prev !== nextUserId) {
+        // 退出 Discord 或切换账号：立刻撤销全部 URL 并清理受保护/工坊远程素材行
+        const includeLegacy = isProtectedContentInstalled() || wasProtectedInstalled;
+        revokeAllUrls();
+        assets.value = assets.value.filter(
+          (row) =>
+            readProtectedOrigin(row) === undefined && (!includeLegacy || row.remote === undefined),
+        );
+        void purgeProtectedRemoteAssets(includeLegacy);
+      }
+    },
+  );
 
   /** 幂等；分区 onMounted 里调 */
   async function init(): Promise<void> {
@@ -687,6 +813,10 @@ export const useAssetStore = defineStore('asset', () => {
    * object URL 只在当前会话有效，刷新/逐出/`revokeAllUrls()` 之后立刻是死链。
    */
   async function assetUrl(id: string): Promise<string | null> {
+    if (isPackLocked() && !findAsset(id)) {
+      const row = await getAsset(id).catch(() => undefined);
+      if (row && isProtectedOrWorkshopRow(row)) return null;
+    }
     return cache().get(id);
   }
 
@@ -704,6 +834,10 @@ export const useAssetStore = defineStore('asset', () => {
    * 在这里 catch 成 `null` 会把两者压成一句话。
    */
   async function assetBlob(id: string): Promise<Blob | null> {
+    if (isPackLocked() && !findAsset(id)) {
+      const row = await getAsset(id).catch(() => undefined);
+      if (row && isProtectedOrWorkshopRow(row)) return null;
+    }
     return (await getAssetBlob(id)) ?? null;
   }
 
@@ -1848,6 +1982,7 @@ export const useAssetStore = defineStore('asset', () => {
       audio: 0,
       skippedBuiltin: 0,
       skippedFile: 0,
+      skippedProtected: 0,
       skippedCollision: 0,
       failed: 0,
       message: '',
@@ -1866,6 +2001,10 @@ export const useAssetStore = defineStore('asset', () => {
 
       await refreshAssets();
       for (const row of assets.value) {
+        if (isProtectedOrWorkshopRow(row)) {
+          result.skippedProtected = (result.skippedProtected ?? 0) + 1;
+          continue;
+        }
         try {
           const blob = await getAssetBlob(row.id);
           if (!blob) {
@@ -1956,6 +2095,8 @@ export const useAssetStore = defineStore('asset', () => {
       const skipParts: string[] = [];
       if (result.skippedBuiltin > 0) skipParts.push(`内置 ${result.skippedBuiltin}`);
       if (result.skippedFile > 0) skipParts.push(`本地文件 ${result.skippedFile}`);
+      if ((result.skippedProtected ?? 0) > 0)
+        skipParts.push(`受保护/工坊素材 ${result.skippedProtected}`);
       if (result.skippedCollision > 0) skipParts.push(`同名让路 ${result.skippedCollision}`);
       if (result.failed > 0) skipParts.push(`字节缺失 ${result.failed}`);
       const skipText = skipParts.length > 0 ? ` · 已跳过 ${skipParts.join(' · ')}` : '';
@@ -2212,29 +2353,66 @@ export const useAssetStore = defineStore('asset', () => {
       await content.ensureContentRegistryLoaded();
       await init();
 
-      const decls = collectDesiredRemoteAssets(
-        wb.books,
-        content.getContentRegistry().remoteAssets,
-        content.getContentRegistry().characters,
+      const locked = isPackLocked();
+      const allBooks = wb.books;
+      const protectedBooks = allBooks.filter((book) => isProtectedWorldBook(book));
+      const workshopBooks = allBooks.filter((book) => isWorkshopWorldBook(book));
+      const userBooks = allBooks.filter(
+        (book) => !isProtectedWorldBook(book) && !isWorkshopWorldBook(book),
       );
 
-      // 墓碑收拢**在算清单之后、跑同步之前**: 拿的是本次真正生效的声明集，
-      // 于是「作者撤掉了这条声明」这件事一发生，对应的墓碑当场作废（下次他再声明
-      // 同一个位就是一条全新的声明，该下就下）。
-      const tombstones = Array.isArray(settings.remoteAssetTombstones)
-        ? pruneRemoteAssetTombstones(settings.remoteAssetTombstones, decls)
+      // 锁包态仅同步纯用户自定义世界书，跳过受保护包与创意工坊声明并保留其墓碑与存量行
+      const registry = content.getContentRegistry();
+      const decls = locked
+        ? collectDesiredRemoteAssets(userBooks, undefined, undefined)
+        : collectDesiredRemoteAssets(allBooks, registry.remoteAssets, registry.characters);
+
+      const protectedSlots = new Set<string>();
+      const workshopSlots = new Set<string>();
+      if (!locked) {
+        if (isProtectedContentInstalled()) {
+          for (const d of collectDesiredRemoteAssets(
+            protectedBooks,
+            registry.remoteAssets,
+            registry.characters,
+          )) {
+            protectedSlots.add(remoteAssetSlotKey(d.name, d.type, d.variant));
+          }
+        }
+        for (const d of collectWorldBookRemoteAssets(workshopBooks)) {
+          workshopSlots.add(remoteAssetSlotKey(d.name, d.type, d.variant));
+        }
+      }
+
+      // 墓碑收拢：锁包态下受保护与工坊声明被隐藏，必须跳过清理，避免把用户已删槽位的墓碑反清零导致重解锁后复活
+      const rawTombstones = Array.isArray(settings.remoteAssetTombstones)
+        ? settings.remoteAssetTombstones
         : [];
-      if (tombstones.length !== (settings.remoteAssetTombstones?.length ?? 0)) {
+      const tombstones = locked ? rawTombstones : pruneRemoteAssetTombstones(rawTombstones, decls);
+      if (!locked && tombstones.length !== (settings.remoteAssetTombstones?.length ?? 0)) {
         settings.remoteAssetTombstones = tombstones;
       }
 
       // 基准行必须是**此刻**的库（前置里的任何一步都可能刚写过素材表）
       await refreshAssets();
+      const existingForSync = locked
+        ? assets.value.filter((row) => !isProtectedOrWorkshopRow(row))
+        : assets.value;
+      const saveSyncedAsset: typeof saveAsset = async (meta, blob) => {
+        const key = remoteAssetSlotKey(meta.name, meta.type, meta.variant);
+        const origin: ProtectedAssetOrigin | undefined = protectedSlots.has(key)
+          ? 'protected-pack'
+          : workshopSlots.has(key)
+            ? 'workshop'
+            : undefined;
+        const tagged: ManagedAssetMetaRecord = origin ? { ...meta, protectedOrigin: origin } : meta;
+        return saveAsset(tagged, blob);
+      };
       const result = await runRemoteAssetSync({
         decls,
-        existing: assets.value,
+        existing: existingForSync,
         tombstones,
-        saveAsset,
+        saveAsset: saveSyncedAsset,
         deleteAsset: dbDeleteAsset,
         // 🔴 写前/删前各回读一次**此刻**的行（lib 那两条 dep 的注释写着为什么）:
         //    计划是下载前那份快照算出来的，而下载要几秒 —— 玩家在这几秒里导入/改名的

@@ -140,6 +140,13 @@ export async function fetchLocalPlugins(
 ): Promise<PluginClientResult<LocalPluginListing>> {
   const sent = await send(LIST_URL, options);
   if (!sent.ok) return sent;
+  const contentType = sent.response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (contentType.includes('text/html')) {
+    return fail(
+      'PARSE',
+      '当前站点未提供本地插件服务（纯静态前端或跨子域部署不支持本地文件夹扫描）',
+    );
+  }
   let raw: unknown;
   try {
     raw = await sent.response.json();

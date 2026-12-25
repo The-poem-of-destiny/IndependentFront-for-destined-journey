@@ -34,6 +34,7 @@ import {
   getActivePackPayload,
   getRuntimePackBooks,
   getRuntimePackPresets,
+  isProtectedContentInstalled,
   overlayRows,
 } from '../content/pack-runtime';
 import {
@@ -41,6 +42,11 @@ import {
   sanitizeSaveFixedLore,
   stripProtectedFixedLore,
 } from '../content/pack-policy-runtime';
+import {
+  sanitizeCharacterStateDefinition,
+  sanitizeSaveCharacterDefinitions,
+  stripProtectedCharacterDefinitions,
+} from '../character/character-definitions';
 // 记忆编号分配器与 generateMemoryId() **共用同一个实现**（两处各写一份就是漂移的来路：
 // 一边补齐到 6 位、另一边截断到 6 位，撞号了也不会有任何报错）。
 import { allocateMemoryIds } from '../memory/memory-summarizer';
@@ -450,9 +456,21 @@ export async function exportSessionSave(
     ...(plugins.length > 0 ? { plugins } : {}),
   };
 
-  const exportedSave = isStrictPackVerificationEnabled()
-    ? sanitizeSaveFixedLore(structuredClone(save))
-    : structuredClone(save);
+  const stripProtected = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+  const clonedSave = structuredClone(save);
+  const exportedSave = stripProtected
+    ? sanitizeSaveCharacterDefinitions(sanitizeSaveFixedLore(clonedSave))
+    : clonedSave;
+  const exportedCharacters = stripProtected
+    ? structuredClone(characters).map(sanitizeCharacterStateDefinition)
+    : structuredClone(characters);
+  const exportedSnapshotPayloads = stripProtected
+    ? structuredClone(snapshotPayloads).map((payload) =>
+        Array.isArray(payload.characters)
+          ? { ...payload, characters: payload.characters.map(sanitizeCharacterStateDefinition) }
+          : payload,
+      )
+    : structuredClone(snapshotPayloads);
 
   return {
     kind: SESSION_BACKUP_KIND,
@@ -460,12 +478,12 @@ export async function exportSessionSave(
     exportedAt: Date.now(),
     save: exportedSave,
     profile: profile ? structuredClone(profile) : null,
-    characters: structuredClone(characters),
+    characters: exportedCharacters,
     characterChronicle: structuredClone(characterChronicle),
     saveCalendar: saveCalendar ? structuredClone(saveCalendar) : null,
     messages: structuredClone(messages),
     snapshots: structuredClone(snapshots),
-    snapshotPayloads: structuredClone(snapshotPayloads),
+    snapshotPayloads: exportedSnapshotPayloads,
     memories: structuredClone(memories),
     plotEvents: structuredClone(plotEvents),
     plotOutlines: structuredClone(plotOutlines),
@@ -473,9 +491,10 @@ export async function exportSessionSave(
     //    只打给**真的画出来过**的记录（status==='done'）：给 failed/queued 打这个标记，
     //    等于对着一条从没画出来的记录说「字节已清理」（判据同 hasStoredSceneImageBytes）。
     //    ⚠️ 改的是**副本**，库里的行一个字节都不动。
-    sceneImages: structuredClone(sceneImages).map((row) =>
-      row.status === 'done' ? { ...row, blobDropped: true } : row,
-    ),
+    sceneImages: structuredClone(sceneImages).map((row) => {
+      const next = row.status === 'done' ? { ...row, blobDropped: true } : row;
+      return stripProtected ? { ...next, positive: '', negative: '' } : next;
+    }),
     characterAppearances: structuredClone(characterAppearances),
     storyTurnSummaries: structuredClone(storyTurnSummaries),
     storyArchives: structuredClone(storyArchives),
@@ -762,12 +781,16 @@ export async function importSessionSave(backup: SessionBackup): Promise<{ saveId
   for (const o of plotOutlines) outlineIds.get(o.id);
   for (const img of sceneImages) imageIds.get(img.id);
 
-  const remapCharacter = (c: CharacterState): CharacterState => ({
-    ...c,
-    id: charIds.get(c.id),
-    saveId: newSaveId,
-    ...(c.introducedBy ? { introducedBy: msgIds.peek(c.introducedBy) } : {}),
-  });
+  const stripProtected = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+  const remapCharacter = (c: CharacterState): CharacterState => {
+    const mapped: CharacterState = {
+      ...c,
+      id: charIds.get(c.id),
+      saveId: newSaveId,
+      ...(c.introducedBy ? { introducedBy: msgIds.peek(c.introducedBy) } : {}),
+    };
+    return stripProtected ? sanitizeCharacterStateDefinition(mapped) : mapped;
+  };
   const remapMessage = (m: ChatMessage): ChatMessage => ({
     ...m,
     id: msgIds.get(m.id),
@@ -823,10 +846,15 @@ export async function importSessionSave(backup: SessionBackup): Promise<{ saveId
       nextMetadata.enabledWorldBookEntries,
     );
   }
-  if (nextMetadata.fixedLore && isStrictPackVerificationEnabled()) {
+  if (stripProtected && nextMetadata.fixedLore) {
     const cleanedFixed = stripProtectedFixedLore(nextMetadata.fixedLore);
     if (cleanedFixed === undefined) delete nextMetadata.fixedLore;
     else nextMetadata.fixedLore = cleanedFixed;
+  }
+  if (stripProtected && Array.isArray(nextMetadata.characterDefinitions)) {
+    nextMetadata.characterDefinitions = stripProtectedCharacterDefinitions(
+      nextMetadata.characterDefinitions,
+    );
   }
 
   const nextSave: SaveSlot = {

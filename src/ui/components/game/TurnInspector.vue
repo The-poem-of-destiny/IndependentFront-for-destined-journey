@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { isProtectedContentInstalled, subscribePackRuntime } from '@engine/content/pack-runtime';
 import type { FloorData } from '@engine/turn/floor-store';
 import { row, visible, type Row } from '@engine/turn/actions/shared';
 import { useSettingsStore } from '@ui/stores/settings-store';
@@ -42,7 +43,14 @@ function json(value: unknown) {
 
 const changes = computed(() => list(runtime.value.changes).map(row));
 const warnings = computed(() => list(runtime.value.warnings));
-const protectedPreset = computed(() => row(runtime.value.presetSnapshot).protected === true);
+const packProtected = ref(isProtectedContentInstalled());
+const unsubscribePack = subscribePackRuntime(() => {
+  packProtected.value = isProtectedContentInstalled();
+});
+onUnmounted(() => unsubscribePack());
+const protectedPreset = computed(
+  () => packProtected.value || row(runtime.value.presetSnapshot).protected === true,
+);
 const messages = computed(() =>
   protectedPreset.value ? [] : list(request.value.messages).map(row),
 );
@@ -146,10 +154,7 @@ const diagnostics = computed(() => [
 ]);
 const sections = computed(() =>
   [
-    [
-      '生成质量与摘要',
-      runtime.value.kind === 'local' || runtime.value.correction ? undefined : runtime.value.report,
-    ],
+    ['生成质量与摘要', runtime.value.kind === 'local' ? undefined : runtime.value.report],
     ['请求用量明细', metric.value.requests],
     ['原始回复', props.floor.raw],
     ['修正前原文', runtime.value.originalRaw],

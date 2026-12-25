@@ -12,6 +12,26 @@ import { isWebPreviewLocked, notifyWebPreviewClosed } from './web-preview-lock';
 type Chat = { focusInput(): void; scrollToFloor(index: number): void };
 type TurnPanel = 'actions' | 'journal' | 'branches' | 'records' | 'preset';
 
+interface PlaytestLastSession {
+  saveId: string | null;
+  turn?: number;
+}
+
+const lastPlayedSession = ref<PlaytestLastSession | null>(null);
+
+/** 记录本次会话最近游玩存档与回合号，供回到首页弹出评价/问卷时关联同存档最近事件（PT-08）。 */
+export function rememberPlaytestLastSession(info: PlaytestLastSession): void {
+  if (!info.saveId) return;
+  lastPlayedSession.value = {
+    saveId: info.saveId,
+    ...(info.turn !== undefined ? { turn: info.turn } : {}),
+  };
+}
+
+export function getPlaytestLastSession(): PlaytestLastSession | null {
+  return lastPlayedSession.value;
+}
+
 /** 同一个游戏页只挂一种存档。楼层与聊天区直接对接，不把角色或消息复制进旧档。 */
 export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => void) {
   const ui = useUIStore();
@@ -74,7 +94,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
         if (history[i].kind !== 'local') return history[i].presentation?.choices ?? [];
       return [];
     }
-    const report = runtime.correction ? {} : row(runtime.report);
+    const report = row(runtime.report);
     if (Array.isArray(report.choices)) return report.choices;
     return Array.isArray(runtime.choices)
       ? runtime.choices.filter((c) => typeof c === 'string')
@@ -249,9 +269,15 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     if (!previous?.parentId || previous.data.runtime.kind !== 'story' || blocked.value) return;
     const endpoint = selection.value;
     if (!(await restoreAction())) return;
+    recordPlayerAction('regenerate', previous.saveId);
     // 回退会加载父楼绑定，重新生成仍使用本轮选中的连接和最新预设。
     selection.value = endpoint;
     await generate('next');
+  }
+  function cancel() {
+    if (!canCancel.value) return;
+    recordPlayerAction('cancel_generation', active.value?.saveId);
+    game.cancel();
   }
   async function switchFloor(id: string, recordAction = true) {
     if (blocked.value || !ready.value || !(await confirmReplace('切换楼层会恢复当时的状态。')))
@@ -362,6 +388,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     offer,
     send,
     regenerate,
+    cancel,
     switchFloor,
     rollback,
     settings,

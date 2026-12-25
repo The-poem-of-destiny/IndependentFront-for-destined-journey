@@ -3,6 +3,8 @@ import type {
   RandomEventRollContext,
   RandomEventSaveFlags,
 } from '@engine/types/types-random-events';
+import { getMapIndex } from '@engine/map/map-runtime';
+import { resolveTileByLocation } from '@engine/map/map-index';
 import { getRandomEventPack } from '@engine/random-events/random-event-runtime';
 import { buildRandomEventOffer } from '@engine/random-events/random-event-context';
 import { armFirstVisitEvent, rollRandomEvents } from '@engine/random-events/random-event-scheduler';
@@ -21,13 +23,16 @@ export function floorEventContext(floor: Floor) {
   if (date.getUTCMonth() !== time.month - 1) return;
   const day = (date.getTime() - Date.UTC(GAME_EPOCH_YEAR, 0, 1)) / 86400000;
   const level = row(stat.主角).等级;
+  const tileId = resolveTileByLocation(getMapIndex(), location, undefined);
+  const pluginVariables = row(row(runtime.meta).pluginVariables);
+  const variables = Object.keys(pluginVariables).length ? { ...stat, ...pluginVariables } : stat;
   const ctx: RandomEventRollContext = {
     locationPath: location,
-    placeKey: resolveRandomEventPlaceKey(undefined, location),
+    placeKey: resolveRandomEventPlaceKey(tileId ?? undefined, location),
     playerLevel: typeof level === 'number' ? level : undefined,
     season: getSeason(time.month),
     timeOfDay: getTimeOfDay(time),
-    variables: stat,
+    variables,
     quests: Object.fromEntries(
       visible(stat.任务列表).map(({ name, item }) => [name, String(item.状态 ?? '')]),
     ),

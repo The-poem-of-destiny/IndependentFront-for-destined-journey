@@ -15,7 +15,7 @@ import { useTweenedNumber } from '../../composables/useTweenedNumber';
 import { normalizeItemType } from '@engine/content/field-enums';
 import { skillCostLabel } from '../../lib/item-view';
 import { statusChipDuration, statusDurationLabel } from '../../lib/status-view';
-import { getTierConfig } from '@engine/character/tier-constants';
+import { getTierConfig, TIER_CONFIGS } from '@engine/character/tier-constants';
 import { getRequiredXpForLevel } from '@engine/character/exp-table';
 import type { AllocatableAttr } from '@engine/character/attribute-allocation';
 import type { PlayerPersonaDraft } from '@engine/state/state-manager';
@@ -59,18 +59,37 @@ const { display: fpShown, trend: fpTrend } = useTweenedNumber(() =>
 const personaOpen = ref(false);
 const personaSaving = ref(false);
 const personaError = ref('');
-const roleProfile = computed(() =>
-  getPersona(
-    typeof floor?.meta.persona === 'string' ? floor.meta.persona : floor?.creation?.persona,
-  ),
+const rawPersonaSource = computed(() =>
+  typeof floor?.meta.persona === 'string' ? floor.meta.persona : (floor?.creation?.persona ?? ''),
 );
+const isPlainTextPersona = computed(() => {
+  const source = rawPersonaSource.value.trim();
+  if (!source) return false;
+  try {
+    const parsed: unknown = JSON.parse(source);
+    return !parsed || typeof parsed !== 'object' || Array.isArray(parsed);
+  } catch {
+    return true;
+  }
+});
+const roleProfile = computed(() => getPersona(rawPersonaSource.value));
 const role = computed(() => record(roleProfile.value.玩家角色));
 const personaFields = { personality: '性格', appearance: '外貌', background: '背景' } as const;
+const statPersonaFields = {
+  personality: '性格',
+  appearance: '外貌',
+  background: '背景故事',
+} as const;
 const playerPersona = computed<PlayerPersonaDraft>(() => {
   function field(key: keyof PlayerPersonaDraft) {
     if (!props.turnFloor) return legacy.value?.[key] ?? '';
+    // 编辑器初值取原始文本（不经 NSFW 脱敏），避免保存其它字段时把脱敏结果回写污染存档。
+    if (isPlainTextPersona.value) {
+      const fromStat = record(props.turnFloor.stat.主角)[statPersonaFields[key]];
+      return typeof fromStat === 'string' ? fromStat : '';
+    }
     const text = role.value[personaFields[key]];
-    return typeof text === 'string' ? filter(text) : '';
+    return typeof text === 'string' ? text : '';
   }
   return {
     personality: field('personality'),
@@ -104,16 +123,37 @@ async function savePersona(draft: PlayerPersonaDraft) {
   personaError.value = '';
   try {
     if (floor) {
-      // 仅替换编辑过的三个叙事字段，保留建档时的身份、生日和难度等资料。
-      const playerRole = { ...role.value };
-      for (const key of Object.keys(personaFields) as (keyof PlayerPersonaDraft)[]) {
-        const value = draft[key].replace(/\r\n?/g, '\n').trim();
-        if (value !== playerPersona.value[key].trim()) playerRole[personaFields[key]] = value;
+      if (isPlainTextPersona.value) {
+        // 纯文本人设不覆写 meta.persona，仅将三个叙事字段同步写入 stat.主角。
+        const updates: Partial<Record<keyof PlayerPersonaDraft, string>> = {};
+        for (const key of Object.keys(personaFields) as (keyof PlayerPersonaDraft)[]) {
+          const value = draft[key].replace(/\r\n?/g, '\n').trim();
+          if (value !== playerPersona.value[key].trim()) updates[key] = value;
+        }
+        if (Object.keys(updates).length > 0) {
+          await floor.edit('编辑人设', ({ stat }) => {
+            const heroRow = record(stat.主角);
+            for (const [key, value] of Object.entries(updates) as [
+              keyof PlayerPersonaDraft,
+              string,
+            ][]) {
+              heroRow[statPersonaFields[key]] = value;
+            }
+            stat.主角 = heroRow;
+          });
+        }
+      } else {
+        // 仅替换编辑过的三个叙事字段，保留建档时的身份、生日和难度等资料。
+        const playerRole = { ...role.value };
+        for (const key of Object.keys(personaFields) as (keyof PlayerPersonaDraft)[]) {
+          const value = draft[key].replace(/\r\n?/g, '\n').trim();
+          if (value !== playerPersona.value[key].trim()) playerRole[personaFields[key]] = value;
+        }
+        const persona = JSON.stringify({ ...roleProfile.value, 玩家角色: playerRole });
+        await floor.edit('编辑人设', ({ meta }) => {
+          meta.persona = persona;
+        });
       }
-      const persona = JSON.stringify({ ...roleProfile.value, 玩家角色: playerRole });
-      await floor.edit('编辑人设', ({ meta }) => {
-        meta.persona = persona;
-      });
     } else {
       const result = await game.updatePlayerPersona(draft);
       if (!result.ok) throw new Error(result.error);
@@ -218,7 +258,13 @@ const ATTR_LABELS: Record<string, string> = {
 // 🔴 查不到层级配置（越界层级 / 脏数据）时**不禁用**：上限未知就拦死，等于把玩家
 //    已经到手的点数扣在手里，且引擎那侧对同一情况也是放行的。
 const freeAttrPoints = computed(() => player.value?.freeAttrPoints ?? 0);
-const attributeCap = computed(() => getTierConfig(legacy.value?.tier ?? 0)?.attributeCap);
+const floorTierNumber = computed(() => {
+  const leaf = hero.value?.tierName?.split('/').pop()?.trim() ?? '';
+  return TIER_CONFIGS.find((entry) => entry.name === leaf)?.tier ?? 0;
+});
+const attributeCap = computed(
+  () => getTierConfig(hero.value ? floorTierNumber.value : (legacy.value?.tier ?? 0))?.attributeCap,
+);
 
 /**
  * 🆕 经验条上限 = 当前等级对应的累计门槛（经验系统改造 v1，2026-08-24）。
@@ -264,6 +310,12 @@ async function addAttrPoint(attr: string) {
         const value = attrs[label];
         if (typeof player.属性点 !== 'number' || player.属性点 < 1 || typeof value !== 'number')
           throw new Error('当前没有可分配的属性点或属性值未同步');
+        const tierLeaf = String(player.生命层级 ?? '')
+          .split('/')
+          .pop()
+          ?.trim();
+        const cap = TIER_CONFIGS.find((entry) => entry.name === tierLeaf)?.attributeCap;
+        if (typeof cap === 'number' && value >= cap) throw new Error(`已达当前层级上限（${cap}）`);
         attrs[label] = value + 1;
         player.属性点 -= 1;
       });

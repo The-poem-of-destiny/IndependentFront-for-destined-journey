@@ -5,8 +5,16 @@
 
 import { scheduleApiRequest } from './api-rpm-limiter';
 import { resolveBffUrl } from './bff-base';
-import { attachBffAuthHeader, executeWithTransportFallback } from './direct-transport';
+import {
+  attachBffAuthHeader,
+  executeWithTransportFallback,
+  formatDirectTransportHint,
+  isHtmlResponse,
+  parseControlledProxyErrorText,
+  SPA_HTML_RESPONSE_ERROR,
+} from './direct-transport';
 import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
+import { redactSecrets } from '../utils/redact-secrets';
 import type { ApiTransportMode } from '../types/types-api';
 
 export interface ApiCallTarget {
@@ -55,34 +63,48 @@ async function tryFetchModels(
   headers: Record<string, string>,
 ): Promise<string[]> {
   const customHeaders = buildCustomHeadersValue(target.headerOverrides);
-  const res = await scheduleApiRequest(
-    { baseUrl, apiKey: target.apiKey, label: target.label || baseUrl },
-    undefined,
-    () =>
-      executeWithTransportFallback({
-        baseUrl,
-        channel: 'models',
-        transportMode: target.transportMode,
-        direct: () =>
-          fetch(`${baseUrl}/models`, {
-            headers: {
-              ...collectSafeCustomHeaders(target.headerOverrides),
-              Accept: 'application/json',
-              ...headers,
-            },
-          }),
-        proxy: () =>
-          fetch(resolveBffUrl('/api/models'), {
-            headers: attachBffAuthHeader({
-              Accept: 'application/json',
-              'X-Target-Base-URL': baseUrl,
-              ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-              ...headers,
+  let res: Response;
+  try {
+    res = await scheduleApiRequest(
+      { baseUrl, apiKey: target.apiKey, label: target.label || baseUrl },
+      undefined,
+      () =>
+        executeWithTransportFallback({
+          baseUrl,
+          channel: 'models',
+          transportMode: target.transportMode,
+          direct: () =>
+            fetch(`${baseUrl}/models`, {
+              headers: {
+                ...collectSafeCustomHeaders(target.headerOverrides),
+                Accept: 'application/json',
+                ...headers,
+              },
             }),
-          }),
-      }),
-  );
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          proxy: () =>
+            fetch(resolveBffUrl('/api/models'), {
+              headers: attachBffAuthHeader({
+                Accept: 'application/json',
+                'X-Target-Base-URL': baseUrl,
+                ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+                ...headers,
+              }),
+            }),
+        }),
+    );
+  } catch (error) {
+    const directHint = formatDirectTransportHint(baseUrl, error);
+    if (directHint) throw new Error(directHint);
+    throw error;
+  }
+  if (!res.ok) {
+    const bodyText = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+    const proxyHint = parseControlledProxyErrorText(res.status, bodyText, res.headers);
+    throw new Error(proxyHint ?? `HTTP ${res.status}`);
+  }
+  if (isHtmlResponse(res)) {
+    throw new Error(SPA_HTML_RESPONSE_ERROR);
+  }
   const data = await res.json();
   // 兼容三种返回形态：顶层数组 / {data:[]} / {models:[]}；元素可为字符串或 {id}
   const raw = Array.isArray(data)
@@ -134,7 +156,7 @@ export async function fetchModels(
   return {
     models: getFallbackModels(baseUrl),
     source: 'fallback',
-    error: (lastError as Error)?.message || 'unknown',
+    error: redactSecrets((lastError as Error)?.message || 'unknown'),
   };
 }
 
@@ -192,11 +214,33 @@ export async function testConnection(
         }),
     );
     if (!res.ok) {
-      const text = await res.text();
-      return { ok: false, status: res.status, errorBody: text.slice(0, 200) };
+      const text = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+      const proxyHint = parseControlledProxyErrorText(res.status, text, res.headers);
+      return {
+        ok: false,
+        status: res.status,
+        ...(proxyHint ? { error: proxyHint } : { errorBody: redactSecrets(text).slice(0, 200) }),
+      };
+    }
+    if (isHtmlResponse(res)) {
+      return { ok: false, status: res.status, error: SPA_HTML_RESPONSE_ERROR };
+    }
+    if (typeof res.json === 'function') {
+      try {
+        const parsed = await res.json();
+        if (!parsed || typeof parsed !== 'object') {
+          return { ok: false, status: res.status, error: '接口返回了非预期 JSON 结构' };
+        }
+      } catch {
+        return { ok: false, status: res.status, error: '接口返回了无法解析的非 JSON 响应' };
+      }
     }
     return { ok: true, status: res.status };
   } catch (e) {
-    return { ok: false, error: (e as Error)?.message ?? String(e) };
+    const directHint = formatDirectTransportHint(baseUrl, e);
+    return {
+      ok: false,
+      error: directHint ?? redactSecrets((e as Error)?.message ?? String(e)),
+    };
   }
 }

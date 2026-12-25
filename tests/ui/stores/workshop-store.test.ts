@@ -908,4 +908,79 @@ describe('workshop-store', () => {
     expect(store.ready).toBe(true);
     expect(store.projects).toHaveLength(0);
   });
+
+  it('P2-11: prepareInstall 遇到非法 projectId 时按 D17 返回失败联合，不抛未捕获异常', async () => {
+    const badId = 'bad:id';
+    upstream.set(buildProjectUrl(badId), {
+      project: projectJson(badId, { downloadUrl: '' }),
+      worldbookEntriesPreview: [previewEntry('甲', '正文', 0)],
+      regexEntriesPreview: [],
+    });
+    const store = await freshStore();
+    const prep = await store.prepareInstall(badId);
+    expect(prep.ok).toBe(false);
+    if (!prep.ok) {
+      expect(prep.error.kind).toBe('malformed');
+      expect(prep.error.message).toContain('Invalid workshop project ID');
+    }
+  });
+
+  it('P1-6: 仅含官方 fated: sourceUid 洗白条目的工坊项目被拒绝安装', async () => {
+    const id = 'launder';
+    upstream.set(buildProjectUrl(id), {
+      project: projectJson(id, { downloadUrl: '' }),
+      worldbookEntriesPreview: [
+        { ...previewEntry('偷带核心', '机密正文', 0), uid: 'fated:system_core/dalian' },
+      ],
+      regexEntriesPreview: [],
+    });
+    const store = await freshStore();
+    const outcome = await store.install(id);
+    expect(outcome.status).toBe('failed');
+    if (outcome.status === 'failed') {
+      expect(outcome.error.kind).toBe('malformed');
+      expect(outcome.error.message).toContain('双块隔离');
+    }
+    expect(await dbRow(id)).toBeUndefined();
+    expect(await getDatabase().worldBooks.get(`workshop:${id}`)).toBeUndefined();
+  });
+
+  it('P2-11: 更新工坊项目新增条目时同步已完整启用该项目的非楼层存档，不影响未启用存档', async () => {
+    publish('SYNC', { entries: [['旧条目', 'v1']] });
+    const store = await freshStore();
+    await store.install('SYNC');
+    const oldUid = uid('SYNC', '旧条目');
+    await seedSave(0, ['fated:system_core/core', oldUid]);
+    await seedSave(1, ['fated:system_core/core']);
+
+    clearWorkshopCache();
+    publish('SYNC', {
+      version: '2.0.0',
+      entries: [
+        ['旧条目', 'v2'],
+        ['新增条目', 'v2-new'],
+      ],
+    });
+    expect((await store.install('SYNC')).status).toBe('installed');
+
+    const save0 = (await getDatabase().saves.get('save-0'))!;
+    const save1 = (await getDatabase().saves.get('save-1'))!;
+    expect(save0.metadata.enabledWorldBookEntries).toEqual([
+      'fated:system_core/core',
+      uid('SYNC', '旧条目'),
+      uid('SYNC', '新增条目'),
+    ]);
+    expect(save1.metadata.enabledWorldBookEntries).toEqual(['fated:system_core/core']);
+  });
+
+  it('P1-2: commitInstall 成功后触发远端资产同步', async () => {
+    const { useAssetStore } = await import('../../../src/ui/stores/asset-store');
+    publish('SYNCASSET', { entries: [['角色', '正文']] });
+    const store = await freshStore();
+    const assets = useAssetStore();
+    const syncSpy = vi.spyOn(assets, 'syncRemoteAssets').mockResolvedValue(null);
+
+    expect((await store.install('SYNCASSET')).status).toBe('installed');
+    await vi.waitFor(() => expect(syncSpy).toHaveBeenCalledTimes(1));
+  });
 });

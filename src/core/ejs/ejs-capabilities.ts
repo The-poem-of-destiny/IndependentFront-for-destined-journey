@@ -528,9 +528,14 @@ function buildLore(input: EjsCapabilityInput): EjsLore {
    */
   const resolve = (a: string, b?: string): string | null => {
     if (!lookup) return null;
-    const first = String(a ?? '');
-    if (!first) return null;
-    return b === undefined ? lookup.get(first) : lookup.get(String(b), first);
+    if (b === undefined) {
+      const entryName = String(a ?? '');
+      return entryName ? lookup.get(entryName) : null;
+    }
+    const entryName = String(b ?? '');
+    if (!entryName) return null;
+    const bookName = String(a ?? '');
+    return lookup.get(entryName, bookName || undefined);
   };
 
   return {

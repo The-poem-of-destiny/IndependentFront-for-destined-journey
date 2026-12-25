@@ -7,7 +7,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Server } from 'node:http';
 import { createAdaptorServer } from '@hono/node-server';
+import {
+  attachCanaryUpgradeHandler,
+  CANARY_DEFAULT_MAX_NONCES_PER_BUCKET,
+  CANARY_PUBLIC_MAX_NONCES,
+  createCanaryStore,
+} from './plugin-canary';
 import { buildWebAppFromConfig, parseWebServerConfig } from './web-app';
 
 const entryDir = dirname(fileURLToPath(import.meta.url));
@@ -42,8 +49,15 @@ if (config.packServerUrl) {
 }
 
 const engineVersion = readEngineVersion();
-const app = buildWebAppFromConfig(config, engineVersion);
+const canaryStore = config.publicDeployMode
+  ? createCanaryStore({
+      maxNonces: CANARY_PUBLIC_MAX_NONCES,
+      maxNoncesPerBucket: CANARY_DEFAULT_MAX_NONCES_PER_BUCKET,
+    })
+  : createCanaryStore();
+const app = buildWebAppFromConfig(config, engineVersion, { canaryStore });
 const server = createAdaptorServer({ fetch: app.fetch, hostname: config.host });
+attachCanaryUpgradeHandler(server as Server, canaryStore);
 
 server.on('error', (err: NodeJS.ErrnoException) => {
   console.error('[web-server] 服务监听失败：', err.message);

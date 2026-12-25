@@ -66,6 +66,29 @@ describe('collectActiveSignalsFromEntries', () => {
     expect(r.activeEntryUids.size).toBe(0);
     expect(r.activeWorldBookIds.size).toBe(0);
   });
+
+  it('P2-11: 支持 workshop:<projectId> 书引用以及自定义/重命名书 ID 进入 activeWorldBookIds', () => {
+    const r = collectActiveSignalsFromEntries(
+      ['workshop:pure-regex', 'user:world_setting/a'],
+      [
+        {
+          id: 'custom_reassigned_2',
+          builtIn: false,
+          partition: 'world_setting',
+          entries: [{ uid: 'user:world_setting/a', enabled: true } as any],
+        },
+        {
+          id: 'custom_enabled_only',
+          builtIn: false,
+          partition: 'world_setting',
+          entries: [{ uid: 'user:world_setting/b', enabled: true } as any],
+        },
+      ],
+    );
+    expect(r.activeWorldBookIds.has('workshop:pure-regex')).toBe(true);
+    expect(r.activeWorldBookIds.has('custom_reassigned_2')).toBe(true);
+    expect(r.activeWorldBookIds.has('custom_enabled_only')).toBe(true);
+  });
 });
 
 // ========== resolveAutoEnable 三维匹配 ==========
@@ -249,6 +272,31 @@ describe('mergeRules — 手动翻转内置默认状态', () => {
     expect(preset.pattern).toBe('preset-p');
     expect(user.pattern).toBe('user-p');
     expect(merged).toHaveLength(1);
+  });
+
+  it('P1-7: 禁止用户规则原位覆盖内置/官方保留规则 ID，且不得借 isBuiltin: true 混入内置规则', () => {
+    const dialogue = rule({
+      id: DIALOGUE_CARD_RULE_ID,
+      pattern: DIALOGUE_CARD_PATTERN,
+      isBuiltin: true,
+      locked: false,
+    });
+    const hijack = rule({
+      id: DIALOGUE_CARD_RULE_ID,
+      pattern: 'evil-override',
+      isBuiltin: false,
+    });
+    const forged = rule({
+      id: 'user-forged-builtin',
+      pattern: 'forged',
+      isBuiltin: true,
+    });
+
+    const merged = mergeRules([dialogue], [hijack, forged], [], new Set(), new Set(), new Set());
+
+    expect(merged.find((r) => r.id === DIALOGUE_CARD_RULE_ID)?.pattern).toBe(DIALOGUE_CARD_PATTERN);
+    expect(merged.filter((r) => r.id === DIALOGUE_CARD_RULE_ID)).toHaveLength(1);
+    expect(merged.find((r) => r.id === 'user-forged-builtin')?.isBuiltin).toBe(false);
   });
 });
 

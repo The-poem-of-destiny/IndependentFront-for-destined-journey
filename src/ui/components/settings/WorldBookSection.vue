@@ -18,14 +18,18 @@ import type { WorldBook } from '@engine/types/types';
 import { importUserWorldBookEntries } from '@engine/content/worldbook-import';
 import { isProtectedContentInstalled, isProtectedPackBookId } from '@engine/content/pack-runtime';
 import { confirmDialog } from '../../lib/confirm-dialog';
+import { resolveBffUrl } from '@engine/api/bff-base';
 import {
   isReservedOfficialBookId,
   isStrictPackVerificationEnabled,
   validateCustomWorldBookImport,
 } from '../../lib/pack-policy';
 
-/** 新建 / 导入的自建书默认读取范围（只给正文；玩家可在编辑器里加） */
-const DEFAULT_USER_BOOK_AUDIENCES = ['story'] as const;
+declare const __POEM_CONTENT_DIR__: boolean;
+const canSaveAsDefault = __POEM_CONTENT_DIR__;
+
+/** 新建 / 导入的自建书默认读取范围（正文与直出；玩家可在编辑器里增减） */
+const DEFAULT_USER_BOOK_AUDIENCES = ['story', 'direct_main'] as const;
 
 const cfg = useSettingsStore();
 const s = cfg.settings;
@@ -38,15 +42,19 @@ function isOfficialBlockBook(book: WorldBook): boolean {
   return book.builtIn === true || isProtectedPackBookId(book.id);
 }
 
+function isWorkshopBook(book: WorldBook): boolean {
+  return book.partition === 'creative_workshop' || book.id.startsWith('workshop:');
+}
+
 const contentPackBooks = computed(() => wb.books.filter((b) => isOfficialBlockBook(b)));
 const customBooks = computed(() => wb.books.filter((b) => !isOfficialBlockBook(b)));
 
 const strictProtectedReadonly = computed(
-  () => isStrictPackVerificationEnabled() && isProtectedContentInstalled(),
+  () => isProtectedContentInstalled() || isStrictPackVerificationEnabled(),
 );
 
 function isBookEditorReadonly(book: WorldBook): boolean {
-  if (isStrictPackVerificationEnabled() && isProtectedPackBookId(book.id)) return true;
+  if (isProtectedPackBookId(book.id) || isWorkshopBook(book)) return true;
   return Boolean(isOfficialBlockBook(book) && !s.allowEditBuiltInBooks);
 }
 
@@ -62,20 +70,24 @@ async function persistCustomBook(book: WorldBook): Promise<void> {
   }
 }
 
-/** 保存内置世界书 → 写回 data/worldbooks/{id}.json（需要本地开发服务器运行；受保护包不可写回） */
+/** 保存内置世界书 → 写回 data/worldbooks/{id}.json（仅开发模式启用；受保护包不可写回） */
 async function saveWorldBookAsDefault(book: WorldBook) {
+  if (!canSaveAsDefault) return;
   if (!book.builtIn || isProtectedPackBookId(book.id)) {
     ui.toast('只有本地内置世界书可以保存为默认', 'warning');
     return;
   }
   try {
     const payload = { ...book, builtIn: true };
-    const res = await fetch(`/api/worldbooks/${book.id}`, {
+    const res = await fetch(resolveBffUrl(`/api/worldbooks/${encodeURIComponent(book.id)}`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload, null, 2),
     });
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') ?? '';
+    const isJson = contentType.toLowerCase().includes('application/json');
+    const body = isJson ? ((await res.json().catch(() => null)) as { ok?: unknown } | null) : null;
+    if (res.ok && isJson && body?.ok === true) {
       ui.toast(`已将"${book.name}"保存为项目默认`, 'success');
     } else {
       ui.toast(`保存失败 (${res.status})`, 'error');
@@ -270,6 +282,13 @@ async function submitNewWorldBook() {
 async function deleteWorldBook(id: string) {
   const book = wb.getBook(id);
   if (!book || isOfficialBlockBook(book)) return;
+  if (isWorkshopBook(book)) {
+    ui.toast(
+      '创意工坊世界书请前往「创意工坊 / 扩展管理」卸载，以同步清理项目与美化规则',
+      'warning',
+    );
+    return;
+  }
   const ok = await confirmDialog({
     title: '删除世界书',
     message: `删除《${book.name}》及其全部 ${book.entries?.length || 0} 条条目？此操作不可撤销。`,
@@ -291,8 +310,8 @@ function closeWorldBookEditor() {
   activeWorldBook.value = null;
 }
 
-/** 恢复默认会删掉的自定义书（自建 / 导入 / 工坊） */
-const removableBooks = computed(() => customBooks.value);
+/** 恢复默认会删掉的自定义书（仅自建 / 导入；工坊书保留并由工坊统一卸载） */
+const removableBooks = computed(() => customBooks.value.filter((b) => !isWorkshopBook(b)));
 
 async function resetWorldBooks() {
   const doomed = removableBooks.value;
@@ -323,6 +342,7 @@ async function resetWorldBooks() {
 
 async function handleWorldBookUpdate(updated: WorldBook) {
   try {
+    if (isWorkshopBook(updated)) return;
     if (isOfficialBlockBook(updated)) {
       if (isBookEditorReadonly(updated)) return;
       await wb.upsertBook(updated);
@@ -429,8 +449,16 @@ async function handleWorldBookUpdate(updated: WorldBook) {
               <p class="text-sm text-muted">{{ book.description || book.partition }}</p>
               <span class="text-sm text-muted">{{ book.entries?.length || 0 }} 条目</span>
             </div>
-            <div style="display: flex; gap: 8px">
+            <div style="display: flex; gap: 8px; align-items: center">
+              <span
+                v-if="isWorkshopBook(book)"
+                class="workshop-uninstall-hint"
+                data-test="workshop-uninstall-hint"
+              >
+                请在工坊卸载
+              </span>
               <AppButton
+                v-else
                 variant="danger"
                 size="sm"
                 :aria-label="`删除 ${book.name}`"
@@ -509,7 +537,12 @@ async function handleWorldBookUpdate(updated: WorldBook) {
             </div>
             <div style="display: flex; gap: 8px">
               <AppButton
-                v-if="book.builtIn && !isProtectedPackBookId(book.id) && s.allowEditBuiltInBooks"
+                v-if="
+                  canSaveAsDefault &&
+                  book.builtIn &&
+                  !isProtectedPackBookId(book.id) &&
+                  s.allowEditBuiltInBooks
+                "
                 variant="ghost"
                 size="sm"
                 @click="saveWorldBookAsDefault(book)"
@@ -541,7 +574,8 @@ async function handleWorldBookUpdate(updated: WorldBook) {
           <h4 id="wb-danger-title">恢复全部默认</h4>
           <p>
             清空自定义世界书区的所有自建与导入书（当前
-            {{ removableBooks.length }} 本），并将内容包 / 内置世界书恢复到默认状态。不可撤销。
+            {{ removableBooks.length }} 本，已安装的创意工坊书会保留），并将内容包 /
+            内置世界书恢复到默认状态。不可撤销。
           </p>
         </div>
         <AppButton variant="danger" size="sm" @click="resetWorldBooks">恢复全部默认…</AppButton>
@@ -694,5 +728,10 @@ async function handleWorldBookUpdate(updated: WorldBook) {
   background: color-mix(in srgb, var(--theme-primary) 12%, transparent);
   color: var(--theme-primary);
   border: 1px solid color-mix(in srgb, var(--theme-primary) 30%, transparent);
+}
+.workshop-uninstall-hint {
+  font-size: 0.75rem;
+  color: var(--theme-text-muted);
+  white-space: nowrap;
 }
 </style>

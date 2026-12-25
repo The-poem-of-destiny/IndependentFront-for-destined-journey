@@ -44,6 +44,12 @@ const STATUS_LABELS: Record<PluginEntryView['status'], string> = {
 };
 
 const listing = computed(() => plugins.listing);
+const isWebDeploy = import.meta.env.VITE_WEB_DEPLOY === 'true';
+const isPublicDeploy = computed(
+  () =>
+    isWebDeploy ||
+    (listing.value !== null && !listing.value.enabled && listing.value.reason === 'public-deploy'),
+);
 const selfCheckFailed = computed(
   () => plugins.selfCheck !== null && plugins.selfCheck !== 'running' && !plugins.selfCheck.ok,
 );
@@ -177,9 +183,16 @@ async function loadSaves() {
 }
 
 onMounted(() => {
-  void rescan();
-  // 打开管理页就是「首次需要」（决策 9）：没装插件也要让玩家看到这台机器过不过得了自检
-  void plugins.ensureSelfCheck();
+  void (async () => {
+    await rescan();
+    // 公网 Web 部署（或无同源本地插件服务）且本机未安装任何本地插件时，不自动发起金丝雀自检，
+    // 避免纯静态/跨子域拓扑报错卡顿及公网多租户无谓消耗金丝雀配额；已装插件或本地版照常自动自检。
+    const unavailableWithoutInstalled =
+      plugins.records.length === 0 && (isPublicDeploy.value || plugins.listingError !== null);
+    if (!unavailableWithoutInstalled) {
+      void plugins.ensureSelfCheck();
+    }
+  })();
   void loadSaves();
 });
 </script>
@@ -192,6 +205,7 @@ onMounted(() => {
         <p>第三方插件在隔离的窗口里运行，安装与按存档启用都要先确认风险。</p>
       </div>
       <AppButton
+        v-if="!isPublicDeploy"
         variant="secondary"
         size="sm"
         :loading="scanning"
@@ -210,6 +224,12 @@ onMounted(() => {
           文件夹尚不存在。创建它并放入插件后点「重新扫描」。
         </span>
       </template>
+      <template v-else-if="isPublicDeploy">
+        <span class="plugin-folder-label">网页在线版</span>
+        <span class="plugin-folder-hint">
+          公网网页版不开放服务器本地插件目录扫描；如需加载第三方本地插件，请使用桌面或便携版。
+        </span>
+      </template>
       <template v-else-if="listing && !listing.enabled">
         <span class="plugin-folder-label">本地插件文件夹不可用</span>
         <span class="plugin-folder-error" role="alert">{{ listing.message }}</span>
@@ -223,14 +243,20 @@ onMounted(() => {
 
     <p v-if="scanError" class="plugin-error" role="alert">重新扫描失败：{{ scanError }}</p>
 
-    <PluginSelfCheckPanel />
+    <PluginSelfCheckPanel
+      v-if="!isPublicDeploy || plugins.records.length > 0 || plugins.selfCheck !== null"
+    />
 
     <p v-if="selfCheckFailed" class="plugin-error" data-testid="plugin-disabled-notice">
       启动自检未通过，所有插件暂不运行；可以照常安装与配置，修好后点「重新检查」。
     </p>
 
     <div v-if="plugins.entries.length === 0" class="plugin-empty">
-      还没有发现插件。把插件文件夹放进上面的本地插件文件夹后点「重新扫描」。
+      {{
+        isPublicDeploy
+          ? '当前网页环境未安装本地插件。'
+          : '还没有发现插件。把插件文件夹放进上面的本地插件文件夹后点「重新扫描」。'
+      }}
     </div>
     <ul v-else class="plugin-list">
       <li

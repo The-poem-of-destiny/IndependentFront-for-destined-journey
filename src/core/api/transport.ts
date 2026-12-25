@@ -1,7 +1,14 @@
 import type { ApiEndpoint } from '../types/types';
 import type { JsonObject, LlmProtocol } from '../types/types-api';
 import { resolveBffUrl } from './bff-base';
-import { attachBffAuthHeader, executeWithTransportFallback } from './direct-transport';
+import {
+  attachBffAuthHeader,
+  executeWithTransportFallback,
+  formatDirectTransportHint,
+  isHtmlResponse,
+  parseControlledProxyErrorText,
+  SPA_HTML_RESPONSE_ERROR,
+} from './direct-transport';
 import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
 
 export interface LlmTransportRequest {
@@ -149,23 +156,38 @@ export async function fetchLlmModels(
   // Bound pagination so a malformed provider cannot keep the settings UI in an infinite loop.
   for (let page = 0; page < 20; page++) {
     const query = pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : '';
-    const response = await executeWithTransportFallback({
-      baseUrl: endpoint.baseUrl,
-      channel: `llm:${protocol}`,
-      transportMode: endpoint.transportMode,
-      signal,
-      direct: () =>
-        fetch(directModelsUrl(protocol, endpoint, pageToken), {
-          headers: buildDirectLlmHeaders(endpoint, false),
-          signal,
-        }),
-      proxy: () =>
-        fetch(resolveBffUrl(`/api/llm/${protocol}/models${query}`), {
-          headers: attachBffAuthHeader(buildLlmTransportHeaders(endpoint, false)),
-          signal,
-        }),
-    });
-    if (!response.ok) throw new Error(`Model list HTTP ${response.status}`);
+    let response: Response;
+    try {
+      response = await executeWithTransportFallback({
+        baseUrl: endpoint.baseUrl,
+        channel: `llm:${protocol}`,
+        transportMode: endpoint.transportMode,
+        signal,
+        direct: () =>
+          fetch(directModelsUrl(protocol, endpoint, pageToken), {
+            headers: buildDirectLlmHeaders(endpoint, false),
+            signal,
+          }),
+        proxy: () =>
+          fetch(resolveBffUrl(`/api/llm/${protocol}/models${query}`), {
+            headers: attachBffAuthHeader(buildLlmTransportHeaders(endpoint, false)),
+            signal,
+          }),
+      });
+    } catch (error) {
+      const directHint = formatDirectTransportHint(endpoint.baseUrl, error);
+      if (directHint) throw new Error(directHint);
+      throw error;
+    }
+    if (!response.ok) {
+      const bodyText =
+        typeof response.text === 'function' ? await response.text().catch(() => '') : '';
+      const proxyHint = parseControlledProxyErrorText(response.status, bodyText, response.headers);
+      throw new Error(proxyHint ?? `Model list HTTP ${response.status}`);
+    }
+    if (isHtmlResponse(response)) {
+      throw new Error(SPA_HTML_RESPONSE_ERROR);
+    }
     const raw = (await response.json()) as Record<string, unknown>;
     const data = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : [];
     models.push(

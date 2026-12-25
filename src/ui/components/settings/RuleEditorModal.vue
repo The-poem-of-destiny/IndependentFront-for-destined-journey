@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import type { BeautifierRule } from '@engine/types/types';
+import { turnCardEnabled } from '../../lib/turn-route';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import BeautifiedNarrative from '../game/BeautifiedNarrative.vue';
@@ -127,7 +128,12 @@ function handleSave() {
         <p class="form-hint" style="margin-top: 2px">输入测试文本查看匹配效果</p>
       </label>
       <div v-if="previewState === 'matched'" class="preview-box">
-        <BeautifiedNarrative :text="testInput" :rules="[previewRule]" force />
+        <BeautifiedNarrative
+          :floor="turnCardEnabled"
+          :text="testInput"
+          :rules="[previewRule]"
+          force
+        />
       </div>
       <div v-else-if="previewState === 'invalid'" class="preview-box preview-error">
         正则表达式有误

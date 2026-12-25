@@ -7,6 +7,7 @@ import {
   buildWorkshopEnableOptions,
   isWorkshopProjectEnabled,
   selectedWorkshopProjectIds,
+  syncNonFloorWorkshopTokens,
   workshopTokensFor,
   type WorkshopEnableOption,
 } from '../../../src/ui/lib/workshop-enable';
@@ -166,5 +167,42 @@ describe('applyWorkshopSelection', () => {
   it('往返: apply → selected 回读一致', () => {
     const tokens = applyWorkshopSelection(['fated:system_core/dalian'], options, ['p1', 'p2']);
     expect(selectedWorkshopProjectIds(options, tokens)).toEqual(['p1', 'p2']);
+  });
+
+  it('P2-11: 纯正则工坊项目写入 workshop:<projectId> 并在非楼层存档往返保持启用', () => {
+    const pureRegex = buildWorkshopEnableOptions(
+      [project('p3')],
+      [],
+      [{ id: 'workshop-rule:p3:r1' } as any],
+    );
+    expect(pureRegex[0].hasRules).toBe(true);
+    const tokens = applyWorkshopSelection(['fated:system_core/core'], pureRegex, ['p3']);
+    expect(tokens).toEqual(['fated:system_core/core', 'workshop:p3']);
+    expect(selectedWorkshopProjectIds(pureRegex, tokens)).toEqual(['p3']);
+    // 取消勾选时连同 workshop: 引用一起清除
+    expect(applyWorkshopSelection(tokens, pureRegex, [])).toEqual(['fated:system_core/core']);
+  });
+
+  it('P2-11: syncNonFloorWorkshopTokens 在工坊更新新增条目时保持原已启用存档同步启用', () => {
+    const oldTokens = ['fated:system_core/core', uid('p1', 'a'), uid('p1', 'b')];
+    const nextUids = [uid('p1', 'a'), uid('p1', 'b'), uid('p1', 'c')];
+    const synced = syncNonFloorWorkshopTokens(
+      oldTokens,
+      'p1',
+      [uid('p1', 'a'), uid('p1', 'b')],
+      nextUids,
+      false,
+    );
+    expect(synced).toEqual(['fated:system_core/core', ...nextUids]);
+
+    // 未启用该项目的存档保持原样不误启用
+    const untouched = syncNonFloorWorkshopTokens(
+      ['fated:system_core/core'],
+      'p1',
+      [uid('p1', 'a')],
+      nextUids,
+      false,
+    );
+    expect(untouched).toEqual(['fated:system_core/core']);
   });
 });

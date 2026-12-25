@@ -77,7 +77,10 @@ export async function compilePreset(
           enabled: enabled.map((e) => e.id),
           user: base.user,
           character: base.character,
-          lore: base.lore.map(({ id, content }) => ({ id, content })),
+          lore: base.lore.map(({ id, content }) => ({
+            id,
+            content: applyNsfwMode(content, explicit),
+          })),
         }),
       )
     : undefined;

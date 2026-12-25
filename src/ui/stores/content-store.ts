@@ -45,6 +45,7 @@ import {
   getRuntimePackBooks,
   getRuntimePackPresets,
   installRuntimePack,
+  isProtectedContentInstalled,
   setRuntimePackBooks,
   setRuntimePackPresets,
   overlayRows,
@@ -78,6 +79,15 @@ import {
   extractEncryptedEnvelopeCandidate,
   isStrictPackVerificationEnabled,
 } from '../lib/pack-policy';
+import {
+  isWorkshopBeautifierRuleId,
+  isWorkshopWorldBookRow,
+  sanitizeCreatePresetData,
+  sanitizeProtectedBackground,
+  sanitizeProtectedCatalogItem,
+} from '@engine/content/pack-policy-runtime';
+import { invalidateAllDirectContexts } from '@engine/prompts/direct-context-session';
+import { clearEjsBackendCache } from '@engine/ejs/ejs-backend';
 import {
   createPackLeaseScheduler,
   isPackAccessDenied,
@@ -312,6 +322,7 @@ export function setActivePackRecord(
   installRuntimePack(protectedPack ? decrypted : record?.payload, protectedPack, {
     bookIds: record?.ownedBookIds,
     presetIds: record?.ownedPresetIds,
+    beautifierRuleIds: record?.ownedBeautifierRuleIds,
   });
   // 同步 pack 美化规则 provider（D20：pack 规则走 provider 内存层）。
   // 传 null = 占位态，beautifier-store 回落占位文件。
@@ -663,9 +674,93 @@ export function resetContentRegistryLoadedForTests(): void {
  * 🔴 光调 `seedPlaceholderRegistry()` 只把注册表清成空骨架——那会让卸载后的捏人页/地图页
  * 拿到八个 `undefined`（连地图也退成空包）。这里重置 memo 再跑一轮，把占位 JSON 灌回去。
  */
+async function syncBrandingRuntime(): Promise<void> {
+  try {
+    const { applyBranding, getBranding } = await import('../branding-defaults');
+    applyBranding(getBranding());
+  } catch {
+    /* 品牌模块加载失败不影响内容包主流程 */
+  }
+}
+
+function scrubWizardDraftProtectedFields(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem('createWizardDraft_v1');
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const next: Record<string, unknown> = { ...parsed };
+    for (const key of ['equipments', 'items', 'skills'] as const) {
+      if (Array.isArray(next[key])) {
+        next[key] = (next[key] as Array<Record<string, unknown>>).map((item) =>
+          sanitizeProtectedCatalogItem(item as any),
+        );
+      }
+    }
+    if (next.background && typeof next.background === 'object') {
+      next.background = sanitizeProtectedBackground(next.background as any);
+    }
+    if ('openingPromptDraftBase' in next) {
+      next.openingPromptDraftBase = null;
+    }
+    localStorage.setItem('createWizardDraft_v1', JSON.stringify(next));
+  } catch {
+    /* localStorage 不可用或草稿损坏时忽略 */
+  }
+}
+
+async function purgeSessionProtectedArtifacts(isDisposed?: () => boolean): Promise<void> {
+  scrubWizardDraftProtectedFields();
+  try {
+    const { clearWorkshopCache } = await import('../lib/workshop-client');
+    clearWorkshopCache();
+  } catch {
+    /* ignore */
+  }
+  try {
+    const db = getDatabase();
+    await db.transaction('rw', db.worldBooks, db.beautifierRules, db.workshopProjects, async () => {
+      const books = await db.worldBooks.toArray();
+      const wbIds = books.filter((b) => isWorkshopWorldBookRow(b)).map((b) => b.id);
+      if (wbIds.length > 0) await db.worldBooks.bulkDelete(wbIds);
+      const rules = await db.beautifierRules.toArray();
+      const ruleIds = rules.filter((r) => isWorkshopBeautifierRuleId(r.id)).map((r) => r.id);
+      if (ruleIds.length > 0) await db.beautifierRules.bulkDelete(ruleIds);
+      await db.workshopProjects.clear();
+    });
+    if (!isDisposed?.() && getActivePinia?.()) {
+      const [{ useWorkshopStore }, { useWorldBookStore }, { useBeautifierStore }] =
+        await Promise.all([
+          import('./workshop-store'),
+          import('./worldbook-store'),
+          import('./beautifier-store'),
+        ]);
+      if (!isDisposed?.() && getActivePinia?.()) {
+        await useWorkshopStore().hydrate?.();
+        await useWorldBookStore().hydrate?.();
+        await useBeautifierStore().hydrate?.();
+      }
+    }
+  } catch (error) {
+    console.warn('[content-pack] 清理已装创意工坊内容失败:', error);
+  }
+  try {
+    const db = getDatabase();
+    const presets = await db.createPresets.toArray();
+    const dirty = presets
+      .map((row) => ({ ...row, data: sanitizeCreatePresetData(row.data) }))
+      .filter((cleaned, idx) => JSON.stringify(cleaned) !== JSON.stringify(presets[idx]));
+    if (dirty.length > 0) await db.createPresets.bulkPut(dirty);
+  } catch {
+    /* ignore */
+  }
+}
+
 async function reloadContentRegistryPlaceholders(): Promise<void> {
   resetContentRegistryLoadedForTests();
   await ensureContentRegistryLoaded();
+  await syncBrandingRuntime();
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -783,12 +878,28 @@ export const useContentStore = defineStore('content', () => {
     generation++;
     scheduler.stop();
   });
+  let lastDiscordUserId: string | null = discordSession.value?.user?.id ?? null;
   watch(
     discordAuthRevision,
     () => {
+      const nextUserId = discordSession.value?.user?.id ?? null;
+      const loggedOutOrSwitched =
+        (lastDiscordUserId !== null && nextUserId !== lastDiscordUserId) ||
+        (nextUserId !== null &&
+          !!activePackRecord?.boundUserId &&
+          activePackRecord.boundUserId !== nextUserId);
+      lastDiscordUserId = nextUserId;
       generation++;
-      if (!activePackRecord?.encryptedEnvelope) return;
+      if (!activePackRecord?.encryptedEnvelope) {
+        if (loggedOutOrSwitched && isProtectedContentInstalled()) {
+          void purgeSessionProtectedArtifacts(() => disposed);
+        }
+        return;
+      }
       lockActivePack();
+      if (loggedOutOrSwitched) {
+        void purgeSessionProtectedArtifacts(() => disposed);
+      }
       // Let an obsolete in-flight operation settle before restoring the same account.
       void (renewPromise ?? Promise.resolve())
         .catch(() => {})
@@ -857,7 +968,10 @@ export const useContentStore = defineStore('content', () => {
     if (!row || (!row.encryptedEnvelope && row.source !== 'legacy-locked')) return;
     if (leaseState.value === reason && !getActivePackPayload()) return;
     setActivePackRecord(row);
+    invalidateAllDirectContexts();
+    clearEjsBackendCache();
     seedPlaceholderRegistry();
+    void syncBrandingRuntime();
     leaseState.value = reason;
     contentStatus.value = 'placeholder';
     void reloadContentRegistryPlaceholders();
@@ -890,6 +1004,7 @@ export const useContentStore = defineStore('content', () => {
     syncPackMetadata(row);
     seedPlaceholderRegistry();
     setContentRegistry({ ...getContentRegistry(), ...packRegistryFaces(pack) });
+    void syncBrandingRuntime();
     leaseState.value = 'ACTIVE_UNLOCKED';
     leaseError.value = null;
     contentStatus.value = 'pack';
@@ -1689,6 +1804,14 @@ export const useContentStore = defineStore('content', () => {
           ...embedded,
         ]),
       ];
+      const ownedBeautifierRuleIds = [
+        ...new Set([
+          ...(previous?.ownedBeautifierRuleIds ??
+            previous?.payload?.beautifierRules?.rules?.map((r) => r.id) ??
+            []),
+          ...(pack.beautifierRules?.rules ?? []).map((r) => r.id),
+        ]),
+      ];
       const row: ContentPackRecord = {
         packId: pack.packId,
         packVersion: pack.packVersion,
@@ -1699,6 +1822,7 @@ export const useContentStore = defineStore('content', () => {
         expiresAt: envelope.expiresAt,
         ownedBookIds,
         ownedPresetIds,
+        ownedBeautifierRuleIds,
       };
       const db = getDatabase();
       await db.transaction(
@@ -1707,6 +1831,7 @@ export const useContentStore = defineStore('content', () => {
           db.contentPacks,
           db.worldBooks,
           db.presets,
+          db.beautifierRules,
           db.saves,
           db.promptSessions,
           db.debugTurns,
@@ -1720,6 +1845,9 @@ export const useContentStore = defineStore('content', () => {
               await db.worldBooks.delete(id);
           }
           await db.presets.bulkDelete(ownedPresetIds);
+          if (ownedBeautifierRuleIds.length > 0) {
+            await db.beautifierRules.bulkDelete(ownedBeautifierRuleIds);
+          }
           await db.promptSessions.clear();
           await db.debugTurns.clear();
           await db.combatSandboxes.clear();
@@ -1767,6 +1895,13 @@ export const useContentStore = defineStore('content', () => {
       // Unmount synchronously, before the first disk await or any late renewal response.
       lockActivePack();
       await purgeProtectedPackPlaintext();
+      await purgeSessionProtectedArtifacts(() => disposed);
+      try {
+        const { clearTurnPreferencesByScope } = await import('../lib/turn-presets');
+        await clearTurnPreferencesByScope(row.packId);
+      } catch (reason) {
+        console.warn('[content-pack] 清理受保护预设偏好失败:', reason);
+      }
       await getDatabase().contentPacks.delete(row.packId);
       savePackKeyLease(null);
       setActivePackRecord(null);

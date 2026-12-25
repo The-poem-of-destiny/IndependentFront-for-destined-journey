@@ -237,12 +237,13 @@ function makeStore() {
 
 const TEST_ATTRIBUTES = ['力量', '敏捷', '体质', '智力', '精神'];
 
-/** 补齐建档必填的难度与命定核心（最终持久化边界会聚合校验它们） */
+/** 补齐建档必填的难度、起始地点与命定核心（最终持久化边界会聚合校验它们） */
 function fillRequiredChoices(store: ReturnType<typeof useCreateStore>) {
   if (!store.systemCoreEntries.some((e) => e.uid === FIXTURE_CORE_UID)) {
     store.systemCoreEntries = [...store.systemCoreEntries, FIXTURE_CORE_ENTRY];
   }
   store.selectDifficulty('normal');
+  if (!store.startLocation) store.startLocation = FIXTURE_START_LOCATION;
   store.selectSystemCoreEntry(FIXTURE_CORE_UID);
 }
 
@@ -1982,6 +1983,7 @@ function setupPlotStore() {
   store.plotMode = 'main';
   store.name = '艾琳';
   store.selectDifficulty('normal');
+  if (!store.startLocation) store.startLocation = FIXTURE_START_LOCATION;
   store.selectSystemCoreEntry(FIXTURE_CORE_UID);
   allocateBasePoints(store);
   return store;
@@ -2019,7 +2021,7 @@ describe('原卡楼层建档', () => {
     expect(store.currentStep).toBe(7);
   });
 
-  it('优先采用内容包目录，同名同 id 装备可独立选择，缺少的技能才加载远程分组', async () => {
+  it('优先采用内容包目录，同名同 id 装备可独立选择，且不向外部 CDN 回落请求', async () => {
     const { getContentRegistry, ensureContentRegistryLoaded } =
       await import('../../../src/ui/stores/content-store');
     await ensureContentRegistryLoaded();
@@ -2044,9 +2046,8 @@ describe('原卡楼层建档', () => {
     store.activeCategory = 'item';
     expect(store.filteredPool).toEqual(FIXTURE_ITEM_POOL);
     store.activeCategory = 'skill';
-    await vi.waitFor(() => expect(store.filteredPool[0]?.name).toBe('占位技'));
-    expect(fallback).toHaveBeenCalledTimes(1);
-    expect(fallback).toHaveBeenCalledWith(expect.stringMatching(/\/skills\.json$/));
+    expect(store.filteredPool).toEqual([]);
+    expect(fallback).not.toHaveBeenCalled();
   });
 
   it('快速重复提交只建一个楼层档，回调成功后再清草稿', async () => {
@@ -2231,7 +2232,7 @@ describe('原卡楼层建档', () => {
       book('character', 'character', 'old:character/one', true),
       book('system_core', 'system_core', 'old:system_core/one', true),
       book('custom', 'character', 'user:character/one', false),
-      book('workshop', 'creative_workshop', FIXTURE_WORKSHOP_UIDS[0], false),
+      book('workshop:p1', 'creative_workshop', FIXTURE_WORKSHOP_UIDS[0], false),
     ];
     const local = [
       book('character', 'character', 'local:character/one', true),
@@ -2239,9 +2240,27 @@ describe('原卡楼层建档', () => {
     ];
     const db = getDatabase();
     await db.worldBooks.bulkPut(old);
+    await db.workshopProjects.put({
+      id: 'p1',
+      rootProjectId: 'p1',
+      name: '工坊扩展',
+      description: '',
+      version: '1.0.0',
+      authorName: '作者',
+      tags: ['扩展'],
+      downloadUrl: '',
+      fileSize: 0,
+      installState: 'installed',
+      installedVersion: '1.0.0',
+      installedAt: 1,
+      fetchedAt: 1,
+      droppedNotes: [],
+      updatedAt: 1,
+    });
     try {
       const wb = useWorldBookStore();
       await wb.hydrate();
+      await useWorkshopStore().hydrate();
       setContentRegistry({
         ...getContentRegistry(),
         characters: [
@@ -2268,6 +2287,7 @@ describe('原卡楼层建档', () => {
       expect(store.characterEntries.map((e) => e.uid)).toEqual(['user:character/one']);
       store.selectSystemCoreEntry('local:system_core/one');
       store.enabledCharacterDefinitionIds = new Set(['guide']);
+      store.toggleWorkshopProject('p1');
       const data = store.buildTurnCreation('new');
       expect(data.characters[0].keys).toEqual(['local:character/one']);
       expect(data.core?.content).toBe('local:system_core/one');
@@ -2279,7 +2299,7 @@ describe('原卡楼层建档', () => {
         'character',
         'custom',
         'system_core',
-        'workshop',
+        'workshop:p1',
       ]);
       expect(books.flatMap((b) => b.entries).map((e) => e.uid)).toEqual(
         expect.arrayContaining([
@@ -2292,6 +2312,7 @@ describe('原卡楼层建档', () => {
       expect(await db.worldBooks.bulkGet(old.map((b) => b.id))).toEqual(old);
     } finally {
       await db.worldBooks.bulkDelete(old.map((b) => b.id));
+      await db.workshopProjects.delete('p1');
     }
   });
 
@@ -3136,27 +3157,42 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     const mk = (id: string) => ({ ...FIXTURE_EQUIPMENT_POOL[0], id });
     draft.equipments = [mk('e_剑类_铁剑'), mk('e_剑类_旧剑'), mk('custom_equipment_ab12')];
     localStorage.setItem(WIZARD_DRAFT_KEY, JSON.stringify(draft));
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string) => ({
-        text: async () =>
-          url.includes('equipments')
-            ? JSON.stringify({ 剑类: [{ name: '铁剑', type: '武器', cost: 10 }] })
-            : '{}',
-      })) as any,
-    );
-    try {
-      const store = makeStore();
-      expect(store.selectedEquipments).toHaveLength(3); // 目录未到时不判
-      await vi.waitFor(() =>
-        expect(store.selectedEquipments.map((e) => e.id)).toEqual([
-          'e_剑类_铁剑',
-          'custom_equipment_ab12',
-        ]),
-      );
-    } finally {
-      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })) as any);
-    }
+    // 先把目录置空验证「目录未到时不误判丢弃」
+    setContentRegistry({
+      catalog: { ...FIXTURE_CATALOG, equipmentPool: [], itemPool: [], skillPool: [] },
+      locations: undefined,
+      bloodlines: undefined,
+      namePools: undefined,
+      markers: undefined,
+      branding: { era: FIXTURE_ERA },
+      imageDialects: undefined,
+      randomEvents: undefined,
+      remoteAssets: undefined,
+      mapPack: undefined,
+    });
+    setActivePinia(createPinia());
+    const store = useCreateStore();
+    expect(store.selectedEquipments).toHaveLength(3); // 目录未到时不判
+    setContentRegistry({
+      catalog: {
+        ...FIXTURE_CATALOG,
+        equipmentPool: [{ ...FIXTURE_EQUIPMENT_POOL[0], id: 'e_剑类_铁剑', name: '铁剑' }],
+      },
+      locations: undefined,
+      bloodlines: undefined,
+      namePools: undefined,
+      markers: undefined,
+      branding: { era: FIXTURE_ERA },
+      imageDialects: undefined,
+      randomEvents: undefined,
+      remoteAssets: undefined,
+      mapPack: undefined,
+    });
+    await store.initContent(true);
+    expect(store.selectedEquipments.map((e) => e.id)).toEqual([
+      'e_剑类_铁剑',
+      'custom_equipment_ab12',
+    ]);
   });
 
   it('clearDraft 清除草稿键', () => {
@@ -4028,6 +4064,43 @@ describe('applyPresetData 人设范围（persona）', () => {
     const store = makeStore();
     expect(store.applyPresetData(data, 'persona')).toBe(MAX_START_LEVEL + 5);
     expect(store.level).toBe(MAX_START_LEVEL);
+  });
+
+  it('P3-1: 名单已加载后应用预设会裁剪失效的角色 UID / 定义 ID，并容忍非数组与损坏自制条目', async () => {
+    const store = makeStore();
+    await store.loadWorldBookEntries();
+    const base = store.getCurrentPresetData();
+    const malformed = {
+      id: 'p-bad',
+      name: '损坏预设',
+      createdAt: 1,
+      updatedAt: 1,
+      ...base,
+      equipments: 'not-an-array' as any,
+      items: [
+        { id: 'custom_item_bad', name: '', category: 'item', cost: -5 } as any,
+        {
+          id: 'custom_item_ok',
+          name: '自制回血药',
+          category: 'item',
+          type: '消耗品',
+          rarity: 'common',
+          tag: [],
+          effect: { 回复: '10' },
+          description: '回血',
+          cost: 10,
+          quantity: 1,
+        },
+      ],
+      skills: null as any,
+      enabledCharacterEntryUids: ['placeholder:character/gone'],
+      enabledCharacterDefinitionIds: ['nonexistent-char-def'],
+    };
+
+    expect(() => store.applyPresetData(malformed)).not.toThrow();
+    expect(store.enabledCharacterEntryUids.size).toBe(0);
+    expect(store.enabledCharacterDefinitionIds.size).toBe(0);
+    expect(store.selectedItems.map((i) => i.id)).toEqual(['custom_item_ok']);
   });
 });
 

@@ -32,8 +32,11 @@ import type { FullBackup } from '@engine/persistence/database';
 import {
   CLEAR_ALL_LOCKED_MESSAGE,
   FULL_IMPORT_LOCKED_MESSAGE,
+  SAVE_TAB_LOCKED_MESSAGE,
   findSavesLockedElsewhere,
+  isSaveLockedElsewhere,
 } from '../../lib/save-tab-lock';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 // 经验档位读取（loadExperienceMode）走静态导入：与 loadSceneUsage 的动态 import 并存时，
 // Vitest 的 vi.mock 对同一模块的多次动态 import 有竞态（挂起到环境拆除、dexie 加载失败），
 // 静态 import 由 vi.mock 稳定拦截，规避之（2026-08-24）。
@@ -53,6 +56,8 @@ onMounted(() => {
 });
 
 const showClearConfirm = ref(false);
+const showResetPrefsConfirm = ref(false);
+const resettingPrefs = ref(false);
 const storageInfo = ref<{ used: number; quota: number; pct: number } | null>();
 async function loadStorageUsage() {
   try {
@@ -129,6 +134,10 @@ async function loadFloorExperience(saveId: string) {
 async function saveFloorExperience(saveId: string, mode: 'normal' | 'easy') {
   const head = modeHead.value;
   if (!head || modeSaving.value || mode === experienceMode.value) return;
+  if (await isSaveLockedElsewhere(saveId)) {
+    ui.toast(SAVE_TAB_LOCKED_MESSAGE, 'warning', 6000);
+    return;
+  }
   modeSaving.value = true;
   const store = new FloorStore();
   try {
@@ -203,6 +212,10 @@ async function changeExperienceMode(mode: 'normal' | 'easy') {
     return saveContext.value ? saveFloorExperience(saveContext.value, mode) : undefined;
   const saveId = ui.activeSaveId;
   if (!saveId) return;
+  if (await isSaveLockedElsewhere(saveId)) {
+    ui.toast(SAVE_TAB_LOCKED_MESSAGE, 'warning', 6000);
+    return;
+  }
   const next = mode === 'easy' ? 'easy' : 'normal';
   try {
     const { persistExperienceMode } = await import('@engine/state/save-profile');
@@ -267,6 +280,11 @@ onMounted(loadSceneUsage);
 async function cleanSceneImages() {
   const saveId = saveContext.value;
   if (!saveId) return;
+  if (await isSaveLockedElsewhere(saveId)) {
+    showImageCleanConfirm.value = false;
+    ui.toast(SAVE_TAB_LOCKED_MESSAGE, 'warning', 6000);
+    return;
+  }
   cleaningImages.value = true;
   try {
     const { listCleanableSceneImageIds, dropSceneImageBlobs } =
@@ -307,6 +325,10 @@ const showImportConfirm = ref(false);
 const pendingImportFile = shallowRef<File | null>(null);
 
 function importAll() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   const i = document.createElement('input');
   i.type = 'file';
   i.accept = '.json';
@@ -320,6 +342,12 @@ function importAll() {
 }
 
 async function confirmImportAll() {
+  if (isWebPreviewLocked()) {
+    showImportConfirm.value = false;
+    pendingImportFile.value = null;
+    notifyWebPreviewClosed();
+    return;
+  }
   const f = pendingImportFile.value;
   showImportConfirm.value = false;
   pendingImportFile.value = null;
@@ -375,6 +403,29 @@ async function clearAll() {
   showClearConfirm.value = false;
   ui.toast('数据已清除，页面即将刷新', 'warning');
   setTimeout(() => location.reload(), 1500);
+}
+
+async function resetTurnPreferences() {
+  if (resettingPrefs.value) return;
+  if ((await findSavesLockedElsewhere()).length > 0) {
+    showResetPrefsConfirm.value = false;
+    ui.toast(SAVE_TAB_LOCKED_MESSAGE, 'warning', 6000);
+    return;
+  }
+  resettingPrefs.value = true;
+  try {
+    const { clearAllTurnPreferences } = await import('../../lib/turn-presets');
+    await clearAllTurnPreferences({ includeImports: false });
+    showResetPrefsConfirm.value = false;
+    ui.toast('已重置预设助手偏好与方案', 'success');
+    await loadStorageUsage();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[data] 重置预设助手偏好失败:', err);
+    ui.toast(`重置预设助手偏好失败：${msg}`, 'error');
+  } finally {
+    resettingPrefs.value = false;
+  }
 }
 </script>
 
@@ -526,6 +577,21 @@ async function clearAll() {
           未载入存档 —— 插画用量按存档统计，进入游戏后可在此查看与清理。
         </p></AppCard
       >
+      <!-- 预设助手偏好重置（独立 IndexedDB pod-if-turn-preferences） -->
+      <AppCard padding="md"
+        ><h4>预设助手偏好</h4>
+        <p class="text-muted text-sm">
+          清空本机保存的预设助手默认偏好、各原卡存档独立覆写及已存方案（保留个人导入的本地预设与存档剧情）。
+        </p>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          class="card-action"
+          :disabled="resettingPrefs"
+          @click="showResetPrefsConfirm = true"
+          >重置预设助手偏好</AppButton
+        ></AppCard
+      >
       <!-- 实机测试数据（设备本地，不进上面的导出备份）；测试未开且无数据时整卡不渲染 -->
       <PlaytestDataPanel />
     </div>
@@ -545,7 +611,7 @@ async function clearAll() {
       <AppCard padding="md" class="data-danger"
         ><h4>清除所有数据</h4>
         <p class="text-muted text-sm">
-          永久删除所有旧版存档、角色、记忆、设置，以及上传的音频曲库与播放列表、素材库。原卡存档和预设助手偏好会保留。不可撤销。
+          永久删除应用主库与预设助手偏好中的所有数据（含旧版存档、角色、记忆、设置、世界书、创意工坊、本地插件、内容包、音频库、素材库，以及原卡存档的插画与角色外貌）。仅保留原卡楼层文本。不可撤销。
         </p>
         <AppButton variant="danger" size="sm" class="card-action" @click="showClearConfirm = true"
           >清除所有数据</AppButton
@@ -559,11 +625,12 @@ async function clearAll() {
       size="sm"
       @update:open="showClearConfirm = $event"
       ><p>
-        确定要删除旧档与应用数据吗？此操作<strong style="color: var(--theme-error)">不可撤销</strong
-        >。原卡存档和预设助手偏好会保留。
+        确定要清除应用主库与预设助手偏好吗？此操作<strong style="color: var(--theme-error)"
+          >不可撤销</strong
+        >。
       </p>
       <p class="text-muted text-sm">
-        包括存档、角色、记忆、剧情，以及<strong>上传的音频曲库与播放列表、素材库</strong>（音频与素材都不包含在存档导出中，删除后无法通过导入存档恢复）。
+        将永久删除旧版存档、世界书、创意工坊、本地插件、内容包、预设助手偏好，以及<strong>上传的音频库、素材库和原卡存档的插画与角色外貌</strong>（仅保留原卡楼层文本）。
       </p>
       <template #footer
         ><AppButton variant="ghost" size="sm" @click="showClearConfirm = false">取消</AppButton
@@ -642,6 +709,31 @@ async function clearAll() {
         ><AppButton variant="ghost" size="sm" @click="showImageCleanConfirm = false">取消</AppButton
         ><AppButton variant="danger" size="sm" :loading="cleaningImages" @click="cleanSceneImages"
           >确认清理</AppButton
+        ></template
+      ></AppModal
+    >
+    <AppModal
+      :open="showResetPrefsConfirm"
+      title="确认重置预设助手偏好"
+      size="sm"
+      @update:open="showResetPrefsConfirm = $event"
+      ><p>
+        将清空本机保存的所有预设助手默认偏好、各原卡存档的独立预设覆写与已存方案，恢复为当前内容包默认值。
+      </p>
+      <p class="text-muted text-sm">
+        不会删除原卡存档剧情或个人导入的本地预设文件。此操作<strong
+          style="color: var(--theme-error)"
+          >不可撤销</strong
+        >。
+      </p>
+      <template #footer
+        ><AppButton variant="ghost" size="sm" @click="showResetPrefsConfirm = false">取消</AppButton
+        ><AppButton
+          variant="danger"
+          size="sm"
+          :loading="resettingPrefs"
+          @click="resetTurnPreferences"
+          >确认重置</AppButton
         ></template
       ></AppModal
     >

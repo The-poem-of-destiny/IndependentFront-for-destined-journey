@@ -41,11 +41,14 @@ server {
         add_header Cache-Control "no-store" always;
     }
 
-    # 2) Web 生产后端（poem-web-server；若显式开启了兜底转发，SSE 必须禁缓冲并拉长超时）
+    # 2) Web 生产后端（poem-web-server；若显式开启了兜底转发，SSE 必须禁缓冲并拉长超时；
+    #    透传 Upgrade/Connection 以保证插件安全自检的 WebSocket 金丝雀握手能到达后端）
     location /api/ {
         proxy_pass http://127.0.0.1:8788;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;

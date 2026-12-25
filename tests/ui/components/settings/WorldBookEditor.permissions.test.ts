@@ -151,6 +151,28 @@ describe('原卡独立世界书', () => {
       expect((reopened.get(choice).element as HTMLInputElement).checked).toBe(false);
     },
   );
+
+  it('P2-8: 原卡「参与正文」开启时同步补齐 direct_main，角色分区同步补齐 entity_gen', async () => {
+    const worldBook = book({ partition: 'world_setting' });
+    worldBook.entries[0].extra!.lore!.audiences = [];
+    const w1 = editor(worldBook, false, true);
+    await w1.get('input[aria-label="本书参与正文"]').setValue(true);
+    const saved1 = w1.emitted('update')!.slice(-1)[0][0] as WorldBook;
+    expect(saved1.entries[0].extra?.lore?.audiences).toEqual(['story', 'direct_main']);
+    expect(getEntriesForAgent('direct_main', [saved1])).toHaveLength(1);
+
+    const charBook = book({ partition: 'character' });
+    charBook.entries[0].extra!.lore!.audiences = [];
+    const w2 = editor(charBook, false, true);
+    await w2.get('input[aria-label="本书参与正文"]').setValue(true);
+    const saved2 = w2.emitted('update')!.slice(-1)[0][0] as WorldBook;
+    expect(saved2.entries[0].extra?.lore?.audiences).toEqual([
+      'story',
+      'direct_main',
+      'entity_gen',
+    ]);
+    expect(getEntriesForAgent('entity_gen', [saved2])).toHaveLength(1);
+  });
 });
 
 describe('WorldBookEditor 读取范围权限（长期回归）', () => {

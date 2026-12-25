@@ -261,14 +261,16 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
 
   /** 运行态守卫（§6.1、§6.2）：生成 / 润色中 `BUSY`，战斗中 `IN_COMBAT` */
   const runGuard: PluginRunGuard = () => {
-    if (floor) return floor.blocked ? 'BUSY' : 'ok';
+    // 楼层模式下仅真正生成/写入中（game.isGenerating 同步跟随 turn.busy）才视为 BUSY；
+    // 静态失败草稿与回复编辑态不锁死 storage.save / ai.context / ai.note（host.commit 由 floor-commands 另检）。
+    if (floor) return game.isGenerating ? 'BUSY' : 'ok';
     if (game.isGenerating || game.isRewriting) return 'BUSY';
     if (game.isInCombat) return 'IN_COMBAT';
     return 'ok';
   };
 
   function projectionInput(): PluginProjectionInput {
-    if (floor) return floorPluginProjection(floor, game.characters);
+    if (floor) return floorPluginProjection(floor, game.characters, game.isGenerating);
     const id = saveId.value ?? '';
     const profile = game.saveProfile ?? createDefaultSaveProfile(id);
     const input: PluginProjectionInput = {
@@ -729,7 +731,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
           () => (floor ? floor.active : game.saveProfile),
           () => (floor ? floor.notes : game.messages.length),
           () => (floor ? floor.meta : game.activePlotEvents),
-          () => (floor ? floor.blocked : game.isGenerating),
+          () => game.isGenerating,
           () => (floor ? false : game.isInCombat),
           () => completedTurn(),
         ],

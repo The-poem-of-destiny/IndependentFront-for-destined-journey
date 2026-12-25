@@ -17,6 +17,7 @@ import { usePluginRuntimeStore } from '../stores/plugin-runtime-store';
 import { useApiSourceStore } from '../stores/api-source-store';
 import { getContentRegistry } from '../stores/content-store';
 import { useNsfwText } from '../composables/useNsfwText';
+import { daypartOf } from './fx-game-state';
 import { buildSceneImageSeams, runFloorImagePrompt } from './scene-image-seams';
 import { provideFloorUI, type FloorUI } from './floor-ui';
 import { floorCharacters } from './floor-characters';
@@ -142,6 +143,7 @@ export function useFloorSurface(session: TurnControls) {
     (busy) => {
       game.isGenerating = busy;
     },
+    { immediate: true, flush: 'sync' },
   );
 
   async function loadMedia(saveId: string, current: () => boolean) {
@@ -209,18 +211,35 @@ export function useFloorSurface(session: TurnControls) {
       if (plugins.saveId === floor.saveId) floor.fill(text);
     },
   );
+  const floorInCombat = computed(() => {
+    const world = row(floor.stat.世界);
+    const combat = row(floor.stat.战斗);
+    if (combat.进行中 === true || world.战斗中 === true) return true;
+    if (typeof world.状态 === 'string' && world.状态.includes('战斗')) return true;
+    const latest = floor.view?.history[floor.view.history.length - 1];
+    return Boolean(latest?.presentation?.notices?.some((notice) => notice.type === 'combat'));
+  });
+
   watch(
-    () => scene.value?.location,
-    async (location) => {
+    [() => scene.value?.location, () => scene.value?.time?.hour, floorInCombat],
+    async ([location, , inCombat]) => {
       if (!location || settings.audioSceneAutoPlay === false) return;
+      const dp = daypartOf(scene.value?.time);
+      const variant = dp === 'night' || dp === 'dusk' ? 'B' : 'A';
       try {
         await audio.init();
         if (location === scene.value?.location && floor.saveId)
-          await audio.playByScene({ location, characters: scene.value.people.map((p) => p.name) });
+          await audio.playByScene({
+            location,
+            characters: scene.value.people.map((p) => p.name),
+            variant,
+            ...(inCombat ? { situations: ['战斗'] } : {}),
+          });
       } catch {
         ui.toast('场景音乐未能载入', 'warning');
       }
     },
+    { immediate: true },
   );
   onBeforeUnmount(() => {
     game.closeModal();

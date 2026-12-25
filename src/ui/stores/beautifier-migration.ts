@@ -19,6 +19,12 @@
  * 中间那行是本次最大的净收益：直接省掉 ~378 KB，且修掉「派生数据被当真源持久化」。
  */
 import { getDatabase } from '@engine/persistence/database';
+import {
+  isReservedOfficialBeautifierRuleId,
+  isStrictPackVerificationEnabled,
+  isWorkshopBeautifierRuleId,
+} from '@engine/content/pack-policy-runtime';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 import type { BeautifierRule } from '@engine/types/types';
 import { runLegacyMigration, type IdRename } from './legacy-dexie-migration';
 
@@ -130,22 +136,69 @@ export async function migrateBeautifierRulesToDexie(
     return { status: 'failed', stage: 'read', message: String(err), presetCacheDropped: false };
   }
 
+  let filteredSettings = deps.settings;
+  let syncBack = false;
+  if (!deps.settings[RULES_MIGRATED_FLAG_KEY] && Array.isArray(deps.settings[LEGACY_RULES_KEY])) {
+    const stripProtected = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+    let existingWorkshopIds = new Set<string>();
+    try {
+      const existingRows = await db.beautifierRules.toArray();
+      existingWorkshopIds = new Set(
+        existingRows.filter((r) => isWorkshopBeautifierRuleId(r.id)).map((r) => r.id),
+      );
+    } catch {
+      /* 读取现有表失败时交由后续骨架报错并保持原数据 */
+    }
+    const rawRules = deps.settings[LEGACY_RULES_KEY] as BeautifierRule[];
+    const keptRules = rawRules.filter((rule) => {
+      if (!rule || typeof rule !== 'object') return false;
+      if (existingWorkshopIds.has(rule.id)) return false;
+      if (!stripProtected) return true;
+      if (
+        rule.isBuiltin === true ||
+        isReservedOfficialBeautifierRuleId(rule.id) ||
+        isWorkshopBeautifierRuleId(rule.id)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (keptRules.length !== rawRules.length) {
+      filteredSettings = { ...deps.settings, [LEGACY_RULES_KEY]: keptRules };
+      syncBack = true;
+    }
+  }
+
   const out = await runLegacyMigration<BeautifierRule>({
     flagKey: RULES_MIGRATED_FLAG_KEY,
     legacyKey: LEGACY_RULES_KEY,
     table: db.beautifierRules,
     db,
-    settings: deps.settings,
-    persistSettings: deps.persistSettings,
+    settings: filteredSettings,
+    persistSettings: () => {
+      if (syncBack) {
+        if (!(LEGACY_PRESET_CACHE_KEY in filteredSettings)) {
+          delete deps.settings[LEGACY_PRESET_CACHE_KEY];
+        }
+        if (filteredSettings[RULES_MIGRATED_FLAG_KEY]) {
+          delete deps.settings[LEGACY_RULES_KEY];
+          deps.settings[RULES_MIGRATED_FLAG_KEY] = filteredSettings[RULES_MIGRATED_FLAG_KEY];
+        }
+      }
+      deps.persistSettings();
+    },
     unit: '条规则',
     nameOf: (rule) => rule.name,
-    preStep: () => dropPresetCache(deps.settings),
+    preStep: () => dropPresetCache(filteredSettings),
     // 深拷贝（理由见骨架的 `toRow` 文档）+ 丢掉 `locked`：它在 `BeautifierRule` 上
     // 就注明是「运行时计算，不持久化」，由 mergeRules/resolveAutoEnable 每次现算。
     // 存进库就成了会过期的第二真相来源。
     toRow: (rule) => {
       const copy = JSON.parse(JSON.stringify(rule)) as BeautifierRule;
       delete copy.locked;
+      if (isStrictPackVerificationEnabled() || isProtectedContentInstalled()) {
+        copy.isBuiltin = false;
+      }
       return copy;
     },
     // 美化规则的校验强度：pattern/replacement 是规则的全部价值所在，逐条比对而不是只数个数

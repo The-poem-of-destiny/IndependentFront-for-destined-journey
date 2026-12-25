@@ -1,15 +1,23 @@
+import { getActivePinia } from 'pinia';
 import {
   availableCharacterDefinitions,
   characterLoreEntryUid,
 } from '@engine/character/character-definitions';
+import { getRuntimePackBooks } from '@engine/content/pack-runtime';
 import { TIER_CONFIGS } from '@engine/character/tier-constants';
 import { parseAgeHint } from '@engine/character/character-age';
 import { row, safeKey, visible, type Row } from '@engine/turn/actions/shared';
-import { activeRole, type CreatedRole } from '@engine/turn/creation';
+import { activeRole, floorWorkshopSelection, type CreatedRole } from '@engine/turn/creation';
 import { withPluginFields } from '@engine/plugins/floor-plugin-fields';
-import type { Floor } from '@engine/turn/floor-store';
-import { QUALITY_RANK, type CharacterState, type QualityLevel } from '@engine/types/types';
+import type { Floor, FloorNotes } from '@engine/turn/floor-store';
+import {
+  QUALITY_RANK,
+  type CharacterState,
+  type QualityLevel,
+  type WorldBook,
+} from '@engine/types/types';
 import type { CharacterDefinition } from '@engine/types/types-character';
+import { useWorldBookStore } from '../stores/worldbook-store';
 import { turnHero } from './turn-overview';
 
 function text(value: unknown) {
@@ -91,11 +99,15 @@ export function floorLoadout(
       costText: text(item.消耗),
     })),
     inventory: [
-      ...entries(person.背包).map(({ name, item }) => ({
-        ...detail(name, item),
-        type: text(item.类型),
-        quantity: Number(item.数量),
-      })),
+      ...entries(person.背包).map(({ name, item }) => {
+        const rawQty =
+          item.数量 === undefined || item.数量 === null || item.数量 === '' ? 1 : Number(item.数量);
+        return {
+          ...detail(name, item),
+          type: text(item.类型),
+          quantity: Number.isFinite(rawQty) ? rawQty : 1,
+        };
+      }),
       ...entries(person.装备).map(({ name, item }) => ({
         ...detail(name, item),
         type: text(item.类型),
@@ -107,10 +119,15 @@ export function floorLoadout(
 }
 
 /** 只读展示投影。姓名和物品名保留原卡键，写入时按所属分区直接操作楼层副本。 */
-export function floorCharacters(active: Floor, creation = active.data.creation) {
+export function floorCharacters(
+  active: Floor,
+  creation = active.data.creation,
+  books?: readonly WorldBook[],
+  notes?: FloorNotes,
+) {
   const { stat } = active.data;
   const location = text(row(stat.世界).地点);
-  const definitions = selectedDefinitions(creation);
+  const definitions = selectedDefinitions(creation, books, notes);
   const persona = row(getPersona(activeRole(creation, active.data.runtime.meta)?.persona).玩家角色);
   function project(name: string, person: Row, player: boolean): CharacterState {
     const base = turnHero({ ...active.data, stat: { 主角: person } }, text);
@@ -185,16 +202,51 @@ export function floorCharacters(active: Floor, creation = active.data.creation) 
     });
   }
   const hero = row(stat.主角);
-  const player = project(creation?.name || text(hero.姓名) || '主角', hero, true);
+  const player = project(text(hero.姓名) || creation?.name || '主角', hero, true);
   const npcs = entries(stat.关系列表).map(({ name, item }) => project(name, item, false));
   return { player, characters: [player, ...npcs] };
 }
 
-function selectedDefinitions(creation?: CreatedRole) {
+function resolveCharacterWorldBooks(books?: readonly WorldBook[]): readonly WorldBook[] {
+  if (books) return books;
+  const activePinia = getActivePinia();
+  if (activePinia) {
+    try {
+      const storeBooks = useWorldBookStore(activePinia).books;
+      if (storeBooks.length > 0) return storeBooks;
+    } catch {
+      /* Pinia 未就绪时回落内存内容包 */
+    }
+  }
+  return getRuntimePackBooks();
+}
+
+function selectedDefinitions(
+  creation?: CreatedRole,
+  books?: readonly WorldBook[],
+  notes?: FloorNotes,
+) {
   const selected = new Map<string, CharacterDefinition>();
-  if (!creation?.characters.length) return selected;
-  const ids = new Set(creation.characters.map(({ uid }) => uid));
-  for (const definition of availableCharacterDefinitions([], true)) {
+  const workshopEntries = floorWorkshopSelection(creation, notes);
+  const workshopUids = workshopEntries.map((entry) => entry.uid);
+  if (!creation?.characters.length && !creation?.extraEntries.length && !workshopUids.length) {
+    return selected;
+  }
+  const ids = new Set<string>([
+    ...(creation?.characters.map(({ uid }) => uid) ?? []),
+    ...(creation?.extraEntries.map(({ uid }) => uid) ?? []),
+    ...workshopUids,
+  ]);
+  const workshopBookIds = new Set(workshopUids.filter((id) => id.startsWith('workshop:')));
+  const resolvedBooks = resolveCharacterWorldBooks(books);
+  if (workshopBookIds.size > 0) {
+    for (const book of resolvedBooks) {
+      if (workshopBookIds.has(book.id)) {
+        for (const entry of book.entries) ids.add(entry.uid);
+      }
+    }
+  }
+  for (const definition of availableCharacterDefinitions(resolvedBooks, true)) {
     if (ids.has(characterLoreEntryUid(definition) ?? definition.id))
       selected.set(definition.name, definition);
   }

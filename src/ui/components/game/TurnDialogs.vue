@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { confirmDialog } from '@ui/lib/confirm-dialog';
 import { useFloorRecord, useFloorUI } from '@ui/lib/floor-ui';
+import { recordPlayerAction } from '@ui/lib/playtest-client';
 import type { TurnControls } from '@ui/lib/use-turn-controls';
 import { useUIStore } from '@ui/stores/ui-store';
 import { useNsfwText } from '@ui/composables/useNsfwText';
@@ -112,8 +113,12 @@ async function closeCorrection() {
 }
 async function submitCorrection() {
   if (!ready.value || busy.value || !savedEdit.value?.trim() || !savedEditDirty.value) return;
+  const saveId = active.value?.saveId;
   await editReply(savedEdit.value);
-  if (!error.value) savedEdit.value = undefined;
+  if (!error.value) {
+    recordPlayerAction('prose_rewrite', saveId);
+    savedEdit.value = undefined;
+  }
 }
 async function discardReply() {
   const sibling = !stale.value && draft.value?.parent === active.value?.parentId;

@@ -16,6 +16,13 @@ import { scheduleApiRequest } from '../api/api-rpm-limiter';
 import type { LlmMessage, JsonObject, NativeLlmContent } from '../types/types-api';
 import { buildLlmRequest, createLlmStreamAccumulator, parseLlmResponse } from '../api/llm-adapter';
 import { buildLlmTransportHeaders, postLlmRequest } from '../api/transport';
+import {
+  formatControlledProxyError,
+  formatDirectTransportHint,
+  isHtmlResponse,
+  parseControlledProxyErrorText,
+  SPA_HTML_RESPONSE_ERROR,
+} from '../api/direct-transport';
 import { directCacheUsage } from '../api/prompt-caching';
 import { isEngineLogEnabled, logEngine, registerLogSecret } from '../runtime/engine-logger';
 import type { EngineLogContext } from '../runtime/engine-logger';
@@ -1229,32 +1236,80 @@ export class AgentClient {
       }),
       this.logContext(callId),
     );
-    const res = await postLlmRequest({
-      endpoint: this.endpoint,
-      body,
-      stream,
-      signal,
-      model,
-    });
+    let res: Response;
+    try {
+      res = await postLlmRequest({
+        endpoint: this.endpoint,
+        body,
+        stream,
+        signal,
+        model,
+      });
+    } catch (e) {
+      const directHint = formatDirectTransportHint(this.baseUrl, e);
+      if (directHint) throw new Error(directHint);
+      throw e;
+    }
 
     if (!res.ok) {
-      const errorText = this.protectedContent ? '' : await res.text().catch(() => '');
+      const retryAfterMs = parseRetryAfterMs(res.headers);
+      const retrySec = retryAfterMs ? Math.max(1, Math.ceil(retryAfterMs / 1000)) : null;
+      let safeProxyHint = '';
+      let errorText = '';
+      if (this.protectedContent) {
+        const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+        if (
+          (res.status === 401 ||
+            res.status === 403 ||
+            res.status === 413 ||
+            res.status === 429 ||
+            res.status === 502 ||
+            res.status === 503) &&
+          contentType.includes('application/json')
+        ) {
+          try {
+            const parsed = (await res.json()) as { code?: unknown };
+            const code = typeof parsed?.code === 'string' ? parsed.code : undefined;
+            safeProxyHint = formatControlledProxyError(res.status, code, retrySec) ?? '';
+          } catch {
+            // 非合法 JSON，保持空摘要
+          }
+        }
+      } else {
+        const rawErrorText = await res.text().catch(() => '');
+        const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+        if (contentType.includes('application/json')) {
+          safeProxyHint =
+            parseControlledProxyErrorText(res.status, rawErrorText, res.headers) ?? '';
+        }
+        errorText = redactSecrets(rawErrorText);
+      }
+      const displayError = safeProxyHint || errorText;
       console.error(
         '[AgentClient] API error — status:',
         res.status,
         'body:',
-        errorText.slice(0, 500),
+        displayError.slice(0, 500),
       );
       console.error('[AgentClient] Request model:', model);
       logEngine(
         'error',
         'llm.error',
         `${this.agentId} 上游 HTTP ${res.status}`,
-        () => ({ stream, status: res.status, model, body: redactSecrets(errorText) }),
+        () => ({
+          stream,
+          status: res.status,
+          model,
+          body: redactSecrets(displayError),
+        }),
         this.logContext(callId),
       );
-      // 结构化状态码 + Retry-After 供重试判定；文案与旧版逐字一致
-      throw new LlmHttpError(res.status, errorText.slice(0, 200), parseRetryAfterMs(res.headers));
+      // 结构化状态码 + Retry-After 供重试判定；所有外露错误均已脱敏
+      throw new LlmHttpError(res.status, displayError.slice(0, 200), retryAfterMs);
+    }
+    if (isHtmlResponse(res)) {
+      void res.body?.cancel().catch(() => undefined);
+      throw new Error(SPA_HTML_RESPONSE_ERROR);
     }
     return res;
   }

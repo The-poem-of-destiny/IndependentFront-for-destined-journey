@@ -201,15 +201,20 @@ export const SECTION_DIRS = ['defaults', 'content'];
  */
 export const EXPECTED_SECTION_FILES = [
   'defaults/agent-config.json',
+  'defaults/audio-manifest.json',
   'defaults/map-marker-presets.json',
   'defaults/story-preset.json',
   'defaults/beautifier-rules.json',
   'content/catalog.json',
+  'content/characters.json',
   'content/locations.json',
   'content/bloodlines.json',
   'content/name-pools.json',
   'content/branding.json',
   'content/image-dialects.json',
+  'content/map-pack.json',
+  'content/random-events.json',
+  'content/remote-assets.json',
 ];
 
 /** 占位 story 预设文件（`byPreset` 来源；同时也进 `bySection`） */

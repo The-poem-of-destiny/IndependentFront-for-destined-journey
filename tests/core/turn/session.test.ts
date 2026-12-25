@@ -217,8 +217,8 @@ describe('原卡回合的请求、草稿与分支', () => {
       name: '北行',
       rewrites: { [newId]: '新正文' },
       bookmarks: { [newId]: '第一章' },
+      enabledPluginIds: ['本机插件'],
     });
-    expect(copy.notes).not.toHaveProperty('enabledPluginIds');
     await store.checkout(saveId, (await current()).head, '0');
     await generate((await current()).head);
     expect(JSON.stringify(assemble.mock.calls[assemble.mock.calls.length - 1][2])).not.toContain(

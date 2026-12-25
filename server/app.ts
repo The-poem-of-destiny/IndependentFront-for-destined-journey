@@ -7,7 +7,7 @@ import { embeddingsRoutes } from './routes/embeddings';
 import { modelsRoutes } from './routes/models';
 import { imageRoutes } from './routes/image';
 import { createContentWriteRoutes } from './routes/content';
-import { contentPackRoutes } from './routes/content-pack';
+import { createContentPackRoutes } from './routes/content-pack';
 import { playtestRoutes } from './routes/playtest';
 import { llmRoutes } from './routes/llm';
 import { rerankRoutes } from './routes/rerank';
@@ -16,7 +16,11 @@ import { PROXY_AUTH_HEADER, type ProxyAuthVerifier } from './security/proxy-auth
 import type { ProxyRateLimiter } from './security/rate-limiter';
 import type { SsrfLookupFn } from './security/ssrf-guard';
 import { createCanaryRecorder, createPluginRoutes, isPluginCanaryPath } from './routes/plugins';
-import { createCanaryStore } from './plugin-canary';
+import {
+  CANARY_DEFAULT_MAX_NONCES_PER_BUCKET,
+  CANARY_PUBLIC_MAX_NONCES,
+  createCanaryStore,
+} from './plugin-canary';
 import type { CanaryStore } from './plugin-canary';
 import { resolvePluginsDir } from './plugin-dir';
 import type { ResolvePluginsDirResult } from './plugin-dir';
@@ -80,6 +84,7 @@ interface BffRouteEntry {
     contentDir: string | null;
     pluginsDir: ResolvePluginsDirResult;
     canaryStore: CanaryStore;
+    publicDeployMode: boolean;
   }) => Hono;
 }
 
@@ -99,7 +104,10 @@ const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
   { prefix: '/api/rerank', isProxy: true, create: () => rerankRoutes },
   { prefix: '/api/models', isProxy: true, create: () => modelsRoutes },
   { prefix: '/api/image', isProxy: true, create: () => imageRoutes },
-  { prefix: '/api/content-pack', create: () => contentPackRoutes },
+  {
+    prefix: '/api/content-pack',
+    create: ({ publicDeployMode }) => createContentPackRoutes({ publicDeployMode }),
+  },
   { prefix: '/api/playtest', create: () => playtestRoutes },
   {
     prefix: '/api/worldbooks',
@@ -218,7 +226,14 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         message: '公网模式已禁用服务器本地插件目录',
       }
     : (options.pluginsDir ?? resolvePluginsDir(process.env, process.cwd()));
-  const canaryStore = options.canaryStore ?? createCanaryStore();
+  const canaryStore =
+    options.canaryStore ??
+    (publicDeployMode
+      ? createCanaryStore({
+          maxNonces: CANARY_PUBLIC_MAX_NONCES,
+          maxNoncesPerBucket: CANARY_DEFAULT_MAX_NONCES_PER_BUCKET,
+        })
+      : createCanaryStore());
   // 公网默认关闭兜底转发，必须显式启用
   const proxyEnabled = options.proxyEnabled ?? !publicDeployMode;
   const corsAllowedOrigins =
@@ -363,7 +378,10 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
   }
 
   for (const entry of BFF_ROUTE_TABLE) {
-    app.route(entry.prefix, entry.create({ contentDir, pluginsDir, canaryStore }));
+    app.route(
+      entry.prefix,
+      entry.create({ contentDir, pluginsDir, canaryStore, publicDeployMode }),
+    );
   }
 
   return app;

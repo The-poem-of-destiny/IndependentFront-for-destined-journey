@@ -7,7 +7,7 @@ import {
   type PlotThreadFlags,
   type PlotThreadNode,
 } from '../plot/plot-threads';
-import { toEpochMinutes } from '../time/time-system';
+import { toGregorianEpochMinutes } from '../time/time-system';
 import { row, safeKey, type Row } from './actions/shared';
 import { LOCAL_COMBAT_ENABLED } from './actions/combat';
 import { floorPlot, floorTime } from './floor-context';
@@ -115,7 +115,7 @@ export function advanceFloorThreads(
     (active !== last.标题 || event.阶段 !== last.阶段 || last.开启 !== true || !flags.nodes[active])
   )
     next.add(active);
-  const when = toEpochMinutes(nextTime);
+  const when = toGregorianEpochMinutes(nextTime);
   const declarations = gate.allowed
     ? [...next].map((name) => {
         const anchor = plot.events.find((e) => e.title === name);

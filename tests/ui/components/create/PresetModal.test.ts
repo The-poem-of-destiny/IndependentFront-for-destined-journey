@@ -318,3 +318,53 @@ describe('PresetModal — 详情显示年龄与生日', () => {
     expect(text).toContain('生日未设置');
   });
 });
+
+describe('PresetModal — P3-1 导入校验', () => {
+  async function triggerImport(wrapper: ReturnType<typeof mountModal>, content: string) {
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    findButton(wrapper, '导入').vm.$emit('click');
+    const picker = click.mock.contexts[0] as HTMLInputElement;
+    click.mockRestore();
+    const file = new File([content], 'import.preset.json', { type: 'application/json' });
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await (picker.onchange as (e: Event) => Promise<void>)({ target: picker } as unknown as Event);
+    await flushPromises();
+  }
+
+  it('拒绝非法 JSON、非数组 equipments 及损坏自制条目并给出错误提示', async () => {
+    const wrapper = mountModal();
+    await flushPromises();
+
+    await triggerImport(wrapper, '{bad');
+    expect(saveCreatePreset).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('不是有效的 JSON'), 'error');
+
+    toast.mockClear();
+    await triggerImport(
+      wrapper,
+      JSON.stringify({
+        name: '损坏数组',
+        character: { name: '露娜' },
+        equipments: 'not-array',
+        items: [],
+        skills: [],
+      }),
+    );
+    expect(saveCreatePreset).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('预设文件结构无效'), 'error');
+
+    toast.mockClear();
+    await triggerImport(
+      wrapper,
+      JSON.stringify({
+        name: '坏自制条目',
+        character: { name: '露娜' },
+        equipments: [],
+        items: [{ id: 'custom_item_1', name: '', category: 'item', cost: -1 }],
+        skills: [],
+      }),
+    );
+    expect(saveCreatePreset).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('预设文件结构无效'), 'error');
+  });
+});

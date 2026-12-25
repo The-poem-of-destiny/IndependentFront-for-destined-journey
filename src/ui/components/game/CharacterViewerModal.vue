@@ -141,6 +141,10 @@ watch(activeTab, () => {
 // ═══ 画像 ═══
 // 解构而不是留着整个对象: 模板里只有**顶层** ref 会自动解包，
 // `portrait.url` 那种写法会把 Ref 对象本身插进 `src`
+const effectiveDefinition = computed(
+  () => char.value?.definition ?? rosterCharacter.value?.definition,
+);
+
 const {
   url: localUrl,
   isVideo: localIsVideo,
@@ -150,7 +154,7 @@ const {
   () => VIEWER_PORTRAIT_CHAIN,
   {
     assetId: () => {
-      const rows = characterAssetRows(char.value?.definition, assetStore.assets ?? []);
+      const rows = characterAssetRows(effectiveDefinition.value, assetStore.assets ?? []);
       return VIEWER_PORTRAIT_CHAIN.flatMap((type) => rows.filter((row) => row.type === type))[0]
         ?.id;
     },
@@ -245,7 +249,7 @@ const albumGroups = computed(() =>
     ? buildAlbumGroups(
         [
           ...(assetStore.assets ?? []).filter((a) => a.name === props.name),
-          ...characterAssetRows(char.value?.definition, assetStore.assets ?? [])
+          ...characterAssetRows(effectiveDefinition.value, assetStore.assets ?? [])
             .filter((a) => a.name !== props.name)
             .map((a) => ({ ...a, name: props.name! })),
         ],
@@ -283,14 +287,14 @@ function toggleTile(tile: AlbumTile) {
       <div class="viewer-body">
         <div class="viewer-head">
           <div class="head-text">
-            <h2 class="head-name">{{ char.name }}</h2>
+            <h2 class="head-name">{{ nsfw(char.name) }}</h2>
             <div class="head-meta">
               <template v-for="(seg, i) in subtitle" :key="seg.text + i"
                 ><span v-if="i" class="meta-sep" aria-hidden="true"> · </span
                 ><span
                   class="meta-seg"
                   :style="seg.kind === 'tier' ? { color: tierVarByName(seg.text) } : undefined"
-                  >{{ seg.text }}</span
+                  >{{ nsfw(seg.text) }}</span
                 ></template
               >
             </div>
@@ -393,18 +397,22 @@ function toggleTile(tile: AlbumTile) {
                         :aria-expanded="openAscension === entry.name"
                         @click="openAscension = openAscension === entry.name ? null : entry.name"
                       >
-                        <span class="asc-entry-name">{{ entry.name }}</span>
+                        <span class="asc-entry-name">{{ nsfw(entry.name) }}</span>
                         <span class="asc-toggle" aria-hidden="true">{{
                           openAscension === entry.name ? '−' : '+'
                         }}</span>
                       </button>
                       <Transition name="collapse">
                         <div v-if="openAscension === entry.name" class="asc-entry-body">
-                          <p v-if="entry.description" class="asc-desc">{{ entry.description }}</p>
+                          <p v-if="entry.description" class="asc-desc">
+                            {{ nsfw(entry.description) }}
+                          </p>
                           <ul v-if="entry.effects.length" class="asc-effects">
-                            <li v-for="(fx, i) in entry.effects" :key="i">{{ fx }}</li>
+                            <li v-for="(fx, i) in entry.effects" :key="i">{{ nsfw(fx) }}</li>
                           </ul>
-                          <div v-if="entry.cost" class="asc-cost">消耗 · {{ entry.cost }}</div>
+                          <div v-if="entry.cost" class="asc-cost">
+                            消耗 · {{ nsfw(entry.cost) }}
+                          </div>
                         </div>
                       </Transition>
                     </div>
@@ -413,9 +421,11 @@ function toggleTile(tile: AlbumTile) {
               </div>
               <div class="asc-divine">
                 <span class="dv-label">神位</span>
-                <span class="dv-value">{{ char.ascension?.deityPosition || '—' }}</span>
+                <span class="dv-value">{{ nsfw(char.ascension?.deityPosition || '') || '—' }}</span>
                 <span class="dv-label">神国</span>
-                <span class="dv-value">{{ char.ascension?.divineKingdom?.name || '—' }}</span>
+                <span class="dv-value">{{
+                  nsfw(char.ascension?.divineKingdom?.name || '') || '—'
+                }}</span>
                 <span v-if="!ascensionUnlocked" class="dv-hint">尚未踏上长阶</span>
               </div>
             </section>
@@ -504,12 +514,12 @@ function toggleTile(tile: AlbumTile) {
                 </div>
                 <template v-for="fx in statusEffects" :key="`d-${fx.name}`">
                   <div v-if="openStatus === fx.name" class="fx-detail">
-                    <div class="fx-detail-name">{{ fx.name }}</div>
-                    <p v-if="fx.description" class="fx-detail-desc">{{ fx.description }}</p>
+                    <div class="fx-detail-name">{{ nsfw(fx.name) }}</div>
+                    <p v-if="fx.description" class="fx-detail-desc">{{ nsfw(fx.description) }}</p>
                     <div class="fx-detail-meta">
                       <span>层数 {{ stacksText(fx) }}</span>
                       <span>剩余 {{ durationText(fx) }}</span>
-                      <span v-if="fx.source">来源 {{ fx.source }}</span>
+                      <span v-if="fx.source">来源 {{ nsfw(fx.source) }}</span>
                     </div>
                   </div>
                 </template>

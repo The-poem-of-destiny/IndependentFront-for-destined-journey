@@ -9,6 +9,8 @@
  * 🔴 类型一律不 export（knip 棘轮跟踪 types）；挂载点用 `declare global` 声明。
  */
 import type { App, ComponentPublicInstance } from 'vue';
+import { isProtectedContentInstalled, subscribePackRuntime } from '@engine/content/pack-runtime';
+import { redactSecrets } from '@engine/utils/redact-secrets';
 
 type DiagSource = 'toast' | 'error' | 'rejection' | 'vue';
 type DiagLevel = 'info' | 'success' | 'warning' | 'error';
@@ -36,9 +38,15 @@ declare global {
 /** 缓冲上限；超出丢最旧 */
 const MAX_ENTRIES = 200;
 const MAX_MESSAGE_CHARS = 2000;
+const MAX_PROTECTED_MESSAGE_CHARS = 240;
 const MAX_DETAIL_CHARS = 4000;
 
 const buffer: DiagEntry[] = [];
+
+// 内容包切换、锁定或卸载时自动清空诊断缓冲，避免敏感错误信息跨状态残留在内存中
+subscribePackRuntime(() => {
+  buffer.length = 0;
+});
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…（已截断）` : text;
@@ -78,20 +86,27 @@ export function reportDiag(
   raw?: unknown,
 ): void {
   try {
+    const protectedMode = isProtectedContentInstalled();
+    const sanitizedMessage = redactSecrets(String(message));
     const entry: DiagEntry = {
       ts: Date.now(),
       source,
       level,
-      message: truncate(String(message), MAX_MESSAGE_CHARS),
+      message: truncate(
+        protectedMode ? sanitizedMessage.replace(/\s+/g, ' ').trim() : sanitizedMessage,
+        protectedMode ? MAX_PROTECTED_MESSAGE_CHARS : MAX_MESSAGE_CHARS,
+      ),
     };
-    if (detail !== undefined) entry.detail = truncate(String(detail), MAX_DETAIL_CHARS);
+    if (detail !== undefined && !protectedMode) {
+      entry.detail = truncate(redactSecrets(String(detail)), MAX_DETAIL_CHARS);
+    }
     buffer.push(entry);
     if (buffer.length > MAX_ENTRIES) buffer.splice(0, buffer.length - MAX_ENTRIES);
 
     const log =
       level === 'error' ? console.error : level === 'warning' ? console.warn : console.info;
     const head = `[${source}] ${entry.message}`;
-    if (raw !== undefined) log(head, raw);
+    if (raw !== undefined && !protectedMode) log(head, raw);
     else log(head);
   } catch {
     // 诊断本身绝不能成为新的错误源

@@ -29,8 +29,9 @@
  * 设计: docs/planning/2026-08-01-workshop-social-design.md D19/D20/D22/D23/D24/D25 + O1/O3/O4/O5
  */
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, onScopeDispose, ref, watch } from 'vue';
 import type { WorkshopSocialMeta } from '@engine/workshop/workshop-types';
+import { discordAuthRevision, discordSession } from '../lib/discord-auth-client';
 import {
   clearWorkshopCache,
   decodeJwtPayload,
@@ -277,6 +278,60 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
   let apiBase: string | undefined;
   let loginController: AbortController | undefined;
   let accountVersion = 0;
+  let lastDiscordUserId: string | null = discordSession.value?.user?.id ?? null;
+  let stopStorageSync: (() => void) | null = null;
+
+  function currentDiscordUserId(): string | null {
+    return discordSession.value?.user?.id ?? null;
+  }
+
+  // 监听 Discord 会话登出 / 切换账号：同步清理 workshop-auth 与内存态、工坊缓存
+  watch(
+    discordAuthRevision,
+    () => {
+      const nextUserId = currentDiscordUserId();
+      const changed =
+        (lastDiscordUserId !== null && nextUserId !== lastDiscordUserId) ||
+        (lastDiscordUserId === null && nextUserId !== null && token.value !== null);
+      lastDiscordUserId = nextUserId;
+      if (!changed) return;
+      clearStoredToken();
+      resetSession();
+    },
+    { flush: 'sync' },
+  );
+
+  onScopeDispose(() => {
+    stopStorageSync?.();
+    stopStorageSync = null;
+  });
+
+  function installStorageSync(): void {
+    if (stopStorageSync) return;
+    const win = browserWindow();
+    if (!win || typeof win.addEventListener !== 'function') return;
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key !== WORKSHOP_AUTH_STORAGE_KEY && event.key !== 'poem_discord_auth_v1') return;
+      if (!apiBase) return;
+      const next = readStoredToken();
+      if (!next) {
+        if (token.value !== null) resetSession();
+        else clearWorkshopCache();
+        return;
+      }
+      if (next === token.value) return;
+      const payload = decodeJwtPayload(next);
+      if (!payload || isExpired(payload)) {
+        resetSession();
+        return;
+      }
+      token.value = next;
+      user.value = parseAuthUser(payload);
+      resetSocial();
+    };
+    win.addEventListener('storage', onStorage);
+    stopStorageSync = () => win.removeEventListener('storage', onStorage);
+  }
 
   // ───────────────────────────────────────────
   // 启动
@@ -294,9 +349,11 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
    */
   function init(): void {
     const current = getWorkshopApiBase();
+    installStorageSync();
     if (apiBase === current) return;
     if (apiBase !== undefined) resetSession();
     apiBase = current;
+    lastDiscordUserId = currentDiscordUserId();
     // 内容包可在两次挂载间切换。发请求时再核对一次，避免新源收到旧凭据。
     setWorkshopAuthTokenProvider(() => (apiBase === getWorkshopApiBase() ? token.value : null));
     if (apiBase) restoreFromStorage();
@@ -324,7 +381,16 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
       const parsed: unknown = JSON.parse(text);
       if (typeof parsed === 'object' && parsed !== null) {
         // 未记录社区源的旧登录态无法判断归属，需要重新授权。
-        const saved = parsed as { apiBase?: unknown; token?: unknown };
+        const saved = parsed as { apiBase?: unknown; token?: unknown; discordUserId?: unknown };
+        const boundDiscordId =
+          typeof saved.discordUserId === 'string' && saved.discordUserId.trim()
+            ? saved.discordUserId.trim()
+            : null;
+        const activeDiscordId = currentDiscordUserId();
+        if (boundDiscordId && boundDiscordId !== activeDiscordId) {
+          clearStoredToken();
+          return null;
+        }
         if (saved.apiBase === apiBase && typeof saved.token === 'string' && saved.token.trim())
           return saved.token;
       }
@@ -338,7 +404,15 @@ export const useWorkshopSocialStore = defineStore('workshop-social', () => {
     const store = storage();
     if (!store) return;
     try {
-      store.setItem(WORKSHOP_AUTH_STORAGE_KEY, JSON.stringify({ apiBase, token: token.value }));
+      const discordUserId = currentDiscordUserId();
+      store.setItem(
+        WORKSHOP_AUTH_STORAGE_KEY,
+        JSON.stringify({
+          apiBase,
+          token: token.value,
+          ...(discordUserId ? { discordUserId } : {}),
+        }),
+      );
     } catch {
       // 配额满 / 隐私模式：登录在本次会话内仍然有效，只是刷新后要重登
     }

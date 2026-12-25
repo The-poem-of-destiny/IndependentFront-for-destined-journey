@@ -13,13 +13,22 @@ export function floorTime(clock: string) {
       .replace('星期', '周')
       .replace(/-(\d)(?=月|日|:)/g, '-0$1'),
   );
-  return date &&
-    date.month >= 1 &&
-    date.month <= 12 &&
-    date.day >= 1 &&
-    date.day <= 31 &&
-    date.hour < 24 &&
-    date.minute < 60
+  if (
+    !date ||
+    date.month < 1 ||
+    date.month > 12 ||
+    date.day < 1 ||
+    date.day > 31 ||
+    date.hour >= 24 ||
+    date.minute >= 60
+  ) {
+    return null;
+  }
+  const check = new Date(0);
+  check.setUTCFullYear(date.year, date.month - 1, date.day);
+  return check.getUTCFullYear() === date.year &&
+    check.getUTCMonth() === date.month - 1 &&
+    check.getUTCDate() === date.day
     ? date
     : null;
 }

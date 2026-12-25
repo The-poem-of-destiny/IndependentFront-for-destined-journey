@@ -39,6 +39,8 @@ import {
   deleteApiRpmPolicy as persistDeleteApiRpmPolicy,
 } from '@engine/persistence/database';
 import { credentialIdFor, replaceApiRpmPolicies } from '@engine/api/api-rpm-limiter';
+import { resolveBffUrl } from '@engine/api/bff-base';
+import { isHtmlResponse } from '@engine/api/direct-transport';
 import type { ApiRpmPolicy, ChatPreset, PresetScope } from '@engine/types/types';
 import {
   DEFAULT_IMAGE_MAX_PER_HOUR,
@@ -774,6 +776,15 @@ export const useSettingsStore = defineStore('settings', () => {
     settingsPersistenceEnabled = true;
     apiSecretsError.value = null;
     apiSecretsReady.value = true;
+    try {
+      const { useApiSourceStore } = await import('./api-source-store');
+      const sourceStore = useApiSourceStore();
+      if (sourceStore.initialized) {
+        await sourceStore.reload();
+      }
+    } catch {
+      /* api-source-store 尚未装配或测试环境无 Pinia 时保留 settings 视图 */
+    }
     persistRedactedSettings();
   }
 
@@ -1091,15 +1102,23 @@ export const useSettingsStore = defineStore('settings', () => {
       ),
     };
     try {
-      const res = await fetch('/api/defaults/agent-config', {
+      const res = await fetch(resolveBffUrl('/api/defaults/agent-config'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data, null, 2),
       });
-      if (res.ok) {
-        projectAgentDefaults.value = data;
-        return true;
+      if (!res.ok || isHtmlResponse(res)) return false;
+      const parsed = await res.json().catch(() => null);
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        (parsed as { ok?: unknown }).ok === false
+      ) {
+        return false;
       }
+      projectAgentDefaults.value = data;
+      return true;
     } catch {
       // 网络错误
     }

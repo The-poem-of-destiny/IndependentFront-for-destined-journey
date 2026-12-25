@@ -309,7 +309,7 @@ describe('filterBooksByEnabledEntries', () => {
     expect(book.entries.map((entry) => entry.enabled)).toEqual([false, true]);
   });
 
-  it('未记录角色选择不改变用户角色书及其它分区的默认过滤语义', () => {
+  it('未记录角色选择不改变用户角色书过滤，但未勾选的工坊书按存档白名单严格过滤防跨档泄漏', () => {
     const books = [
       makeBook({
         id: 'user-characters',
@@ -318,12 +318,42 @@ describe('filterBooksByEnabledEntries', () => {
         entries: [makeEntry({ uid: 'user:character/custom_abc' })],
       }),
       makeBook({
+        id: 'workshop:test',
         partition: 'creative_workshop',
         entries: [makeEntry({ uid: 'workshop.test:creative_workshop/rule' })],
       }),
     ];
 
-    expect(filterBooksByEnabledEntries(books, [])).toEqual(books);
+    const filtered = filterBooksByEnabledEntries(books, []);
+    expect(filtered[0]).toEqual(books[0]);
+    expect(filtered[1].entries).toEqual([]);
+  });
+
+  it('工坊书支持 workshop:<projectId> 项目级引用，保留项目内所有条目原有启用状态', () => {
+    const books = [
+      makeBook({
+        id: 'workshop:p1',
+        partition: 'creative_workshop',
+        builtIn: false,
+        entries: [
+          makeEntry({ uid: 'workshop.p1:creative_workshop/a', enabled: true }),
+          makeEntry({ uid: 'workshop.p1:creative_workshop/b', enabled: false }),
+        ],
+      }),
+      makeBook({
+        id: 'workshop:p2',
+        partition: 'creative_workshop',
+        builtIn: false,
+        entries: [makeEntry({ uid: 'workshop.p2:creative_workshop/c', enabled: true })],
+      }),
+    ];
+
+    const filtered = filterBooksByEnabledEntries(books, ['workshop:p1']);
+    expect(filtered[0].entries.map((e) => [e.uid, e.enabled])).toEqual([
+      ['workshop.p1:creative_workshop/a', true],
+      ['workshop.p1:creative_workshop/b', false],
+    ]);
+    expect(filtered[1].entries).toEqual([]);
   });
 
   it('returns all books unchanged when enabledEntries is empty', () => {

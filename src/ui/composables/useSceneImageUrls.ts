@@ -93,7 +93,11 @@ export function useSceneImageUrls(options: UseSceneImageUrlsOptions): SceneImage
     void cache
       .get(id)
       .then((url) => {
-        if (url === null) return; // 字节已清理 / 缺失 —— 不欠，也不缓存空值
+        if (url === null) {
+          // 字节暂未落库或已清理：移除占用标记，允许后续生成完成/恢复后重试装载
+          requested.delete(id);
+          return;
+        }
         if (disposed) {
           // 拆除之后兑现的那一轮: 计数已经落地了，不还就是泄漏
           cache.release(id);

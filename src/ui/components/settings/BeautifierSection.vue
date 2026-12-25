@@ -6,11 +6,26 @@
  * 预设规则从 beautifier-rules.json 加载，用户规则完全可控。
  */
 import { ref, computed, onMounted } from 'vue';
+import { getActivePinia } from 'pinia';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useGameStore } from '../../stores/game-store';
 import { useBeautifierStore } from '../../stores/beautifier-store';
+import { useWorkshopStore } from '../../stores/workshop-store';
+import { useWorldBookStore } from '../../stores/worldbook-store';
 import { collectActiveSignalsFromEntries, resolveAutoEnable } from '@engine/story/beautifier';
+import {
+  isReservedOfficialBeautifierRuleId,
+  isWorkshopBeautifierRuleId,
+} from '@engine/content/pack-policy-runtime';
 import { floorBeautifierEntries } from '../../composables/useBeautify';
+import {
+  buildWorkshopEnableOptions,
+  floorWorkshopProjectIds,
+  selectedWorkshopProjectIds,
+} from '../../lib/workshop-enable';
+import { workshopBookId } from '@engine/workshop/workshop-types';
+import { floorWorkshopSelection, type CreatedRole } from '@engine/turn/creation';
+import type { FloorNotes } from '@engine/turn/floor-store';
 import type { BeautifierRule } from '@engine/types/types';
 import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
@@ -26,6 +41,9 @@ const ui = useUIStore();
 // Phase 0b: 用户规则住在 Dexie（唯一入口 beautifier-store），预设规则是纯内存派生缓存。
 // `beautifierBuiltinDisabled` 仍在 settings（几个 id，体积无关紧要）。
 const beautifier = useBeautifierStore();
+const activePinia = getActivePinia();
+const workshop = activePinia ? useWorkshopStore(activePinia) : null;
+const worldbooks = activePinia ? useWorldBookStore(activePinia) : null;
 
 // ===== State =====
 
@@ -39,14 +57,51 @@ const loading = ref(true);
 //    + 整份覆盖 beautifier.presetRules** —— 2026-08-08 真机：设置页 onMounted 曾直接
 //    `loadPresetRules()`（占位 5 条）盖掉 pack 的 22 条，进一次设置页所有美化就没了。
 const floorEntries = ref<string[]>([]);
-const presetRules = computed<BeautifierRule[]>(() => {
-  // 按档自动启用只影响本页，不能把 locked 状态留给下一份存档。
+const floorCreation = ref<CreatedRole | undefined>(undefined);
+const floorNotes = ref<FloorNotes>({});
+
+const activeSignals = computed(() => {
   const entries = ui.turnSaveId
     ? floorEntries.value
     : (game.activeSave?.metadata?.enabledWorldBookEntries ?? []);
-  const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(entries);
+  const books = worldbooks?.books ?? [];
+  const { activeWorldBookIds, activeEntryUids } = collectActiveSignalsFromEntries(entries, books);
+  const workshopOptions = buildWorkshopEnableOptions(
+    workshop?.projects ?? [],
+    books,
+    beautifier.userRules,
+  );
+  const activeWorkshopProjectIds = ui.turnSaveId
+    ? floorWorkshopProjectIds(workshopOptions, {
+        workshopEntries: floorWorkshopSelection(floorCreation.value, floorNotes.value),
+      })
+    : selectedWorkshopProjectIds(workshopOptions, entries);
+  for (const projectId of activeWorkshopProjectIds) {
+    activeWorldBookIds.add(workshopBookId(projectId));
+  }
+  if (ui.turnSaveId) {
+    for (const option of workshopOptions) {
+      if (activeWorkshopProjectIds.includes(option.projectId)) {
+        for (const uid of option.entryUids) activeEntryUids.add(uid);
+      }
+    }
+  }
+  return { activeWorldBookIds, activeEntryUids };
+});
+
+const presetRules = computed<BeautifierRule[]>(() => {
+  // 按档自动启用只影响本页，不能把 locked 状态留给下一份存档。
+  const { activeWorldBookIds, activeEntryUids } = activeSignals.value;
   return resolveAutoEnable(beautifier.presetRules, activeWorldBookIds, activeEntryUids, new Set());
 });
+
+/** 工坊规则在当前存档是否处于启用作用域（与 useBeautify 同口径） */
+function workshopRuleScopeState(rule: BeautifierRule): 'active' | 'inactive' | null {
+  const bindings = rule.autoEnable?.worldBookIds?.filter((id) => id.startsWith('workshop:')) ?? [];
+  if (bindings.length === 0) return null;
+  const activeIds = activeSignals.value.activeWorldBookIds;
+  return bindings.some((binding) => activeIds.has(binding)) ? 'active' : 'inactive';
+}
 
 // 历史字段名；实际语义是相对内置 defaultEnabled 的手动翻转列表。
 const builtinDisabled = computed<string[]>(() => s.beautifierBuiltinDisabled ?? []);
@@ -61,12 +116,22 @@ onMounted(async () => {
     // 先确保 store 已 hydrate（迁移 + 读 Dexie），否则 userRules 还是空的
     await beautifier.init();
     await beautifier.refreshPresetRules();
+    if (worldbooks && !worldbooks.ready) {
+      await worldbooks.init().catch(() => {});
+    }
+    if (workshop && !workshop.ready) {
+      await workshop.init().catch(() => {});
+    }
     const saveId = ui.turnSaveId;
     if (saveId) {
       const { FloorStore } = await import('@engine/turn/floor-store');
       const floors = new FloorStore();
       try {
-        floorEntries.value = floorBeautifierEntries(await floors.creation(saveId));
+        const view = typeof floors.branch === 'function' ? await floors.branch(saveId) : null;
+        const creation = view?.history?.[0]?.data?.creation ?? (await floors.creation(saveId));
+        floorCreation.value = creation;
+        floorNotes.value = view?.notes ?? {};
+        floorEntries.value = floorBeautifierEntries(creation);
       } finally {
         floors.close();
       }
@@ -142,20 +207,32 @@ function openAdd() {
 }
 
 function openEdit(rule: BeautifierRule) {
+  if (isWorkshopBeautifierRuleId(rule.id)) {
+    ui.toast('创意工坊安装的美化规则受只读保护，不可直接编辑', 'warning');
+    return;
+  }
   editingRule.value = { ...rule };
   showEditor.value = true;
 }
 
 async function saveRule(rule: BeautifierRule) {
+  if (isReservedOfficialBeautifierRuleId(rule.id) || isWorkshopBeautifierRuleId(rule.id)) {
+    ui.toast(`规则 ID「${rule.id}」为官方、内置或创意工坊保留 ID，请改用自定义 ID`, 'error');
+    return;
+  }
   // 编辑时若改了 id，先删旧行再写新行（upsert 按 id，否则会留下孤儿）
   const prevId = editingRule.value?.id;
   if (prevId && prevId !== rule.id) await beautifier.deleteRule(prevId);
-  await beautifier.upsertRule(rule);
+  await beautifier.upsertRule({ ...rule, isBuiltin: false });
   showEditor.value = false;
 }
 
 /** 删除自定义规则（S-32）：先确认，点名规则 */
 async function deleteRule(rule: BeautifierRule) {
+  if (isWorkshopBeautifierRuleId(rule.id)) {
+    ui.toast('创意工坊美化规则请在创意工坊或扩展管理中卸载对应项目', 'warning');
+    return;
+  }
   const ok = await confirmDialog({
     title: '删除规则',
     message: `删除自定义规则「${rule.name || rule.id}」？此操作不可撤销。`,
@@ -176,7 +253,7 @@ function exportRules() {
   const data = {
     version: 1,
     builtinDisabled: s.beautifierBuiltinDisabled,
-    rules: beautifier.userRules,
+    rules: beautifier.userRules.filter((r) => !isWorkshopBeautifierRuleId(r.id)),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -216,6 +293,14 @@ async function importRulesFile(f: File) {
     return;
   }
   const { rules, replace, builtinDisabled: importedDisabled } = parsed;
+  const workshopConflict = rules.find((r) => isWorkshopBeautifierRuleId(r.id));
+  if (workshopConflict) {
+    ui.toast(
+      `导入失败：规则 ID「${workshopConflict.id}」为创意工坊保留前缀（workshop-rule:），不可作为自定义规则导入`,
+      'error',
+    );
+    return;
+  }
 
   let mode: 'replace' | 'append' = 'append';
   const existing = beautifier.userRules.length;
@@ -290,6 +375,18 @@ async function importRulesFile(f: File) {
           <div class="rule-header">
             <span class="rule-lock-icon">—</span>
             <span class="rule-name">{{ rule.name }}</span>
+            <span
+              v-if="workshopRuleScopeState(rule)"
+              class="rule-source-tag"
+              :class="{ 'rule-source-inactive': workshopRuleScopeState(rule) === 'inactive' }"
+              data-test="workshop-rule-scope"
+            >
+              {{
+                workshopRuleScopeState(rule) === 'active'
+                  ? '工坊 · 当前存档生效'
+                  : '工坊 · 当前存档未启用'
+              }}
+            </span>
             <span class="rule-scope text-xs text-muted">{{ scopeLabel(rule.scope) }}</span>
             <span class="rule-source-tag">{{ rule.group }}</span>
           </div>
@@ -312,6 +409,18 @@ async function importRulesFile(f: File) {
               <span class="toggle-slider" />
             </label>
             <span class="rule-name">{{ rule.name }}</span>
+            <span
+              v-if="workshopRuleScopeState(rule)"
+              class="rule-source-tag"
+              :class="{ 'rule-source-inactive': workshopRuleScopeState(rule) === 'inactive' }"
+              data-test="workshop-rule-scope"
+            >
+              {{
+                workshopRuleScopeState(rule) === 'active'
+                  ? '工坊 · 当前存档生效'
+                  : '工坊 · 当前存档未启用'
+              }}
+            </span>
             <span class="rule-scope text-xs text-muted">{{ scopeLabel(rule.scope) }}</span>
             <button class="rule-expand-btn" @click="toggleExpand(rule.id)">
               {{ expanded[rule.id] ? '收起' : '查看' }}
@@ -417,23 +526,45 @@ async function importRulesFile(f: File) {
               <span class="toggle-slider" />
             </label>
             <span class="rule-name">{{ rule.name }}</span>
+            <span
+              v-if="workshopRuleScopeState(rule)"
+              class="rule-source-tag"
+              :class="{ 'rule-source-inactive': workshopRuleScopeState(rule) === 'inactive' }"
+              data-test="workshop-rule-scope"
+            >
+              {{
+                workshopRuleScopeState(rule) === 'active'
+                  ? '工坊 · 当前存档生效'
+                  : '工坊 · 当前存档未启用'
+              }}
+            </span>
             <span class="rule-scope text-xs text-muted">{{ scopeLabel(rule.scope) }}</span>
-            <button
-              class="rule-action-btn"
-              title="编辑规则"
-              :aria-label="`编辑规则 ${rule.name}`"
-              @click="openEdit(rule)"
-            >
-              ✎
-            </button>
-            <button
-              class="rule-action-btn rule-delete-btn"
-              title="删除规则"
-              :aria-label="`删除规则 ${rule.name}`"
-              @click="deleteRule(rule)"
-            >
-              <i class="fa-solid fa-trash" aria-hidden="true"></i>
-            </button>
+            <template v-if="isWorkshopBeautifierRuleId(rule.id)">
+              <button class="rule-expand-btn" @click="toggleExpand(rule.id)">
+                {{ expanded[rule.id] ? '收起' : '查看' }}
+              </button>
+              <span class="text-xs text-muted" data-test="workshop-rule-readonly-hint"
+                >工坊只读</span
+              >
+            </template>
+            <template v-else>
+              <button
+                class="rule-action-btn"
+                title="编辑规则"
+                :aria-label="`编辑规则 ${rule.name}`"
+                @click="openEdit(rule)"
+              >
+                ✎
+              </button>
+              <button
+                class="rule-action-btn rule-delete-btn"
+                title="删除规则"
+                :aria-label="`删除规则 ${rule.name}`"
+                @click="deleteRule(rule)"
+              >
+                <i class="fa-solid fa-trash" aria-hidden="true"></i>
+              </button>
+            </template>
           </div>
           <div v-if="expanded[rule.id]" class="rule-detail">
             <div class="rule-field">
@@ -524,6 +655,10 @@ async function importRulesFile(f: File) {
   color: var(--theme-primary);
   font-weight: 500;
   white-space: nowrap;
+}
+.rule-source-inactive {
+  background: var(--theme-surface-muted);
+  color: var(--theme-text-muted);
 }
 
 /* ═══ 规则库折叠 ═══ */

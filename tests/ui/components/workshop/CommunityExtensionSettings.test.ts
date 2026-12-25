@@ -162,4 +162,28 @@ describe('CommunityExtensionSettings', () => {
     expect(note).not.toContain('可见性');
     expect(note).not.toContain('Agent');
   });
+
+  it('P1-9: 展示本机未安装的已启用扩展提示，切换其他扩展时保留未安装引用（含工坊命定核心）', async () => {
+    const missingCore = { uid: 'workshop:missing-core', name: '未装命定核心', keys: [], order: 0 };
+    h.plugins.floorSaves[0].workshopEntries = [missingCore];
+    const wrapper = mount(CommunityExtensionSettings);
+    await flushPromises();
+
+    const notice = wrapper.get('[data-test="missing-workshop-notice"]').text();
+    expect(notice).toContain('未装命定核心');
+    expect(notice).toContain('missing-core');
+
+    await wrapper.get('input[type="checkbox"]').setValue(true);
+    await flushPromises();
+
+    expect(h.plugins.setWorkshopEntries).toHaveBeenCalledWith('save-1', [
+      missingCore,
+      {
+        uid: 'workshop:p1',
+        name: '社区扩展一',
+        keys: [],
+        order: 0,
+      },
+    ]);
+  });
 });

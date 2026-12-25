@@ -1,6 +1,11 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { summarizeBranch, type SummaryMode } from '@engine/turn/preset-journal';
-import { activeRole, scopedCardPrompt } from '@engine/turn/creation';
+import {
+  activeRole,
+  floorWorkshopSelection,
+  missingWorkshopEntries,
+  scopedCardPrompt,
+} from '@engine/turn/creation';
 import { FloorStore, type FloorDraft, type JournalEntry } from '@engine/turn/floor-store';
 import { exportFloorBackup, importFloorBackup } from '@engine/turn/floor-backup';
 import type { ReplayRules } from '@engine/turn/replay';
@@ -44,6 +49,8 @@ import {
 } from './plugin-run-signals';
 import { recordFloorTurnEnd } from './playtest-client';
 import { useContentStore } from '../stores/content-store';
+import { useWorkshopStore } from '../stores/workshop-store';
+import { isWebPreviewLocked } from './web-preview-lock';
 
 type Directory = Awaited<ReturnType<FloorStore['list']>>;
 const labels: Record<TurnStage, string> = {
@@ -99,6 +106,13 @@ export function useTurnGame() {
   watch(selection, (value) => {
     if (ui.currentView === 'turn') ui.turnEndpointId = value;
   });
+  watch(
+    () => ui.turnEndpointId,
+    (value) => {
+      const next = value || '';
+      if (selection.value !== next) selection.value = next;
+    },
+  );
   const directory = shallowRef<Directory>([]);
   const library = ref(ui.turnSaveId === TURN_LIST);
   const endpoints = computed(() => buildApiEndpoints(settings.settings.apiPool));
@@ -241,6 +255,30 @@ export function useTurnGame() {
         row(row(related?.runtime?.request).sampling).endpointId ??
         next.floor.data.runtime.endpointId;
       selection.value = typeof binding === 'string' ? binding : '';
+    }
+    const creation = next.history[0]?.data.creation;
+    if (creation && floorWorkshopSelection(creation, next.notes).length > 0) {
+      // 仅在存档实际启用工坊条目时做非阻塞缺失检查，绝不拉长 read() 的 busy 窗口。
+      void (async () => {
+        try {
+          const workshop = useWorkshopStore();
+          await workshop.init();
+          if (disposed || view.value?.floor.saveId !== saveId) return;
+          const installedIds = new Set(workshop.projects.map((project) => project.id));
+          const missing = missingWorkshopEntries(creation, next.notes, installedIds);
+          if (missing.missingCore || missing.missingEntries.length) {
+            const parts: string[] = [];
+            if (missing.missingCore) parts.push(`命定核心「${missing.missingCore.name}」`);
+            const others = missing.missingEntries
+              .filter((entry) => entry.uid !== missing.missingCore?.uid)
+              .map((entry) => entry.name || entry.uid);
+            if (others.length) parts.push(`工坊扩展「${others.join('、')}」`);
+            notice.value = `本存档启用了本机未安装的创意工坊内容（${parts.join('，')}）。存档引用已保留，请先到创意工坊安装后再继续，或按现状游玩。`;
+          }
+        } catch {
+          // 工坊库或 Pinia 不可用时不阻塞读档
+        }
+      })();
     }
   }
 
@@ -448,8 +486,9 @@ export function useTurnGame() {
       }
     });
 
-  const generate = (mode: TurnMode, retry = false) =>
-    guard(async () => {
+  const generate = async (mode: TurnMode, retry = false) => {
+    let postSignal: { type: 'turn.end' | 'turn.failed'; saveId: string } | undefined;
+    await guard(async () => {
       generatedFloorId.value = '';
       if (!view.value || !engine) return;
       const { floor, head } = view.value;
@@ -535,10 +574,10 @@ export function useTurnGame() {
         thrownError = err;
         throw err;
       } finally {
-        emitPluginTurnSignal({
+        postSignal = {
           type: savedTurn ? 'turn.end' : 'turn.failed',
           saveId: floor.saveId,
-        });
+        };
         const status: 'completed' | 'failed' | 'cancelled' = savedTurn
           ? 'completed'
           : signal.aborted || outcome?.status === 'cancelled'
@@ -579,6 +618,9 @@ export function useTurnGame() {
         );
       }
     });
+    // 必须在 guard 复位 busy = false 之后触发，确保插件 on('turn.end'/'turn.failed') 回调写入不撞 BUSY。
+    if (postSignal) emitPluginTurnSignal(postSignal);
+  };
 
   function stageGift(intent: GiftIntent) {
     if (!active.value || blocked.value) return;
@@ -591,16 +633,44 @@ export function useTurnGame() {
     gift.value = { ...intent };
     error.value = '';
   }
+  async function resolveRuntimePlugin(
+    runtime: Record<string, unknown> | undefined,
+    saveId: string,
+  ): Promise<import('@engine/turn/prompt/types').PromptPlugin | undefined> {
+    const snapshot = row(runtime?.presetSnapshot);
+    const pluginId = typeof snapshot.pluginId === 'string' ? snapshot.pluginId : '';
+    const patch = snapshot.patch as import('@engine/turn/preset-config').PresetPatch | undefined;
+    if (!pluginId || !patch || typeof patch !== 'object') return undefined;
+    const base = rules.value?.prompt;
+    if (!base) return undefined;
+    const model = typeof snapshot.model === 'string' ? snapshot.model : '';
+    try {
+      const resolved = await resolveTurnPreset(base, saveId, model, false, patch);
+      if (resolved.prompt.plugin?.definition.id === pluginId) return resolved.prompt.plugin;
+    } catch {
+      // 忽略并尝试历史归档预设解析（含非受保护态下个人导入带插件预设）
+    }
+    try {
+      const archived = await resolveArchivedTurnPreset(base, model, patch);
+      if (archived?.prompt.plugin?.definition.id === pluginId) return archived.prompt.plugin;
+    } catch {
+      // 无可用插件时交由 session.refreshPluginReport 兜底
+    }
+    return undefined;
+  }
+
   const editReply = (raw: string) =>
     writeFloor(async ({ floor, head }, session) => {
-      await session.editReply(floor.saveId, head, raw);
+      const plugin = await resolveRuntimePlugin(floor.data.runtime, floor.saveId);
+      await session.editReply(floor.saveId, head, raw, plugin);
       await read(floor.saveId);
     }, false);
 
   const recalculate = () =>
     writeFloor(async ({ floor, head }, session) => {
       stage.value = 'settle';
-      await session.recalculate(floor.saveId, head);
+      const plugin = await resolveRuntimePlugin(floor.data.runtime, floor.saveId);
+      await session.recalculate(floor.saveId, head, plugin);
       await read(floor.saveId);
       notice.value = '变量已更新';
     }, false);
@@ -697,28 +767,57 @@ export function useTurnGame() {
     }
   }
 
-  const checkout = (target: string, strict = false) =>
-    writeFloor(async ({ floor, head }) => {
+  const checkout = async (target: string, strict = false) => {
+    let restoredSaveId: string | undefined;
+    await writeFloor(async ({ floor, head }) => {
       if (!target || target === head.headId) return;
       generatedFloorId.value = '';
       await store.checkout(floor.saveId, head, target);
       await read(floor.saveId, true);
-      emitPluginTurnSignal({ type: 'timeline.restored', saveId: floor.saveId });
+      restoredSaveId = floor.saveId;
     }, strict);
+    // 必须在 guard 复位 busy = false 之后发 timeline.restored，避免插件回调写操作误报 BUSY。
+    if (restoredSaveId) {
+      emitPluginTurnSignal({ type: 'timeline.restored', saveId: restoredSaveId });
+    }
+  };
 
-  const recover = (completePartial = false) =>
-    guard(async () => {
+  const recover = async (completePartial = false) => {
+    let postSignal: { type: 'turn.end' | 'turn.failed'; saveId: string } | undefined;
+    await guard(async () => {
       if (!draft.value || !active.value || !engine || stale.value) return;
       await requireRules();
-      if (!engine) return;
+      if (!engine || !draft.value || !active.value) return;
       const saveId = active.value.saveId;
       const current = draft.value;
-      stage.value = 'save';
-      const result = current.data
-        ? await engine.commit(saveId, current)
-        : await engine.repair(saveId, current, correction.value, { completePartial });
-      await finish(saveId, result, !!current.input && current.input === input.value.trim());
+      if (
+        Array.isArray(view.value?.notes?.enabledPluginIds) &&
+        view.value.notes.enabledPluginIds.length
+      )
+        await waitForFloorPlugins(saveId);
+      await whenPluginWritesSettled();
+      if (!engine || disposed || draft.value !== current) return;
+      emitPluginTurnSignal({ type: 'turn.start', saveId });
+      let savedTurn = false;
+      try {
+        stage.value = 'save';
+        const plugin = current.data
+          ? undefined
+          : await resolveRuntimePlugin(current.runtime, saveId);
+        const result = current.data
+          ? await engine.commit(saveId, current)
+          : await engine.repair(saveId, current, correction.value, { completePartial, plugin });
+        await finish(saveId, result, !!current.input && current.input === input.value.trim());
+        if (result.status === 'saved' && view.value?.floor.id === result.id) {
+          generatedFloorId.value = result.id;
+          savedTurn = true;
+        }
+      } finally {
+        postSignal = { type: savedTurn ? 'turn.end' : 'turn.failed', saveId };
+      }
     });
+    if (postSignal) emitPluginTurnSignal(postSignal);
+  };
 
   const discard = () =>
     guard(async () => {
@@ -799,6 +898,8 @@ export function useTurnGame() {
   }
   async function initialize() {
     if (ui.turnSaveId === TURN_LIST || library.value) await list();
+    // 云端未开门预览锁态下跳过内容包解锁强校验，避免进入列表页弹出红字报错。
+    if (isWebPreviewLocked()) return;
     // 冷启动也要等本机内容包读完；此时内存里的授权标记不一定已经就绪。
     if (!(await useContentStore().ensurePackLeaseActive()))
       throw new Error('请先在内容包设置中解锁当前内容包。');

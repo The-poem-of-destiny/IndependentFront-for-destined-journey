@@ -1,6 +1,8 @@
 import Dexie from 'dexie';
 import { z } from 'zod';
 import { APPEARANCE_SLOT_ORDER } from '../character/character-appearance';
+import { isProtectedContentInstalled } from '../content/pack-runtime';
+import { isStrictPackVerificationEnabled } from '../content/pack-policy-runtime';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { characterAppearanceKey, getDatabase } from '../persistence/database';
 import type {
@@ -130,10 +132,13 @@ export function checkFloorMedia(
 
 export function mediaForBackup(media: FloorMedia): FloorMedia | undefined {
   if (!media.sceneImages.length && !media.characterAppearances.length) return;
+  const redactDialect = isProtectedContentInstalled() || isStrictPackVerificationEnabled();
   return {
-    sceneImages: media.sceneImages.map((record) =>
-      record.status === 'done' ? { ...record, blobDropped: true } : record,
-    ),
+    sceneImages: media.sceneImages.map((record) => ({
+      ...record,
+      ...(record.status === 'done' ? { blobDropped: true } : {}),
+      ...(redactDialect ? { positive: '', negative: '' } : {}),
+    })),
     characterAppearances: media.characterAppearances,
   };
 }

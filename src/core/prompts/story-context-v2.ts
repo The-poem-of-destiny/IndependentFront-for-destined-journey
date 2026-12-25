@@ -33,16 +33,15 @@
  * 🔴 不走 Delta 会话：本模块每轮从当前状态完整组装（计划 §10.3）。
  * 🔴 EJS 世界书本轮只预渲染一次，同一份 pass 供第 1 区与第 5 区挑段。
  */
-import { isPresetPromptActive } from '../content/nsfw-filter';
+import { isPresetPromptActive, filterNsfwText } from '../content/nsfw-filter';
 import { createFixedLoreSnapshot } from '../content/lore-definitions';
-import { getActivePackPayload, isProtectedContentInstalled } from '../content/pack-runtime';
 import { isProtectedFixedLoreKey } from '../content/pack-policy-runtime';
-import { filterNsfwText } from '../content/nsfw-filter';
 import type {
   AgentConfig,
   AgentContext,
   AgentPreset,
   ChatMessage,
+  FixedLoreSnapshot,
   StoryArchiveRecord,
   StoryContextV2Diagnostics,
   StoryContextBudgetCategory,
@@ -172,6 +171,53 @@ function renderZone4History(history: ReturnType<typeof buildStoryZone4>['history
 }
 
 /**
+ * 在内存动态补建缺失的受保护 `onCreate` 固定世界书快照（兼顾授权内容包与本地单书环境）。
+ * - 始终使用开局只读上下文（空 location / recentText）与玩家名（同时供 characterName 与 userName），
+ *   避免本轮正文或地点干扰开局快照；
+ * - 仅补齐 `isProtectedFixedLoreKey(key)` 且尚未存在于 `existing` 的键，不覆盖已持久化快照。
+ */
+export function hydrateMissingFixedLore(
+  existing: FixedLoreSnapshot | undefined,
+  worldBooks: readonly WorldBook[],
+  opts: { characterName?: string; userName?: string; agentId?: 'story' | 'direct_main' } = {},
+): FixedLoreSnapshot | undefined {
+  if (!worldBooks.length) return existing;
+  const hasMissingProtected = worldBooks.some((book) =>
+    (book.entries ?? []).some(
+      (entry) =>
+        entry.enabled &&
+        entry.extra?.lore?.evaluation === 'onCreate' &&
+        isProtectedFixedLoreKey(entry.uid) &&
+        !Object.prototype.hasOwnProperty.call(existing ?? {}, entry.uid),
+    ),
+  );
+  if (!hasMissingProtected) return existing;
+  try {
+    const rebuilt = createFixedLoreSnapshot(
+      worldBooks,
+      {
+        characterName: opts.characterName,
+        userName: opts.userName ?? opts.characterName,
+        agentId: opts.agentId ?? 'story',
+      },
+      { location: '', recentText: '' },
+    );
+    const missingEntries = Object.entries(rebuilt).filter(
+      ([key]) =>
+        isProtectedFixedLoreKey(key) && !Object.prototype.hasOwnProperty.call(existing ?? {}, key),
+    );
+    if (!missingEntries.length) return existing;
+    return {
+      ...(existing ?? {}),
+      ...Object.fromEntries(missingEntries),
+    };
+  } catch {
+    // 若依赖缺失或当前书本未完整加载，交由后续既有校验报错
+    return existing;
+  }
+}
+
+/**
  * 组装新模式的 Story 消息。异步只因为世界书 EJS 预渲染；其余全是纯计算。
  */
 export async function buildStoryContextV2Messages(
@@ -180,32 +226,12 @@ export async function buildStoryContextV2Messages(
   const { configs, worldBooks, presets } = input;
   const agentId = input.agentId ?? 'story';
   const loreReadContext = createLoreReadContext(input.ctx);
-  let fixedLore = input.ctx.fixedLore;
-  // 受保护内容包态下存档与备份不落盘受保护 fixedLore 明文；当前持有有效授权包时按需在内存动态重建
-  if ((isProtectedContentInstalled() || getActivePackPayload()) && worldBooks.length > 0) {
-    try {
-      const player = input.ctx.characters.find((c) => c.type === 'player');
-      const rebuilt = createFixedLoreSnapshot(
-        worldBooks,
-        {
-          characterName: player?.name,
-          agentId,
-        },
-        loreReadContext,
-      );
-      const protectedEntries = Object.entries(rebuilt).filter(([key]) =>
-        isProtectedFixedLoreKey(key),
-      );
-      if (protectedEntries.length > 0) {
-        fixedLore = {
-          ...(fixedLore ?? {}),
-          ...Object.fromEntries(protectedEntries),
-        };
-      }
-    } catch {
-      /* 若无 onCreate 条目或依赖缺失，交由下方既有校验报错 */
-    }
-  }
+  const player = input.ctx.characters.find((c) => c.type === 'player');
+  const fixedLore = hydrateMissingFixedLore(input.ctx.fixedLore, worldBooks, {
+    characterName: player?.name,
+    userName: player?.name,
+    agentId,
+  });
   const ctx: AgentContext = { ...input.ctx, fixedLore, loreReadContext };
   const config =
     configs.find((c) => c.agentId === agentId) ??

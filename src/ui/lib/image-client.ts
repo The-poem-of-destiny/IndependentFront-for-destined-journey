@@ -130,6 +130,179 @@ const RETRYABLE: Partial<Record<ImageGenFailureKind, boolean>> = IMAGE_FAILURE_R
 /** 上游错误正文进 UI 时的长度闸（只有 400 那一格会用摘要，§12.2） */
 const DETAIL_SUMMARY_MAX = 160;
 
+/** 受控公网代理返回的结构化错误码映射（与 server/app.ts / server/routes/proxy.ts 对齐） */
+const PROXY_AUTH_ERROR_CODES = new Set([
+  'AUTH_REQUIRED',
+  'PROXY_AUTH_REQUIRED',
+  'SESSION_EXPIRED',
+  'INVALID_TOKEN',
+  'PROXY_AUTH_INVALID',
+  'USER_BLOCKED',
+  'MISSING_REQUIRED_ROLE',
+  'NOT_IN_GUILD',
+  'ACCESS_DENIED',
+]);
+
+const PROXY_RATE_ERROR_CODES = new Set(['RATE_LIMITED', 'CONCURRENCY_LIMITED']);
+const PROXY_FORBIDDEN_ERROR_CODES = new Set([
+  'PROXY_DISABLED',
+  'ORIGIN_NOT_ALLOWED',
+  'SSRF_BLOCKED',
+]);
+
+function parseRetryAfterSeconds(header: string | null | undefined): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const diff = Math.ceil((dateMs - Date.now()) / 1000);
+    return diff > 0 ? diff : undefined;
+  }
+  return undefined;
+}
+
+function classifyControlledProxyError(
+  status: number,
+  rawBody: string | undefined,
+  retryAfterHeader?: string | null,
+): ImageGenFailure | null {
+  if (status !== 401 && status !== 403 && status !== 429) return null;
+  if (!rawBody) return null;
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const value: unknown = JSON.parse(rawBody);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      parsed = value as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  if (!parsed) return null;
+  const rawCode = typeof parsed.code === 'string' ? parsed.code.trim().toUpperCase() : '';
+  if (!rawCode) return null;
+  const serverMsg =
+    typeof parsed.message === 'string' && parsed.message.trim()
+      ? parsed.message.trim()
+      : typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error.trim()
+        : '';
+  const detail = `HTTP ${status} [${rawCode}]${serverMsg ? `: ${serverMsg}` : ''}`;
+
+  if (PROXY_AUTH_ERROR_CODES.has(rawCode)) {
+    const messageByCode: Record<string, string> = {
+      AUTH_REQUIRED: '服务端转发需要先登录授权账号，请先登录后重试',
+      PROXY_AUTH_REQUIRED: '服务端转发需要先登录授权账号，请先登录后重试',
+      SESSION_EXPIRED: '登录会话已过期，请重新登录后再试',
+      INVALID_TOKEN: '登录会话无效，请重新登录后再试',
+      PROXY_AUTH_INVALID: '登录会话无效，请重新登录后再试',
+      USER_BLOCKED: '当前账号已被限制使用服务端转发',
+      MISSING_REQUIRED_ROLE: '当前账号缺少使用服务端转发所需的身份权限',
+      NOT_IN_GUILD: '当前账号不在授权服务器内，无法使用服务端转发',
+      ACCESS_DENIED: '当前账号无权使用服务端转发',
+    };
+    return fail('auth', detail, messageByCode[rawCode] ?? serverMsg ?? FAILURE_MESSAGES.auth);
+  }
+
+  if (PROXY_RATE_ERROR_CODES.has(rawCode)) {
+    const waitSec = parseRetryAfterSeconds(retryAfterHeader);
+    const baseMsg =
+      rawCode === 'CONCURRENCY_LIMITED'
+        ? '当前并发请求过多，请稍后再试'
+        : '服务端转发触发频率限制，请稍后再试';
+    const withWait = waitSec ? `${baseMsg}（约 ${waitSec} 秒后重试）` : baseMsg;
+    return fail('rate-limit', detail, withWait);
+  }
+
+  if (PROXY_FORBIDDEN_ERROR_CODES.has(rawCode)) {
+    const messageByCode: Record<string, string> = {
+      PROXY_DISABLED:
+        '当前部署未开启服务端转发，网页版请改用本地 ComfyUI（需开启 CORS）或 Windows 便携版',
+      ORIGIN_NOT_ALLOWED: '当前页面来源未被服务端转发允许，请检查部署域名白名单',
+      SSRF_BLOCKED: '目标出图地址被服务端安全策略拒绝（禁止转发私网或非法地址）',
+    };
+    return fail('bad-request', detail, messageByCode[rawCode] ?? FAILURE_MESSAGES['bad-request']);
+  }
+
+  return null;
+}
+
+/** 校验响应头与魔数字节是否为有效图像/视频，拒绝 SPA `200 text/html` 回退页伪装成图片 */
+function isPlausibleMediaResponse(contentType: string, bytes: Uint8Array): boolean {
+  const bare = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (
+    bare === 'text/html' ||
+    bare === 'application/xhtml+xml' ||
+    bare === 'text/plain' ||
+    bare === 'application/json' ||
+    bare === 'application/xml' ||
+    bare === 'text/xml'
+  ) {
+    return false;
+  }
+  if (bytes.length < 4) return false;
+  // PNG (\x89PNG)
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true;
+  // JPEG (\xff\xd8\xff)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true;
+  // GIF (GIF87a / GIF89a)
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return true;
+  }
+  // WEBP (RIFF....WEBP)
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return true;
+  }
+  // BMP (BM)
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return true;
+  // AVIF / MP4 / MOV (....ftyp)
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return true;
+  }
+  // WebM / Matroska
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return true;
+  // Ogg
+  if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return true;
+  // 排除明显 HTML / XML / JSON 文本载荷
+  let lead = 0;
+  while (
+    lead < bytes.length &&
+    lead < 32 &&
+    (bytes[lead] === 0x20 || bytes[lead] === 0x09 || bytes[lead] === 0x0a || bytes[lead] === 0x0d)
+  ) {
+    lead++;
+  }
+  const first = bytes[lead];
+  if (first === 0x3c /* '<' */ || first === 0x7b /* '{' */ || first === 0x5b /* '[' */) {
+    return false;
+  }
+  return /^(image|video)\/[a-z0-9.+-]+$/.test(bare);
+}
+
 /**
  * NovelAI 的**文本 / 账户**域。出图不在这台机器上（出图在 {@link NAI_IMAGE_API_BASE}）。
  *
@@ -259,12 +432,27 @@ export function summarizeUpstreamDetail(raw: string | undefined): string | undef
  * 「这一发请求本身不被接受」，重试同一份请求体不会变好。**不乐观归类** ——
  * 把说不清的失败标成可重试，会让自动档在同一堵墙上反复撞并反复花钱。
  */
-export function classifyImageHttpStatus(status: number, detail?: string): ImageGenFailure {
+export function classifyImageHttpStatus(
+  status: number,
+  detail?: string,
+  rawBody?: string,
+  retryAfterHeader?: string | null,
+): ImageGenFailure {
+  const proxyFailure = classifyControlledProxyError(status, rawBody ?? detail, retryAfterHeader);
+  if (proxyFailure) return proxyFailure;
+
   const withStatus = detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`;
 
   if (status === 401) return fail('auth', withStatus);
   if (status === 402) return fail('payment', withStatus);
-  if (status === 429) return fail('rate-limit', withStatus);
+  if (status === 429) {
+    const waitSec = parseRetryAfterSeconds(retryAfterHeader);
+    return fail(
+      'rate-limit',
+      withStatus,
+      waitSec ? `${FAILURE_MESSAGES['rate-limit']}（约 ${waitSec} 秒后重试）` : undefined,
+    );
+  }
   if (status >= 500) return fail('upstream', withStatus);
 
   // 400 及其余 4xx —— 唯一一格把「摘要」放进 UI 文案的（表里写死了 `请求被拒绝：{摘要}`）
@@ -547,7 +735,12 @@ export async function generateNaiImage(opts: NaiGenerateOptions): Promise<NaiGen
         raw = undefined;
       }
       const status = typeof res.status === 'number' ? res.status : 0;
-      return classifyImageHttpStatus(status, summarizeUpstreamDetail(raw));
+      return classifyImageHttpStatus(
+        status,
+        summarizeUpstreamDetail(raw),
+        raw,
+        res.headers?.get('retry-after'),
+      );
     }
 
     const contentType = res.headers?.get('content-type') ?? '';
@@ -987,11 +1180,17 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
     }
 
     // 🔴 200 也要读体: `node_errors` 就藏在那里（C12）
+    const queueStatus = typeof queueRes.status === 'number' ? queueRes.status : 0;
     const queueBody = await readJsonBody(queueRes);
-    const queued = parseComfyQueueResponse(
-      typeof queueRes.status === 'number' ? queueRes.status : 0,
-      queueBody.value,
-    );
+    if (!queueRes.ok) {
+      const proxyFailure = classifyControlledProxyError(
+        queueStatus,
+        queueBody.raw,
+        queueRes.headers?.get('retry-after'),
+      );
+      if (proxyFailure) return proxyFailure;
+    }
+    const queued = parseComfyQueueResponse(queueStatus, queueBody.value);
     // 正文不是 JSON 时把原文片段接上 —— 否则「没有 prompt_id: 」后面空空如也
     if (!queued.ok) return withRawSnippet(queued, queueBody);
     acceptedPromptId = queued.promptId;
@@ -1019,11 +1218,29 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
           ...(guard.signal ? { signal: guard.signal } : {}),
         });
       } catch (err) {
-        return (await interruptedFailure()) ?? comfyFail('network', describeError(err));
+        const hint = formatDirectTransportHint(base, err);
+        return (
+          (await interruptedFailure()) ??
+          comfyFail('network', describeError(err), hint ?? undefined)
+        );
       }
 
       if (!res?.ok) {
         const status = typeof res?.status === 'number' ? res.status : 0;
+        let rawError: string | undefined;
+        if (status === 401 || status === 403 || status === 429) {
+          try {
+            rawError = typeof res?.text === 'function' ? await res.text() : undefined;
+          } catch {
+            rawError = undefined;
+          }
+          const proxyFailure = classifyControlledProxyError(
+            status,
+            rawError,
+            res?.headers?.get('retry-after'),
+          );
+          if (proxyFailure) return proxyFailure;
+        }
         const detail = `轮询 /history 得到 HTTP ${status}`;
         if (status >= 500) return comfyFail('upstream', detail);
         return comfyFail('bad-request', detail);
@@ -1071,7 +1288,8 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
           ...(guard.signal ? { signal: guard.signal } : {}),
         });
       } catch (err) {
-        return abortFailure() ?? comfyFail('network', describeError(err));
+        const hint = formatDirectTransportHint(base, err);
+        return abortFailure() ?? comfyFail('network', describeError(err), hint ?? undefined);
       }
 
       if (!res || typeof res.arrayBuffer !== 'function') {
@@ -1079,6 +1297,20 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
       }
       if (!res.ok) {
         const status = typeof res.status === 'number' ? res.status : 0;
+        if (status === 401 || status === 403 || status === 429) {
+          let rawError: string | undefined;
+          try {
+            rawError = typeof res.text === 'function' ? await res.text() : undefined;
+          } catch {
+            rawError = undefined;
+          }
+          const proxyFailure = classifyControlledProxyError(
+            status,
+            rawError,
+            res.headers?.get('retry-after'),
+          );
+          if (proxyFailure) return proxyFailure;
+        }
         return comfyFail('bad-response', `/view 得到 HTTP ${status}（${ref.filename}）`);
       }
 
@@ -1120,7 +1352,16 @@ export async function generateComfyImage(opts: ComfyGenerateOptions): Promise<Im
         );
       }
 
-      if (!contentType) contentType = res.headers?.get('content-type') ?? '';
+      const itemContentType = res.headers?.get('content-type') ?? '';
+      if (!isPlausibleMediaResponse(itemContentType, data)) {
+        return comfyFail(
+          'bad-response',
+          `/view 返回了非图像响应（${itemContentType || 'unknown'}，${ref.filename}）`,
+          'ComfyUI 返回了网页或非图像内容，请检查服务地址与反代路径是否正确',
+        );
+      }
+
+      if (!contentType) contentType = itemContentType;
       bytes.push(data);
     }
 

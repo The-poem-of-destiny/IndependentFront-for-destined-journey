@@ -9,6 +9,11 @@ const draft = defineModel<PresetDraft>({ required: true });
 const label = computed(() => props.control.label);
 const list = (key: string) => draft.value.values[key] as SettingLine[];
 const notes = computed(() => list(props.control.key));
+const defaultIds = computed(
+  () => new Set((props.control.noteDefaults ?? []).map((item) => item.id)),
+);
+const isProtectedDefault = (item: SettingLine) =>
+  draft.value.protected === true && defaultIds.value.has(item.id);
 const deleted = shallowRef<{ item: SettingLine; index: number }>();
 const input = ref<HTMLInputElement>();
 const status = ref('');
@@ -205,6 +210,9 @@ async function applyImport(overwrite: boolean) {
             :aria-label="label + '第 ' + (i + 1) + ' 条'"
           />
           第 {{ i + 1 }} 条
+          <span v-if="isProtectedDefault(item)" class="protected-note-badge">
+            内置只读（仅可开关或移除）
+          </span>
         </label>
         <AppButton size="sm" variant="ghost" :disabled="i === 0" @click="move(i, -1)"
           >上移</AppButton
@@ -217,6 +225,7 @@ async function applyImport(overwrite: boolean) {
       <textarea
         v-model="item.text"
         rows="3"
+        :readonly="isProtectedDefault(item)"
         :aria-label="label + '第 ' + (i + 1) + ' 条内容'"
         placeholder="输入一条设定"
         class="form-input"
@@ -291,6 +300,10 @@ async function applyImport(overwrite: boolean) {
 .tools label {
   margin-right: auto;
   font-size: 0.8125rem;
+}
+.protected-note-badge {
+  font-size: 0.75rem;
+  color: var(--theme-text-muted);
 }
 textarea {
   width: 100%;

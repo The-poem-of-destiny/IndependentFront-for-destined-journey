@@ -2,6 +2,7 @@
 import { ref, shallowRef, watch } from 'vue';
 import { FloorStore } from '@engine/turn/floor-store';
 import { forgetFloorPlugins } from '@ui/lib/floor-plugin-saves';
+import { clearTurnSavePreference } from '@ui/lib/turn-presets';
 import {
   acquireSaveTabLock,
   isSaveLockedElsewhere,
@@ -116,6 +117,11 @@ function remove() {
       } catch (reason) {
         console.warn('[save-manager] 清理插件确认失败', reason);
         ui.toast('存档已删除，但本机插件确认记录清理失败。', 'warning');
+      }
+      try {
+        await clearTurnSavePreference(saveId);
+      } catch (reason) {
+        console.warn('[save-manager] 清理原卡存档预设偏好失败', reason);
       }
       close();
       emit('removed');

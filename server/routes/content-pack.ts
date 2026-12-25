@@ -40,7 +40,10 @@ export function createPackServerForwarder(
           );
         const response = await fetch(`${base}${upstream}`, {
           method,
-          headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+          headers:
+            method === 'POST'
+              ? { Authorization: authorization, 'Content-Type': 'application/json' }
+              : { Authorization: authorization },
           ...(method === 'POST' ? { body: await c.req.text() } : {}),
           signal: AbortSignal.timeout(30000),
           redirect: 'error',
@@ -67,18 +70,43 @@ export function createPackServerForwarder(
   return app;
 }
 
-const app = createPackServerForwarder(4096, [
-  ['GET', '/latest', '/api/v1/pack/latest'],
-  ['GET', '/blob', '/api/v1/pack/blob'],
-  ['POST', '/renew', '/api/v1/pack/renew'],
-  ['POST', '/verify', '/api/v1/auth/discord/verify'],
-  ['POST', '/logout', '/api/v1/auth/discord/logout'],
-]);
-app.get('/config', (c) => {
+function isLoopbackHttpUrl(raw: string): boolean {
   try {
-    return c.json({ ok: true, serverUrl: resolvePackServerUrl() });
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase())
+    );
   } catch {
-    return c.json({ ok: false, error: '中心服地址配置无效' }, 503);
+    return false;
   }
-});
-export { app as contentPackRoutes };
+}
+
+export function createContentPackRoutes(options: { publicDeployMode?: boolean } = {}): Hono {
+  const app = createPackServerForwarder(4096, [
+    ['GET', '/latest', '/api/v1/pack/latest'],
+    ['GET', '/blob', '/api/v1/pack/blob'],
+    ['POST', '/renew', '/api/v1/pack/renew'],
+    ['POST', '/verify', '/api/v1/auth/discord/verify'],
+    ['POST', '/logout', '/api/v1/auth/discord/logout'],
+  ]);
+  app.get('/config', (c) => {
+    try {
+      const serverUrl = resolvePackServerUrl();
+      if (options.publicDeployMode && serverUrl && isLoopbackHttpUrl(serverUrl)) {
+        return c.json(
+          {
+            ok: false,
+            code: 'PACK_SERVER_LOOPBACK_IN_PUBLIC_MODE',
+            error: '公网部署模式下不可向浏览器下发本机回环中心服地址，请配置公网 HTTPS 地址',
+          },
+          503,
+        );
+      }
+      return c.json({ ok: true, serverUrl });
+    } catch {
+      return c.json({ ok: false, error: '中心服地址配置无效' }, 503);
+    }
+  });
+  return app;
+}

@@ -13,6 +13,15 @@
  * 启动顺序：迁移 → 之后才跑内置书合并（针对 Dexie）。见 worldbook-store 的 `init()`。
  */
 import { getDatabase } from '@engine/persistence/database';
+import {
+  hasOfficialWorldBookUid,
+  isReservedOfficialBookId,
+  isStrictPackVerificationEnabled,
+  isWorkshopEntryUid,
+  isWorkshopWorldBookRow,
+} from '@engine/content/pack-policy-runtime';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
+import { createUserWorldBookUid, isWorldBookUid } from '@engine/content/worldbook-uid';
 import type { WorldBook } from '@engine/types/types';
 import { runLegacyMigration, type IdRename } from './legacy-dexie-migration';
 
@@ -51,6 +60,37 @@ export type WorldBookMigrationOutcome =
   /** 失败：localStorage 完好、标志位未置，下次启动重试 */
   | { status: 'failed'; stage: 'read' | 'write' | 'verify'; message: string };
 
+function normalizeLegacyEntryUids(book: WorldBook): WorldBook {
+  if (!Array.isArray(book.entries) || book.entries.length === 0) return book;
+  const partition =
+    typeof book.partition === 'string' && book.partition.trim()
+      ? book.partition.trim()
+      : 'world_setting';
+  const used = new Set<string>();
+  const entries = book.entries.map((entry, idx) => {
+    const rawUid = typeof entry.uid === 'string' ? entry.uid.trim() : '';
+    let nextUid = rawUid;
+    if (
+      !rawUid ||
+      (!rawUid.startsWith('user:') && !isWorkshopEntryUid(rawUid) && !isWorldBookUid(rawUid))
+    ) {
+      nextUid = createUserWorldBookUid(partition, entry.name || `entry_${idx + 1}`);
+    } else if (
+      !rawUid.startsWith('user:') &&
+      !isWorkshopEntryUid(rawUid) &&
+      (isStrictPackVerificationEnabled() || isProtectedContentInstalled())
+    ) {
+      nextUid = createUserWorldBookUid(partition, entry.name || `entry_${idx + 1}`);
+    }
+    while (used.has(nextUid)) {
+      nextUid = createUserWorldBookUid(partition, `${entry.name || 'entry'}_${used.size + 1}`);
+    }
+    used.add(nextUid);
+    return nextUid === entry.uid ? entry : { ...entry, uid: nextUid };
+  });
+  return { ...book, entries };
+}
+
 /**
  * 执行迁移。**永不抛** —— 失败以 outcome 形式返回，调用方（store init）静默继续。
  */
@@ -65,20 +105,67 @@ export async function migrateWorldBooksToDexie(
     return { status: 'failed', stage: 'read', message: String(err) };
   }
 
+  // 在进入骨架前先保护已装工坊书并在严格/受保护态过滤官方保留书，避免历史 localStorage 覆盖或复活官方正文。
+  let filteredSettings = deps.settings;
+  let syncBack = false;
+  if (!deps.settings[MIGRATED_FLAG_KEY] && Array.isArray(deps.settings[LEGACY_BOOKS_KEY])) {
+    const stripProtected = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+    let existingWorkshopIds = new Set<string>();
+    try {
+      const existingRows = await db.worldBooks.toArray();
+      existingWorkshopIds = new Set(
+        existingRows.filter((b) => isWorkshopWorldBookRow(b)).map((b) => b.id),
+      );
+    } catch {
+      /* 读取现有表失败时交由后续骨架报错并保持原数据 */
+    }
+    const rawBooks = deps.settings[LEGACY_BOOKS_KEY] as WorldBook[];
+    const keptBooks = rawBooks.filter((book) => {
+      if (!book || typeof book !== 'object') return false;
+      if (existingWorkshopIds.has(book.id)) return false;
+      if (!stripProtected) return true;
+      if (isWorkshopWorldBookRow(book)) return false;
+      if (
+        book.builtIn === true ||
+        isReservedOfficialBookId(book.id) ||
+        hasOfficialWorldBookUid(book)
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (keptBooks.length !== rawBooks.length) {
+      filteredSettings = { ...deps.settings, [LEGACY_BOOKS_KEY]: keptBooks };
+      syncBack = true;
+    }
+  }
+
   const out = await runLegacyMigration<WorldBook>({
     flagKey: MIGRATED_FLAG_KEY,
     legacyKey: LEGACY_BOOKS_KEY,
     table: db.worldBooks,
     db,
-    settings: deps.settings,
-    persistSettings: deps.persistSettings,
+    settings: filteredSettings,
+    persistSettings: () => {
+      if (syncBack) {
+        delete deps.settings[LEGACY_BOOKS_KEY];
+        deps.settings[MIGRATED_FLAG_KEY] = filteredSettings[MIGRATED_FLAG_KEY];
+      }
+      deps.persistSettings();
+    },
     unit: '本书',
     nameOf: (book) => book.name,
-    // 深拷贝 + 盖 updatedAt 戳（深拷贝的理由见骨架的 `toRow` 文档）
-    toRow: (book) => ({
-      ...(JSON.parse(JSON.stringify(book)) as WorldBook),
-      updatedAt: typeof book.updatedAt === 'number' ? book.updatedAt : now,
-    }),
+    // 深拷贝 + 盖 updatedAt 戳 + 规范化遗留条目 UID 到 user: 命名空间
+    toRow: (book) => {
+      const cloned = JSON.parse(JSON.stringify(book)) as WorldBook;
+      const stripProtected = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+      const normalized = isWorkshopWorldBookRow(cloned) ? cloned : normalizeLegacyEntryUids(cloned);
+      return {
+        ...normalized,
+        ...(stripProtected ? { builtIn: false } : {}),
+        updatedAt: typeof cloned.updatedAt === 'number' ? cloned.updatedAt : now,
+      };
+    },
     // 世界书的校验强度：逐本比条目数（**别降级**，不留 localStorage 回滚副本就靠它兜着）
     verifyRow: (expected, actual) => {
       const expectedEntries = expected.entries?.length ?? 0;

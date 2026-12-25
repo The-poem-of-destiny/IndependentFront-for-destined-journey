@@ -22,7 +22,10 @@
  *    `missing-preset`，图里那个人干脆不出现，而这张表看上去一切正常。所以每行带一句
  *    提示 —— 判定在 `preset-dialect-form.ts`（与装配层同源的纯函数），这里只渲染。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue';
+import { subscribePackRuntime } from '@engine/content/pack-runtime';
+import { turnCardEnabled } from '../../../lib/turn-route';
+import { turnSettingsScope } from '../turn-settings-scope';
 import AppCard from '../../shared/AppCard.vue';
 import AppButton from '../../shared/AppButton.vue';
 import AppModal from '../../shared/AppModal.vue';
@@ -62,6 +65,12 @@ const ui = useUIStore();
 //    **是死的**，而它要打破的正是「设置页看着一切正常、图里那个人就是没出现」的沉默。
 const dialects = ref<ImageDialect[]>(parseImageDialects(getContentRegistry().imageDialects));
 
+onScopeDispose(
+  subscribePackRuntime(() => {
+    dialects.value = parseImageDialects(getContentRegistry().imageDialects);
+  }),
+);
+
 /**
  * 当前生效的方言。覆盖袋也一并叠上：虽然本卡只看 `appearance` 这一格（覆盖改不到它），
  * 但取用口只该有一种写法 —— 少传一个参数的版本迟早会被抄去别处。
@@ -80,14 +89,24 @@ function lacksForm(row: ImagePreset): boolean {
   return lacksFormUnderDialect(row, activeDialect.value);
 }
 
+const activeSaveId = computed<string | null>(() => {
+  if (turnCardEnabled) return turnSettingsScope(ui).saveId ?? null;
+  if (ui.activeSaveId) return ui.activeSaveId;
+  return Array.isArray(ui.viewHistory) ? (turnSettingsScope(ui).saveId ?? null) : null;
+});
+
 onMounted(() => {
   void store.init();
   // 会话副本按存档存（D56）。没有活动存档时它是空的，界面据此说明白，
   // 而不是画一个点了没反应的重置按钮。
-  if (ui.activeSaveId) void session.load(ui.activeSaveId);
+  if (activeSaveId.value) void session.load(activeSaveId.value);
   void ensureContentRegistryLoaded().then(() => {
     dialects.value = parseImageDialects(getContentRegistry().imageDialects);
   });
+});
+
+watch(activeSaveId, (saveId) => {
+  if (saveId) void session.load(saveId);
 });
 
 // ═══ 会话副本（D56）═══
@@ -111,9 +130,13 @@ const slotOrder = APPEARANCE_SLOT_ORDER;
  * 首页进设置时它可能还装着刚离开那个存档的行 —— 那时列出差异、提供重置，
  * 就是在改一个用户已经离开的存档。
  */
-const hasSave = computed(() => ui.activeSaveId !== null);
-const sessionLive = computed(() => hasSave.value && session.activeSaveId === ui.activeSaveId);
-const activeSaveLabel = computed(() => ui.activeSaveName ?? '当前存档');
+const hasSave = computed(() => activeSaveId.value !== null);
+const sessionLive = computed(() => hasSave.value && session.activeSaveId === activeSaveId.value);
+const activeSaveLabel = computed(() =>
+  turnCardEnabled
+    ? (activeSaveId.value ?? '当前存档')
+    : (ui.activeSaveName ?? activeSaveId.value ?? '当前存档'),
+);
 /** 载入中或属于别的存档时为空 —— 「全部重置」随之禁用，单行重置不出现 */
 const sessionRows = computed(() => (sessionLive.value ? session.rows : []));
 const changedCount = computed(() => sessionRows.value.length);

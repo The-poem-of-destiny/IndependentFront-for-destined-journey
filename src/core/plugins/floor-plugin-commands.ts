@@ -62,7 +62,7 @@ function assign(target: Row, source: Row, mapping: Record<string, string>, delta
     target[output] = delta ? Number(target[output] ?? 0) + Number(value) : value;
   }
 }
-function characterChanges(target: Row, source: Row, delta = false) {
+function characterChanges(target: Row, source: Row, delta = false, creating = false) {
   assign(target, source, fields, delta);
   if (source.attributes)
     assign(section(target, '属性'), row(source.attributes), ATTR_EN_TO_CN, delta);
@@ -81,7 +81,16 @@ function characterChanges(target: Row, source: Row, delta = false) {
     assign(value, source, { [field]: '当前' }, delta);
     if (typeof source[maxKey] === 'number') {
       const cap = section(value, '上限');
-      cap.额外 = Number(source[maxKey]) + (delta ? Number(cap.额外 ?? 0) : -Number(cap._基础 ?? 0));
+      if (creating) {
+        // 新建角色时默认上限归属 _基础，仅显式 bonus 进额外，避免原卡 rules.apply 重算 _基础后叠加翻倍。
+        const bonusKey = maxKey + 'Bonus';
+        const bonus = typeof source[bonusKey] === 'number' ? Number(source[bonusKey]) : 0;
+        cap._基础 = Number(source[maxKey]) - bonus;
+        cap.额外 = bonus;
+      } else {
+        cap.额外 =
+          Number(source[maxKey]) + (delta ? Number(cap.额外 ?? 0) : -Number(cap._基础 ?? 0));
+      }
     }
   }
 }
@@ -136,7 +145,7 @@ export function applyFloorPluginPatch(
       const people = section(stat, '关系列表');
       if (isPlayer(name) || key(name) in people) throw new Error('角色已存在');
       const next: Row = {};
-      characterChanges(next, data);
+      characterChanges(next, data, false, true);
       updatePluginActor(meta, actor, data);
       people[name] = next;
       return;
@@ -155,24 +164,46 @@ export function applyFloorPluginPatch(
       return;
     }
     case 'update_character': {
-      characterChanges(person(name), data, metadata?.delta === true);
-      updatePluginActor(meta, actor, data, metadata?.delta === true);
+      const targetRow = person(name);
+      const existingPluginFields = row(row(meta.pluginFields)[actor]);
+      const pluginInput: Row = {};
+      for (const [k, v] of Object.entries(data)) {
+        const statKey = fields[k];
+        const statOwned =
+          statKey !== undefined &&
+          Object.prototype.hasOwnProperty.call(targetRow, statKey) &&
+          targetRow[statKey] !== undefined &&
+          !Object.prototype.hasOwnProperty.call(existingPluginFields, k);
+        if (!statOwned) pluginInput[k] = v;
+      }
+      characterChanges(targetRow, data, metadata?.delta === true);
+      if (Object.keys(pluginInput).length) {
+        updatePluginActor(meta, actor, pluginInput, metadata?.delta === true);
+      }
       if (
         isPlayer(name) &&
         creation &&
         ['identity', 'appearance', 'background', 'personality', 'gender'].some((k) => k in data)
       ) {
-        const profile = row(
-          JSON.parse(typeof meta.persona === 'string' ? meta.persona : creation.persona),
-        );
-        assign(section(profile, '玩家角色'), data, {
-          identity: '身份',
-          appearance: '外貌',
-          background: '背景',
-          personality: '性格',
-          gender: '性别',
-        });
-        meta.persona = JSON.stringify(profile);
+        const rawPersona = typeof meta.persona === 'string' ? meta.persona : creation.persona;
+        let parsed: unknown;
+        try {
+          parsed = rawPersona ? JSON.parse(rawPersona) : {};
+        } catch {
+          parsed = null;
+        }
+        // 纯文本人设不能强行 JSON.parse 或覆写为 JSON；结构化字段已同步写入 stat.主角。
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const profile = row(parsed);
+          assign(section(profile, '玩家角色'), data, {
+            identity: '身份',
+            appearance: '外貌',
+            background: '背景',
+            personality: '性格',
+            gender: '性别',
+          });
+          meta.persona = JSON.stringify(profile);
+        }
       }
       return;
     }
@@ -293,7 +324,16 @@ export function applyFloorPluginPatch(
       if (changes.type) next.类型 = changes.type === 'active' ? '主动' : '被动';
       if (changes.cost) {
         const cost = row(changes.cost);
-        next.消耗 = resources[String(cost.type).toLowerCase()] + ' ' + String(cost.amount);
+        const rawType = typeof cost.type === 'string' ? cost.type.trim() : '';
+        const mapped = resources[rawType.toLowerCase()];
+        const amount = cost.amount !== undefined && cost.amount !== null ? String(cost.amount) : '';
+        if (mapped) {
+          next.消耗 = amount ? `${mapped} ${amount}` : mapped;
+        } else if (!rawType || rawType.toLowerCase() === 'none' || rawType === '无') {
+          next.消耗 = '无';
+        } else {
+          next.消耗 = amount ? `${rawType} ${amount}` : rawType;
+        }
       }
       return;
     }
@@ -301,28 +341,47 @@ export function applyFloorPluginPatch(
     case 'update_item':
     case 'remove_item':
     case 'transfer_item': {
-      const bag = section(person(name), '背包');
+      const actorRow = person(name);
+      const bag = section(actorRow, '背包');
       const id = key(data.name);
       if (op === 'add_item') {
-        const next = {};
+        // 缺省初始化 效果: {}，确保紧接 equip_item 走 equipPlan 时不因缺少效果对象而报错。
+        const next: Row = { 效果: {} };
         assign(next, data, itemFields);
+        if (!next.效果 || typeof next.效果 !== 'object' || Array.isArray(next.效果)) next.效果 = {};
         grant(bag, id, next, integer(data.quantity));
         updatePluginEntry(meta, actor, 'inventory', id, data);
         return;
       }
-      const item = lookup(bag, id);
+      const equipped = row(actorRow.装备);
+      const hasInBag = Object.prototype.hasOwnProperty.call(bag, id);
+      const hasInEquipped = !equipped._隐藏 && Object.prototype.hasOwnProperty.call(equipped, id);
       if (op === 'update_item') {
+        const item = hasInBag
+          ? lookup(bag, id)
+          : hasInEquipped
+            ? lookup(equipped, id)
+            : lookup(bag, id);
         assign(item, row(data.changes), itemFields);
         updatePluginEntry(meta, actor, 'inventory', id, row(data.changes));
         return;
       }
+      if (!hasInBag && hasInEquipped) {
+        // 已穿戴物品先走 unequipPlan 卸回背包并扣回装备上限修正，再继续移除或转交。
+        const plan = unequipPlan(actorRow, id);
+        const result = applyPatches({ 主角: actorRow }, plan.operations, (state) => state);
+        if (result.warnings.length) throw new Error('装备卸下未完成');
+        Object.assign(actorRow, row(result.stat.主角));
+      }
+      const liveBag = section(actorRow, '背包');
+      const item = lookup(liveBag, id);
       const count = integer(data.quantity);
       const left = integer(item.数量) - count;
       if (left < 0) throw new Error('库存不足');
       if (op === 'transfer_item') {
         const recipient = key(data.to);
         const to = section(person(recipient), '背包');
-        if (to === bag) throw new Error('转交目标无效');
+        if (to === liveBag) throw new Error('转交目标无效');
         grant(to, id, item, count);
         updatePluginEntry(
           meta,
@@ -333,7 +392,7 @@ export function applyFloorPluginPatch(
         );
       }
       if (left === 0) {
-        delete bag[id];
+        delete liveBag[id];
         updatePluginEntry(meta, actor, 'inventory', id);
       } else item.数量 = left;
       return;

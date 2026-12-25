@@ -11,11 +11,21 @@ import placeholderHashesRaw from './placeholder-hashes.json';
 import {
   getActivePackPayload,
   isProtectedContentInstalled,
+  isProtectedPackBeautifierRuleId,
   isProtectedPackBookId,
+  isProtectedPackEntryUid,
   isProtectedPackPresetId,
 } from './pack-runtime';
+import { uidPartition } from './worldbook-uid';
 import { isBuiltinPresetId, PLACEHOLDER_STORY_PRESET_ID } from '../prompts/preset-resolution';
-import type { ChatPreset, FixedLoreSnapshot, SaveSlot, WorldBook } from '../types/types';
+import type {
+  ChatPreset,
+  CreatePreset,
+  FixedLoreSnapshot,
+  SaveSlot,
+  WorldBook,
+} from '../types/types';
+import type { BackgroundTemplate, CatalogItem } from './start-catalog-mechanics';
 
 export interface PackPolicyConfig {
   /** 是否开启官方内容包严格强校验与明文禁导策略 */
@@ -54,9 +64,9 @@ export function getOfficialPackSigningPublicKeyB64(): string {
   return policyConfig.officialPackSigningPublicKeyB64;
 }
 
-/** 严格模式 + 当前装有受保护内容包时，对调试导出与日志中的受保护原文做脱敏 */
+/** 受保护内容包已安装时（含便携版非严格模式），对调试导出与引擎日志中的受保护原文做脱敏与清理 */
 export function shouldRedactProtectedDebugExports(): boolean {
-  return policyConfig.strictPackVerification && isProtectedContentInstalled();
+  return isProtectedContentInstalled();
 }
 
 const rawManifest = placeholderHashesRaw as {
@@ -76,10 +86,12 @@ const OFFICIAL_RESERVED_PRESET_IDS: ReadonlySet<string> = new Set([
   ...Object.keys(rawManifest.byPreset ?? {}),
 ]);
 
-/** 官方占位美化规则保留 ID */
-const OFFICIAL_RESERVED_BEAUTIFIER_RULE_IDS: ReadonlySet<string> = new Set(
-  Object.keys(rawManifest.byBeautifierRule ?? {}),
-);
+/** 引擎核心内置 + 官方占位美化规则保留 ID */
+const OFFICIAL_RESERVED_BEAUTIFIER_RULE_IDS: ReadonlySet<string> = new Set([
+  'builtin-dialogue-card',
+  'builtin-kill-proliferation',
+  ...Object.keys(rawManifest.byBeautifierRule ?? {}),
+]);
 
 /** 判断书 ID 是否属于官方保留或当前激活/受保护的内容包世界书 */
 export function isReservedOfficialBookId(id: string): boolean {
@@ -105,16 +117,46 @@ function isReservedOfficialPresetId(id: string): boolean {
   return Object.values(agents).some((entry) => entry?.presetId === id || entry?.preset?.id === id);
 }
 
-/** 判断美化规则 ID 是否属于官方占位或当前内容包内置规则 */
+/** 判断美化规则 ID 是否属于引擎内置、官方占位或当前/受保护内容包内置规则 */
 export function isReservedOfficialBeautifierRuleId(id: string): boolean {
-  if (!id) return false;
-  if (OFFICIAL_RESERVED_BEAUTIFIER_RULE_IDS.has(id)) return true;
+  const normalized = typeof id === 'string' ? id.trim() : '';
+  if (!normalized) return false;
+  if (
+    OFFICIAL_RESERVED_BEAUTIFIER_RULE_IDS.has(normalized) ||
+    normalized.startsWith('builtin-') ||
+    normalized.startsWith('builtin:') ||
+    isProtectedPackBeautifierRuleId(normalized)
+  ) {
+    return true;
+  }
   const pack = getActivePackPayload();
-  return Boolean(pack?.beautifierRules?.rules?.some((rule) => rule.id === id));
+  return Boolean(pack?.beautifierRules?.rules?.some((rule) => rule.id === normalized));
+}
+
+/** 判断书 ID 是否为创意工坊安装书保留前缀（`workshop:`） */
+export function isWorkshopBookId(id: unknown): boolean {
+  return typeof id === 'string' && id.trim().startsWith('workshop:');
+}
+
+/** 判断世界书记录是否归属创意工坊 */
+export function isWorkshopWorldBookRow(book: unknown): boolean {
+  if (!book || typeof book !== 'object') return false;
+  const obj = book as { id?: unknown; partition?: unknown };
+  return obj.partition === 'creative_workshop' || isWorkshopBookId(obj.id);
+}
+
+/** 判断条目 UID 是否属于创意工坊命名空间（`workshop.<projectId>:` / `workshop:`） */
+export function isWorkshopEntryUid(uid: unknown): boolean {
+  return typeof uid === 'string' && (uid.startsWith('workshop.') || uid.startsWith('workshop:'));
+}
+
+/** 判断美化规则 ID 是否为创意工坊安装规则保留前缀（`workshop-rule:`） */
+export function isWorkshopBeautifierRuleId(id: unknown): boolean {
+  return typeof id === 'string' && id.trim().startsWith('workshop-rule:');
 }
 
 /** 判断 UID 是否带有官方内容包（`fated:`）或内置占位（`placeholder:`）命名空间前缀 */
-function isOfficialWorldBookEntryUid(uid: unknown): boolean {
+export function isOfficialWorldBookEntryUid(uid: unknown): boolean {
   return typeof uid === 'string' && (uid.startsWith('fated:') || uid.startsWith('placeholder:'));
 }
 
@@ -126,16 +168,68 @@ function collectRawEntries(entriesField: unknown): unknown[] {
   return [];
 }
 
-/** 检查世界书对象或原始导入 JSON 中是否夹带官方保留 UID（`fated:` / `placeholder:`） */
+function hasOfficialEntryIdentity(entry: unknown): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const obj = entry as {
+    uid?: unknown;
+    sourceUid?: unknown;
+    extra?: { workshop?: { sourceUid?: unknown } };
+  };
+  return (
+    isOfficialWorldBookEntryUid(obj.uid) ||
+    isOfficialWorldBookEntryUid(obj.sourceUid) ||
+    isOfficialWorldBookEntryUid(obj.extra?.workshop?.sourceUid)
+  );
+}
+
+function hasWorkshopEntryIdentity(entry: unknown): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  const obj = entry as {
+    uid?: unknown;
+    sourceUid?: unknown;
+    extra?: { workshop?: { sourceUid?: unknown } };
+  };
+  return (
+    isWorkshopEntryUid(obj.uid) ||
+    isWorkshopEntryUid(obj.sourceUid) ||
+    isWorkshopEntryUid(obj.extra?.workshop?.sourceUid)
+  );
+}
+
+/** 检查世界书对象、工坊载荷或原始导入 JSON 中是否夹带官方保留 UID（含 `sourceUid` 洗白路径） */
 export function hasOfficialWorldBookUid(rawBook: unknown): boolean {
   if (!rawBook || typeof rawBook !== 'object') return false;
-  const entries = collectRawEntries((rawBook as { entries?: unknown }).entries);
-  return entries.some(
-    (entry) =>
-      !!entry &&
-      typeof entry === 'object' &&
-      isOfficialWorldBookEntryUid((entry as { uid?: unknown }).uid),
-  );
+  if (Array.isArray(rawBook)) {
+    return rawBook.some(hasOfficialEntryIdentity);
+  }
+  const obj = rawBook as Record<string, unknown>;
+  for (const field of [
+    'entries',
+    'worldbookEntries',
+    'worldbook_entries',
+    'worldbookEntriesPreview',
+  ]) {
+    if (collectRawEntries(obj[field]).some(hasOfficialEntryIdentity)) return true;
+  }
+  return false;
+}
+
+/** 检查世界书对象或原始导入 JSON 中是否夹带创意工坊保留条目 UID（`workshop.*:` / `workshop:`） */
+export function hasWorkshopWorldBookUid(rawBook: unknown): boolean {
+  if (!rawBook || typeof rawBook !== 'object') return false;
+  if (Array.isArray(rawBook)) {
+    return rawBook.some(hasWorkshopEntryIdentity);
+  }
+  const obj = rawBook as Record<string, unknown>;
+  for (const field of [
+    'entries',
+    'worldbookEntries',
+    'worldbook_entries',
+    'worldbookEntriesPreview',
+  ]) {
+    if (collectRawEntries(obj[field]).some(hasWorkshopEntryIdentity)) return true;
+  }
+  return false;
 }
 
 /**
@@ -233,11 +327,25 @@ export function validateCustomWorldBookImport(raw: unknown): CustomBlockValidati
       reason: `世界书 ID「${obj.id.trim()}」为官方/内容包保留 ID，不可写入自定义世界书区`,
     };
   }
+  if (obj.partition === 'creative_workshop' || isWorkshopBookId(obj.id)) {
+    return {
+      ok: false,
+      code: 'RESERVED_ID_REJECTED',
+      reason: '自定义世界书区禁止导入创意工坊保留分区（creative_workshop）或 workshop: 书 ID',
+    };
+  }
   if (hasOfficialWorldBookUid(obj)) {
     return {
       ok: false,
       code: 'OFFICIAL_UID_REJECTED',
       reason: '自定义世界书区拒绝导入包含官方保留条目 UID（fated: / placeholder:）的内容',
+    };
+  }
+  if (hasWorkshopWorldBookUid(obj)) {
+    return {
+      ok: false,
+      code: 'OFFICIAL_UID_REJECTED',
+      reason: '自定义世界书区拒绝导入包含创意工坊保留条目 UID（workshop.*:）的内容',
     };
   }
   return { ok: true };
@@ -280,6 +388,122 @@ export function validateCustomPresetImport(raw: unknown): CustomBlockValidationR
   return { ok: true };
 }
 
+/**
+ * 校验创意工坊公开投稿的世界书载荷文件：
+ * 允许裸条目数组或世界书对象；拒绝加密信封、整包 ContentPack、`builtIn: true`、
+ * 官方保留书 ID 以及任何带 `fated:` / `placeholder:` 前缀的条目（含 `sourceUid` 洗白）。
+ */
+export function validateWorkshopSubmissionPayload(raw: unknown): CustomBlockValidationResult {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      code: 'INVALID_FORMAT',
+      reason: '工坊世界书文件格式无效：期望 JSON 对象或条目数组',
+    };
+  }
+  if (!Array.isArray(raw)) {
+    if (isEncryptedEnvelopeCandidate(raw) || isWholeContentPackCandidate(raw)) {
+      return {
+        ok: false,
+        code: 'OFFICIAL_PACK_REJECTED',
+        reason: '创意工坊禁止上传官方内容包或加密信封文件',
+      };
+    }
+    const obj = raw as Record<string, unknown>;
+    if (obj.builtIn === true) {
+      return {
+        ok: false,
+        code: 'BUILTIN_FLAG_REJECTED',
+        reason: '创意工坊禁止上传带有官方内置标记（builtIn: true）的世界书',
+      };
+    }
+    if (typeof obj.id === 'string' && isReservedOfficialBookId(obj.id.trim())) {
+      return {
+        ok: false,
+        code: 'RESERVED_ID_REJECTED',
+        reason: `世界书 ID「${obj.id.trim()}」为官方/内容包保留 ID，禁止上传到创意工坊`,
+      };
+    }
+  }
+  if (hasOfficialWorldBookUid(raw)) {
+    return {
+      ok: false,
+      code: 'OFFICIAL_UID_REJECTED',
+      reason: '创意工坊禁止上传包含官方保留条目 UID（fated: / placeholder:）的内容',
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * 校验创意工坊公开投稿的正则/美化规则文件：
+ * 拒绝加密信封、整包 ContentPack、`isBuiltin: true` 及官方/内置保留美化规则 ID。
+ */
+export function validateWorkshopSubmissionRegex(raw: unknown): CustomBlockValidationResult {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      code: 'INVALID_FORMAT',
+      reason: '工坊正则文件格式无效：期望 JSON 对象或规则数组',
+    };
+  }
+  if (!Array.isArray(raw)) {
+    if (isEncryptedEnvelopeCandidate(raw) || isWholeContentPackCandidate(raw)) {
+      return {
+        ok: false,
+        code: 'OFFICIAL_PACK_REJECTED',
+        reason: '创意工坊禁止上传官方内容包或加密信封文件',
+      };
+    }
+  }
+  const items: unknown[] = [];
+  if (Array.isArray(raw)) {
+    items.push(...raw);
+  } else {
+    const obj = raw as Record<string, unknown>;
+    let foundList = false;
+    for (const field of [
+      'rules',
+      'regexEntries',
+      'regexEntriesPreview',
+      'regexes',
+      'regex_entries',
+    ]) {
+      if (obj[field] !== undefined) {
+        foundList = true;
+        items.push(...collectRawEntries(obj[field]));
+      }
+    }
+    if (!foundList) items.push(obj);
+  }
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const rule = item as Record<string, unknown>;
+    if (rule.isBuiltin === true) {
+      return {
+        ok: false,
+        code: 'BUILTIN_FLAG_REJECTED',
+        reason: '创意工坊禁止上传带有官方内置标记（isBuiltin: true）的美化规则',
+      };
+    }
+    if (typeof rule.id === 'string' && isReservedOfficialBeautifierRuleId(rule.id.trim())) {
+      return {
+        ok: false,
+        code: 'RESERVED_ID_REJECTED',
+        reason: `美化规则 ID「${rule.id.trim()}」为官方/内置保留 ID，禁止上传到创意工坊`,
+      };
+    }
+    if (typeof rule.id === 'string' && isWorkshopBeautifierRuleId(rule.id.trim())) {
+      return {
+        ok: false,
+        code: 'RESERVED_ID_REJECTED',
+        reason: `美化规则 ID「${rule.id.trim()}」为创意工坊安装规则保留前缀，禁止二次上传`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
 /** 判断一条世界书记录是否属于官方/内置/受保护块（严格模式全库备份导入/导出时应隔离剔除） */
 export function isOfficialOrProtectedWorldBookRow(book: WorldBook): boolean {
   if (!book || typeof book !== 'object') return false;
@@ -304,16 +528,90 @@ export function isOfficialOrProtectedPresetRow(preset: ChatPreset): boolean {
   );
 }
 
-/** 判断 fixedLore 快照键是否源于官方或受保护内容包世界书 */
+/** 判断 fixedLore 快照键是否源于官方、受保护内容包或受保护态创意工坊世界书 */
 export function isProtectedFixedLoreKey(key: string): boolean {
   if (!key) return false;
   if (key.startsWith('fated:')) return true;
+  if (key.startsWith('user:')) return false;
+  if (isWorkshopEntryUid(key)) {
+    return isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+  }
+  if (isProtectedPackEntryUid(key)) return true;
   if (isProtectedContentInstalled()) {
-    const colon = key.indexOf(':');
-    const prefix = colon >= 0 ? key.slice(0, colon) : '';
-    if (prefix && isProtectedPackBookId(prefix)) return true;
+    const partition = uidPartition(key);
+    if (partition && !key.startsWith('placeholder:') && isProtectedPackBookId(partition)) {
+      return true;
+    }
   }
   return false;
+}
+
+const CUSTOM_BACKGROUND_NAME = '【自定义开局】';
+
+/** 受保护态下将非玩家自制目录条目收窄为引用壳（剥离 description/effect/consume/tag/stats 原文） */
+export function sanitizeProtectedCatalogItem(item: CatalogItem): CatalogItem {
+  if (!item || typeof item !== 'object') return item;
+  if (typeof item.id === 'string' && item.id.startsWith('custom_')) return item;
+  const next: CatalogItem = {
+    id: item.id,
+    name: item.name,
+    category: item.category,
+    type: item.type,
+    rarity: item.rarity,
+    tag: [],
+    effect: {},
+    description: '',
+    cost: item.cost,
+    ...(item.quantity !== undefined ? { quantity: item.quantity } : {}),
+  };
+  return next;
+}
+
+/** 受保护态下剥离非自定义开局背景的 description 与 fullText 原文，仅保留引用 ID 与名称 */
+export function sanitizeProtectedBackground(
+  bg: BackgroundTemplate | null | undefined,
+): BackgroundTemplate | null {
+  if (!bg || typeof bg !== 'object') return null;
+  if (bg.name === CUSTOM_BACKGROUND_NAME || bg.id.startsWith('custom_')) return bg;
+  return {
+    id: bg.id,
+    name: bg.name,
+    description: '',
+    fullText: '',
+    ...(bg.requiredRace !== undefined ? { requiredRace: bg.requiredRace } : {}),
+    ...(bg.requiredIdentity !== undefined ? { requiredIdentity: bg.requiredIdentity } : {}),
+    ...(bg.requiredLocation !== undefined ? { requiredLocation: bg.requiredLocation } : {}),
+    ...(bg.requiredDestinyCore !== undefined
+      ? { requiredDestinyCore: bg.requiredDestinyCore }
+      : {}),
+  };
+}
+
+/** 受保护态下清洗创角预设中的官方目录与背景原文（保留玩家自制 custom_* 条目与自定义开局） */
+export function sanitizeCreatePresetData<T extends Partial<CreatePreset>>(data: T): T {
+  if (!data || typeof data !== 'object') return data;
+  const equipments = Array.isArray(data.equipments)
+    ? data.equipments.map(sanitizeProtectedCatalogItem)
+    : data.equipments;
+  const items = Array.isArray(data.items)
+    ? data.items.map(sanitizeProtectedCatalogItem)
+    : data.items;
+  const skills = Array.isArray(data.skills)
+    ? data.skills.map(sanitizeProtectedCatalogItem)
+    : data.skills;
+  const background =
+    data.background !== undefined ? sanitizeProtectedBackground(data.background) : data.background;
+  const next = {
+    ...data,
+    ...(equipments !== undefined ? { equipments } : {}),
+    ...(items !== undefined ? { items } : {}),
+    ...(skills !== undefined ? { skills } : {}),
+    ...(background !== undefined ? { background } : {}),
+  } as T & { openingPromptDraftBase?: unknown };
+  if ('openingPromptDraftBase' in next) {
+    delete next.openingPromptDraftBase;
+  }
+  return next;
 }
 
 /** 剥离 fixedLore 中属于官方/受保护内容包的明文条目，仅保留玩家自定义块条目 */

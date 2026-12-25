@@ -1,7 +1,13 @@
 import { hashMediaBytes } from '../assets/media-hash';
 import { isDirectMode } from '../story/generation-mode';
+import { isProtectedContentInstalled } from '../content/pack-runtime';
 import { createdRole } from './creation';
 import { DANGEROUS_PATH_SEGMENTS } from '../variables/var-resolver';
+import {
+  hasUnredactedProtectedNotesPatch,
+  stripProtectedPatchPlaintext,
+  type PresetPatch,
+} from './preset-config';
 import type { Floor, FloorStore, Head, JournalEntry } from './floor-store';
 import {
   checkFloorMedia,
@@ -263,7 +269,12 @@ function validate(payload: unknown): asserts payload is Payload {
     )
       throw new Error('角色创建资料损坏或不在起始楼层');
     if (contentId && contentId !== data.contentId) throw new Error('存档内容版本不一致');
-    const { presetSnapshot, request, template } = data.runtime;
+    const { presetSnapshot, request, template, prompts } = data.runtime;
+    const hasExtraLocals =
+      record(template) &&
+      record(template.locals) &&
+      Object.keys(template.locals).some((key) => key !== 'char_info');
+    const hasPrompts = Array.isArray(prompts) && prompts.length > 0;
     if (
       record(presetSnapshot) &&
       presetSnapshot.protected === true &&
@@ -272,9 +283,12 @@ function validate(payload: unknown): asserts payload is Payload {
           request.messages.length ||
           request.outputTool !== undefined ||
           request.stop !== undefined)) ||
-        (record(template) && record(template.macros) && Object.keys(template.macros).length))
+        (record(template) && record(template.macros) && Object.keys(template.macros).length) ||
+        hasExtraLocals ||
+        hasPrompts ||
+        hasUnredactedProtectedNotesPatch(presetSnapshot.patch))
     ) {
-      throw new Error('受保护预设含请求正文或临时宏，不能备份。');
+      throw new Error('受保护预设含请求正文、临时宏或未脱敏官方设定，不能备份。');
     }
     // 旧版原卡档没有此字段，始终按普通直出读取。切换到兄弟楼也不能切换模式。
     const saved = data.runtime.generationMode;
@@ -319,6 +333,58 @@ async function checksum(payload: Payload): Promise<string> {
   return digest;
 }
 
+function sanitizeProtectedFloorPatch(floor: Floor): Floor {
+  const runtime = floor.data?.runtime;
+  if (!record(runtime)) return floor;
+  const presetSnapshot = runtime.presetSnapshot;
+  const isProtected =
+    (record(presetSnapshot) && presetSnapshot.protected === true) || isProtectedContentInstalled();
+  if (!isProtected) return floor;
+
+  let changed = false;
+  const nextRuntime: Record<string, unknown> = { ...runtime };
+
+  if (
+    record(presetSnapshot) &&
+    record(presetSnapshot.patch) &&
+    hasUnredactedProtectedNotesPatch(presetSnapshot.patch)
+  ) {
+    nextRuntime.presetSnapshot = {
+      ...presetSnapshot,
+      patch: stripProtectedPatchPlaintext(presetSnapshot.patch as unknown as PresetPatch),
+    };
+    changed = true;
+  }
+
+  const template = nextRuntime.template;
+  if (record(template) && record(template.locals)) {
+    const keys = Object.keys(template.locals);
+    if (keys.some((key) => key !== 'char_info')) {
+      nextRuntime.template = {
+        ...template,
+        locals: Object.prototype.hasOwnProperty.call(template.locals, 'char_info')
+          ? { char_info: template.locals.char_info }
+          : {},
+      };
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(nextRuntime.prompts) && nextRuntime.prompts.length > 0) {
+    delete nextRuntime.prompts;
+    changed = true;
+  }
+
+  if (!changed) return floor;
+  return {
+    ...floor,
+    data: {
+      ...floor.data,
+      runtime: nextRuntime,
+    },
+  };
+}
+
 /** 删除预检还需保留未标记清理的原始媒体快照，以辨认预检后发生的编辑。 */
 export async function prepareFloorBackup(store: FloorStore, saveId: string) {
   const view = await store.read(saveId);
@@ -328,7 +394,7 @@ export async function prepareFloorBackup(store: FloorStore, saveId: string) {
   const payload = {
     saveId,
     head: view.head,
-    floors: view.floors,
+    floors: view.floors.map(sanitizeProtectedFloorPatch),
     ...(view.journal ? { journal: view.journal } : {}),
     ...(view.notes ? { notes: view.notes } : {}),
     ...(media ? { media } : {}),
@@ -419,8 +485,17 @@ export async function parseFloorBackup(json: string) {
     return restored;
   });
   const { notes } = payload;
-  // 本地插件的运行授权只对原存档生效，导入备份不得自行获得执行权限。
-  if (notes) delete notes.enabledPluginIds;
+  // 保留原存档勾选的插件列表以便恢复后展示「待重确认 / 缺失插件」引导；
+  // 恢复档使用全新的 saveId，本机 saveConsents 不含新 saveId，因此不会自动获得执行权限。
+  if (notes && notes.enabledPluginIds !== undefined) {
+    if (
+      !Array.isArray(notes.enabledPluginIds) ||
+      !notes.enabledPluginIds.every((pluginId) => id(pluginId))
+    ) {
+      throw new Error('存档启用插件列表格式无效');
+    }
+    notes.enabledPluginIds = [...new Set(notes.enabledPluginIds)];
+  }
   if (notes && record(notes.pluginData)) {
     for (const [id, versions] of Object.entries(notes.pluginData)) {
       if (!record(versions)) throw new Error('插件存储格式无效');
@@ -440,6 +515,28 @@ export async function parseFloorBackup(json: string) {
       if (!record(note) || !id(note.floorId) || !ids.has(note.floorId))
         throw new Error('插件告知引用了不存在的楼层');
       return { ...note, floorId: ids.get(note.floorId) };
+    });
+  }
+  if (notes && notes.pluginNotesArchive !== undefined) {
+    if (!Array.isArray(notes.pluginNotesArchive)) throw new Error('插件告知归档格式无效');
+    notes.pluginNotesArchive = notes.pluginNotesArchive.map((note) => {
+      if (!record(note) || !id(note.floorId) || !ids.has(note.floorId)) {
+        throw new Error('插件告知归档引用了不存在的楼层');
+      }
+      if (
+        note.consumedBy !== undefined &&
+        (!Array.isArray(note.consumedBy) ||
+          !note.consumedBy.every((cid) => id(cid) && ids.has(cid)))
+      ) {
+        throw new Error('插件告知归档消费楼层引用无效');
+      }
+      return {
+        ...note,
+        floorId: ids.get(note.floorId),
+        ...(Array.isArray(note.consumedBy)
+          ? { consumedBy: note.consumedBy.map((cid) => ids.get(cid as string)!) }
+          : {}),
+      };
     });
   }
   for (const key of floorKeys) {

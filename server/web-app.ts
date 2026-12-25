@@ -12,6 +12,7 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { buildHonoApp, isBffRoute } from './app';
+import type { CanaryStore } from './plugin-canary';
 import {
   createRemoteProxyAuth,
   createSessionSecretProxyAuth,
@@ -64,6 +65,8 @@ export interface WebAppOptions {
   webRoot?: string | null;
   hstsEnabled?: boolean;
   ssrfLookup?: SsrfLookupFn;
+  /** 共享金丝雀存储：供 web-server.ts 挂载 WebSocket upgrade 处理器与 BFF 共用同一状态。 */
+  canaryStore?: CanaryStore;
 }
 
 function parseBoolean(raw: string | undefined, fallback: boolean, name: string): boolean {
@@ -286,6 +289,7 @@ export function buildWebApp(options: WebAppOptions): Hono {
     proxyMaxBodyBytes: options.proxyMaxBodyBytes,
     proxyUpstreamTimeoutMs: options.proxyUpstreamTimeoutMs,
     ssrfLookup: options.ssrfLookup,
+    canaryStore: options.canaryStore,
   });
 
   // 1) 全局浏览器安全头（COOP 必须为 same-origin-allow-popups，确保 Discord OAuth 弹窗 postMessage 通畅）
@@ -350,7 +354,7 @@ export function buildWebApp(options: WebAppOptions): Hono {
 export function buildWebAppFromConfig(
   config: WebServerConfig,
   engineVersion: string,
-  extra: { ssrfLookup?: SsrfLookupFn } = {},
+  extra: { ssrfLookup?: SsrfLookupFn; canaryStore?: CanaryStore } = {},
 ): Hono {
   const proxyAuth = buildProxyAuthFromConfig(config);
   const proxyRateLimiter = config.proxyEnabled
@@ -372,5 +376,6 @@ export function buildWebAppFromConfig(
     webRoot: config.webRoot,
     hstsEnabled: config.hstsEnabled,
     ssrfLookup: extra.ssrfLookup,
+    canaryStore: extra.canaryStore,
   });
 }

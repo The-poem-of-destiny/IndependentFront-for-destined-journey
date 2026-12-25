@@ -1,17 +1,38 @@
 <script setup lang="ts">
 import { computed, inject, ref } from 'vue';
+import { characterAssetRows } from '@engine/character/character-definitions';
 import { useAssetImage } from '@ui/composables/useAssetImage';
+import { useAssetStore } from '@ui/stores/asset-store';
+import { useGameStore } from '@ui/stores/game-store';
+import { useFloorUI } from '@ui/lib/floor-ui';
+import { floorCharacters } from '@ui/lib/floor-characters';
 import { useTurnPortrait } from '@ui/lib/turn-visual-profile';
 import { turnEntranceKey, type EntranceTab } from '@ui/lib/turn-entrance';
 import type { TurnCharacterCard } from '@ui/lib/turn-character-card';
 import TurnCharacterEntrance from './TurnCharacterEntrance.vue';
 
+const ENTRANCE_PORTRAIT_CHAIN = ['立绘bg', '立绘'] as const;
+
 const props = defineProps<{ card: TurnCharacterCard; messageId?: string; animate: boolean }>();
 const host = inject(turnEntranceKey, undefined);
+const floor = useFloorUI();
+const assetStore = useAssetStore();
+const game = useGameStore();
 const profile = computed(() => host?.profileFor(props.messageId, props.card.name));
+const resolvedAssetId = computed(() => {
+  const def = floor?.active
+    ? floorCharacters(floor.active, floor.creation).characters.find(
+        (c) => c.type === 'npc' && c.name === props.card.name,
+      )?.definition
+    : (game.characters ?? []).find((c) => c.name === props.card.name)?.definition;
+  if (!def) return undefined;
+  const rows = characterAssetRows(def, assetStore.assets ?? []);
+  return ENTRANCE_PORTRAIT_CHAIN.flatMap((type) => rows.filter((r) => r.type === type))[0]?.id;
+});
 const local = useAssetImage(
   () => props.card.name,
-  () => ['立绘bg', '立绘'] as const,
+  () => ENTRANCE_PORTRAIT_CHAIN,
+  { assetId: () => resolvedAssetId.value },
 );
 const failedLocal = ref<string | null>(null);
 const localUrl = computed(() => (local.url.value === failedLocal.value ? null : local.url.value));

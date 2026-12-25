@@ -18,6 +18,7 @@ export function floorStoryCount(floor: FloorUI) {
 export function floorPluginProjection(
   floor: FloorUI,
   characters: CharacterState[],
+  generating?: boolean,
 ): PluginProjectionInput {
   const active = floor.active;
   if (!active) throw new Error('没有正在游玩的存档');
@@ -67,7 +68,7 @@ export function floorPluginProjection(
     weather: scene.weather,
     plotEvents: floorPlot(meta, floor.saveId, floor.creation, stat).events,
     run: {
-      generating: floor.blocked,
+      generating: generating ?? floor.blocked,
       inCombat: false,
       turn,
       mode: active.data.runtime.generationMode === 'direct_cached' ? 'direct_cached' : 'direct',

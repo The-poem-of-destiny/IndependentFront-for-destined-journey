@@ -10,11 +10,14 @@ import { useBeautifierStore } from '../../stores/beautifier-store';
 import { usePluginStore } from '../../stores/plugin-store';
 import { useWorkshopStore } from '../../stores/workshop-store';
 import { useWorldBookStore } from '../../stores/worldbook-store';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 import {
   buildWorkshopEnableOptions,
   floorWorkshopProjectIds,
   workshopReference,
 } from '../../lib/workshop-enable';
+import { workshopBookId } from '@engine/workshop/workshop-types';
+import type { CreationEntry } from '@engine/turn/creation';
 import AppButton from '../shared/AppButton.vue';
 import WorkshopEnableList from '../shared/WorkshopEnableList.vue';
 
@@ -23,6 +26,7 @@ const beautifier = useBeautifierStore();
 const plugins = usePluginStore();
 const workshop = useWorkshopStore();
 const worldbooks = useWorldBookStore();
+const webPreviewLocked = computed(() => isWebPreviewLocked());
 
 const selectedSaveId = ref('');
 const loading = ref(true);
@@ -40,6 +44,52 @@ const options = computed(() =>
 const selectedIds = computed(() =>
   selectedSave.value ? floorWorkshopProjectIds(options.value, selectedSave.value) : [],
 );
+
+function installedEntryMatchesOption(uid: string): boolean {
+  for (const option of options.value) {
+    if (uid === workshopBookId(option.projectId)) return true;
+    if (option.entryUids.includes(uid)) return true;
+    if (uid.startsWith(`workshop.${option.projectId.toLowerCase()}:`)) return true;
+  }
+  return false;
+}
+
+function extractMissingProjectId(uid: string): string {
+  if (uid.startsWith('workshop:')) return uid.slice('workshop:'.length);
+  const match = /^workshop\.([^:]+):/.exec(uid);
+  return match ? match[1] : uid;
+}
+
+/** 存档中已启用、但本机尚未安装的工坊原始引用（切换已装扩展时必须原样保留） */
+const missingRawEntries = computed<CreationEntry[]>(() => {
+  const entries = (selectedSave.value?.workshopEntries ?? []) as Array<
+    Pick<CreationEntry, 'uid'> & Partial<CreationEntry>
+  >;
+  return entries
+    .filter((entry) => !installedEntryMatchesOption(entry.uid))
+    .map((entry) => ({
+      uid: entry.uid,
+      name: entry.name ?? extractMissingProjectId(entry.uid),
+      keys: Array.isArray(entry.keys) ? [...entry.keys] : [],
+      order: typeof entry.order === 'number' ? entry.order : 0,
+      ...(entry.content !== undefined ? { content: entry.content } : {}),
+    }));
+});
+
+/** 去重后的未安装工坊提示列表 */
+const missingItems = computed(() => {
+  const seen = new Map<string, { key: string; name: string; projectId: string }>();
+  for (const entry of missingRawEntries.value) {
+    const projectId = extractMissingProjectId(entry.uid);
+    if (seen.has(projectId)) continue;
+    seen.set(projectId, {
+      key: projectId,
+      name: entry.name || projectId,
+      projectId,
+    });
+  }
+  return [...seen.values()];
+});
 
 function chooseDefaultSave() {
   if (selectedSave.value) return;
@@ -65,6 +115,10 @@ async function load() {
 }
 
 async function onToggle(projectId: string) {
+  if (webPreviewLocked.value) {
+    notifyWebPreviewClosed();
+    return;
+  }
   const saveId = selectedSaveId.value;
   if (!saveId || saving.value) return;
   const next = new Set(selectedIds.value);
@@ -74,9 +128,10 @@ async function onToggle(projectId: string) {
   saving.value = true;
   errorMsg.value = '';
   try {
-    const entries = options.value
-      .filter((option) => next.has(option.projectId))
-      .map(workshopReference);
+    const entries = [
+      ...missingRawEntries.value,
+      ...options.value.filter((option) => next.has(option.projectId)).map(workshopReference),
+    ];
     await plugins.setWorkshopEntries(saveId, entries);
   } catch {
     errorMsg.value = '无法确认保存结果，请重新读取存档。';
@@ -108,6 +163,18 @@ onMounted(load);
     </div>
 
     <p v-if="errorMsg" class="settings-error" role="alert">{{ errorMsg }}</p>
+    <div
+      v-if="!loading && !readFailed && selectedSave && missingItems.length > 0"
+      class="missing-notice"
+      data-test="missing-workshop-notice"
+      role="status"
+    >
+      <strong>存档已启用但本机未安装的扩展（{{ missingItems.length }} 项）：</strong>
+      <span>{{ missingItems.map((item) => `${item.name}（${item.projectId}）`).join('、') }}</span>
+      <p class="missing-notice-hint">
+        切换下方已安装扩展时会自动保留这些引用，在本机重新安装对应工坊项目后即可生效。
+      </p>
+    </div>
     <div v-if="loading" class="settings-empty">正在读取扩展设置…</div>
     <div v-else-if="readFailed"><AppButton size="sm" @click="load">重试</AppButton></div>
     <div v-else-if="savesByRecent.length === 0" class="settings-empty">
@@ -206,6 +273,21 @@ onMounted(load);
   margin: 0;
   color: var(--theme-error);
   font-size: 0.75rem;
+}
+
+.missing-notice {
+  padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+  border: 1px solid color-mix(in srgb, var(--theme-warning) 35%, var(--theme-card-border));
+  border-radius: var(--theme-radius-md);
+  background: color-mix(in srgb, var(--theme-warning) 8%, var(--theme-card-bg));
+  color: var(--theme-text-primary);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.missing-notice-hint {
+  margin: var(--theme-spacing-xs) 0 0;
+  color: var(--theme-text-secondary);
 }
 
 @media (max-width: 640px) {

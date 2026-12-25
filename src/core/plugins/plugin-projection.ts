@@ -48,11 +48,24 @@ export interface PluginProjectionInput {
 /** `messages` 投影最多给的条数（取最近的） */
 export const PLUGIN_MESSAGES_VIEW_LIMIT = 50;
 
-/** 角色身上的账务字段（铁律 3：由 Code 补、不交给 AI，也不交给插件） */
-const CHARACTER_LEDGER_FIELDS = ['id', 'saveId', 'ageAnchor', 'introducedBy'] as const;
+/** 角色身上的账务与受保护定义字段（不交给插件） */
+const CHARACTER_LEDGER_FIELDS = [
+  'id',
+  'saveId',
+  'ageAnchor',
+  'introducedBy',
+  'definition',
+] as const;
 
-/** 剧情事件的账务字段；`id` 保留，因为 `childrenIds` / `parentId` 与 `plot.updateEvent` 都按它寻址 */
-const PLOT_LEDGER_FIELDS = ['saveId', 'createdAt', 'updatedAt'] as const;
+/** 剧情事件的账务与隐藏暗线字段；`id` 保留，因为 `childrenIds` / `parentId` 与 `plot.updateEvent` 都按它寻址 */
+const PLOT_LEDGER_FIELDS = [
+  'saveId',
+  'createdAt',
+  'updatedAt',
+  'npcAgendas',
+  'ifAbsent',
+  'triggerCondition',
+] as const;
 
 type JsonObject = Record<string, unknown>;
 
@@ -172,7 +185,9 @@ export function buildPluginView(view: PluginView, input: PluginProjectionInput):
     case 'time':
       return toJson(profile.gameTime);
     case 'plot':
-      return input.plotEvents.map(projectPlotEvent);
+      return input.plotEvents
+        .filter((event) => event.visibility !== 'hidden')
+        .map(projectPlotEvent);
     case 'map': {
       const flags = (profile.worldFlags ?? {}) as JsonObject;
       return { map: toJson(flags.map ?? null), mapFacts: toJson(flags.mapFacts ?? null) };

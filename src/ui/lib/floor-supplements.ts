@@ -4,7 +4,11 @@ import { floorMemories, floorPlot } from '@engine/turn/floor-context';
 import { projectPlotThreadSurface } from '@engine/plot/plot-threads';
 import { floorThreads } from '@engine/turn/floor-plot-threads';
 import { userLore } from '@engine/turn/prompt/user-lore';
-import { floorWorkshopSelection, workshopCoreUid } from '@engine/turn/creation';
+import {
+  floorWorkshopSelection,
+  missingWorkshopEntries,
+  workshopCoreUid,
+} from '@engine/turn/creation';
 import { workshopBookId } from '@engine/workshop/workshop-types';
 import { row } from '@engine/turn/actions/shared';
 import type { CardPrompt } from '@engine/turn/prompt/types';
@@ -53,6 +57,17 @@ export function floorSupplements(
       const options = buildWorkshopEnableOptions(workshop.projects, books.books);
       for (const id of floorWorkshopProjectIds(options, { workshopEntries }))
         workshopBooks.add(workshopBookId(id));
+      const installedIds = new Set(workshop.projects.map((project) => project.id));
+      const missing = missingWorkshopEntries(creation, parent.notes, installedIds);
+      if (missing.missingCore || missing.missingEntries.length) {
+        console.warn(
+          '[floor-supplements] 当前存档引用了本机未安装的创意工坊扩展，已保留存档引用但不注入正文:',
+          {
+            missingCore: missing.missingCore?.name,
+            missingEntries: missing.missingEntries.map((entry) => entry.name || entry.uid),
+          },
+        );
+      }
     }
     const coreUid = creation?.core && workshopCoreUid(creation.core);
     const workshopCoreName =
@@ -118,9 +133,23 @@ export function floorSupplements(
     } = card.discussion
       ? { notes: [], contexts: [], selected: [] }
       : readPluginInputs(floor.saveId, source);
+    const pluginVars = row(meta.pluginVariables);
+    const pluginNews = row(meta.pluginNews);
+    const pluginMapTiles = row(row(meta.mapFacts).tiles);
+    const pluginFields = row(meta.pluginFields);
+    const pluginStatePayload: Record<string, unknown> = {};
+    if (Object.keys(pluginVars).length) pluginStatePayload.插件变量 = pluginVars;
+    if (Object.keys(pluginNews).length) pluginStatePayload.插件新闻 = pluginNews;
+    if (Object.keys(pluginMapTiles).length) pluginStatePayload.插件地块事实 = pluginMapTiles;
+    if (Object.keys(pluginFields).length) pluginStatePayload.插件扩展字段 = pluginFields;
+    const pluginState =
+      !card.discussion && Object.keys(pluginStatePayload).length
+        ? plain(pluginStatePayload)
+        : undefined;
     return {
       ...extra,
       ...(workshopCoreName ? { workshopCoreName } : {}),
+      ...(pluginState ? { pluginState } : {}),
       ...(matches.length ? { memories: [plain({ 记忆: matches })] } : {}),
       ...(random ? { eventState: { day: random.day, flags: random.flags } } : {}),
       events,

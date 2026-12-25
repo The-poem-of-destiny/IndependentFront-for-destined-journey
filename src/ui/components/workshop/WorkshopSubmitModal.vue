@@ -29,6 +29,10 @@ import {
 } from '../../lib/workshop-client';
 import type { WorkshopFailure } from '../../lib/workshop-client';
 import { WORKSHOP_BASE_TAGS } from '@engine/workshop/workshop-types';
+import {
+  validateWorkshopSubmissionPayload,
+  validateWorkshopSubmissionRegex,
+} from '@engine/content/pack-policy-runtime';
 import AppModal from '../shared/AppModal.vue';
 import AppButton from '../shared/AppButton.vue';
 import { describeFailure } from './failure-text';
@@ -123,6 +127,21 @@ function endStep(): void {
   if (last) last.state = 'done';
 }
 
+async function validateUploadFile(kind: 'payload' | 'regex', file: File): Promise<string | null> {
+  const label = kind === 'payload' ? '世界书文件' : '正则文件';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    return `${label}不是有效的 JSON，无法投稿`;
+  }
+  const result =
+    kind === 'payload'
+      ? validateWorkshopSubmissionPayload(parsed)
+      : validateWorkshopSubmissionRegex(parsed);
+  return result.ok ? null : result.reason;
+}
+
 async function submit(): Promise<void> {
   if (!canSubmit.value) return;
   busy.value = true;
@@ -131,6 +150,24 @@ async function submit(): Promise<void> {
   steps.value = [];
 
   try {
+    // ── 0. 投稿前双块隔离与 JSON 校验（在创建上游元数据前拦截，不留空项目）──
+    if (payloadFile.value) {
+      const err = await validateUploadFile('payload', payloadFile.value);
+      if (err) {
+        failure.value = { kind: 'malformed', message: err, url: '' };
+        failedAt.value = 'meta';
+        return;
+      }
+    }
+    if (regexFile.value) {
+      const err = await validateUploadFile('regex', regexFile.value);
+      if (err) {
+        failure.value = { kind: 'malformed', message: err, url: '' };
+        failedAt.value = 'meta';
+        return;
+      }
+    }
+
     // ── 1. 元数据 ──
     beginStep(isEditing.value ? '提交修改' : '创建项目');
     const draft = {

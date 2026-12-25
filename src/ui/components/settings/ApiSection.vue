@@ -580,7 +580,11 @@ async function saveApi() {
         s.embeddingSourceId === previous.id ? 'Embedding 召回' : '',
         s.rerankerSourceId === previous.id ? 'Reranker' : '',
       ].filter(Boolean);
-      const bindings = [...agentBindings, ...retrievalBindings];
+      const turnBindings = [
+        ui.turnEndpointId === previous.id ? '本档对话连接' : '',
+        ui.creationEndpointId === previous.id ? '创角对话连接' : '',
+      ].filter(Boolean);
+      const bindings = [...agentBindings, ...retrievalBindings, ...turnBindings];
       if (bindings.length) {
         throw new Error(`请先解除这些绑定再修改用途：${bindings.join('、')}`);
       }
@@ -609,12 +613,13 @@ function bindingLabel(agentId: string): string {
  * 删除后这些用户绑定由 store 清掉（Agent 回到「跟随默认」），弹窗里先说清楚。
  */
 async function deleteApi(ep: ApiEntry) {
-  const { agentIds, retrieval } = findApiSourceBindings(s, ep.id);
+  const { agentIds, retrieval, turnEndpoints = [] } = findApiSourceBindings(s, ep.id, ui);
   const details = [
     ...agentIds.map((agentId) => `Agent：${bindingLabel(agentId)}`),
     ...retrieval.map((kind) =>
       kind === 'embedding' ? '记忆：Embedding 召回' : '记忆：Reranker 重排',
     ),
+    ...turnEndpoints.map((slot) => (slot === 'turn' ? '对话：本档对话连接' : '对话：创角对话连接')),
   ];
   const remaining = s.apiPool.filter((entry) => entry.id !== ep.id && isLlmPoolEntry(entry));
   const fallbackHint = remaining.length

@@ -73,6 +73,50 @@ export function floorWorkshopSelection(
   return [...entries, { uid, name: core.name, order: 0, keys: [] }];
 }
 
+function workshopProjectIdFromUid(uid: string): string | undefined {
+  if (uid.startsWith(WORKSHOP_BOOK_ID_PREFIX)) {
+    const id = uid.slice(WORKSHOP_BOOK_ID_PREFIX.length);
+    return id || undefined;
+  }
+  if (uid.startsWith('workshop.') && uidPartition(uid) === WORKSHOP_PARTITION) {
+    const colon = uid.indexOf(':');
+    const id = colon > 'workshop.'.length ? uid.slice('workshop.'.length, colon) : '';
+    return id || undefined;
+  }
+  return undefined;
+}
+
+/** 检测当前楼层档启用了哪些本机未安装的创意工坊项目（非破坏性，不擦除存档记录）。 */
+export function missingWorkshopEntries(
+  creation: CreatedRole | undefined,
+  notes: Record<string, unknown> | undefined,
+  installedProjectIds: ReadonlySet<string>,
+): { missingCore?: CreationEntry; missingEntries: CreationEntry[] } {
+  const installed = new Set([...installedProjectIds].map((id) => id.toLowerCase()));
+  const selected = floorWorkshopSelection(creation, notes);
+  const coreUid = creation?.core && workshopCoreUid(creation.core);
+  const missingEntries: CreationEntry[] = [];
+  const seen = new Set<string>();
+  let missingCore: CreationEntry | undefined;
+  for (const item of selected) {
+    const projectId = workshopProjectIdFromUid(item.uid);
+    if (!projectId) continue;
+    const normalized = projectId.toLowerCase();
+    if (installed.has(normalized)) continue;
+    if (
+      coreUid &&
+      (item.uid === coreUid || normalized === workshopProjectIdFromUid(coreUid)?.toLowerCase())
+    ) {
+      missingCore = creation?.core;
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      missingEntries.push(item);
+    }
+  }
+  return { ...(missingCore ? { missingCore } : {}), missingEntries };
+}
+
 /** 旧楼层档可能带着已卸载的工坊正文。新请求只从当前安装目录读取工坊资料。 */
 export function withoutWorkshopSnapshots(role: CreatedRole | undefined, workshopCoreName?: string) {
   if (!role) return;

@@ -31,6 +31,15 @@ import type {
 } from './workshop-types';
 import { WORKSHOP_PARTITION, workshopBookId, workshopNote } from './workshop-types';
 import { isWorldBookUid, worldBookUidStem } from '../content/worldbook-uid';
+import { isOfficialWorldBookEntryUid } from '../content/pack-policy-runtime';
+
+/** 工坊条目在非楼层（Story-v2 / 直出 / 实体生成）管线中的默认读取范围。 */
+const DEFAULT_WORKSHOP_LORE_AUDIENCES = [
+  'story',
+  'direct_main',
+  'lore_select',
+  'entity_gen',
+] as const;
 
 /**
  * 正文哈希 —— 只为「这段文本被人改过吗」这一个问题服务（D15）。
@@ -123,6 +132,16 @@ export function planInstall(payload: WorkshopInstallInput, registry: InstallRegi
   const entries: WorldBookEntry[] = [];
 
   for (const { entry: source, name } of uniquifyNames(payload.worldbookEntries, droppedNotes)) {
+    if (isOfficialWorldBookEntryUid(source.sourceUid)) {
+      droppedNotes.push(
+        workshopNote(
+          'dropped',
+          `条目「${name}」携带官方保留 UID（${source.sourceUid}），已按双块隔离策略拦截，未导入`,
+        ),
+      );
+      continue;
+    }
+
     const existing = existingByName.get(name);
     const uid = workshopEntryUid(project.id, name);
 
@@ -142,6 +161,12 @@ export function planInstall(payload: WorkshopInstallInput, registry: InstallRegi
       // 无从判断是否被改过，不谎报冲突，静默覆盖。
     }
 
+    const existingLore = existing?.extra?.lore;
+    const preservedAudiences =
+      Array.isArray(existingLore?.audiences) && existingLore.audiences.length > 0
+        ? [...existingLore.audiences]
+        : [...DEFAULT_WORKSHOP_LORE_AUDIENCES];
+
     entries.push({
       uid,
       name,
@@ -153,6 +178,10 @@ export function planInstall(payload: WorkshopInstallInput, registry: InstallRegi
       order: source.order,
       position: source.position,
       extra: {
+        lore: {
+          ...(existingLore ?? {}),
+          audiences: preservedAudiences,
+        },
         workshop: {
           projectId: project.id,
           projectName: project.name,

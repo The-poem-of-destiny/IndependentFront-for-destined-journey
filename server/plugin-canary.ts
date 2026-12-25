@@ -16,8 +16,14 @@ import type { Duplex } from 'node:stream';
 /** 默认有效期：60 秒（§4.8） */
 export const CANARY_DEFAULT_TTL_MS = 60_000;
 
-/** 默认同时存活的 nonce 上限 */
+/** 默认同时存活的 nonce 上限（本地单用户模式） */
 export const CANARY_DEFAULT_MAX_NONCES = 512;
+
+/** 公网多租户模式默认全局同时存活的 nonce 上限 */
+export const CANARY_PUBLIC_MAX_NONCES = 16_384;
+
+/** 单个客户端分桶（IP）默认同时存活的 nonce 上限，防止单方刷爆全局槽位 */
+export const CANARY_DEFAULT_MAX_NONCES_PER_BUCKET = 512;
 
 /** nonce 格式：16–64 位的 `[A-Za-z0-9_-]`，不接受百分号编码或其他字符 */
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
@@ -36,23 +42,26 @@ interface CanaryEntry {
   hit: boolean;
   hitAt?: number;
   meta?: CanaryHitMeta;
+  bucket?: string;
 }
 
 export interface CanaryStoreOptions {
   /** nonce 自登记起的有效期（毫秒），缺省 60 秒 */
   ttlMs?: number;
-  /** 同时存活的 nonce 上限 */
+  /** 同时存活的全局 nonce 上限 */
   maxNonces?: number;
+  /** 单个分桶（如客户端 IP）同时存活的 nonce 上限；未设置时仅受全局上限约束 */
+  maxNoncesPerBucket?: number;
   /** 注入时钟，测试用 */
   now?: () => number;
 }
 
 export interface CanaryStore {
   /**
-   * 登记一批 nonce。全有或全无：任一 nonce 格式不合法，或登记后会超过上限，
+   * 登记一批 nonce。全有或全无：任一 nonce 格式不合法，或登记后会超过全局/分桶上限，
    * 就一个都不登记并返回 `false`。重复登记同一 nonce 会刷新有效期但保留已有命中。
    */
-  register(nonces: readonly string[]): boolean;
+  register(nonces: readonly string[], bucketKey?: string): boolean;
   /** 记一次命中。只对已登记且未过期的 nonce 生效，返回是否记下 */
   record(nonce: string, meta?: CanaryHitMeta): boolean;
   /** 查询命中。未登记、已过期或格式不合法的 nonce 一律视为未命中 */
@@ -69,13 +78,30 @@ export function isValidCanaryNonce(nonce: unknown): nonce is string {
 export function createCanaryStore(options: CanaryStoreOptions = {}): CanaryStore {
   const ttlMs = options.ttlMs ?? CANARY_DEFAULT_TTL_MS;
   const maxNonces = options.maxNonces ?? CANARY_DEFAULT_MAX_NONCES;
+  const maxNoncesPerBucket = options.maxNoncesPerBucket;
   const now = options.now ?? Date.now;
   const entries = new Map<string, CanaryEntry>();
+  const bucketCounts = new Map<string, number>();
+
+  function decrementBucket(bucket: string | undefined): void {
+    if (!bucket) return;
+    const count = (bucketCounts.get(bucket) ?? 0) - 1;
+    if (count <= 0) bucketCounts.delete(bucket);
+    else bucketCounts.set(bucket, count);
+  }
+
+  function incrementBucket(bucket: string | undefined): void {
+    if (!bucket) return;
+    bucketCounts.set(bucket, (bucketCounts.get(bucket) ?? 0) + 1);
+  }
 
   /** 清掉过期项；有效期截止时刻本身即视为过期 */
   function prune(at: number): void {
     for (const [nonce, entry] of entries) {
-      if (entry.expiresAt <= at) entries.delete(nonce);
+      if (entry.expiresAt <= at) {
+        entries.delete(nonce);
+        decrementBucket(entry.bucket);
+      }
     }
   }
 
@@ -84,24 +110,34 @@ export function createCanaryStore(options: CanaryStoreOptions = {}): CanaryStore
     if (!entry) return undefined;
     if (entry.expiresAt <= at) {
       entries.delete(nonce);
+      decrementBucket(entry.bucket);
       return undefined;
     }
     return entry;
   }
 
   return {
-    register(nonces) {
+    register(nonces, bucketKey) {
       if (nonces.length === 0) return true;
       if (!nonces.every(isValidCanaryNonce)) return false;
       const at = now();
       prune(at);
+      const bucket = bucketKey?.trim() || undefined;
       const fresh = new Set(nonces.filter((nonce) => !entries.has(nonce)));
       if (entries.size + fresh.size > maxNonces) return false;
+      if (bucket && maxNoncesPerBucket !== undefined) {
+        const currentBucketCount = bucketCounts.get(bucket) ?? 0;
+        if (currentBucketCount + fresh.size > maxNoncesPerBucket) return false;
+      }
       const expiresAt = at + ttlMs;
       for (const nonce of nonces) {
         const existing = entries.get(nonce);
-        if (existing) existing.expiresAt = expiresAt;
-        else entries.set(nonce, { expiresAt, hit: false });
+        if (existing) {
+          existing.expiresAt = expiresAt;
+        } else {
+          entries.set(nonce, { expiresAt, hit: false, ...(bucket ? { bucket } : {}) });
+          incrementBucket(bucket);
+        }
       }
       return true;
     },

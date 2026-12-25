@@ -9,11 +9,25 @@ let revision = 0;
 const listeners = new Set<() => void>();
 let ownedBookIds = new Set<string>();
 let ownedPresetIds = new Set<string>();
+let ownedBeautifierRuleIds = new Set<string>();
+let ownedEntryUids = new Set<string>();
+let ownedEntryNamespaces = new Set<string>();
 export function isProtectedPackBookId(id: string): boolean {
   return protectedInstalled && ownedBookIds.has(id);
 }
 export function isProtectedPackPresetId(id: string): boolean {
   return protectedInstalled && ownedPresetIds.has(id);
+}
+export function isProtectedPackBeautifierRuleId(id: string): boolean {
+  return protectedInstalled && ownedBeautifierRuleIds.has(id);
+}
+export function isProtectedPackEntryUid(uid: string): boolean {
+  if (!protectedInstalled || !uid) return false;
+  if (uid.startsWith('user:') || uid.startsWith('workshop.')) return false;
+  if (ownedEntryUids.has(uid)) return true;
+  const colon = uid.indexOf(':');
+  if (colon > 0 && ownedEntryNamespaces.has(uid.slice(0, colon))) return true;
+  return worldBooks.some((book) => book.entries.some((entry) => entry.uid === uid));
 }
 
 /** No persistence here: the only decrypted content source, shared by UI and engine readers. */
@@ -47,7 +61,7 @@ export function subscribePackRuntime(listener: () => void): () => void {
 export function installRuntimePack(
   pack: ContentPack | undefined,
   protectedPack: boolean,
-  ownership?: { bookIds?: string[]; presetIds?: string[] },
+  ownership?: { bookIds?: string[]; presetIds?: string[]; beautifierRuleIds?: string[] },
 ): void {
   payload = pack;
   protectedInstalled = protectedPack;
@@ -68,6 +82,28 @@ export function installRuntimePack(
     : new Set();
   ownedPresetIds = protectedPack
     ? new Set([...(ownership?.presetIds ?? (pack ? [] : ownedPresetIds)), ...byId.keys()])
+    : new Set();
+  const packRuleIds = (pack?.beautifierRules?.rules ?? []).map((rule) => rule.id);
+  ownedBeautifierRuleIds = protectedPack
+    ? new Set([
+        ...(ownership?.beautifierRuleIds ?? (pack ? [] : ownedBeautifierRuleIds)),
+        ...packRuleIds,
+      ])
+    : new Set();
+  const packEntryUids = (pack?.worldBooks ?? []).flatMap((book) =>
+    (book.entries ?? []).map((entry) => entry.uid),
+  );
+  const packEntryNamespaces = packEntryUids
+    .map((uid) => {
+      const colon = uid.indexOf(':');
+      return colon > 0 ? uid.slice(0, colon) : '';
+    })
+    .filter((ns) => ns !== '' && ns !== 'user' && !ns.startsWith('workshop.'));
+  ownedEntryUids = protectedPack
+    ? new Set([...(pack ? [] : ownedEntryUids), ...packEntryUids])
+    : new Set();
+  ownedEntryNamespaces = protectedPack
+    ? new Set([...(pack ? [] : ownedEntryNamespaces), ...packEntryNamespaces])
     : new Set();
   notify();
 }

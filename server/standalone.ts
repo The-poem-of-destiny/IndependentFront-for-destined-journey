@@ -12,7 +12,9 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Server } from 'node:http';
 import { createAdaptorServer } from '@hono/node-server';
+import { attachCanaryUpgradeHandler, createCanaryStore } from './plugin-canary';
 import {
   buildStandaloneApp,
   probeExistingInstance,
@@ -81,8 +83,10 @@ if (typeof config.packServerUrl === 'string' && config.packServerUrl.trim() !== 
 }
 
 const engineVersion = readEngineVersion();
-const app = buildStandaloneApp({ webRoot, engineVersion });
+const canaryStore = createCanaryStore();
+const app = buildStandaloneApp({ webRoot, engineVersion, canaryStore });
 const server = createAdaptorServer({ fetch: app.fetch, hostname: STANDALONE_BIND });
+attachCanaryUpgradeHandler(server as Server, canaryStore);
 
 server.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE') {

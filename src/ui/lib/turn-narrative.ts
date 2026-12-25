@@ -158,12 +158,12 @@ function project(
       }
     } else if (name === 'action_info') {
       buffer += close ? '</action_info>' : '<action_info>';
+    } else if (!card && keepTags?.has(name) && !source.slice(token.index + 1, end).includes('<')) {
+      buffer += source.slice(token.index, cursor);
     } else if (block.test(name)) {
       if (!buffer.endsWith('\n')) buffer += '\n';
     } else if (close && (name === 'th' || name === 'td' || name === 'span')) {
       buffer += ' ';
-    } else if (!card && keepTags?.has(name) && !source.slice(token.index + 1, end).includes('<')) {
-      buffer += source.slice(token.index, cursor);
     }
   }
   buffer += source.slice(cursor);

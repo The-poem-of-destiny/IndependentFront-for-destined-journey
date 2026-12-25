@@ -117,8 +117,8 @@ const unsubscribePresets = subscribePackRuntime(() => {
 });
 onUnmounted(unsubscribePresets);
 
-// 安装的原卡内容决定生成入口。创建向导和游戏内返回设置不切换配置体系。
-const cardSettings = computed(() => hasTurnPresets.value);
+// 原卡设置体系由运行入口（turnCardEnabled）决定，避免非原卡入口加载含 turnPresets 的内容包时误藏 Agent 配置与开发者开关。
+const cardSettings = computed(() => turnCardEnabled);
 provide(cardSettingsKey, cardSettings);
 const allItems: { key: Section; label: string; icon: string }[] = [
   { key: 'api', label: 'API 配置', icon: 'fa-solid fa-plug' },

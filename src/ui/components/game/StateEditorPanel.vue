@@ -83,7 +83,7 @@ const nodes = computed<EditorNode[]>(() => {
   if (floor) {
     if (!floor.active) return [];
     try {
-      return floorEditorTree(floor.stat);
+      return floorEditorTree(floor.stat, floor.meta);
     } catch {
       return [];
     }

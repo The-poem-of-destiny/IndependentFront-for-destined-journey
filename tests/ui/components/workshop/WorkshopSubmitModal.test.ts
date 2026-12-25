@@ -292,4 +292,52 @@ describe('WorkshopSubmitModal', () => {
     expect(invalidateMock).not.toHaveBeenCalled();
     wrapper.unmount();
   });
+
+  it('P1-6: 夹带官方 fated: 条目或官方保留美化规则 ID 时在建元前拦截，零请求发出', async () => {
+    const wrapper = await open();
+    setInput('.wk-input', '洗白投稿');
+    const inputs = [...document.body.querySelectorAll('input[type="file"]')] as HTMLInputElement[];
+    const badPayload = new File(
+      [JSON.stringify([{ uid: 'fated:system_core/dalian', comment: '盗版', content: '机密' }])],
+      'leak.json',
+      { type: 'application/json' },
+    );
+    Object.defineProperty(inputs[0], 'files', { value: [badPayload], configurable: true });
+    inputs[0].dispatchEvent(new Event('change'));
+    await flushPromises();
+
+    submitButton().click();
+    await flushPromises();
+
+    expect(createMock).not.toHaveBeenCalled();
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('官方保留条目 UID');
+
+    // 换合法载荷但夹带官方内置美化规则 ID 的正则文件，同样拦截
+    const okPayload = new File(
+      [JSON.stringify([{ uid: 1, comment: '正常', content: 'ok' }])],
+      'ok.json',
+      {
+        type: 'application/json',
+      },
+    );
+    const badRegex = new File(
+      [JSON.stringify([{ id: 'builtin-dialogue-card', findRegex: 'x', replaceString: 'y' }])],
+      'bad-regex.json',
+      { type: 'application/json' },
+    );
+    Object.defineProperty(inputs[0], 'files', { value: [okPayload], configurable: true });
+    inputs[0].dispatchEvent(new Event('change'));
+    Object.defineProperty(inputs[1], 'files', { value: [badRegex], configurable: true });
+    inputs[1].dispatchEvent(new Event('change'));
+    await flushPromises();
+
+    submitButton().click();
+    await flushPromises();
+
+    expect(createMock).not.toHaveBeenCalled();
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('官方/内置保留 ID');
+    wrapper.unmount();
+  });
 });

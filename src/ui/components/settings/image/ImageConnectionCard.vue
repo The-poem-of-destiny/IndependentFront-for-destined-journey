@@ -15,6 +15,8 @@ const settings = useSettingsStore().settings;
 const ui = useUIStore();
 const editingId = ref<string | null>(null);
 const draft = reactive({ name: '', apiKey: '', transportMode: '' as '' | ApiTransportMode });
+const hasSavedApiKey = ref(false);
+const savedApiKeyMask = ref('');
 /** 兜底转发默认不开放、不显示在前端；仅当部署显式开启转发开关时露出。 */
 const showTransportMode = computed(() => isTransportModeUiVisible());
 
@@ -24,26 +26,38 @@ const novelaiConnections = computed(() =>
 
 onMounted(() => void apiSources.initialize());
 
+function maskTokenHint(token: string | undefined): string {
+  const trimmed = (token ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) return '已保存密钥（留空保持不变）';
+  return `已保存 ${trimmed.slice(0, 4)}…${trimmed.slice(-4)}（留空保持不变）`;
+}
+
 function edit(id?: string) {
   const current = novelaiConnections.value.find((connection) => connection.id === id);
   editingId.value = current?.id ?? null;
   draft.name = current?.name ?? '';
-  draft.apiKey = current?.apiKey ?? '';
+  // 编辑态不向 DOM 输入框回填明文 API Key，留空保存则沿用已保存密钥
+  draft.apiKey = '';
+  hasSavedApiKey.value = Boolean(current?.apiKey?.trim());
+  savedApiKeyMask.value = maskTokenHint(current?.apiKey);
   draft.transportMode = current?.transportMode ?? '';
 }
 
 async function save() {
-  if (!draft.name.trim() || !draft.apiKey.trim()) {
+  const current = novelaiConnections.value.find((connection) => connection.id === editingId.value);
+  const effectiveApiKey =
+    draft.apiKey.trim() || (editingId.value ? (current?.apiKey?.trim() ?? '') : '');
+  if (!draft.name.trim() || !effectiveApiKey) {
     ui.toast('连接名称和 API Key 都不能为空', 'warning');
     return;
   }
-  const current = novelaiConnections.value.find((connection) => connection.id === editingId.value);
   const saved = await apiSources.saveImageConnection({
     id: current?.id ?? crypto.randomUUID(),
     name: draft.name.trim(),
     provider: 'novelai',
     baseUrl: NAI_IMAGE_API_BASE,
-    apiKey: draft.apiKey.trim(),
+    apiKey: effectiveApiKey,
     timeoutMs: current?.timeoutMs ?? 120_000,
     ...(draft.transportMode ? { transportMode: draft.transportMode } : {}),
     revision: current?.revision,
@@ -125,7 +139,12 @@ async function remove(id: string) {
     <div class="connection-editor">
       <label class="form-label">连接名称<input v-model="draft.name" class="form-input" /></label>
       <label class="form-label"
-        >API Key<input v-model="draft.apiKey" class="form-input" type="password"
+        >API Key<input
+          v-model="draft.apiKey"
+          class="form-input"
+          type="password"
+          autocomplete="off"
+          :placeholder="hasSavedApiKey ? savedApiKeyMask : '粘贴 NovelAI Persistent API Token'"
       /></label>
       <label v-if="showTransportMode" class="form-label">
         传输方式

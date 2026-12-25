@@ -95,12 +95,31 @@ describe('protocol-aware LLM BFF', () => {
 
   it('rejects arbitrary Gemini model paths and maps controlled pagination tokens', async () => {
     const base = await echoServer();
-    const invalid = await buildHonoApp().request('/api/llm/gemini/generate', {
+    for (const badModel of ['../secrets', 'google/../secrets', 'google//gemini', 'google/']) {
+      const invalid = await buildHonoApp().request('/api/llm/gemini/generate', {
+        method: 'POST',
+        headers: { 'X-Target-Base-URL': base, 'X-Model-ID': badModel },
+        body: '{}',
+      });
+      expect(invalid.status, badModel).toBe(400);
+    }
+
+    const gatewayModel = await buildHonoApp().request('/api/llm/gemini/generate', {
       method: 'POST',
-      headers: { 'X-Target-Base-URL': base, 'X-Model-ID': '../secrets' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Target-Base-URL': base,
+        'X-Model-ID': 'google/gemini-2.5-flash:free',
+        'X-LLM-Stream': 'false',
+        'x-goog-api-key': 'gemini-key',
+      },
       body: '{}',
     });
-    expect(invalid.status).toBe(400);
+    expect(gatewayModel.status).toBe(200);
+    expect(await gatewayModel.json()).toMatchObject({
+      url: '/models/google%2Fgemini-2.5-flash%3Afree:generateContent',
+      googleKey: 'gemini-key',
+    });
 
     const page = await buildHonoApp().request(
       '/api/llm/anthropic-messages/models?pageToken=model_2',

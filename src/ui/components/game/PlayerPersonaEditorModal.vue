@@ -99,7 +99,7 @@ function submit() {
     <div class="persona-editor">
       <div class="persona-portrait">
         <div class="portrait-preview"><slot name="portrait" /></div>
-        <div v-if="name" class="portrait-actions">
+        <div v-if="name.trim()" class="portrait-actions">
           <AppButton class="portrait-upload" :disabled="saving" @click="emit('upload')">
             <i class="fa-solid fa-camera" aria-hidden="true" />上传肖像
           </AppButton>

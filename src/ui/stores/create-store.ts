@@ -14,7 +14,8 @@
  * 组件必须看 `contentStatus` 决定画加载态/空态，而不是把空列表当成「没有内容」。
  */
 
-import { filterNsfwBooks, nsfwEnabled } from '@engine/content/nsfw-filter';
+import { applyNsfwMode, filterNsfwBooks, nsfwEnabled } from '@engine/content/nsfw-filter';
+import { sanitizeCustomCatalogItem } from '@engine/content/start-custom-entries';
 import { defineStore } from 'pinia';
 import { isDirectMode, type GenerationMode } from '@engine/story/generation-mode';
 import { ref, computed, watch, onScopeDispose } from 'vue';
@@ -86,7 +87,13 @@ import {
   loadBuiltInWorldBooks,
   loadWorldBooksWithFallback,
 } from '@engine/content/builtin-worldbooks';
-import { shouldRedactProtectedDebugExports } from '@engine/content/pack-policy-runtime';
+import {
+  isStrictPackVerificationEnabled,
+  sanitizeProtectedBackground,
+  sanitizeProtectedCatalogItem,
+  shouldRedactProtectedDebugExports,
+} from '@engine/content/pack-policy-runtime';
+import { useApiSourceStore } from './api-source-store';
 import { useWorldBookStore } from './worldbook-store';
 import { useWorkshopStore } from './workshop-store';
 import { getAgentSettings, resolveAgentLlmParams } from './agent-settings';
@@ -309,7 +316,7 @@ export const useCreateStore = defineStore('create', () => {
     if (race.value === '' || (race.value === '自定义' && customRace.value.trim() === '')) {
       basic.push('种族');
     }
-    if (startLocation.value === '' || isCustomStartLocationEmpty()) basic.push('起始地点');
+    if (startLocation.value.trim() === '' || isCustomStartLocationEmpty()) basic.push('起始地点');
     if (remainingBP.value !== 0) basic.push('基础属性点');
     if (remainingAP.value !== 0) basic.push('额外属性点');
     return {
@@ -466,8 +473,12 @@ export const useCreateStore = defineStore('create', () => {
       bloodlineSet.value = getBloodlineSet();
       era.value = getBranding().era;
       contentStatus.value = isCatalogPopulated(catalog.value) ? 'ready' : 'empty';
+      if (startLocation.value.trim() === '') {
+        const firstDefault = flatLocationOptions.value.find((opt) => opt.value !== '自定义');
+        if (firstDefault) startLocation.value = firstDefault.value;
+      }
       pruneRestoredBackground();
-      if (turnCardEnabled) warmSelectionCatalog();
+      warmSelectionCatalog();
     })();
     return contentPromise;
   }
@@ -499,7 +510,8 @@ export const useCreateStore = defineStore('create', () => {
   const customRace = ref('');
   const identity = ref('非贵族平民');
   const customIdentity = ref('');
-  const startLocation = ref('大陆中东部区域-奥古斯提姆帝国-艾瑟嘉德');
+  const initialLocationTree = flattenLocationTree(catalog.value.startLocations);
+  const startLocation = ref(initialLocationTree.find((opt) => opt.value !== '自定义')?.value ?? '');
   const customStartLocation = ref('');
   /** 角色性格描述 */
   const personality = ref('');
@@ -860,8 +872,9 @@ export const useCreateStore = defineStore('create', () => {
         }
       }
       coreCatalogStatus.value = 'loaded';
-      // 名单到了才能判断预设/草稿里的核心 id 是否仍有效（见 pruneUnresolvedCoreSelection）
+      // 名单到了才能判断预设/草稿里的核心与角色 id 是否仍有效
       pruneUnresolvedCoreSelection();
+      pruneUnresolvedCharacterSelections();
     } catch (err) {
       // 加载失败要让命定核心步骤显示错误 + 重试，而不是永远停在「正在加载」
       console.warn('[create-store] 世界书条目加载失败:', err);
@@ -904,6 +917,25 @@ export const useCreateStore = defineStore('create', () => {
     }
     if (selectedWorkshopCoreProjectId.value !== null && selectedWorkshopCore.value === null) {
       selectedWorkshopCoreProjectId.value = null;
+    }
+  }
+
+  /** 清掉切换内容包或关闭 NSFW 后已不存在的残留角色勾选（仅名单加载完成后执行） */
+  function pruneUnresolvedCharacterSelections() {
+    if (coreCatalogStatus.value !== 'loaded') return;
+    const validEntryUids = new Set(characterEntries.value.map((e) => e.uid));
+    const nextEntryUids = new Set(
+      [...enabledCharacterEntryUids.value].filter((uid) => validEntryUids.has(uid)),
+    );
+    if (nextEntryUids.size !== enabledCharacterEntryUids.value.size) {
+      enabledCharacterEntryUids.value = nextEntryUids;
+    }
+    const validDefIds = new Set(characterDefinitions.value.map((d) => d.id));
+    const nextDefIds = new Set(
+      [...enabledCharacterDefinitionIds.value].filter((id) => validDefIds.has(id)),
+    );
+    if (nextDefIds.size !== enabledCharacterDefinitionIds.value.size) {
+      enabledCharacterDefinitionIds.value = nextDefIds;
     }
   }
 
@@ -1016,61 +1048,9 @@ export const useCreateStore = defineStore('create', () => {
   const rarityFilter = ref<CatalogRarityCode | 'all'>('all');
   const typeFilter = ref<string>('all');
 
-  // ═══ 装备/道具/技能 — 运行时从仓库 fetch，保留分组结构 ═══
-  // 对齐参考仓库 Selections: 数据是 { 外层分组key: [物品] } 结构，
-  // 外层 key（剑类武器/头部防具/戒指…）就是子分类。旧实现爬取时丢了外层 key，
-  // 只留了对象内 type(武器/防具) 与 tag[0](单手剑)，导致分类粒度错位。
-  const REPO_DATA_BASE =
-    'https://testingcf.jsdelivr.net/gh/The-poem-of-destiny/FrontEnd-for-destined-journey@1.8.2/public/assets/data';
-
   const equipmentGroups = ref<Record<string, CatalogItem[]>>({});
   const itemGroups = ref<Record<string, CatalogItem[]>>({});
   const skillGroups = ref<Record<string, CatalogItem[]>>({});
-
-  /** 仓库原始对象 → CatalogItem */
-  function parseCatalogItem(
-    raw: any,
-    category: 'equipment' | 'item' | 'skill',
-    group: string,
-  ): CatalogItem {
-    return {
-      id: `${category[0]}_${group}_${(raw.name || '').replace(/[^a-zA-Z一-鿿]/g, '_')}`,
-      name: raw.name || '',
-      category,
-      type: raw.type || '',
-      rarity: raw.rarity || 'common',
-      tag: raw.tag || [],
-      effect: raw.effect || {},
-      consume: raw.consume || '',
-      description: raw.description || '',
-      cost: raw.cost ?? 30,
-      ...(category === 'item' ? { quantity: raw.quantity ?? 1 } : {}),
-    };
-  }
-
-  /** fetch 仓库 JSON 并保留 {分组: [物品]} 结构（清洗注释/尾逗号） */
-  async function loadGroupedCatalog(
-    file: string,
-    category: 'equipment' | 'item' | 'skill',
-  ): Promise<Record<string, CatalogItem[]>> {
-    try {
-      const resp = await fetch(`${REPO_DATA_BASE}/${file}.json`);
-      const text = await resp.text();
-      const cleaned = text
-        .replace(/\/\/.*$/gm, '')
-        .replace(/,\s*}/g, '}')
-        .replace(/,\s*]/g, ']');
-      const data = JSON.parse(cleaned);
-      const result: Record<string, CatalogItem[]> = {};
-      for (const [group, list] of Object.entries(data)) {
-        if (!Array.isArray(list)) continue;
-        result[group] = (list as any[]).map((raw) => parseCatalogItem(raw, category, group));
-      }
-      return result;
-    } catch {
-      return {};
-    }
-  }
 
   /** 内容包使用扁平目录。装备按装备标签细分，物品和技能按类型分组。 */
   function groupSelectionPool(pool: CatalogItem[]) {
@@ -1087,39 +1067,14 @@ export const useCreateStore = defineStore('create', () => {
     return groups;
   }
 
-  // 楼层模式先使用已加载目录，只有缺失的分类才回落到原始分组文件。
-  // 不等待外部仓库响应，不能让技能加载阻塞已可用的装备、物品。
-  let selectionRevision = 0;
-  function warmSelectionCatalog() {
-    const revision = ++selectionRevision;
-    const source = turnCardEnabled ? catalog.value : undefined;
-    const missing: Promise<void>[] = [];
-    function load(
-      category: CatalogItem['category'],
-      target: typeof equipmentGroups,
-      pool: CatalogItem[] = [],
-    ) {
-      target.value = groupSelectionPool(pool);
-      if (!pool.length) {
-        missing.push(
-          loadGroupedCatalog(`${category}s`, category).then((groups) => {
-            if (revision === selectionRevision) target.value = groups;
-          }),
-        );
-      }
-    }
-    load('equipment', equipmentGroups, source?.equipmentPool);
-    load('item', itemGroups, source?.itemPool);
-    load('skill', skillGroups, source?.skillPool);
-    void Promise.all(missing)
-      .then(() => {
-        if (revision === selectionRevision) pruneRestoredCatalogSelections();
-      })
-      .catch((err: unknown) => {
-        console.error('[create-store] 目录预热失败:', err);
-      });
+  /** 从当前已加载的内容目录预热装备/道具/技能分组，不回落外部 CDN */
+  function warmSelectionCatalog(prune = true) {
+    equipmentGroups.value = groupSelectionPool(catalog.value.equipmentPool);
+    itemGroups.value = groupSelectionPool(catalog.value.itemPool);
+    skillGroups.value = groupSelectionPool(catalog.value.skillPool);
+    if (prune) pruneRestoredCatalogSelections();
   }
-  if (!turnCardEnabled) warmSelectionCatalog();
+  warmSelectionCatalog(false);
 
   /** 当前大分类对应的分组数据 */
   const customLibrary = useCreateCustomLibraryStore();
@@ -1442,12 +1397,35 @@ export const useCreateStore = defineStore('create', () => {
   onScopeDispose(
     subscribePackRuntime(() => {
       const next = getActivePackPayload();
+      const locked = isProtectedContentInstalled() && !next;
       if (isProtectedContentInstalled()) lastPlotGenerationMeta.value = null;
       if (next !== outlinePackPayload) {
         outlinePackPayload = next;
         creationEntries.clear();
         abortPlotGeneration();
         lastPlotGenerationMeta.value = null;
+        if (locked) {
+          // 锁包瞬间清空内存中受保护目录、背景、角色、工坊候选并关闭预设弹窗，防残留泄密与撕裂
+          catalog.value = parseCatalogData(undefined);
+          bloodlineSet.value = getBloodlineSet();
+          equipmentGroups.value = {};
+          itemGroups.value = {};
+          skillGroups.value = {};
+          systemCoreEntries.value = [];
+          characterEntries.value = [];
+          characterDefinitions.value = [];
+          workshopOptions.value = [];
+          contentStatus.value = 'idle';
+          contentPromise = null;
+          showPresetModal.value = false;
+          selectedEquipments.value = selectedEquipments.value.map(sanitizeProtectedCatalogItem);
+          selectedItems.value = selectedItems.value.map(sanitizeProtectedCatalogItem);
+          selectedSkills.value = selectedSkills.value.map(sanitizeProtectedCatalogItem);
+          selectedBackground.value = sanitizeProtectedBackground(selectedBackground.value);
+          openingPromptDraftBase.value = null;
+          restoredCatalogSelectionsPending = true;
+          restoredBackgroundPending = selectedBackground.value !== null;
+        }
       }
     }),
   );
@@ -1856,7 +1834,7 @@ export const useCreateStore = defineStore('create', () => {
         return false;
       }
       const packRevision = getPackRuntimeRevision();
-      await useSettingsStore().initApiSecrets();
+      await Promise.all([useSettingsStore().initApiSecrets(), useApiSourceStore().initialize()]);
       if (signal.aborted) return false;
       // 🔴 F10：端点解析失败时区分「还没配」与「绑定了但已失效」——
       //    前者让人去配置，后者是设置页里那个池被删了，指引到生成配置重选。
@@ -1939,7 +1917,9 @@ export const useCreateStore = defineStore('create', () => {
         : [{ role: 'system', content: '' }];
 
       const client = new AgentClient({
-        endpoint: turnCardEnabled ? { ...endpoint, defaultParameters: undefined } : endpoint,
+        endpoint: turnCardEnabled
+          ? { ...endpoint, defaultParameters: undefined, bodyOverrides: {}, bodyOmitPaths: [] }
+          : endpoint,
         protectedContent: isProtectedContentInstalled(),
         agentId: 'plot_outline',
         saveId: 'create',
@@ -2349,11 +2329,14 @@ export const useCreateStore = defineStore('create', () => {
 
   /** 未选择时按普通直出预览，建档仍须显式选择。 */
   function buildOpeningPrompt(): string {
-    if (turnCardEnabled) return buildTurnOpeningPrompt();
-    return buildEngineOpeningPrompt({
-      ...openingInput(),
-      generationMode: isDirectMode(generationMode.value) ? generationMode.value : 'direct',
-    });
+    const raw = turnCardEnabled
+      ? buildTurnOpeningPrompt()
+      : buildEngineOpeningPrompt({
+          ...openingInput(),
+          generationMode: isDirectMode(generationMode.value) ? generationMode.value : 'direct',
+        });
+    const allowNsfw = useSettingsStore().settings.nsfwContent === true;
+    return applyNsfwMode(raw, allowNsfw);
   }
 
   /**
@@ -2635,73 +2618,98 @@ export const useCreateStore = defineStore('create', () => {
       plotOutline.value !== null,
   );
 
-  /** 当前草稿的可序列化快照（savedAt 落盘时再补，便于 watch 判变） */
-  const draftSnapshot = computed<WizardDraft>(() => ({
-    version: WIZARD_DRAFT_VERSION,
-    draftId: draftId.value,
-    savedAt: 0,
-    currentStep: currentStep.value,
-    generationMode: generationMode.value,
-    interactiveProgression: interactiveProgression.value,
-    difficultyId: difficulty.value?.id ?? null,
-    character: {
-      name: name.value,
-      gender: gender.value,
-      customGender: customGender.value,
-      age: age.value,
-      birthday: birthday.value ? { ...birthday.value } : null,
-      race: race.value,
-      customRace: customRace.value,
-      identity: identity.value,
-      customIdentity: customIdentity.value,
-      startLocation: startLocation.value,
-      customStartLocation: customStartLocation.value,
-      personality: personality.value,
-      physics: physics.value,
-      backstory: backstory.value,
-      extra: extra.value,
-      level: level.value,
-      experienceMode: experienceMode.value,
-      basePoints: { ...basePoints.value },
-      attributePoints: { ...attributePoints.value },
-      money: money.value,
-      destinyPoints: destinyPoints.value,
-    },
-    equipments: selectedEquipments.value,
-    items: selectedItems.value,
-    skills: selectedSkills.value,
-    background: selectedBackground.value,
-    customBackgroundText: customBackgroundText.value,
-    destinyCoreId: destinyCore.value?.id ?? null,
-    systemCoreEntryUid: selectedSystemCoreEntryUid.value,
-    workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
-    enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
-    enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
-    enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
-    plot: {
-      mode: plotMode.value,
-      durationYears: plotDurationYears.value,
-      allowNonWorldbookNpc: plotAllowNonWorldbookNpc.value,
-      difficultyTier: plotDifficultyTier.value,
-      genrePreference: [...plotGenrePreference.value],
-      customPreference: plotCustomPreference.value,
-      focusRegion: plotFocusRegion.value,
-      tabooContent: plotTabooContent.value,
-      chapterCount: plotChapterCount.value,
-      eventsPerChapter: plotEventsPerChapter.value,
-    },
-    outline: plotOutline.value
-      ? {
-          draftId: draftId.value,
-          outline: plotOutline.value,
-          chapters: plotOutlineChapters.value,
-          outlineHistory: outlineHistory.value.slice(-5),
-          chaptersHistory: chaptersHistory.value.slice(-5),
-        }
-      : null,
-    openingPromptDraft: openingPromptDraft.value,
-    openingPromptDraftBase: openingPromptDraftBase.value,
-  }));
+  function shouldSanitizeProtectedCreatePersistence(): boolean {
+    return isProtectedContentInstalled() || isStrictPackVerificationEnabled();
+  }
+
+  /** 当前草稿的可序列化快照（savedAt 落盘时再补，便于 watch 判变；受保护态下剥离非自制目录/背景原文与基准快照） */
+  const draftSnapshot = computed<WizardDraft>(() => {
+    const stripProtected = shouldSanitizeProtectedCreatePersistence();
+    const persistedEquipments = stripProtected
+      ? selectedEquipments.value.map(sanitizeProtectedCatalogItem)
+      : selectedEquipments.value;
+    const persistedItems = stripProtected
+      ? selectedItems.value.map(sanitizeProtectedCatalogItem)
+      : selectedItems.value;
+    const persistedSkills = stripProtected
+      ? selectedSkills.value.map(sanitizeProtectedCatalogItem)
+      : selectedSkills.value;
+    const persistedBackground = stripProtected
+      ? sanitizeProtectedBackground(selectedBackground.value)
+      : selectedBackground.value;
+    const persistedOpeningPromptDraft =
+      openingPromptDraft.value !== null && openingPromptDraft.value !== defaultOpeningPrompt.value
+        ? openingPromptDraft.value
+        : null;
+    const persistedOpeningPromptDraftBase = stripProtected ? null : openingPromptDraftBase.value;
+
+    return {
+      version: WIZARD_DRAFT_VERSION,
+      draftId: draftId.value,
+      savedAt: 0,
+      currentStep: currentStep.value,
+      generationMode: generationMode.value,
+      interactiveProgression: interactiveProgression.value,
+      difficultyId: difficulty.value?.id ?? null,
+      character: {
+        name: name.value,
+        gender: gender.value,
+        customGender: customGender.value,
+        age: age.value,
+        birthday: birthday.value ? { ...birthday.value } : null,
+        race: race.value,
+        customRace: customRace.value,
+        identity: identity.value,
+        customIdentity: customIdentity.value,
+        startLocation: startLocation.value,
+        customStartLocation: customStartLocation.value,
+        personality: personality.value,
+        physics: physics.value,
+        backstory: backstory.value,
+        extra: extra.value,
+        level: level.value,
+        experienceMode: experienceMode.value,
+        basePoints: { ...basePoints.value },
+        attributePoints: { ...attributePoints.value },
+        money: money.value,
+        destinyPoints: destinyPoints.value,
+      },
+      equipments: persistedEquipments,
+      items: persistedItems,
+      skills: persistedSkills,
+      background: persistedBackground,
+      customBackgroundText: customBackgroundText.value,
+      destinyCoreId: destinyCore.value?.id ?? null,
+      systemCoreEntryUid: selectedSystemCoreEntryUid.value,
+      workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
+      enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
+      enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
+      enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
+      plot: {
+        mode: plotMode.value,
+        durationYears: plotDurationYears.value,
+        allowNonWorldbookNpc: plotAllowNonWorldbookNpc.value,
+        difficultyTier: plotDifficultyTier.value,
+        genrePreference: [...plotGenrePreference.value],
+        customPreference: plotCustomPreference.value,
+        focusRegion: plotFocusRegion.value,
+        tabooContent: plotTabooContent.value,
+        chapterCount: plotChapterCount.value,
+        eventsPerChapter: plotEventsPerChapter.value,
+      },
+      outline: plotOutline.value
+        ? {
+            draftId: draftId.value,
+            outline: plotOutline.value,
+            chapters: plotOutlineChapters.value,
+            outlineHistory: outlineHistory.value.slice(-5),
+            chaptersHistory: chaptersHistory.value.slice(-5),
+          }
+        : null,
+      openingPromptDraft: persistedOpeningPromptDraft,
+      openingPromptDraftBase: persistedOpeningPromptDraftBase,
+    };
+  });
 
   /** 草稿落盘的去抖计时器 */
   let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2933,13 +2941,32 @@ export const useCreateStore = defineStore('create', () => {
     restoredCatalogSelectionsPending = false;
     for (const [groups, selected] of pools) {
       if (Object.keys(groups).length === 0) continue;
-      const known = new Set(
+      const byId = new Map(
         Object.values(groups)
           .flat()
-          .map((i) => i.id),
+          .map((i) => [i.id, i]),
       );
-      const kept = selected.value.filter((i) => i.id.startsWith('custom_') || known.has(i.id));
-      if (kept.length !== selected.value.length) selected.value = kept;
+      const next: CatalogItem[] = [];
+      let changed = false;
+      for (const item of selected.value) {
+        if (item.id.startsWith('custom_')) {
+          next.push(item);
+          continue;
+        }
+        const live = byId.get(item.id);
+        if (!live) {
+          changed = true;
+          continue;
+        }
+        // 受保护态下草稿仅保留引用 ID；目录就绪后用实时目录原文补全（保留道具数量）
+        const hydrated =
+          item.category === 'item' && item.quantity !== undefined
+            ? { ...live, quantity: item.quantity }
+            : live;
+        if (hydrated !== item) changed = true;
+        next.push(hydrated);
+      }
+      if (changed || next.length !== selected.value.length) selected.value = next;
     }
   }
 
@@ -2977,6 +3004,7 @@ export const useCreateStore = defineStore('create', () => {
   const presets = ref<CreatePreset[]>([]);
 
   function getCurrentPresetData(): Omit<CreatePreset, 'id' | 'name' | 'createdAt' | 'updatedAt'> {
+    const stripProtected = shouldSanitizeProtectedCreatePersistence();
     return {
       difficulty: difficulty.value?.id ?? '',
       character: {
@@ -2997,10 +3025,18 @@ export const useCreateStore = defineStore('create', () => {
         money: money.value,
         destinyPoints: destinyPoints.value,
       },
-      equipments: [...selectedEquipments.value],
-      items: [...selectedItems.value],
-      skills: [...selectedSkills.value],
-      background: selectedBackground.value,
+      equipments: stripProtected
+        ? selectedEquipments.value.map(sanitizeProtectedCatalogItem)
+        : [...selectedEquipments.value],
+      items: stripProtected
+        ? selectedItems.value.map(sanitizeProtectedCatalogItem)
+        : [...selectedItems.value],
+      skills: stripProtected
+        ? selectedSkills.value.map(sanitizeProtectedCatalogItem)
+        : [...selectedSkills.value],
+      background: stripProtected
+        ? sanitizeProtectedBackground(selectedBackground.value)
+        : selectedBackground.value,
       customBackgroundText: customBackgroundText.value,
       destinyCoreId: destinyCore.value?.id ?? null,
       plotSettings: plotSettings.value,
@@ -3058,9 +3094,48 @@ export const useCreateStore = defineStore('create', () => {
       ? { 力量: 0, 敏捷: 0, 体质: 0, 智力: 0, 精神: 0 }
       : { ...data.character.attributePoints };
     clearAllSelections();
-    data.equipments.forEach((e) => addEquipment(e));
-    data.items.forEach((i) => addItem(i));
-    data.skills.forEach((s) => addSkill(s));
+    const applyCatalogList = (
+      rawList: unknown,
+      category: 'equipment' | 'item' | 'skill',
+      groups: Record<string, CatalogItem[]>,
+      adder: (item: CatalogItem) => void,
+    ) => {
+      if (!Array.isArray(rawList)) return;
+      const byId = new Map(
+        Object.values(groups)
+          .flat()
+          .map((i) => [i.id, i]),
+      );
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue;
+        const candidate = item as CatalogItem;
+        if (typeof candidate.id === 'string' && candidate.id.startsWith('custom_')) {
+          const clean = sanitizeCustomCatalogItem(candidate);
+          if (clean && clean.category === category) adder(clean);
+          continue;
+        }
+        const live = byId.get(candidate.id);
+        if (live) {
+          adder(
+            category === 'item' && candidate.quantity !== undefined
+              ? { ...live, quantity: candidate.quantity }
+              : live,
+          );
+        } else {
+          adder(candidate);
+        }
+      }
+    };
+    applyCatalogList(data.equipments, 'equipment', equipmentGroups.value, addEquipment);
+    applyCatalogList(data.items, 'item', itemGroups.value, addItem);
+    applyCatalogList(data.skills, 'skill', skillGroups.value, addSkill);
+    if (
+      Object.keys(equipmentGroups.value).length === 0 &&
+      Object.keys(itemGroups.value).length === 0 &&
+      Object.keys(skillGroups.value).length === 0
+    ) {
+      restoredCatalogSelectionsPending = true;
+    }
     personality.value = data.personality || '';
     physics.value = data.physics || '';
     backstory.value = data.backstory || '';
@@ -3072,7 +3147,13 @@ export const useCreateStore = defineStore('create', () => {
 
     money.value = data.character.money;
     destinyPoints.value = data.character.destinyPoints;
-    selectedBackground.value = data.background;
+    if (data.background && data.background.name !== '【自定义开局】') {
+      const liveBg = catalog.value.backgrounds.find((b) => b.id === data.background?.id);
+      selectedBackground.value = liveBg ?? data.background;
+      if (!liveBg && !isCatalogPopulated(catalog.value)) restoredBackgroundPending = true;
+    } else {
+      selectedBackground.value = data.background;
+    }
     customBackgroundText.value = data.customBackgroundText || '';
     // 预设定义的是另一个完整角色：此前对开场提示词的改写不属于它，回到跟随默认
     restoreDefaultOpeningPrompt();
@@ -3089,14 +3170,23 @@ export const useCreateStore = defineStore('create', () => {
     pruneUnresolvedCoreSelection();
     // 工坊扩展勾选是可选附加内容：旧预设没有这个字段时保留当前勾选（与大纲、角色勾选同口径），
     // 字段存在（哪怕是空数组）才覆盖。
-    if (data.enabledWorkshopProjectIds !== undefined) {
-      enabledWorkshopProjectIds.value = new Set(data.enabledWorkshopProjectIds);
+    if (Array.isArray(data.enabledWorkshopProjectIds)) {
+      enabledWorkshopProjectIds.value = new Set(
+        data.enabledWorkshopProjectIds.filter((id): id is string => typeof id === 'string'),
+      );
     }
-    if (data.enabledCharacterEntryUids) {
-      enabledCharacterEntryUids.value = new Set(data.enabledCharacterEntryUids);
+    if (Array.isArray(data.enabledCharacterEntryUids)) {
+      enabledCharacterEntryUids.value = new Set(
+        data.enabledCharacterEntryUids.filter((id): id is string => typeof id === 'string'),
+      );
     }
-    enabledCharacterDefinitionIds.value = new Set(data.enabledCharacterDefinitionIds ?? []);
+    enabledCharacterDefinitionIds.value = new Set(
+      Array.isArray(data.enabledCharacterDefinitionIds)
+        ? data.enabledCharacterDefinitionIds.filter((id): id is string => typeof id === 'string')
+        : [],
+    );
     migrateCharacterSelections();
+    pruneUnresolvedCharacterSelections();
     if (data.plotSettings) {
       plotMode.value = data.plotSettings.mode;
       plotTabooContent.value = data.plotSettings.tabooContent ?? '';
@@ -3161,7 +3251,8 @@ export const useCreateStore = defineStore('create', () => {
     customRace.value = '';
     identity.value = '非贵族平民';
     customIdentity.value = '';
-    startLocation.value = '大陆中东部区域-奥古斯提姆帝国-艾瑟嘉德';
+    startLocation.value =
+      flatLocationOptions.value.find((opt) => opt.value !== '自定义')?.value ?? '';
     customStartLocation.value = '';
     // 主角的文字设定同样属于上一位主角：不清的话会漏进下一个新存档与草稿
     personality.value = '';

@@ -184,7 +184,8 @@ describe('direct enabled UIDs and split expansion', () => {
     expect(
       filterBooksByEnabledEntries([a, b], [a.entries[0].uid]).map((v) => v.entries.length),
     ).toEqual([1, 0]);
-    expect(filterBooksByEnabledEntries([a], ['creative_workshop:1'])[0]).toBe(a);
+    // 历史数字 token 被忽略，且未启用的工坊书不得跨档整本放行
+    expect(filterBooksByEnabledEntries([a], ['creative_workshop:1'])[0].entries).toEqual([]);
   });
   it('preserves explicit built-in core and character save-selection behavior', () => {
     const core = entry('fated:system_core/default');

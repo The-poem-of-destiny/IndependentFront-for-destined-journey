@@ -31,6 +31,8 @@
  *    只绑 `:hover` 的话这四个动作在手机上根本不存在。
  */
 import { computed, onUnmounted, ref, watch } from 'vue';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
+import { isStrictPackVerificationEnabled } from '@engine/content/pack-policy-runtime';
 import type {
   ImageGenMode,
   ImageRating,
@@ -320,11 +322,14 @@ async function toggleFavorite(): Promise<void> {
   });
 }
 
-/** 复制**这一张实际发出去**的那份提示词（取值判定在 scene-image-actions.ts） */
+/** 复制提示词：受保护包态下剥离方言底座拼装的 positive，仅复制安全场景词 */
 async function copyPrompt(): Promise<void> {
   const r = record.value;
   if (!r) return;
-  const text = copyablePromptOf(r);
+  const redactDialect = isProtectedContentInstalled() || isStrictPackVerificationEnabled();
+  const text = redactDialect
+    ? r.editedScenePrompt?.trim() || r.scenePrompt?.trim() || ''
+    : copyablePromptOf(r);
   if (text === '') {
     ui.toast('这一张还没有提示词可复制', 'warning');
     return;

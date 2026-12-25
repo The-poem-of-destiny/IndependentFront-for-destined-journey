@@ -45,7 +45,13 @@ function handleCustomSave(item: CatalogItem, options?: { toLibrary: boolean }) {
   // 不勾选时绝不碰库；勾选时存一份（同类别同名替换旧条目）
   if (options?.toLibrary) void saveToLibrary(item);
   if (editingItem.value) {
-    if (item.category === 'equipment') store.updateEquipment(item);
+    const prev = editingItem.value;
+    if (prev.category !== item.category) {
+      handleRemove(prev);
+      if (item.category === 'equipment') store.addEquipment(item);
+      else if (item.category === 'item') store.addItem(item);
+      else store.addSkill(item);
+    } else if (item.category === 'equipment') store.updateEquipment(item);
     else if (item.category === 'item') store.updateItem(item);
     else store.updateSkill(item);
     editingItem.value = null;

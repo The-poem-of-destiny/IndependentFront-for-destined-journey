@@ -3,8 +3,11 @@ import { computed, ref } from 'vue';
 import type { FloorData } from '@engine/turn/floor-store';
 import { row } from '@engine/turn/actions/shared';
 import { useFloorUI } from '@ui/lib/floor-ui';
+import { floorCharacters } from '@ui/lib/floor-characters';
 import { useUIStore } from '../../stores/ui-store';
+import { useAssetStore } from '../../stores/asset-store';
 import { useNsfwText } from '../../composables/useNsfwText';
+import { characterAssetRows } from '@engine/character/character-definitions';
 import { turnScene } from '../../lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { tierVarByName } from '../../lib/quality-colors';
@@ -22,8 +25,12 @@ const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean }>();
 const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
 const floor = useFloorUI();
+const assetStore = useAssetStore();
 const ui = floor && useUIStore();
 const filter = useNsfwText();
+const floorCast = computed(() =>
+  floor?.active ? floorCharacters(floor.active, floor.creation).characters : [],
+);
 const scene = computed(
   () => props.turnFloor && turnScene(props.turnFloor, filter, floor?.notes.newsRead),
 );
@@ -168,6 +175,18 @@ const tierColor = tierVarByName;
 // ═══ 好感度 ═══
 // 真源是 saveProfile.affections，按**角色名**索引（M2/M5 起，rename_character 随迁）
 type PresentCharacter = (typeof presentChars.value)[number];
+function rawNameOf(char: PresentCharacter): string {
+  return scene.value ? char.id : char.name;
+}
+function assetIdOf(char: PresentCharacter): string | undefined {
+  const def =
+    'definition' in char
+      ? char.definition
+      : floorCast.value.find((entry) => entry.type === 'npc' && entry.name === char.id)?.definition;
+  if (!def) return undefined;
+  const rows = characterAssetRows(def, assetStore.assets ?? []);
+  return ASSET_TYPE_FALLBACK_CHAIN.flatMap((type) => rows.filter((r) => r.type === type))[0]?.id;
+}
 function affectionOf(char: PresentCharacter) {
   return 'affection' in char ? char.affection : (game.saveProfile?.affections?.[char.name] ?? 0);
 }
@@ -398,9 +417,12 @@ const viewingName = ref<string | null>(null);
                46×58 的 4:5 竖幅 = 立牌形状，所以走**立牌链** `立绘 → 立绘bg → 头像`:
                只有头像的角色也能占住这一位（构图不完美，但好过一个首字母的洞）。 -->
             <span class="npc-portrait" :style="{ '--npc-avatar-color': nameColorVar(char.name) }">
-              <AssetMedia :name="char.name" :type="ASSET_TYPE_FALLBACK_CHAIN">{{
-                initialsOf(char.name)
-              }}</AssetMedia>
+              <AssetMedia
+                :name="rawNameOf(char)"
+                :asset-id="assetIdOf(char)"
+                :type="ASSET_TYPE_FALLBACK_CHAIN"
+                >{{ initialsOf(char.name) }}</AssetMedia
+              >
             </span>
 
             <span class="npc-main">

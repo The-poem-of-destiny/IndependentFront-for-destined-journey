@@ -959,20 +959,72 @@ export class FloorStore {
         }
         await insert(head.revision + 1);
         // 只在正文真正落库时消费这次发出的告知。重试、修正和恢复草稿也经过同一事务。
+        // 消费的楼层告知按分支归档到 pluginNotesArchive，保证回退或重新生成回到父楼时仍可重放。
         const sent = fields(snapshot.runtime.selection).pluginNotes;
-        if (
-          snapshot.runtime.kind === 'story' &&
-          Array.isArray(sent) &&
-          Array.isArray(head.notes?.pluginNotes)
-        ) {
+        if (snapshot.runtime.kind === 'story' && Array.isArray(sent) && sent.length) {
           const selected = new Map(sent.map(fields).map((note) => [note.id, note]));
-          head.notes.pluginNotes = head.notes.pluginNotes.filter((note) => {
-            const { id, pluginId, text } = fields(note);
+          const matchesSelected = (note: Record<string, unknown>) => {
+            const { id, pluginId, text } = note;
             const selectedNote = typeof id === 'string' && selected.get(id);
             return (
-              !selectedNote || selectedNote.pluginId !== pluginId || selectedNote.text !== text
+              !!selectedNote && selectedNote.pluginId === pluginId && selectedNote.text === text
             );
-          });
+          };
+          const archive = Array.isArray(head.notes?.pluginNotesArchive)
+            ? head.notes.pluginNotesArchive.map(fields)
+            : [];
+          let archiveChanged = false;
+          for (let i = 0; i < archive.length; i += 1) {
+            const item = archive[i];
+            if (!matchesSelected(item)) continue;
+            const consumed = Array.isArray(item.consumedBy)
+              ? item.consumedBy.filter((cid): cid is string => typeof cid === 'string')
+              : [];
+            if (!consumed.includes(turnId)) {
+              archive[i] = { ...item, consumedBy: [...consumed, turnId] };
+              archiveChanged = true;
+            }
+          }
+          if (Array.isArray(head.notes?.pluginNotes)) {
+            const remaining: unknown[] = [];
+            for (const note of head.notes.pluginNotes) {
+              const entry = fields(note);
+              if (!matchesSelected(entry)) {
+                remaining.push(note);
+                continue;
+              }
+              if (typeof entry.floorId === 'string' && entry.floorId) {
+                const existingIdx = archive.findIndex(
+                  (item) =>
+                    item.id === entry.id &&
+                    item.pluginId === entry.pluginId &&
+                    item.floorId === entry.floorId &&
+                    item.text === entry.text,
+                );
+                if (existingIdx >= 0) {
+                  const consumed = Array.isArray(archive[existingIdx].consumedBy)
+                    ? (archive[existingIdx].consumedBy as unknown[]).filter(
+                        (cid): cid is string => typeof cid === 'string',
+                      )
+                    : [];
+                  if (!consumed.includes(turnId)) {
+                    archive[existingIdx] = {
+                      ...archive[existingIdx],
+                      consumedBy: [...consumed, turnId],
+                    };
+                    archiveChanged = true;
+                  }
+                } else {
+                  archive.push({ ...entry, consumedBy: [turnId] });
+                  archiveChanged = true;
+                }
+              }
+            }
+            head.notes.pluginNotes = remaining;
+          }
+          if (archiveChanged && head.notes) {
+            head.notes.pluginNotesArchive = archive;
+          }
         }
         await this.heads.put({
           ...head,

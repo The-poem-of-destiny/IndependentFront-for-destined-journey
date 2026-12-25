@@ -42,7 +42,8 @@
  *    的本地地址，且填错的败法是诚实的 connection-refused。所以地址与工作流两格住在
  *    这张卡上，`ApiSection` 一个字不用改。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onScopeDispose, ref } from 'vue';
+import { subscribePackRuntime } from '@engine/content/pack-runtime';
 import AppCard from '../../shared/AppCard.vue';
 import AppButton from '../../shared/AppButton.vue';
 import AppModal from '../../shared/AppModal.vue';
@@ -98,6 +99,12 @@ const isComfy = computed(() => s.imageProvider === 'comfyui');
  *    所以先同步读一次（boot 链常态下已灌好，少一帧空列表），挂载后再由加载门重取。
  */
 const dialectFace = ref<unknown>(getContentRegistry().imageDialects);
+
+onScopeDispose(
+  subscribePackRuntime(() => {
+    dialectFace.value = getContentRegistry().imageDialects;
+  }),
+);
 
 onMounted(() => {
   void apiSources.initialize();

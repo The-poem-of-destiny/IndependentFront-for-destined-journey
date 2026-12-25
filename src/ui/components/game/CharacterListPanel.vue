@@ -7,7 +7,9 @@ import { useFloorUI } from '@ui/lib/floor-ui';
 import { removeFloorEntry, rewriteFloorEntry } from '@ui/lib/floor-loadout';
 import { turnScene } from '@ui/lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
+import { useAssetStore } from '../../stores/asset-store';
 import { useUIStore } from '../../stores/ui-store';
+import { characterAssetRows } from '@engine/character/character-definitions';
 import { useTweenedNumber } from '../../composables/useTweenedNumber';
 import AssetMedia from '../shared/AssetMedia.vue';
 import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
@@ -27,8 +29,17 @@ import CharacterViewerModal from './CharacterViewerModal.vue';
 const nsfw = useNsfwText();
 
 const game = useGameStore();
+const assetStore = useAssetStore();
 const ui = useUIStore();
 const floor = useFloorUI();
+
+function avatarAssetId(npc: {
+  definition?: Parameters<typeof characterAssetRows>[0];
+}): string | undefined {
+  if (!npc.definition) return undefined;
+  const rows = characterAssetRows(npc.definition, assetStore.assets ?? []);
+  return ASSET_TYPE_AVATAR_CHAIN.flatMap((type) => rows.filter((r) => r.type === type))[0]?.id;
+}
 
 // ═══ NPC 列表 ═══
 /**
@@ -298,18 +309,23 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
         >
           <!-- 2.5rem 圆 = 脸位，走脸位链 头像 → 立绘 → 立绘bg（只有立绘的角色也不留洞） -->
           <div class="npc-avatar">
-            <AssetMedia :name="npc.name" :type="ASSET_TYPE_AVATAR_CHAIN">{{
-              npc.name[0]
-            }}</AssetMedia>
+            <AssetMedia
+              :name="npc.name"
+              :asset-id="avatarAssetId(npc)"
+              :type="ASSET_TYPE_AVATAR_CHAIN"
+              >{{ nsfw(npc.name)[0] }}</AssetMedia
+            >
           </div>
           <div class="npc-info">
-            <div class="npc-name">{{ npc.name }}</div>
-            <div class="npc-meta">{{ npc.race }} · {{ npc.tierName }} · Lv.{{ npc.level }}</div>
+            <div class="npc-name">{{ nsfw(npc.name) }}</div>
+            <div class="npc-meta">
+              {{ nsfw(npc.race) }} · {{ nsfw(npc.tierName) }} · Lv.{{ npc.level }}
+            </div>
             <div v-if="npc.location" class="npc-loc">
-              <i class="fa-solid fa-location-dot" /> {{ npc.location.split('-').pop() }}
+              <i class="fa-solid fa-location-dot" /> {{ nsfw(npc.location.split('-').pop() ?? '') }}
             </div>
             <div v-if="getTags(npc).length" class="npc-tags">
-              <span v-for="t in getTags(npc)" :key="t" class="tag">{{ t }}</span>
+              <span v-for="t in getTags(npc)" :key="t" class="tag">{{ nsfw(t) }}</span>
             </div>
           </div>
           <div v-if="getAffection(npc.name) !== 0" class="npc-affection">
@@ -337,17 +353,22 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
         <div class="d-header">
           <!-- 3.5rem 圆 = 脸位，同上 -->
           <div class="d-avatar">
-            <AssetMedia :name="selected.name" :type="ASSET_TYPE_AVATAR_CHAIN">{{
-              selected.name[0]
-            }}</AssetMedia>
+            <AssetMedia
+              :name="selected.name"
+              :asset-id="avatarAssetId(selected)"
+              :type="ASSET_TYPE_AVATAR_CHAIN"
+              >{{ nsfw(selected.name)[0] }}</AssetMedia
+            >
           </div>
           <div>
-            <div class="d-name">{{ selected.name }}</div>
+            <div class="d-name">{{ nsfw(selected.name) }}</div>
             <div class="d-meta">
-              {{ selected.race }} ·
-              {{ selected.occupation?.join(' / ') || selected.identity?.join(' / ') || '未知' }}
+              {{ nsfw(selected.race) }} ·
+              {{
+                nsfw(selected.occupation?.join(' / ') || selected.identity?.join(' / ') || '未知')
+              }}
             </div>
-            <div class="d-tier">{{ selected.tierName }} · Lv.{{ selected.level }}</div>
+            <div class="d-tier">{{ nsfw(selected.tierName) }} · Lv.{{ selected.level }}</div>
           </div>
           <button
             type="button"
@@ -370,7 +391,7 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
 
         <!-- 标签 + 好感度 -->
         <div class="d-tags-row">
-          <span v-for="t in getTags(selected)" :key="t" class="dtag">{{ t }}</span>
+          <span v-for="t in getTags(selected)" :key="t" class="dtag">{{ nsfw(t) }}</span>
           <span
             v-if="getAffection(selected.name) !== 0"
             class="d-aff-label"
@@ -449,19 +470,22 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
               <div class="ov-card-title">基础信息</div>
               <div class="ov-info-grid">
                 <div class="ov-kv">
-                  <span>种族</span><span>{{ selected.race }}</span>
+                  <span>种族</span><span>{{ nsfw(selected.race) }}</span>
                 </div>
                 <div class="ov-kv">
-                  <span>身份</span><span>{{ selected.identity?.join(' / ') || '—' }}</span>
+                  <span>身份</span
+                  ><span>{{ nsfw(selected.identity?.join(' / ') || '') || '—' }}</span>
                 </div>
                 <div class="ov-kv">
-                  <span>职业</span><span>{{ selected.occupation?.join(' / ') || '—' }}</span>
+                  <span>职业</span
+                  ><span>{{ nsfw(selected.occupation?.join(' / ') || '') || '—' }}</span>
                 </div>
                 <div class="ov-kv">
-                  <span>所在地</span><span class="ov-long">{{ selected.location || '未知' }}</span>
+                  <span>所在地</span
+                  ><span class="ov-long">{{ nsfw(selected.location || '未知') }}</span>
                 </div>
                 <div v-if="selected.gender" class="ov-kv">
-                  <span>性别</span><span>{{ selected.gender }}</span>
+                  <span>性别</span><span>{{ nsfw(selected.gender) }}</span>
                 </div>
                 <div v-if="selectedAge" class="ov-kv">
                   <span>年龄</span><span>{{ selectedAge }}</span>
@@ -586,14 +610,14 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
                 ]"
                 :key="fx.name"
               >
-                <div class="st-d-name">{{ fx.name }}</div>
-                <div class="st-d-desc">{{ fx.description }}</div>
+                <div class="st-d-name">{{ nsfw(fx.name) }}</div>
+                <div class="st-d-desc">{{ nsfw(fx.description) }}</div>
                 <div class="st-d-meta">
                   <span
                     >层数: {{ fx.stacks }}<span v-if="fx.maxStacks">/{{ fx.maxStacks }}</span></span
                   >
                   <span>剩余: {{ statusDurationLabel(fx) }}</span>
-                  <span>来源: {{ fx.source }}</span>
+                  <span>来源: {{ nsfw(fx.source) }}</span>
                 </div>
               </template>
             </div>
@@ -716,12 +740,14 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
                 </div>
                 <div v-if="!track.entries.length" class="asc-empty">{{ track.unlockLevel }} 起</div>
                 <div v-for="entry in track.entries" :key="entry.name" class="asc-item">
-                  <div class="asc-item-name">{{ entry.name }}</div>
-                  <p v-if="entry.description" class="asc-item-desc">{{ entry.description }}</p>
+                  <div class="asc-item-name">{{ nsfw(entry.name) }}</div>
+                  <p v-if="entry.description" class="asc-item-desc">
+                    {{ nsfw(entry.description) }}
+                  </p>
                   <ul v-if="entry.effects.length" class="asc-item-effects">
-                    <li v-for="(fx, i) in entry.effects" :key="i">{{ fx }}</li>
+                    <li v-for="(fx, i) in entry.effects" :key="i">{{ nsfw(fx) }}</li>
                   </ul>
-                  <div v-if="entry.cost" class="asc-item-cost">消耗 · {{ entry.cost }}</div>
+                  <div v-if="entry.cost" class="asc-item-cost">消耗 · {{ nsfw(entry.cost) }}</div>
                 </div>
               </div>
               <div
@@ -729,10 +755,11 @@ async function doNpcRewrite(kind: 'equipment' | 'skills' | 'bag', name: string) 
                 class="asc-section"
               >
                 <div v-if="selected.ascension.deityPosition">
-                  <span class="d-label">神位</span> {{ selected.ascension.deityPosition }}
+                  <span class="d-label">神位</span> {{ nsfw(selected.ascension.deityPosition) }}
                 </div>
                 <div v-if="selected.ascension.divineKingdom?.name">
-                  <span class="d-label">神国</span> {{ selected.ascension.divineKingdom.name }}
+                  <span class="d-label">神国</span>
+                  {{ nsfw(selected.ascension.divineKingdom.name) }}
                 </div>
               </div>
               <div v-if="!ascensionUnlocked" class="empty-tab">尚未踏上长阶</div>

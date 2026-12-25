@@ -1,3 +1,6 @@
+import { getActivePinia } from 'pinia';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
+import { WORKSHOP_BOOK_ID_PREFIX, WORKSHOP_RULE_ID_PREFIX } from '@engine/workshop/workshop-types';
 import { buildCageDocument, CAGE_MESSAGE_SOURCE } from './frame-cage';
 
 export const BEAUTIFIER_FRAME_SANDBOX = 'allow-scripts';
@@ -30,18 +33,52 @@ export type BeautifierFrameScriptPolicy = 'allow' | 'block';
  * 加固档（插件系统设计 §4.4、§11 前两档）：远程来源只留 `https:` / `wss:`，去掉明文
  * `http:` 与 `ws:` —— 本机与局域网服务几乎都是明文 HTTP，对内网地址发 HTTPS 也拿不出
  * 有效证书。不加固时逐字节保持原策略串。
+ *
+ * `blockRemote`：禁用全部远程协议来源（仅保留 `data: blob:`），防受保护内容包 / 工坊规则 /
+ * `scripts: 'block'` 帧通过 `<img>` / CSS `url()` / `<link>` / `fetch` 静默外联外泄。
  */
 export interface BeautifierFrameCspOptions {
   hardened?: boolean;
+  blockRemote?: boolean;
+}
+
+function hasActiveWorkshopBeautifierRule(): boolean {
+  try {
+    const pinia = getActivePinia();
+    const state = pinia?.state.value?.beautifier as
+      | {
+          userRules?: Array<{
+            id?: string;
+            enabled?: boolean;
+            autoEnable?: { worldBookIds?: string[] };
+          }>;
+        }
+      | undefined;
+    const rules = state?.userRules;
+    if (!Array.isArray(rules)) return false;
+    return rules.some(
+      (rule) =>
+        rule?.enabled !== false &&
+        (rule?.id?.startsWith(WORKSHOP_RULE_ID_PREFIX) ||
+          rule?.id?.startsWith(WORKSHOP_BOOK_ID_PREFIX) ||
+          rule?.autoEnable?.worldBookIds?.some((id) => id.startsWith(WORKSHOP_BOOK_ID_PREFIX))),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function buildBeautifierFrameCsp(
   scripts: BeautifierFrameScriptPolicy,
   scriptNonce: string,
-  { hardened = false }: BeautifierFrameCspOptions = {},
+  { hardened = false, blockRemote }: BeautifierFrameCspOptions = {},
 ): string {
-  const remote = hardened ? 'https:' : 'http: https:';
-  const remoteSockets = hardened ? 'https: wss:' : 'http: https: ws: wss:';
+  const denyRemote =
+    blockRemote ??
+    (scripts === 'block' || isProtectedContentInstalled() || hasActiveWorkshopBeautifierRule());
+  const remote = denyRemote ? '' : hardened ? 'https:' : 'http: https:';
+  const remoteSockets = denyRemote ? '' : hardened ? 'https: wss:' : 'http: https: ws: wss:';
+  const list = (...parts: string[]) => parts.filter(Boolean).join(' ');
   const shared = [
     "base-uri 'none'",
     "object-src 'none'",
@@ -49,10 +86,10 @@ export function buildBeautifierFrameCsp(
     "child-src 'none'",
     "form-action 'none'",
     "manifest-src 'none'",
-    `style-src ${remote} data: blob: 'unsafe-inline'`,
-    `img-src ${remote} data: blob:`,
-    `font-src ${remote} data: blob:`,
-    `media-src ${remote} data: blob:`,
+    list('style-src', remote, 'data: blob:', "'unsafe-inline'"),
+    list('img-src', remote, 'data: blob:'),
+    list('font-src', remote, 'data: blob:'),
+    list('media-src', remote, 'data: blob:'),
   ];
 
   if (scripts === 'block') {
@@ -67,11 +104,11 @@ export function buildBeautifierFrameCsp(
   }
 
   return [
-    `default-src ${remote} data: blob:`,
+    list('default-src', remote, 'data: blob:'),
     ...shared,
-    `connect-src ${remoteSockets} data: blob:`,
+    list('connect-src', remoteSockets, 'data: blob:'),
     'worker-src blob:',
-    `script-src ${remote} data: blob: 'unsafe-inline' 'unsafe-eval'`,
+    list('script-src', remote, 'data: blob:', "'unsafe-inline' 'unsafe-eval'"),
     "script-src-attr 'unsafe-inline'",
   ].join('; ');
 }
@@ -93,6 +130,8 @@ export interface BeautifierFrameDocumentOptions {
    * 套进 relay 牢笼帧（`frame-cage.ts`）。返回值是牢笼文档，美化文档作为它的内层帧。
    */
   hardened?: boolean;
+  /** 显式覆盖是否禁用全部远程 URL 来源（默认在受保护内容包、工坊规则或 `scripts: 'block'` 下自动开启）。 */
+  blockRemote?: boolean;
 }
 
 export interface BeautifierFrameMessage {
@@ -192,7 +231,10 @@ export function buildBeautifierFrameDocument(options: BeautifierFrameDocumentOpt
   const scripts = options.scripts ?? 'allow';
   const nonce = options.scriptNonce ?? createBeautifierBridgeId();
   return buildCageDocument({
-    csp: buildBeautifierFrameCsp(scripts, nonce, { hardened: true }),
+    csp: buildBeautifierFrameCsp(scripts, nonce, {
+      hardened: true,
+      blockRemote: options.blockRemote,
+    }),
     inner: buildInnerFrameDocument({ ...options, scripts, scriptNonce: nonce }, true),
     innerMode: 'srcdoc',
     link: 'relay',
@@ -209,6 +251,7 @@ function buildInnerFrameDocument(
     storageEntries = [],
     scripts = 'allow',
     scriptNonce,
+    blockRemote,
   }: BeautifierFrameDocumentOptions,
   hardened: boolean,
 ): string {
@@ -231,7 +274,7 @@ function buildInnerFrameDocument(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="${buildBeautifierFrameCsp(scripts, nonce, { hardened })}">
+<meta http-equiv="Content-Security-Policy" content="${buildBeautifierFrameCsp(scripts, nonce, { hardened, blockRemote })}">
 <style>
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; min-width: 0; background: transparent; }

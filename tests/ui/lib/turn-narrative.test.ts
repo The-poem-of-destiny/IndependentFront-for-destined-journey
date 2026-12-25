@@ -74,4 +74,25 @@ describe('楼层可见文字', () => {
     expect(floorStory(text).breaks).toEqual([]);
     expect(floorProse(floorStory(text).content)).toBe('<beat/> A & B');
   });
+
+  it('P2-11: keepTags 优先于标准 HTML 块/行内标签剥离，但卡片内部仍剥离标签', () => {
+    const raw =
+      '前文<details><summary>标题</summary><div class="box"><span>内容</span></div></details>' +
+      '<scene_info><div>卡片内</div></scene_info>';
+    const kept = splitTurnNarrative(raw, false, new Set(['details', 'summary', 'div', 'span']));
+    expect(kept[0]).toEqual({
+      kind: 'story',
+      text: '前文<details><summary>标题</summary><div class="box"><span>内容</span></div></details>',
+    });
+    expect(kept[1]).toEqual({
+      kind: 'card',
+      title: '场景',
+      text: '卡片内',
+      character: false,
+    });
+    // 未传入 keepTags 时保持原有剥离行为
+    const stripped = splitTurnNarrative(raw, false);
+    expect(stripped[0]?.text).not.toContain('<details>');
+    expect(stripped[0]?.text).not.toContain('<div');
+  });
 });

@@ -1,5 +1,6 @@
 import Dexie from 'dexie';
 import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
+import { validateCustomPresetImport } from '@engine/content/pack-policy-runtime';
 import { hashMediaBytes } from '@engine/assets/media-hash';
 import { row } from '@engine/turn/actions/shared';
 import { checkFloorValues } from '@engine/turn/floor-backup';
@@ -81,8 +82,11 @@ async function open(lib: Library, id: string, patch?: PresetPatch, mode?: 'recov
   if (!stored) throw new Error('当前内容包没有指定预设，请安装带原卡预设的内容包或重新选择');
   const item = await withAdapter(lib, stored);
   const source = await parsePreset(item);
+  const isProtected = lib.protectedPack && lib.bundled.has(stored);
+  source.protected = isProtected;
   // 偏好相对前端默认值保存。楼层快照始终相对源文件保存和重放，避免默认值变化影响旧楼。
   const base = mode !== 'replay' && lib.bundled.has(stored) ? bundledDefaults(source) : source;
+  base.protected = isProtected;
   const version = await fingerprint([item.preset, item.adapter, item.plugin]);
   lib.ensureCurrent();
   let draft: PresetDraft;
@@ -99,7 +103,7 @@ async function open(lib: Library, id: string, patch?: PresetPatch, mode?: 'recov
   }
   lib.ensureCurrent();
   draft.origin = JSON.stringify([lib.scope, version, lib.bundled.has(stored), lib.protectedPack]);
-  draft.protected = lib.protectedPack && lib.bundled.has(stored);
+  draft.protected = isProtected;
   return { item, source, base, draft, version };
 }
 
@@ -228,13 +232,59 @@ export async function deleteProfile(name: string) {
   await profiles.delete([scope, name]);
 }
 
+/** 清理指定内容包 scope 下的预设偏好与方案（默认保留玩家个人导入的 ST 预设）。 */
+export async function clearTurnPreferencesByScope(
+  scope: string,
+  options: { includeImports?: boolean } = {},
+): Promise<void> {
+  if (!scope) return;
+  await db.transaction('rw', preferences, profiles, imports, async () => {
+    await preferences.where('scope').equals(scope).delete();
+    await profiles.where('scope').equals(scope).delete();
+    if (options.includeImports) {
+      await imports.where('scope').equals(scope).delete();
+    }
+  });
+}
+
+/** 清理单个原卡存档的独立预设偏好（删除存档时调用）。 */
+export async function clearTurnSavePreference(saveId: string, scope?: string): Promise<void> {
+  if (!saveId) return;
+  const key = keyFor(saveId);
+  if (scope) {
+    await preferences.delete([scope, key]);
+    return;
+  }
+  const all = await preferences.toArray();
+  const targets = all
+    .filter((item) => item.key === key)
+    .map((item) => [item.scope, item.key] as [string, string]);
+  if (targets.length > 0) await preferences.bulkDelete(targets);
+}
+
+/** 清空整个 `pod-if-turn-preferences` 偏好库（清除全部数据或一键重置偏好时调用）。 */
+export async function clearAllTurnPreferences(
+  options: { includeImports?: boolean } = { includeImports: true },
+): Promise<void> {
+  await db.transaction('rw', preferences, profiles, imports, async () => {
+    await preferences.clear();
+    await profiles.clear();
+    if (options.includeImports !== false) {
+      await imports.clear();
+    }
+  });
+}
+
 export async function importPreset(json: string, name: string) {
-  let preset: Record<string, unknown>;
+  let raw: unknown;
   try {
-    preset = row(JSON.parse(json.replace(/^\uFEFF/, '')));
+    raw = JSON.parse(json.replace(/^\uFEFF/, ''));
   } catch {
     throw new Error('预设文件不是有效的 JSON');
   }
+  const check = validateCustomPresetImport(raw);
+  if (!check.ok) throw new Error(check.reason ?? '不允许导入该预设文件');
+  const preset = row(raw);
   const lib = await library();
   const { scope, items } = lib;
   const version = await fingerprint(preset);

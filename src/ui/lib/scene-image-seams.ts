@@ -242,9 +242,93 @@ const DEFAULT_IMAGE_MIME = 'image/png';
  *    （`application/octet-stream` 那类）一律回落 PNG —— 存一个派生不出扩展名的类型，
  *    比存一个偶尔猜错的类型更糟。
  */
-function resolveBlobMime(contentType: string | undefined): string {
+/** 根据魔数字节识别常见图像/视频格式；HTML/JSON 等非媒体字节返回 null */
+function sniffMediaMime(bytes: Uint8Array): string | null {
+  if (bytes.length < 4) return null;
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+    return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    const brand = String.fromCharCode(bytes[8]!, bytes[9]!, bytes[10]!, bytes[11]!);
+    return brand === 'avif' || brand === 'avis' ? 'image/avif' : 'video/mp4';
+  }
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3)
+    return 'video/webm';
+  return null;
+}
+
+/**
+ * 解析并校验 ComfyUI `/view` 的响应媒体类型：
+ * - 明确拒绝 `text/html` / `application/xhtml+xml` / `text/plain` / `application/json` 等非媒体类型；
+ * - 若响应头为合法 `image/*` 或 `video/*` 且字节非 HTML 文本，沿用上游声明；
+ * - 响应头缺席或 `application/octet-stream` 时必须通过魔数字节核验，绝不把 SPA HTML 静默伪装成 `image/png`。
+ */
+function resolveBlobMime(contentType: string | undefined, bytes?: Uint8Array): string | null {
   const bare = (contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  return /^(image|video)\/[a-z0-9.+-]+$/.test(bare) ? bare : DEFAULT_IMAGE_MIME;
+  if (
+    bare === 'text/html' ||
+    bare === 'application/xhtml+xml' ||
+    bare === 'text/plain' ||
+    bare === 'application/json' ||
+    bare === 'application/xml' ||
+    bare === 'text/xml'
+  ) {
+    return null;
+  }
+  const sniffed = bytes ? sniffMediaMime(bytes) : null;
+  if (/^(image|video)\/[a-z0-9.+-]+$/.test(bare)) {
+    if (bytes && bytes.length > 0 && !sniffed) {
+      let lead = 0;
+      while (
+        lead < bytes.length &&
+        lead < 32 &&
+        (bytes[lead] === 0x20 ||
+          bytes[lead] === 0x09 ||
+          bytes[lead] === 0x0a ||
+          bytes[lead] === 0x0d)
+      ) {
+        lead++;
+      }
+      const first = bytes[lead];
+      if (first === 0x3c /* '<' */ || first === 0x7b /* '{' */ || first === 0x5b /* '[' */) {
+        return null;
+      }
+    }
+    return bare;
+  }
+  if (bytes) {
+    return sniffed;
+  }
+  return DEFAULT_IMAGE_MIME;
 }
 
 /**
@@ -643,14 +727,18 @@ async function sendViaComfy(
   });
   if (!result.ok) return result;
 
-  // 🔴 格式**照上游声明**：工作流的存图节点可能吐 webp/jpeg，写死 PNG 会让下载的
-  //    文件带一个打不开的扩展名（见 resolveBlobMime）
-  const made = await toBlob(
-    result,
-    hash,
-    'ComfyUI 返回了看不懂的内容',
-    resolveBlobMime(result.contentType),
-  );
+  // 🔴 格式**照上游声明**并校验非 HTML/魔数：拒绝将 SPA `200 text/html` 静默伪装成 PNG 入库
+  const firstBytes = result.images[0];
+  const resolvedMime = resolveBlobMime(result.contentType, firstBytes);
+  if (resolvedMime === null) {
+    return localFailure(
+      'bad-response',
+      'ComfyUI 返回了网页或非图像内容，请检查服务地址与反代路径是否正确',
+      true,
+      `非法响应类型：${result.contentType || 'unknown'}`,
+    );
+  }
+  const made = await toBlob(result, hash, 'ComfyUI 返回了看不懂的内容', resolvedMime);
   if (!made.ok) return made;
 
   const out: SceneImageSendResult = {

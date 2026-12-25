@@ -33,7 +33,7 @@ const sections = {
     .partial(),
   skills: z
     .object({
-      cost: z.object({ type: z.enum(['HP', 'MP', 'SP']), amount: z.number() }),
+      cost: z.object({ type: z.string(), amount: z.number() }),
       cooldown: z.number(),
       maxCooldown: z.number(),
       level: z.number(),

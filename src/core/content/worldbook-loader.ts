@@ -158,9 +158,15 @@ export function filterBooksByEnabledEntries(
   books: WorldBook[],
   enabledEntries: string[],
 ): WorldBook[] {
-  // Build lookup: partition → Set<uid>
+  // Build lookup: partition → Set<uid>, plus book-level workshop references (`workshop:<projectId>`)
   const enabledByPartition = new Map<string, Set<string>>();
+  const enabledWorkshopBookIds = new Set<string>();
   for (const uid of enabledEntries ?? []) {
+    if (typeof uid !== 'string' || !uid) continue;
+    if (uid.startsWith('workshop:')) {
+      enabledWorkshopBookIds.add(uid);
+      continue;
+    }
     const partition = uidPartition(uid);
     if (!partition) continue;
     const set = enabledByPartition.get(partition) ?? new Set<string>();
@@ -169,6 +175,14 @@ export function filterBooksByEnabledEntries(
   }
 
   return books.map((book) => {
+    if (book.partition === 'creative_workshop') {
+      if (enabledWorkshopBookIds.has(book.id)) return book;
+      const allowedWorkshopUids = enabledByPartition.get('creative_workshop') ?? new Set<string>();
+      return {
+        ...book,
+        entries: book.entries.filter((e) => allowedWorkshopUids.has(e.uid)),
+      };
+    }
     const allowedUids =
       enabledByPartition.get(book.partition) ??
       (book.builtIn === true && book.partition === 'character' ? new Set<string>() : undefined);

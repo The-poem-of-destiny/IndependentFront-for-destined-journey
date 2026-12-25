@@ -286,4 +286,37 @@ describe('popup login handoff', () => {
       authenticatedPackRequest('playtest/batch', { schema: 1 }, async () => html413),
     ).rejects.toMatchObject({ status: 413, code: 'REQUEST_TOO_LARGE' });
   });
+
+  it('keeps pack key lease memory-only, scrubs legacy storage, omits Content-Type on GET, and rejects 200 HTML SPA fallback', async () => {
+    localStorage.setItem(
+      'poem_discord_pack_lease_v1',
+      JSON.stringify({ distributedKeyB64: 'legacy-secret' }),
+    );
+    savePackKeyLease({
+      packId: 'fixture',
+      packVersion: '1.0.0',
+      boundUserId: '123',
+      issuedAt: 1000,
+      expiresAt: Date.now() + 60_000,
+      distributedKeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    });
+    expect(localStorage.getItem('poem_discord_pack_lease_v1')).toBeNull();
+    expect(discordKeyLease.value?.distributedKeyB64).toBe('');
+
+    const getSpy = vi.fn(async (_url: string, _init?: RequestInit) =>
+      reply({ ok: true, serverTime: Date.now() }),
+    );
+    await authenticatedPackRequest('latest', undefined, getSpy);
+    const getHeaders = getSpy.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(getHeaders).toEqual({ Authorization: expect.stringMatching(/^Bearer dps1\./) });
+    expect(getHeaders).not.toHaveProperty('Content-Type');
+
+    const spaHtml = new Response('<!doctype html><html><body>SPA</body></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+    await expect(
+      authenticatedPackRequest('latest', undefined, async () => spaHtml),
+    ).rejects.toMatchObject({ status: 502, code: 'INVALID_RESPONSE' });
+  });
 });

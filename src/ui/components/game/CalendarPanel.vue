@@ -13,10 +13,15 @@ import { filterNsfwBooks } from '@engine/content/nsfw-filter';
  *   · 楼层存档使用随档备份的日历笔记，跨分支保留
  */
 import { computed, ref, watch } from 'vue';
+import { getActivePinia } from 'pinia';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useWorldBookStore } from '../../stores/worldbook-store';
+import { useWorkshopStore } from '../../stores/workshop-store';
 import { floorCalendar, useCalendarStore } from '../../stores/calendar-store';
+import { buildWorkshopEnableOptions, floorWorkshopProjectIds } from '../../lib/workshop-enable';
+import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
+import { workshopBookId } from '@engine/workshop/workshop-types';
 import AppButton from '../shared/AppButton.vue';
 import { defaultSaveCalendar, type CalendarHiddenTarget } from '@engine/calendar/calendar-store';
 import { deriveBirthdayItems, deriveFestivalItems } from '@engine/calendar/calendar-sources';
@@ -53,6 +58,8 @@ const scene = computed(() => floor?.active && turnScene(floor.active.data, filte
 const clock = computed(() => (floor ? scene.value?.time : game.gameTime));
 const ui = useUIStore();
 const worldbooks = useWorldBookStore();
+const activePinia = getActivePinia();
+const workshop = activePinia ? useWorkshopStore(activePinia) : null;
 const store = floor ? floorCalendar(floor) : useCalendarStore();
 
 const UPCOMING_DAYS = 30;
@@ -84,12 +91,22 @@ watch(saveId, reload, { immediate: true });
 /** 本存档启用的世界书条目上的关键日期。沉浸模式下不计算（界面本身也不该透露它们存在）。 */
 const festivalSource = computed<CalendarItem[]>(() => {
   if (immersive.value) return [];
-  const enabled = floor
-    ? [
-        ...(floor.creation?.core ? [floor.creation.core.uid] : []),
-        ...(floor.creation?.characters.map((entry) => entry.uid) ?? []),
-      ]
-    : (game.activeSave?.metadata?.enabledWorldBookEntries ?? []);
+  let enabled: string[];
+  if (floor) {
+    const role = withoutWorkshopSnapshots(floor.creation);
+    const workshopEntries = floorWorkshopSelection(floor.creation, floor.notes);
+    const workshopOptions = buildWorkshopEnableOptions(workshop?.projects ?? [], worldbooks.books);
+    const activeProjectIds = floorWorkshopProjectIds(workshopOptions, { workshopEntries });
+    enabled = [
+      ...(role?.core ? [role.core.uid] : []),
+      ...(role?.characters.map((entry) => entry.uid) ?? []),
+      ...(role?.extraEntries.map((entry) => entry.uid) ?? []),
+      ...workshopEntries.map((entry) => entry.uid),
+      ...activeProjectIds.map((projectId) => workshopBookId(projectId)),
+    ];
+  } else {
+    enabled = game.activeSave?.metadata?.enabledWorldBookEntries ?? [];
+  }
   return deriveFestivalItems(
     collectLoreKeyDates(
       // 露骨内容开关关闭时，整条标记的条目上的节庆也不显示
@@ -101,7 +118,10 @@ const birthdaySource = computed<CalendarItem[]>(() => {
   if (immersive.value) return [];
   if (!floor) return deriveBirthdayItems(game.characters);
   if (!floor.active) return [];
-  return deriveBirthdayItems(floorCharacters(floor.active, floor.creation).characters, true);
+  return deriveBirthdayItems(
+    floorCharacters(floor.active, floor.creation, undefined, floor.notes).characters,
+    true,
+  );
 });
 const items = computed(() =>
   buildCalendarItems({
@@ -118,6 +138,27 @@ const items = computed(() =>
 const viewYear = ref(today.value?.year ?? 1);
 const viewMonth = ref(today.value?.month ?? 1);
 const selectedDay = ref<number | null>(today.value?.day ?? null);
+watch(
+  () => ({
+    saveId: saveId.value,
+    floorId: floor?.floorId ?? '',
+    historyIds: floor?.view?.history.map((entry) => entry.id) ?? [],
+  }),
+  (next, prev) => {
+    if (!today.value) return;
+    const saveChanged = next.saveId !== prev?.saveId;
+    const branched =
+      !!prev?.floorId &&
+      next.floorId !== prev.floorId &&
+      next.historyIds.length > 0 &&
+      !next.historyIds.includes(prev.floorId);
+    if (saveChanged || branched) {
+      viewYear.value = today.value.year;
+      viewMonth.value = today.value.month;
+      selectedDay.value = today.value.day;
+    }
+  },
+);
 
 const monthView = computed(() =>
   buildMonthView(
