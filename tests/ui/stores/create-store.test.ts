@@ -1169,6 +1169,17 @@ describe('buildCharacterState', () => {
     expect(state.id).toBeTruthy();
   });
 
+  it('自由人设原样传给角色，开局背景独立保留', () => {
+    store.persona = '  失眠的医师\n\n随身有一本旧日记。';
+    store.selectBackground(FIXTURE_BACKGROUNDS[0]);
+    const state = store.buildCharacterState('test-save-id');
+    expect(state.background).toBe(store.persona);
+    expect(state).not.toHaveProperty('personality');
+    expect(state).not.toHaveProperty('appearance');
+    expect(state.customFields).not.toHaveProperty('extra');
+    expect(store.buildOpeningPrompt()).toContain(FIXTURE_BACKGROUNDS[0].name);
+  });
+
   it('自定义种族应写入 customRace', () => {
     store.race = '自定义';
     store.customRace = '精灵混血';
@@ -3045,6 +3056,14 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     expect(readDraft().character.name).toBe('乙');
   });
 
+  it('仅填写人设也能保存草稿，刷新后保留原始换行', () => {
+    const store = makeStore();
+    store.persona = '  边境的旅人\n\n怕水。';
+    store.autoSaveDraft();
+    expect(readDraft().character.persona).toBe(store.persona);
+    expect(makeStore().persona).toBe(store.persona);
+  });
+
   it('没有任何填写内容时不留空草稿', () => {
     const store = makeStore();
     store.generationMode = '';
@@ -3948,10 +3967,7 @@ describe('applyPresetData 人设范围（persona）', () => {
     source.money = 999;
     source.destinyPoints = 77;
     source.startLocation = FIXTURE_START_LOCATION;
-    source.personality = '沉静';
-    source.physics = '瘦高';
-    source.backstory = '出身边境';
-    source.extra = '怕水';
+    source.persona = '出身边境，沉静而瘦高。\n怕水。';
     source.addEquipment(FIXTURE_EQUIPMENT_POOL[0]);
     source.addItem(FIXTURE_ITEM_POOL[0]);
     source.selectBackground(FIXTURE_BACKGROUNDS[0]);
@@ -3987,10 +4003,7 @@ describe('applyPresetData 人设范围（persona）', () => {
     expect(store.level).toBe(4);
     expect(store.attributePoints['力量']).toBe(1);
     expect(store.usedBP).toBe(25);
-    expect(store.personality).toBe('沉静');
-    expect(store.physics).toBe('瘦高');
-    expect(store.backstory).toBe('出身边境');
-    expect(store.extra).toBe('怕水');
+    expect(store.persona).toBe(source.persona);
     expect(store.selectedEquipments.map((e) => e.id)).toEqual([FIXTURE_EQUIPMENT_POOL[0].id]);
     expect(store.selectedItems.map((i) => i.id)).toEqual([FIXTURE_ITEM_POOL[0].id]);
 
@@ -4080,25 +4093,18 @@ describe('自制条目库并入选择步骤', () => {
 });
 
 describe('resetAll 清空主角文字设定与生日', () => {
-  it('性格 / 身材 / 身世 / 补充说明 / 生日回到空，且不进新草稿', () => {
+  it('人设和生日回到空，且不进新草稿', () => {
     const store = makeStore();
-    store.personality = '旧性格';
-    store.physics = '旧身材';
-    store.backstory = '旧身世';
-    store.extra = '旧补充';
+    store.persona = '旧人设';
     store.birthday = { month: 1, day: 2 };
     store.resetAll();
-    expect(store.personality).toBe('');
-    expect(store.physics).toBe('');
-    expect(store.backstory).toBe('');
-    expect(store.extra).toBe('');
+    expect(store.persona).toBe('');
     expect(store.birthday).toBeNull();
 
     store.name = '新主角';
     store.autoSaveDraft();
     const store2 = makeStore();
     expect(store2.name).toBe('新主角');
-    expect(store2.personality).toBe('');
-    expect(store2.backstory).toBe('');
+    expect(store2.persona).toBe('');
   });
 });

@@ -18,7 +18,6 @@ import FormSelect from '../shared/form/FormSelect.vue';
 import PlaytestDataPanel from './PlaytestDataPanel.vue';
 import { turnCardEnabled } from '@ui/lib/turn-route';
 import { turnSettingsScope } from './turn-settings-scope';
-import { getPersona } from '@ui/lib/floor-characters';
 import { FloorStore, type Head } from '@engine/turn/floor-store';
 import { activeRole } from '@engine/turn/creation';
 import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
@@ -98,9 +97,8 @@ async function loadFloorExperience(saveId: string) {
     const role = activeRole(branch.history[0]?.data.creation, branch.floor.data.runtime.meta);
     floorName.value = typeof branch.notes?.name === 'string' ? branch.notes.name : role?.name || '';
     if (!LOCAL_COMBAT_ENABLED) return;
-    const persona = getPersona(role?.persona);
-    if (!role || !Object.keys(persona).length) throw new Error('当前存档没有结构化创建资料。');
-    experienceMode.value = String(persona.经验档位).startsWith('简单') ? 'easy' : 'normal';
+    if (!role?.profile) throw new Error('当前存档没有结构化创建资料。');
+    experienceMode.value = String(role.profile.经验档位).startsWith('简单') ? 'easy' : 'normal';
     const draft = await store.readDraft(saveId);
     const composer = ui.turnComposer;
     if (
@@ -150,10 +148,12 @@ async function saveFloorExperience(saveId: string, mode: 'normal' | 'easy') {
     if (saveId !== saveContext.value) return;
     const session = new TurnSession(store, { ...rules, contentId });
     const changed = await session.edit(saveId, head, '变更经验档位', ({ meta }) => {
-      const persona = getPersona(activeRole(creation, meta)?.persona);
-      if (!Object.keys(persona).length) throw new Error('当前存档没有结构化创建资料。');
-      persona.经验档位 = mode === 'easy' ? '简单（战斗经验提升，随层级提高逐渐回归普通）' : '普通';
-      meta.persona = JSON.stringify(persona);
+      const profile = activeRole(creation, meta)?.profile;
+      if (!profile) throw new Error('当前存档没有结构化创建资料。');
+      meta.profile = {
+        ...profile,
+        经验档位: mode === 'easy' ? '简单（战斗经验提升，随层级提高逐渐回归普通）' : '普通',
+      };
     });
     if (!changed) return;
     const next = await store.branch(saveId);

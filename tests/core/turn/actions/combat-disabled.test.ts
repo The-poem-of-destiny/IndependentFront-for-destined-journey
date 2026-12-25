@@ -56,19 +56,18 @@ it('本地攻击不会写档，旧攻击楼仍能继续由原卡更新生命值'
 it('原卡人设和模板均不附加旧档经验倍率，也不改写存档和玩家自填正文', () => {
   const role: CreatedRole = {
     name: '甲',
-    persona: JSON.stringify({
+    persona: '我习惯独行。\n\n  手记中写着经验档位。',
+    profile: {
       玩家角色: { 姓名: '甲' },
       经验档位: '简单（战斗经验提升，随层级提高逐渐回归普通）',
-    }),
+    },
     characters: [],
     disabledCharacters: [],
     extraEntries: [],
     openingPrompt: '出发',
   };
   const expected = JSON.stringify({ 玩家角色: { 姓名: '甲' } });
-  expect(creationContext(role, [])).toBe(expected);
-  expect(scopedCardPrompt({} as CardPrompt, role).profile?.persona).toBe(expected);
-  expect(role.persona).toContain('战斗经验提升');
-  const persona = '玩家自行记录经验档位';
-  expect(creationContext({ ...role, persona }, [])).toBe(persona);
+  expect(creationContext(role, [])).toBe(expected + '\n' + role.persona);
+  expect(scopedCardPrompt({} as CardPrompt, role).profile?.persona).toBe(role.persona);
+  expect(role.profile?.经验档位).toContain('战斗经验提升');
 });

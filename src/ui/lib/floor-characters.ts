@@ -16,15 +16,6 @@ function text(value: unknown) {
   return typeof value === 'string' ? value : '';
 }
 
-/** 创建向导写入结构化人设，也允许用户改为纯文本。 */
-export function getPersona(source?: string): Row {
-  try {
-    return source ? row(JSON.parse(source)) : {};
-  } catch {
-    return {};
-  }
-}
-
 function list(value: unknown) {
   return Array.isArray(value) ? value.map(text).filter(Boolean) : [];
 }
@@ -111,13 +102,13 @@ export function floorCharacters(active: Floor, creation = active.data.creation) 
   const { stat } = active.data;
   const location = text(row(stat.世界).地点);
   const definitions = selectedDefinitions(creation);
-  const persona = row(getPersona(activeRole(creation, active.data.runtime.meta)?.persona).玩家角色);
+  const role = activeRole(creation, active.data.runtime.meta);
   function project(name: string, person: Row, player: boolean): CharacterState {
     const base = turnHero({ ...active.data, stat: { 主角: person } }, text);
     const tierName = base.tierName.split('/').pop()?.trim() ?? '';
     const definition = player ? undefined : definitions.get(name);
     const profile = definition?.profile;
-    const original = player ? persona : {};
+    const original = player ? (role?.profile?.玩家角色 ?? {}) : {};
     const age = parseAgeHint(
       player ? { age: original.初始年龄, birthday: original.生日 } : definition,
       true,
@@ -178,7 +169,7 @@ export function floorCharacters(active: Floor, creation = active.data.creation) 
       currentAction: text(person.当前行动),
       appearance: text(person.外貌 ?? original.外貌) || profile?.appearance,
       outfit: text(person.着装) || profile?.outfit,
-      background: text(person.背景故事 ?? original.背景) || profile?.background,
+      background: player ? role?.persona : text(person.背景故事) || profile?.background,
       personality: text(person.性格 ?? original.性格) || profile?.personality,
       thoughts: text(person.心里话),
       customFields: { ...age, likes: text(person.喜爱), tags: list(person.标签) },

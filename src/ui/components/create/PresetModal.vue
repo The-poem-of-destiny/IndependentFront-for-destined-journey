@@ -131,7 +131,7 @@ function warnIfClamped(preset: CreatePresetRecord, clampedFrom: number | null) {
 }
 
 /**
- * 「仅载入主角」：只替换主角本人（身份、属性、性格外貌身世与初始配置），
+ * 「仅载入主角」：只替换主角本人（身份、属性、人设与初始配置），
  * 难度、金钱命运点、起始地点、背景、命定核心、剧情与开局提示词改写保持不动。
  */
 async function handleLoadPersona(preset: CreatePresetRecord) {
@@ -141,7 +141,7 @@ async function handleLoadPersona(preset: CreatePresetRecord) {
       message: '只替换主角本人，其余设置保留当前填写。',
       details: [
         '替换：姓名、性别、年龄、生日、种族、身份、等级与属性分配',
-        '替换：性格、身材、身世、补充设定，以及已选装备、道具与技能',
+        '替换：人设及已选装备、道具与技能',
         '保留：难度、金钱与命运点数、起始地点、背景',
         '保留：命定核心、剧情设置与大纲、开局提示词改写',
       ],
@@ -351,6 +351,10 @@ function formatTime(ts: number) {
   });
 }
 
+function presetPersona(data: CreatePreset) {
+  return typeof data.persona === 'string' ? data.persona : '';
+}
+
 /** 构建预设摘要文本 */
 function getPresetSummary(p: CreatePresetRecord): string {
   const d = p.data;
@@ -359,7 +363,8 @@ function getPresetSummary(p: CreatePresetRecord): string {
   if (d.character?.race) parts.push(d.character.race);
   if (d.difficulty) parts.push(d.difficulty);
   if (d.character?.level) parts.push(`Lv.${d.character.level}`);
-  if (d.personality) parts.push(d.personality.slice(0, 20));
+  const persona = presetPersona(d);
+  if (persona) parts.push(persona.slice(0, 20));
   return parts.join(' · ') || '空白预设';
 }
 
@@ -473,13 +478,8 @@ const busy = ref(false);
             </div>
             <div class="detail-col">
               <div class="detail-row">
-                <span class="detail-label">性格</span><span>{{ p.data.personality || '-' }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">身材</span><span>{{ p.data.physics || '-' }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">身世</span><span>{{ p.data.backstory || '-' }}</span>
+                <span class="detail-label">人设</span>
+                <span class="detail-persona">{{ presetPersona(p.data) || '-' }}</span>
               </div>
               <div class="detail-row">
                 <span class="detail-label">装备</span
@@ -756,6 +756,11 @@ const busy = ref(false);
      min-width:0 + flex:1 让它收缩并占满剩余空间，省略号才真正生效 */
   min-width: 0;
   flex: 1;
+}
+
+.detail-row .detail-persona:last-child {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ── 操作栏 ── */

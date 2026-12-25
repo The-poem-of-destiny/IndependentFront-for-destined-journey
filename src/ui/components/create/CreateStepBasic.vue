@@ -147,27 +147,10 @@ const birthdayDay = computed<number>({
           简单模式升级更快：一层约2倍、二层约1.8倍、三层约1.5倍战斗经验，层级越高差距越小，六层起与普通持平。可随时切换。
         </p>
         <FormInput
-          v-model="store.personality"
-          label="性格"
-          placeholder="描述角色的性格特点"
-          type="textarea"
-        />
-        <FormInput
-          v-model="store.physics"
-          label="身材"
-          placeholder="描述角色的身材外貌"
-          type="textarea"
-        />
-        <FormInput
-          v-model="store.backstory"
-          label="身世"
-          placeholder="简述角色的身世来历"
-          type="textarea"
-        />
-        <FormInput
-          v-model="store.extra"
-          label="补充"
-          placeholder="其他需要补充的信息"
+          v-model="store.persona"
+          class="persona-field"
+          label="人设"
+          placeholder="自由描述你的角色（可选）"
           type="textarea"
         />
       </div>
@@ -438,6 +421,9 @@ const birthdayDay = computed<number>({
   display: flex;
   flex-direction: column;
   gap: var(--theme-spacing-sm);
+}
+.persona-field :deep(textarea) {
+  min-height: 12em;
 }
 .custom-field {
   margin-top: -6px;

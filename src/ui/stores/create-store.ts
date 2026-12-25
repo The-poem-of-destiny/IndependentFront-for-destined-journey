@@ -501,14 +501,7 @@ export const useCreateStore = defineStore('create', () => {
   const customIdentity = ref('');
   const startLocation = ref('大陆中东部区域-奥古斯提姆帝国-艾瑟嘉德');
   const customStartLocation = ref('');
-  /** 角色性格描述 */
-  const personality = ref('');
-  /** 角色身材描述 */
-  const physics = ref('');
-  /** 角色身世简述 */
-  const backstory = ref('');
-  /** 补充说明 */
-  const extra = ref('');
+  const persona = ref('');
 
   /** 起始地级联树（内容侧） */
   const startLocationTree = computed(() => catalog.value.startLocations);
@@ -1583,7 +1576,7 @@ export const useCreateStore = defineStore('create', () => {
   /**
    * 大纲生成的「开局状态」补充文本。
    *
-   * 缺口：`buildCharacterState().background` 只含「基础信息」步骤的 `backstory`+`extra`；
+   * `buildCharacterState().background` 只含「基础信息」步骤的人设，
    * 而「背景故事」步骤选中的开场背景（`selectedBackground`/`customBackgroundText`）与初始
    * 装备/技能/物品只进开场 prompt，大纲生成看不到，导致大纲与开场脱节。
    *
@@ -2292,17 +2285,13 @@ export const useCreateStore = defineStore('create', () => {
       bloodlineIds: [],
       // 正式字段（规范 §2.1；M6 T2 双写退役完成，customFields 只留真扩展数据）
       gender: gender.value === '自定义' ? customGender.value : gender.value,
-      personality: personality.value.trim(),
-      appearance: physics.value.trim(),
-      background: [backstory.value.trim(), extra.value.trim()].filter(Boolean).join('\n\n'),
+      background: persona.value,
       customFields: {
-        // M6 T2: saveId/gender/personality/physics/backstory 已升一等字段停写
         age: age.value,
         // 只有玩家填了生日才写：缺席时 ensureCharacterAge 兜底 1 月 1 日，且不算「给定的生日」
         ...(birthday.value ? { birthday: { ...birthday.value } } : {}),
         destinyCoreId: destinyCore.value?.id ?? null,
         destinyPoints: destinyPoints.value,
-        extra: extra.value.trim(),
       },
     };
   }
@@ -2624,6 +2613,7 @@ export const useCreateStore = defineStore('create', () => {
     () =>
       difficulty.value !== null ||
       name.value.trim() !== '' ||
+      persona.value.trim() !== '' ||
       usedBP.value > 0 ||
       selectedSystemCoreEntryUid.value !== null ||
       selectedWorkshopCoreProjectId.value !== null ||
@@ -2656,10 +2646,7 @@ export const useCreateStore = defineStore('create', () => {
       customIdentity: customIdentity.value,
       startLocation: startLocation.value,
       customStartLocation: customStartLocation.value,
-      personality: personality.value,
-      physics: physics.value,
-      backstory: backstory.value,
-      extra: extra.value,
+      persona: persona.value,
       level: level.value,
       experienceMode: experienceMode.value,
       basePoints: { ...basePoints.value },
@@ -2816,10 +2803,7 @@ export const useCreateStore = defineStore('create', () => {
     customIdentity.value = str(c.customIdentity, '');
     startLocation.value = str(c.startLocation, startLocation.value);
     customStartLocation.value = str(c.customStartLocation, '');
-    personality.value = str(c.personality, '');
-    physics.value = str(c.physics, '');
-    backstory.value = str(c.backstory, '');
-    extra.value = str(c.extra, '');
+    persona.value = str(c.persona, '');
     // level 的 watch（flush: sync）会清零额外属性点，所以先设 level 再恢复属性点
     const rawLevel = int(c.level, 1, 1, 25);
     level.value = Math.min(rawLevel, MAX_START_LEVEL);
@@ -3010,10 +2994,7 @@ export const useCreateStore = defineStore('create', () => {
       enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
       enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
       enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
-      personality: personality.value,
-      physics: physics.value,
-      backstory: backstory.value,
-      extra: extra.value,
+      persona: persona.value,
       // 剧情大纲本体（含解析出的章节）——此前只存 plotSettings，读回预设时大纲丢失
       plotOutline: plotOutline.value
         ? (JSON.parse(JSON.stringify(plotOutline.value)) as PlotOutline)
@@ -3027,7 +3008,7 @@ export const useCreateStore = defineStore('create', () => {
    * 并返回预设里的原等级供捏人页提示；未截断返回 null。
    *
    * `scope = 'persona'` 只套用「这个人」：姓名 / 性别 / 年龄 / 生日 / 种族 / 身份 / 等级 /
-   * 基础与额外属性点 / 性格 / 身材 / 身世 / 补充说明 / 技能道具装备清单。难度、金钱、命运点、
+   * 基础与额外属性点 / 人设 / 技能道具装备清单。难度、金钱、命运点、
    * 起始地、开局背景、命定核心、扩展与角色勾选、剧情设置与大纲、开场提示词改写一概不动。
    */
   function applyPresetData(data: CreatePreset, scope: 'all' | 'persona' = 'all'): number | null {
@@ -3061,10 +3042,7 @@ export const useCreateStore = defineStore('create', () => {
     data.equipments.forEach((e) => addEquipment(e));
     data.items.forEach((i) => addItem(i));
     data.skills.forEach((s) => addSkill(s));
-    personality.value = data.personality || '';
-    physics.value = data.physics || '';
-    backstory.value = data.backstory || '';
-    extra.value = data.extra || '';
+    persona.value = str(data.persona, '');
     if (!full) {
       if (!attributesFullyAllocated.value && currentStep.value > 1) currentStep.value = 1;
       return levelClamped ? presetLevel : null;
@@ -3164,10 +3142,7 @@ export const useCreateStore = defineStore('create', () => {
     startLocation.value = '大陆中东部区域-奥古斯提姆帝国-艾瑟嘉德';
     customStartLocation.value = '';
     // 主角的文字设定同样属于上一位主角：不清的话会漏进下一个新存档与草稿
-    personality.value = '';
-    physics.value = '';
-    backstory.value = '';
-    extra.value = '';
+    persona.value = '';
     level.value = 1;
     basePoints.value = { 力量: 0, 敏捷: 0, 体质: 0, 智力: 0, 精神: 0 };
     attributePoints.value = { 力量: 0, 敏捷: 0, 体质: 0, 智力: 0, 精神: 0 };
@@ -3270,10 +3245,7 @@ export const useCreateStore = defineStore('create', () => {
     flatLocationOptions,
     GENDER_OPTIONS,
     // 角色补充信息
-    personality,
-    physics,
-    backstory,
-    extra,
+    persona,
     birthday,
     // 属性 (→ 变量)
     level,

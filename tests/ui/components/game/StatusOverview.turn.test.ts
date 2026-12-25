@@ -147,10 +147,11 @@ describe('原卡快照复用游戏侧栏', () => {
         characters: [],
         disabledCharacters: [],
         extraEntries: [],
-        persona: JSON.stringify({
-          玩家角色: { 身份: ['旅人'], 生日: '3月5日', 性格: '果断' },
+        persona: '果断' + masked,
+        profile: {
+          玩家角色: { 身份: ['旅人'], 生日: '3月5日' },
           开局难度: '简单',
-        }),
+        },
       },
     });
     const hud = mount(StatusHUD, { props });
@@ -178,14 +179,21 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(hud.get('.buff-row').text()).toContain('下一场雨');
     await hud.get('.portrait-slot').trigger('click');
     const modal = hud.getComponent(PlayerPersonaEditorModal);
-    expect(modal.props('persona')).toMatchObject({ personality: '果断' });
-    modal.vm.$emit('save', { personality: '冷静', appearance: '银发', background: '水手' });
+    expect(modal.props('persona')).toBe('果断' + masked);
+    const persona = '水手。\n\n  遇事冷静，银发。' + masked;
+    modal.vm.$emit('save', persona);
     await flushPromises();
-    expect(JSON.parse(String(context.meta.persona))).toEqual({
-      玩家角色: { 身份: ['旅人'], 生日: '3月5日', 性格: '冷静', 外貌: '银发', 背景: '水手' },
-      开局难度: '简单',
-    });
+    expect(context.meta).toEqual({ persona });
     expect(context.floorId).toBe('1');
+    expect(context.creation?.persona).toBe('果断' + masked);
+    await hud.get('.portrait-slot').trigger('click');
+    expect(modal.props('persona')).toBe(persona);
+    modal.vm.$emit('save', '');
+    await flushPromises();
+    await hud.get('.portrait-slot').trigger('click');
+    expect(modal.props('persona')).toBe('');
+    expect(hud.get('.identity-line').text()).toContain('旅人');
+    modal.vm.$emit('close');
     await hud.get('.hold-open-action').trigger('click');
     expect(hud.emitted('toolClick')).toEqual([['items']]);
     await hud.setProps({ turnFloor: floor({}), turnUser: '{{user}}', turnBusy: true });
@@ -234,14 +242,15 @@ describe('原卡快照复用游戏侧栏', () => {
         characters: [],
         disabledCharacters: [],
         extraEntries: [],
-        persona: JSON.stringify({ 玩家角色: { 初始年龄: 26, 生日: '1月31日' } }),
+        persona: '',
+        profile: { 玩家角色: { 初始年龄: 26, 生日: '1月31日' } },
       },
     });
     const calendar = mount(CalendarPanel);
     expect(calendar.get('[data-day="30"]').text()).not.toContain('旅客');
     expect(calendar.get('[data-day="31"]').text()).toContain('旅客');
     await floorUI.edit('修改生日', ({ meta }) => {
-      meta.persona = JSON.stringify({ 玩家角色: { 生日: '2月29日' } });
+      meta.profile = { 玩家角色: { 生日: '2月29日' } };
     });
     await calendar.get('[aria-label="下一月"]').trigger('click');
     expect(calendar.get('[data-day="29"]').text()).toContain('旅客');
@@ -253,7 +262,7 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(next.findAll('.cal-cell')).toHaveLength(28);
     expect(next.get('[data-day="28"]').text()).not.toContain('旅客');
     await floorUI.edit('无效日期', ({ meta }) => {
-      meta.persona = JSON.stringify({ 玩家角色: { 初始年龄: 30, 生日: '2月30日' } });
+      meta.profile = { 玩家角色: { 初始年龄: 30, 生日: '2月30日' } };
     });
     await flushPromises();
     expect(calendar.get('[data-day="29"]').text()).not.toContain('旅客');
@@ -268,7 +277,8 @@ describe('原卡快照复用游戏侧栏', () => {
         characters: [],
         disabledCharacters: [],
         extraEntries: [],
-        persona: JSON.stringify({ 玩家角色: { 初始年龄: 26, 生日: '2月1日' } }),
+        persona: '',
+        profile: { 玩家角色: { 初始年龄: 26, 生日: '2月1日' } },
       },
     });
     const calendar = mount(CalendarPanel);

@@ -262,8 +262,8 @@ docs/
 │                                       # 时间线恢复深模块（✅ 已实施，真机待验证）：
 │                                       # 私有 seam + 三态结果 + 完整投影 + 效果重接线
 ├── planning/2026-08-30-player-persona-editing-design.md
-│                                       # 游玩中玩家人设编辑（✅ 已实施，UI 真机走查通过）：
-│                                       # 三字段真源 + 命名写入口 + 下一轮 Delta 生效
+│                                       # 玩家人设编辑（2026-12-24 已改为单段自由文本）
+│                                       # 创角与游戏内编辑共用人设，身份和生日单独保存
 ├── planning/2026-09-07-mainline-refinement-layer-design.md
 │                                       # ✅ 主线细化层设计（2026-09-09 已实施，真机待验证）：
 │                                       # pre_check 现编 NPC 行动 + 伏笔连线 + worldFlags.plotThreads

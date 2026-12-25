@@ -99,6 +99,27 @@ beforeEach(() => {
   });
 });
 
+it('预设摘要和详情展示同一份自由人设', async () => {
+  const persona = '随船医师\n\n  我在找回家的路。';
+  presetRows = [makeRow({ persona })];
+  const wrapper = mountModal();
+  await flushPromises();
+  expect(wrapper.get('.preset-summary').text()).toContain('随船医师');
+  await wrapper.get('.preset-header').trigger('click');
+  expect(wrapper.get('.detail-persona').text()).toBe(persona);
+  wrapper.unmount();
+});
+
+it('导入的人设不是文本时仍能浏览预设', async () => {
+  presetRows = [makeRow({ persona: {} })];
+  const wrapper = mountModal();
+  await flushPromises();
+  expect(wrapper.get('.preset-summary').text()).toContain('露娜');
+  await wrapper.get('.preset-header').trigger('click');
+  expect(wrapper.get('.detail-persona').text()).toBe('-');
+  wrapper.unmount();
+});
+
 describe('PresetModal — 加载前确认（C-13）', () => {
   it('草稿为空时直接加载，不打扰', async () => {
     mockCreate.hasDraftContent = false;

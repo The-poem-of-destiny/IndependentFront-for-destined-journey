@@ -113,13 +113,9 @@ describe('StatusOverview — 编辑玩家人设', () => {
     await wrapper.find('button.portrait-slot').trigger('click');
     const modal = wrapper.findComponent(PlayerPersonaEditorModal);
     expect(modal.props('open')).toBe(true);
-    expect(modal.props('persona')).toEqual({
-      personality: '天真',
-      appearance: '身形纤细',
-      background: '来自异世界',
-    });
+    expect(modal.props('persona')).toBe('来自异世界');
 
-    const draft = { personality: '冷静', appearance: '银发金瞳', background: '边境出身' };
+    const draft = '冷静，银发金瞳。\n边境出身。';
     modal.vm.$emit('save', draft);
     await flushPromises();
 
@@ -134,11 +130,7 @@ describe('StatusOverview — 编辑玩家人设', () => {
     await wrapper.find('button.portrait-slot').trigger('click');
     const modal = wrapper.findComponent(PlayerPersonaEditorModal);
 
-    modal.vm.$emit('save', {
-      personality: '冷静',
-      appearance: '银发金瞳',
-      background: '边境出身',
-    });
+    modal.vm.$emit('save', '边境出身');
     await flushPromises();
 
     expect(wrapper.findComponent(PlayerPersonaEditorModal).props('open')).toBe(true);

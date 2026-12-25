@@ -553,9 +553,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │      📌 2026-11-20（角色预设 / 生日 / 自制条目库）：
 │   │         ①`birthday`（月 1-12、日 1-30，null = 未填）：填了才写 `customFields.birthday` 线索、进开场提示词「生日」行，
 │   │           随预设（`CreatePreset.character.birthday`）与草稿保存（可选字段，不升草稿版本）
-│   │         ②`applyPresetData(data, 'persona')` 只替换主角本人（身份 / 属性 / 性格外貌身世 / 已选装备道具技能），
+│   │         ②`applyPresetData(data, 'persona')` 只替换主角本人（身份 / 属性 / 自由填写的人设 / 已选装备道具技能），
 │   │           难度、金钱命运点、起始地点、背景、命定核心、剧情与开局提示词改写保持不动
-│   │         ③`resetAll` 清空性格 / 身材 / 身世 / 补充设定 / 生日 —— 此前上一个主角的文本会漏进下一个新档
+│   │         ③`resetAll` 清空人设和生日 —— 此前上一个主角的文本会漏进下一个新档
 │   │         ④`activeGroups` 把自制条目库并成「我的自定义」组（`CUSTOM_LIBRARY_GROUP`），`subCategories` 恒排最前
 │   ├── game-store.ts                ← 时间线恢复唯一 UI 编排边界：rollbackOneTurn /
 │   │                                   restoreToSnapshot / restartCombat 共用私有 restoreTimeline；

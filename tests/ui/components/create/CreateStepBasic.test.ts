@@ -22,10 +22,7 @@ beforeEach(() => {
     gender: '男',
     customGender: '',
     age: 18,
-    personality: '',
-    physics: '',
-    backstory: '',
-    extra: '',
+    persona: '',
     money: 0,
     destinyPoints: 0,
     raceOptions: [],
@@ -80,6 +77,17 @@ it('原卡不再提供额外的战斗经验倍率', ({ onTestFinished }) => {
     wrapper.findAllComponents({ name: 'FormSelect' }).map((field) => field.props('label')),
   ).not.toContain('经验档位');
   expect(wrapper.text()).not.toContain('战斗经验');
+  wrapper.unmount();
+});
+
+it('人设只有一个可留空的多行输入框，保留自由格式', async () => {
+  const wrapper = shallowMount(CreateStepBasic, { global: { stubs: { FormInput: false } } });
+  expect(wrapper.findAll('textarea')).toHaveLength(1);
+  const field = wrapper.get('textarea');
+  await field.setValue('常年漂泊。\n\n  随身带一只旧罗盘。');
+  expect(mockCreate.persona).toBe('常年漂泊。\n\n  随身带一只旧罗盘。');
+  await field.setValue('');
+  expect(mockCreate.persona).toBe('');
   wrapper.unmount();
 });
 

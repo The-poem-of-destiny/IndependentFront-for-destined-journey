@@ -5,7 +5,7 @@ import { applyPatches } from '../turn/patch';
 import type { EditDraft } from '../turn/actions';
 import { equipPlan, unequipPlan } from '../turn/actions/inventory';
 import { integer, lookup, row, safeKey, visible, type Row } from '../turn/actions/shared';
-import type { CreatedRole } from '../turn/creation';
+import { activeRole, type CreatedRole } from '../turn/creation';
 import { floorMemories, floorPlot } from '../turn/floor-context';
 import type { StatePatch } from '../types/types';
 import { setVar, deltaVar, delVar, insertVar, moveVar } from '../variables/var-resolver';
@@ -162,17 +162,16 @@ export function applyFloorPluginPatch(
         creation &&
         ['identity', 'appearance', 'background', 'personality', 'gender'].some((k) => k in data)
       ) {
-        const profile = row(
-          JSON.parse(typeof meta.persona === 'string' ? meta.persona : creation.persona),
-        );
-        assign(section(profile, '玩家角色'), data, {
+        const profile = activeRole(creation, meta)?.profile;
+        const player = { ...profile?.玩家角色 };
+        assign(player, data, {
           identity: '身份',
           appearance: '外貌',
-          background: '背景',
           personality: '性格',
           gender: '性别',
         });
-        meta.persona = JSON.stringify(profile);
+        meta.profile = { ...profile, 玩家角色: player };
+        if (typeof data.background === 'string') meta.persona = data.background;
       }
       return;
     }

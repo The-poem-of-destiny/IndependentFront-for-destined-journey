@@ -44,11 +44,7 @@ import { withSaveWriteLock } from '@engine/state/state-write-queue';
 // 旧档经验保底归一化（方案 A，2026-08-24）：加载时对主角自愈「等级与累计经验矛盾」
 //（旧档 totalExp 是层级内语义，新系统是全程累计）。幂等，正常存档零影响。
 import { normalizePlayerProgression } from '@engine/persistence/database';
-import {
-  createStateManager,
-  type PlayerPersonaDraft,
-  type PlayerPersonaUpdateResult,
-} from '@engine/state/state-manager';
+import { createStateManager, type PlayerPersonaUpdateResult } from '@engine/state/state-manager';
 import { getExperienceMode } from '@engine/state/save-profile';
 import { invalidatePromptSession } from '@engine/prompts/prompt-session-assembler';
 import { logEngine } from '@engine/runtime/engine-logger';
@@ -1662,9 +1658,7 @@ export const useGameStore = defineStore('game', () => {
    * 引擎负责锁内重读与窄字段落库；本层只做运行态守卫，并在成功后接入引擎返回的
    * 权威角色。这里不失效 prompt session —— 下一次组装会用现有投影产生最小 Delta。
    */
-  async function updatePlayerPersona(
-    draft: PlayerPersonaDraft,
-  ): Promise<PlayerPersonaUpdateResult> {
+  async function updatePlayerPersona(persona: string): Promise<PlayerPersonaUpdateResult> {
     const saveId = activeSaveId.value;
     if (!saveId) return { ok: false, error: '无活跃存档' };
     if (!player.value) return { ok: false, error: '找不到主角' };
@@ -1674,7 +1668,7 @@ export const useGameStore = defineStore('game', () => {
     if (isInCombat.value) return { ok: false, error: '战斗结束后才能编辑人设' };
 
     try {
-      const result = await createStateManager(saveId).updatePlayerPersona(draft);
+      const result = await createStateManager(saveId).updatePlayerPersona(persona);
       if (!result.ok || activeSaveId.value !== saveId) return result;
 
       const index = characters.value.findIndex((char) => char.id === result.character.id);

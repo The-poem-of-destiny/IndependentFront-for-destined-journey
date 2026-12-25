@@ -109,7 +109,8 @@ it('主请求和预览均按当前档的工坊核心投影名称，停用或卸�
   const core = { uid: 'workshop:p1', name: '旧核心', order: 0, keys: [] };
   parent.history[0].data.creation = {
     name: '旅人',
-    persona: JSON.stringify({ 玩家角色: { 姓名: '旅人' }, 命定核心: core.name }),
+    persona: '',
+    profile: { 玩家角色: { 姓名: '旅人' }, 命定核心: core.name },
     characters: [],
     disabledCharacters: [],
     extraEntries: [],

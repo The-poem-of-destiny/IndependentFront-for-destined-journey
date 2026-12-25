@@ -1,7 +1,7 @@
 /**
  * StateManager.updatePlayerPersona — 玩家主动修订叙事人设。
  *
- * 这不是世界内行动：只窄改当前存档唯一主角的三个叙事字段，不产 GameEvent；
+ * 只修改当前存档唯一主角的整段人设，不产 GameEvent。
  * 写入仍必须进入 per-save 队列并在锁内重读，避免覆盖同回合刚落下的其它角色状态。
  */
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -71,52 +71,34 @@ beforeEach(async () => {
 });
 
 describe('StateManager.updatePlayerPersona', () => {
-  it('规范化并只替换三个人设字段，不产生 GameEvent', async () => {
-    await seedPlayer();
+  it('原样写入整段人设，保留缩进、空行和其他字段，不产生 GameEvent', async () => {
+    const player = await seedPlayer();
     const manager = createStateManager(SAVE_ID);
 
-    const result = await manager.updatePlayerPersona({
-      personality: '  冷静但心软  ',
-      appearance: '银白短发\r\n金色眼眸',
-      background: '\n曾在边境长大。\r第二段。\n',
-    });
+    const persona = '  冷静但心软，银白短发。\n\n  曾在边境长大。\n';
+    const result = await manager.updatePlayerPersona(persona);
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.changed).toBe(true);
-    expect(result.character).toMatchObject({
-      personality: '冷静但心软',
-      appearance: '银白短发\n金色眼眸',
-      background: '曾在边境长大。\n第二段。',
-      hp: 80,
-      maxHp: 100,
-      name: '阿黑',
-    });
+    expect(result.character).toEqual({ ...player, background: persona });
     expect(await readPlayer()).toEqual(result.character);
     expect(manager.getEvents()).toEqual([]);
   });
 
-  it('允许清空全部人设字段', async () => {
-    await seedPlayer();
+  it('允许清空人设，保留其余角色资料', async () => {
+    const player = await seedPlayer();
 
-    const result = await createStateManager(SAVE_ID).updatePlayerPersona({
-      personality: ' ',
-      appearance: '\r\n',
-      background: '',
-    });
+    const result = await createStateManager(SAVE_ID).updatePlayerPersona('');
 
-    expect(result.ok).toBe(true);
-    expect(await readPlayer()).toMatchObject({ personality: '', appearance: '', background: '' });
+    expect(result).toMatchObject({ ok: true, changed: true });
+    expect(await readPlayer()).toEqual({ ...player, background: '' });
   });
 
   it('内容未变化时返回 changed:false', async () => {
     await seedPlayer();
 
-    const result = await createStateManager(SAVE_ID).updatePlayerPersona({
-      personality: '天真',
-      appearance: '身形纤细',
-      background: '来自异世界',
-    });
+    const result = await createStateManager(SAVE_ID).updatePlayerPersona('来自异世界');
 
     expect(result).toMatchObject({ ok: true, changed: false });
   });
@@ -138,11 +120,7 @@ describe('StateManager.updatePlayerPersona', () => {
     });
     await lockAcquired;
 
-    const personaWrite = createStateManager(SAVE_ID).updatePlayerPersona({
-      personality: '谨慎',
-      appearance: '黑发金瞳',
-      background: '被召唤而来',
-    });
+    const personaWrite = createStateManager(SAVE_ID).updatePlayerPersona('被召唤而来');
     release();
     await earlierCommit;
     await personaWrite;
@@ -150,18 +128,14 @@ describe('StateManager.updatePlayerPersona', () => {
     expect(await readPlayer()).toMatchObject({
       hp: 37,
       location: '召唤大厅',
-      personality: '谨慎',
-      appearance: '黑发金瞳',
+      personality: '天真',
+      appearance: '身形纤细',
       background: '被召唤而来',
     });
   });
 
   it('没有主角或存在多个主角时明确拒绝，不任选一条写入', async () => {
-    const missing = await createStateManager(SAVE_ID).updatePlayerPersona({
-      personality: 'A',
-      appearance: 'B',
-      background: 'C',
-    });
+    const missing = await createStateManager(SAVE_ID).updatePlayerPersona('旅人');
     expect(missing).toEqual({ ok: false, error: '当前存档找不到唯一主角' });
 
     await seedPlayer();
@@ -173,11 +147,7 @@ describe('StateManager.updatePlayerPersona', () => {
         type: 'player',
       }),
     );
-    const duplicate = await createStateManager(SAVE_ID).updatePlayerPersona({
-      personality: 'A',
-      appearance: 'B',
-      background: 'C',
-    });
+    const duplicate = await createStateManager(SAVE_ID).updatePlayerPersona('旅人');
     expect(duplicate).toEqual({ ok: false, error: '当前存档找不到唯一主角' });
     expect((await getCharacters(SAVE_ID)).filter((char) => char.type === 'player')).toHaveLength(2);
   });
