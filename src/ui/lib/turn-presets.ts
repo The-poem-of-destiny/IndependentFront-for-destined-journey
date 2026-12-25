@@ -20,6 +20,7 @@ import type { TurnPresetItem } from '@engine/types/types-content';
 import { loadTurnPresets } from './turn-preset-source';
 
 type Preference = { scope: string; key: string; patch: PresetPatch };
+export type CreationPreset = Pick<Preference, 'scope' | 'patch'>;
 type LocalPreset = TurnPresetItem & { scope: string };
 const db = new Dexie('pod-if-turn-preferences');
 db.version(1).stores({
@@ -143,9 +144,31 @@ async function chosen(lib: Library, saveId?: string, selectId?: string, recover 
   return { ...result, independent: !!own, configured: !!pref };
 }
 
-export async function loadPresetEditor(saveId?: string, selectId?: string) {
+/** 向导草稿只保留差异。换包或升级后不能把旧选择静默套到另一个版本。 */
+async function creationDraft(lib: Library, preset: CreationPreset) {
+  if (preset.scope !== lib.scope) throw new Error('预设草稿来自其他内容包');
+  const { patch } = plain(preset);
+  const result = await open(lib, patch.id, patch);
+  if (result.version !== patch.version) throw new Error('预设版本已变化');
+  return result;
+}
+
+export async function loadPresetEditor(
+  saveId?: string,
+  selectId?: string,
+  creation?: { preset?: CreationPreset; interactiveProgression?: boolean },
+) {
   const lib = await library();
-  const { draft, independent, configured } = await chosen(lib, saveId, selectId, true);
+  const { draft, independent, configured } = creation?.preset
+    ? {
+        draft: (await creationDraft(lib, creation.preset)).draft,
+        independent: true,
+        configured: true,
+      }
+    : await chosen(lib, saveId, selectId, true);
+  const beat = beatEntry(draft);
+  if (beat && creation?.interactiveProgression !== undefined)
+    beat.enabled = creation.interactiveProgression;
   const names = await profiles.where('scope').equals(lib.scope).primaryKeys();
   lib.ensureCurrent();
   return {
@@ -159,9 +182,9 @@ export async function loadPresetEditor(saveId?: string, selectId?: string) {
 }
 
 /** 新档与正式生成共用严格读取，只有编辑器可以暂时退回未应用的原值。 */
-export async function loadNewGamePreset() {
+export async function loadNewGamePreset(preset?: CreationPreset) {
   const lib = await library();
-  const { draft } = await chosen(lib);
+  const { draft } = preset ? await creationDraft(lib, preset) : await chosen(lib);
   lib.ensureCurrent();
   const beat = beatEntry(draft);
   return {
@@ -195,6 +218,44 @@ async function edit(input: PresetDraft) {
 export async function savePreset(draft: PresetDraft, saveId?: string) {
   const { scope, patch } = await edit(draft);
   await preferences.put({ scope, key: keyFor(saveId), patch });
+}
+
+export async function stageCreationPreset(draft: PresetDraft) {
+  const { scope, patch, item } = await edit(draft);
+  return {
+    preset: { scope, patch },
+    name: item.name,
+    interactiveProgression: beatEntry(draft)?.enabled,
+  };
+}
+
+/** 偏好与楼层分属两个数据库。先写新档独立设置，建楼失败时只撤销本次新增的记录。 */
+export async function startWithCreationPreset(
+  saveId: string,
+  preset: CreationPreset,
+  interactiveProgression: boolean | undefined,
+  start: () => Promise<void>,
+) {
+  const lib = await library();
+  const { draft, base, version, item } = await creationDraft(lib, preset);
+  const beat = beatEntry(draft);
+  if (beat && interactiveProgression !== undefined && beat.enabled !== interactiveProgression) {
+    beat.enabled = interactiveProgression;
+    await validatePluginDraft(item.plugin, draft);
+  }
+  const patch = makePatch(base, draft, version);
+  checkFloorValues(patch);
+  const { scope, ensureCurrent } = lib;
+  ensureCurrent();
+  const key = keyFor(saveId);
+  await preferences.add({ scope, key, patch });
+  try {
+    ensureCurrent();
+    await start();
+  } catch (error) {
+    await preferences.delete([scope, key]);
+    throw error;
+  }
 }
 
 export async function followPresetDefault(saveId: string) {

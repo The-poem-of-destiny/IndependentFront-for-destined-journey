@@ -11,6 +11,8 @@ import {
   loadProfile,
   saveProfile,
   savePreset,
+  stageCreationPreset,
+  startWithCreationPreset,
   validatePresetRequest,
   resolveArchivedTurnPreset,
   resolveTurnPreset,
@@ -118,6 +120,30 @@ function lowReasoningLibrary() {
 }
 
 describe('预设库按实际内容来源分隔', () => {
+  it('创角预设按档写入，开场读取调整值，建档失败撤销且不改默认或旧档', async () => {
+    const { pack } = lowReasoningLibrary();
+    installRuntimePack(pack, true);
+    const { draft } = await loadPresetEditor();
+    draft.values.temperature = 0.45;
+    const { preset } = await stageCreationPreset(draft);
+    expect(preset.patch.values).toEqual({ temperature: 0.45 });
+    expect(
+      (await loadPresetEditor(undefined, undefined, { preset })).draft.values.temperature,
+    ).toBe(0.45);
+    await expect(
+      startWithCreationPreset('新档', preset, undefined, async () => {
+        throw new Error('建档失败');
+      }),
+    ).rejects.toThrow('建档失败');
+    expect((await loadPresetEditor('新档')).independent).toBe(false);
+    await startWithCreationPreset('新档', preset, undefined, async () => {});
+    expect((await resolveTurnPreset(card, '新档', 'model')).prompt.sampling.temperature).toBe(0.45);
+    expect((await loadPresetEditor()).draft.values.temperature).toBe(1);
+    expect((await loadPresetEditor('旧档')).draft.values.temperature).toBe(1);
+    installRuntimePack(lowReasoningLibrary().pack, true);
+    await expect(loadNewGamePreset(preset)).rejects.toThrow('其他内容包');
+  });
+
   it('内置预设的两处默认低推理都不发送，其余请求参数和手动选择保留', async () => {
     const { pack, preset } = lowReasoningLibrary();
     installRuntimePack(pack, false);

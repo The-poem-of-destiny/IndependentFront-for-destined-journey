@@ -1,5 +1,5 @@
 /**
- * CreateSteps.vue — 8 步指示器测试
+ * CreateSteps.vue — 创建步骤指示器测试
  * @vitest-environment jsdom
  */
 import { describe, it, expect } from 'vitest';
@@ -7,6 +7,18 @@ import { mount } from '@vue/test-utils';
 import CreateSteps from '../../../../src/ui/components/create/CreateSteps.vue';
 
 describe('CreateSteps', () => {
+  it('原卡向导在确认之前增加调整预设，剧情规划仍禁用', async () => {
+    const wrapper = mount(CreateSteps, { props: { current: 7, withPreset: true } });
+    const steps = wrapper.findAll('.step-dot');
+    expect(steps).toHaveLength(9);
+    expect(steps[6].attributes('disabled')).toBeDefined();
+    expect(steps[7].attributes('aria-current')).toBe('step');
+    expect(steps[7].text()).toContain('调整预设');
+    expect(steps[8].text()).toContain('九确认提交');
+    await steps[8].trigger('click');
+    expect(wrapper.emitted('select')).toEqual([[8]]);
+  });
+
   it('渲染 8 个步骤按钮', () => {
     const wrapper = mount(CreateSteps, {
       props: { current: 0 },

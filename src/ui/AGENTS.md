@@ -12,7 +12,7 @@
 
 ## Story v2 / 内容路由速览
 
-- 2026-12-21 原卡模式从首页和存档管理进入同一个 `CreatePage.vue`。准备页用 `lib/use-turn-creation.ts` 检查当前包、连接和默认预设。`create-store.ts` 校验八步结果，`lib/turn-creation.ts` 建立第 0 楼，`lib/use-turn-game.ts` 消费本次确认的一次性开场请求。下述旧存档管线只供旧入口使用。
+- 2026-12-21 原卡模式从首页和存档管理进入同一个 `CreatePage.vue`。准备页用 `lib/use-turn-creation.ts` 检查当前包、连接和默认预设。`create-store.ts` 校验创角结果，`lib/turn-creation.ts` 建立第 0 楼，`lib/use-turn-game.ts` 消费本次确认的一次性开场请求。下述旧存档管线只供旧入口使用。
 
 - 直出：准备页（`CreateReadiness.vue`，状态由 `CreatePage.vue` 持有）明确选择存档模式，`create-store.ts` 必填校验并持久化；`game-store.ts` 从存档解析模式与战斗投影，`lib/game-pipeline.ts` 独立直出分支复用原有记忆。`lib/direct-settings.ts` 初始化独立模型配置，设置页不提供档内模式切换。📌 2026-11-17：新增全局设置 `directStructuredCombat`（`UiSettings`，默认 false，经引擎 `runtime/engine-settings.ts` 注入缝读取）。「Agent 配置 → 直出主生成」与「直出主生成（缓存优化）」两页各有一张「战斗」卡，开关「结构化战斗」置灰不可点，提示「暂未开放」，功能锁定为关。关闭时 `lib/game-pipeline.ts` 的 `acceptDirectTurn` 跳过 `buildDirectCombat`（📌 2026-11-25 审查 R2：按 `draft.structuredCombat`，生成时口径，不在接纳时重读开关），`isInCombat` 恒为 false，正文战斗期间随机事件与人设编辑锁不再拦截。契约见 [直出模式 · 正文战斗](../../docs/reference/direct-generation.md#正文战斗2026-11-17)。📌 2026-11-22（`fix/direct-tail-and-opening`，未真机验证）：`lib/game-pipeline.ts` 的 `buildContext` 在直出模式（`isDirectMode`）、`metadata.openingPromptConsumed === true` 且过滤后的历史里已有被接纳的 assistant 正文时不再供 `openingPrompt`（首轮中断、开局回合从未被接纳的档仍供原文），旧直出档不再每轮随 `direct_state` 重发开局提示词；Agent 模式照旧供值（`{{SKILL_STATE}}` 要读）。见 [直出模式 · 尾部格式提醒与开局提示词不再重发](../../docs/reference/direct-generation.md#尾部格式提醒与开局提示词不再重发2026-11-22)。
 - 📌 2026-11-21 直出坏项丢弃继续（`fix/ai-output-format-contracts`）：`lib/game-pipeline.ts` 提交叙事更新改用 `buildDirectPatches` 返回的过滤后 `characterUpdates`；建补丁期的连锁丢弃由 `recordDirectBuildNotes`（📌 2026-11-25 更正：原写 `recordDirectBuildDropped`，该名在代码里不存在；它同时记纠正 `direct.output_normalized`）记 warn `direct.output_dropped` 并追加到本回合 `direct_main` 调试记录的 `outputWarnings`。核心提交成功后只弹一次不阻塞的 warning 提示：缺 `direct_updates` 区块（`updatesMissing`）优先，否则合计解析与建补丁两处的丢弃数。`DebugPanel.vue` 在「结束原因」之后列出「已忽略 N 项」（`data-testid="output-warnings"`）。契约见 [直出模式 · 坏项丢弃继续](../../docs/reference/direct-generation.md#坏项丢弃继续2026-11-21)。
@@ -545,7 +545,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │           技能**直接写进** `inventory` / `skills`（推翻 2026-07-23「开局留空、走 item_gen」的决定），
 │   │           并在 `metadata.startLoadoutPersisted: true`
 │   │         ③`buildOpeningPrompt` 只把捏人页选择解析成引擎 `prompts/opening-prompt.ts` 的输入，正文由引擎构造：
-│   │           不再列装备 / 技能 / 背包清单、金钱与天赋水平。玩家可在第 8 步改写：`openingPromptDraft`（null = 跟随
+│   │           不再列装备 / 技能 / 背包清单、金钱与天赋水平。玩家可在确认页改写：`openingPromptDraft`（null = 跟随
 │   │           默认）/ `openingPromptText`（建档实际写入的文本）/ `openingPromptEdited` / `openingPromptStale`
 │   │           （改写后建档输入又变了）/ `setOpeningPromptText` / `restoreDefaultOpeningPrompt`；清空改写稿进缺失项。
 │   │           改写稿随向导草稿保存（`openingPromptDraft` / `openingPromptDraftBase` 可选字段，不升草稿版本），
@@ -1158,7 +1158,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                      预设是**按名字**被出图链路查中的，编过号的名字永远查不中
 │   │                                   🔴 pinnedSeed 的说明必须照实说「同一 seed 只让构图更接近，
 │   │                                      **不保证同一张脸**」—— 写成「锁定长相」是守不住的承诺
-│   ├── create/                      ← 捏人页（**不再是占位**：8 步向导，共 ~21 个组件 + 7 个测试）
+│   ├── create/                      ← 捏人页（角色创建向导）
 │   │   ├── CreatePage.vue           ← 页壳：8 个 `defineAsyncComponent` 步骤 + 进度条 + 页脚，
 │   │   │                               `store.currentStep` 决定渲染哪一步（与 App.vue 同一种
 │   │   │                               「computed 选组件」形状，同样没有 router）。
@@ -1171,10 +1171,10 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               📌 2026-11-25：Agent 与直出（缓存优化）两张卡置灰、标「暂未开放」、不可点，
 │   │   │                               当前只主推直出（无缓存优化）（只锁新建入口，已有存档照常玩）。锁定表 `lib/create-options.ts` 的
 │   │   │                               `LOCKED_GENERATION_MODES` 是唯一出处；CreatePage 把旧草稿里残留的锁定模式清空
-│   │   ├── CreateSteps.vue          ← 顶部进度条。★步骤名的**唯一出处** `STEP_LABELS`：
+│   │   ├── CreateSteps.vue          ← 顶部进度条。★步骤名的**唯一出处** `labels`：
 │   │   │                               难度选择 / 基础信息 / 命定核心 / **角色启用** /
-│   │   │                               装备选择 / 背景故事 / 剧情规划 / 确认提交；八个步骤按钮
-│   │   │                               均可直接跳转，存档创建提交期间统一禁用
+│   │   │                               装备选择 / 背景故事 / 剧情规划（暂停）/ 调整预设（仅原卡）/ 确认提交
+│   │   │                               可用步骤可直接跳转，存档创建提交期间统一禁用
 │   │   ├── CreateStepDifficulty.vue      ← ① 难度
 │   │   ├── CreateStepBasic.vue           ← ② 基础信息（姓名/性别/种族/血脉…）；📌 2026-11-20 等级输入上限
 │   │   │                                    改为 `MAX_START_LEVEL`（原 25），下方提示「初始等级最高 Lv.10」
@@ -1186,7 +1186,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   ├── CreateStepSelections.vue      ← ⑤ 装备/技能/道具选择
 │   │   ├── CreateStepBackground.vue      ← ⑥ 背景故事
 │   │   ├── CreateStepPlot.vue            ← ⑦ 剧情规划
-│   │   ├── CreateStepConfirm.vue         ← ⑧ 确认提交（含素材/画像收尾）；📌 2026-11-20 末尾挂 OpeningPromptEditor
+│   │   ├── ../settings/TurnPresetPanel.vue ← ⑧ 原卡调整预设。切步时只保存当前内容源的差异，
+│   │   │                                    建档时写入新档偏好，未修改则跟随默认。准备页仍编辑本机默认。
+│   │   ├── CreateStepConfirm.vue         ← 确认提交（含素材/画像收尾）；📌 2026-11-20 末尾挂 OpeningPromptEditor
 │   │   ├── OpeningPromptEditor.vue       ← 🆕 [2026-11-20] 开局提示词预览与编辑：显示 `store.openingPromptText`，
 │   │   │                                    输入即 `setOpeningPromptText`，「恢复默认」先 `confirmDialog`（没改过时禁用），
 │   │   │                                    `openingPromptStale` 时提示可恢复默认；`isCreating` 期间只读。

@@ -20,7 +20,9 @@ import { checkJourneyReadiness } from '../../lib/journey-readiness';
 import PresetModal from './PresetModal.vue';
 import { initializeCachedDirectSettings } from '../../lib/direct-settings';
 import {
+  confirmStep,
   creationStepDisabled,
+  PRESET_STEP,
   MISSING_FIELDS_PREFIX,
   type BlockedHint,
 } from '../../lib/create-options';
@@ -45,6 +47,10 @@ const accepted = ref(false);
 const turn = turnCardEnabled ? useTurnCreation() : undefined;
 const editingDefaults = ref(false);
 const assistant = ref<InstanceType<typeof TurnPresetPanel>>();
+const presetEditor = ref<InstanceType<typeof TurnPresetPanel>>();
+const lastStep = confirmStep(!!turn);
+const adjustingPreset = computed(() => !!turn && store.currentStep === PRESET_STEP);
+const staging = ref(false);
 const issues = computed(
   () =>
     turn?.issues ??
@@ -64,7 +70,9 @@ const blocked = computed(
     issues.value.some((issue) => issue.blocking),
 );
 const ready = computed(() => accepted.value && !blocked.value);
-const stepBusy = computed(() => store.isCreating || !!(turn && store.isPlotGenerating));
+const stepBusy = computed(
+  () => staging.value || store.isCreating || !!(turn && store.isPlotGenerating),
+);
 onBeforeUnmount(() => {
   if (turn && store.isPlotGenerating) store.abortPlotGeneration();
 });
@@ -134,6 +142,19 @@ function defaultsApplied() {
   void checkReadiness(true);
 }
 
+async function discardPreset() {
+  if (
+    !(await confirmDialog({
+      title: '放弃新档的预设调整？',
+      message: '将重新读取默认预设，保留已填写的角色资料。',
+      confirmLabel: '恢复跟随默认',
+    }))
+  )
+    return;
+  store.creationPreset = undefined;
+  await checkReadiness();
+}
+
 // 懒加载步骤组件
 const Step0 = defineAsyncComponent(() => import('./CreateStepDifficulty.vue'));
 const Step1 = defineAsyncComponent(() => import('./CreateStepBasic.vue'));
@@ -144,30 +165,53 @@ const Step5 = defineAsyncComponent(() => import('./CreateStepBackground.vue'));
 const Step6 = defineAsyncComponent(() => import('./CreateStepPlot.vue'));
 const Step7 = defineAsyncComponent(() => import('./CreateStepConfirm.vue'));
 
-const stepComponents = [Step0, Step1, Step2, Step3, Step4, Step5, Step6, Step7] as const;
+const stepComponents = [Step0, Step1, Step2, Step3, Step4, Step5, Step6] as const;
 
-const currentComponent = computed(() => stepComponents[store.currentStep]);
+const currentComponent = computed(() =>
+  store.currentStep === lastStep ? Step7 : stepComponents[store.currentStep],
+);
 
 const nextLabel = computed(() =>
   store.isCreating
     ? '正在创建…'
-    : store.currentStep !== 7
+    : store.currentStep !== lastStep
       ? '下一步 →'
       : turn && !turn.connection.model
         ? '先保存角色'
         : '✦ 开始命运之旅 ✦',
 );
 
-// Step 7 特殊处理: 点击"下一步" → 执行 startJourney
+async function leavePreset(action: () => void) {
+  if (staging.value) return;
+  if (adjustingPreset.value && ready.value && presetEditor.value) {
+    staging.value = true;
+    try {
+      if (!(await presetEditor.value.stage()) || !ready.value) return;
+    } finally {
+      staging.value = false;
+    }
+  }
+  action();
+}
+
+function goBack() {
+  void leavePreset(() => ui.back('home'));
+}
+function openRolePreset() {
+  void leavePreset(() => {
+    store.showPresetModal = true;
+  });
+}
+
 async function handleNext() {
   if (stepBusy.value || !ready.value) return;
   creationError.value = '';
-  if (store.currentStep === 7) {
+  if (store.currentStep === lastStep) {
     try {
       const autoOpen = !!turn?.connection.model;
       const saveId = turn ? await store.startJourney(turn.save) : await store.startJourney();
       // 建档成功即清空草稿（含步骤、选择、大纲与生成模式）：否则回首页再点「新建存档」
-      // 会直接落在第 8 步、上一个角色完整有效，一键就建出重复存档。
+      // 会直接落在确认页、上一个角色完整有效，一键就建出重复存档。
       // 只在成功后重置 —— 经「← 返回」离开而未建档时草稿保留是有意为之。
       store.resetAll();
       ui.navigate(turn ? 'turn' : 'game', saveId);
@@ -182,7 +226,7 @@ async function handleNext() {
           : '创建未完成，未保存新旅程。你的填写仍在，请重试。';
     }
   } else {
-    store.nextStep();
+    await leavePreset(store.nextStep);
   }
 }
 
@@ -197,12 +241,12 @@ const blockedHint = computed<BlockedHint | null>(() => {
   const step = store.currentStep;
   // 最后一步用 store 的聚合清单（含「转生点数超支」，C-06），与 persistJourney 同一道闸门
   const items: BlockedHint['items'] =
-    step === 7
+    step === lastStep
       ? store.missingItems
       : (store.stepMissing[step] ?? []).map((label: string) => ({ label, step }));
   if (items.length === 0) return null;
   return {
-    prefix: step === 7 ? '开始旅程前还需补全：' : '还需完成：',
+    prefix: step === lastStep ? '开始旅程前还需补全：' : '还需完成：',
     currentStep: step,
     items,
   };
@@ -221,6 +265,7 @@ async function handleRestart() {
       '难度、生成模式、角色信息与属性分配',
       '已选装备、道具、技能与背景',
       '命定核心与剧情设置、已生成的大纲',
+      ...(turn ? ['本次新档的预设调整'] : []),
     ],
     confirmLabel: '清空并重新开始',
     danger: true,
@@ -235,9 +280,17 @@ async function handleRestart() {
 }
 
 function handleStepSelect(step: number) {
-  if (stepBusy.value || step < 0 || step >= stepComponents.length || creationStepDisabled(step))
+  if (
+    stepBusy.value ||
+    step < 0 ||
+    step > lastStep ||
+    step === store.currentStep ||
+    creationStepDisabled(step)
+  )
     return;
-  store.currentStep = step;
+  void leavePreset(() => {
+    store.currentStep = step;
+  });
 }
 
 onMounted(() => {
@@ -251,8 +304,8 @@ onMounted(() => {
     <button
       class="back-btn"
       title="返回上一页"
-      :disabled="store.isCreating"
-      @click="ui.back('home')"
+      :disabled="store.isCreating || staging"
+      @click="goBack"
     >
       ← 返回
     </button>
@@ -260,7 +313,7 @@ onMounted(() => {
     <CreateSteps
       v-if="ready"
       :current="store.currentStep"
-      :total="8"
+      :with-preset="!!turn"
       :disabled="stepBusy"
       @select="handleStepSelect"
     />
@@ -306,6 +359,9 @@ onMounted(() => {
             <AppButton v-if="checkError" size="sm" @click="ui.openSettings('content-pack')"
               >管理内容包</AppButton
             >
+            <AppButton v-if="checkError && store.creationPreset" size="sm" @click="discardPreset"
+              >放弃新档预设调整</AppButton
+            >
           </div>
           <label v-if="store.interactiveProgression !== undefined" class="progression-choice">
             <input v-model="store.interactiveProgression" type="checkbox" :disabled="checking" />
@@ -317,7 +373,7 @@ onMounted(() => {
         </div>
       </CreateReadiness>
       <p v-if="creationError" class="creation-error" role="alert">{{ creationError }}</p>
-      <p v-if="turn && ready && store.currentStep === 7" class="opening-note" role="status">
+      <p v-if="turn && ready && store.currentStep === lastStep" class="opening-note" role="status">
         {{
           turn.connection.model
             ? '保存后使用 ' +
@@ -325,7 +381,7 @@ onMounted(() => {
               '，向 ' +
               turn.connection.model +
               ' 发送开局提示词并生成第一幕。'
-            : '将先保存角色和开局提示词。配置对话连接后，在游戏中发送即可生成第一幕。'
+            : '将先保存角色和开局提示词。配置对话连接后，使用 ' + turn.presetName + ' 生成第一幕。'
         }}
       </p>
       <!-- 内容加载门（D24）：三态。加载失败与「内容确实为空」在这里不可区分，
@@ -342,7 +398,20 @@ onMounted(() => {
         mode="out-in"
         @after-leave="resetContentScroll"
       >
-        <component :is="currentComponent" :key="store.currentStep" />
+        <TurnPresetPanel
+          v-if="turn && adjustingPreset && isDirectMode(store.generationMode)"
+          ref="presetEditor"
+          :creation="{
+            mode: store.generationMode,
+            preset: store.creationPreset,
+            interactiveProgression: store.interactiveProgression,
+          }"
+          :current-model="turn.connection.model"
+          :endpoint-id="ui.creationEndpointId"
+          :disabled="stepBusy"
+          @staged="turn.stage"
+        />
+        <component :is="currentComponent" v-else :key="store.currentStep" />
       </Transition>
     </main>
 
@@ -353,10 +422,10 @@ onMounted(() => {
       :can-next="!stepBusy && (store.stepValid[store.currentStep] ?? true)"
       :next-label="nextLabel"
       :blocked="blockedHint"
-      @prev="store.prevStep"
+      @prev="leavePreset(store.prevStep)"
       @jump="handleStepSelect"
       @next="handleNext"
-      @open-preset="store.showPresetModal = true"
+      @open-preset="openRolePreset"
       @restart="handleRestart"
     />
 
