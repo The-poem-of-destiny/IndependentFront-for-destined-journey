@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { translatePluginCommands } from '@engine/plugins/plugin-commands';
 import { applyFloorPluginPatch } from '@engine/plugins/floor-plugin-commands';
+import type { CreatedRole } from '@engine/turn/creation';
 import { row } from '@engine/turn/actions/shared';
 import { floorCharacters } from '@ui/lib/floor-characters';
 import { floorPluginProjection } from '@ui/lib/plugin-floor-projection';
@@ -12,9 +13,10 @@ import { worldFloor } from '../components/game/world-floor';
 afterEach(() => vi.restoreAllMocks());
 
 describe('普通插件语义命令与楼层投影', () => {
-  function setup() {
+  function setup(creation?: CreatedRole) {
     const floor = worldFloor({
       contentId: 'demo',
+      creation,
       raw: '',
       input: '',
       text: '',
@@ -33,7 +35,7 @@ describe('普通插件语义命令与楼层投影', () => {
       if (!actions.ok) throw Error(actions.message);
       await floor.edit('插件', (draft) => {
         for (const patch of actions.patches)
-          applyFloorPluginPatch(draft, patch, floor.saveId, undefined, 0);
+          applyFloorPluginPatch(draft, patch, floor.saveId, creation, 0);
         // 原卡不收录 NPC 地点、金钱或任意新闻栏目。
         for (const npc of Object.values(row(draft.stat.关系列表))) {
           delete row(npc).地点;
@@ -44,6 +46,28 @@ describe('普通插件语义命令与楼层投影', () => {
     }
     return { floor, submit };
   }
+  it('插件更新身份时保留自由人设，更新主角背景后可继续在游戏内编辑', async () => {
+    const { floor, submit } = setup({
+      name: '主角',
+      persona: '手记\n\n  随身带笔。',
+      profile: { 玩家角色: { 身份: ['旅人'], 初始年龄: 23 } },
+      openingPrompt: '出发',
+      characters: [],
+      disabledCharacters: [],
+      extraEntries: [],
+    });
+    const player = () => floorCharacters(floor.active!, floor.creation).player;
+    await submit([{ type: 'character.update', changes: { identity: ['画师'] } }]);
+    expect(player()).toMatchObject({ identity: ['画师'], background: '手记\n\n  随身带笔。' });
+    await submit([{ type: 'character.update', changes: { background: '在海边长大' } }]);
+    expect(player().background).toBe('在海边长大');
+    await floor.edit('编辑人设', ({ meta }) => {
+      meta.persona = '';
+    });
+    expect(player()).toMatchObject({ identity: ['画师'], background: '' });
+    expect(floor.creation?.profile?.玩家角色).toEqual({ 身份: ['旅人'], 初始年龄: 23 });
+  });
+
   it('只有明确展示的插件告知附着于原楼，消费告知或刷新不重复展示', async () => {
     const { floor } = setup();
     const storage = floorPluginStorage(floor, () => true);

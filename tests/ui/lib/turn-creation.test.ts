@@ -7,6 +7,7 @@ import type { ContentPack } from '@engine/types/types-content';
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import { getTierForLevel, tierNameForTier, xpToNextNumber } from '@engine/character/exp-table';
 import { calcResources } from '@engine/character/tier-constants';
+import { activeRole, creationContext } from '@engine/turn/creation';
 import { FloorStore } from '@engine/turn/floor-store';
 import { exportFloorBackup, importFloorBackup, parseFloorBackup } from '@engine/turn/floor-backup';
 import { replay, type ReplayRules } from '@engine/turn/replay';
@@ -31,9 +32,7 @@ function input(): TurnCreationData {
       identity: ['信使'],
       gender: '女',
       location: '沿岸渡口',
-      personality: '谨慎',
-      appearance: '短发',
-      background: '出生于山村',
+      background: '谨慎，短发。\n\n  出生于山村。',
       customFields: { age: 19, birthday: { month: 2, day: 8 } },
       level: 5,
       tier,
@@ -107,7 +106,7 @@ describe('从原创建向导交接楼层存档', () => {
     const source = input();
     source.character.customFields.birthday = { month, day };
     const result = createStartingFloor(fixture(), source);
-    const role = JSON.parse(result.creation!.persona).玩家角色;
+    const role = result.creation!.profile!.玩家角色;
     if (month === 2 && day === 30) expect(role).not.toHaveProperty('生日');
     else expect(role.生日).toEqual({ month, day });
   });
@@ -134,19 +133,25 @@ describe('从原创建向导交接楼层存档', () => {
       stat: { 世界: { 地点: '沿岸渡口' }, 主角: { 等级: 5, 金钱: 23 }, 关系列表: {}, 命运点数: 4 },
     });
     expect(floor.stat).not.toHaveProperty('$internal');
-    expect(JSON.parse(floor.creation!.persona)).toMatchObject({
+    expect(floor.creation?.persona).toBe(data.character.background);
+    expect(floor.creation?.profile).toEqual({
+      开局难度: '普通',
+      命定核心: entry.name,
       玩家角色: {
         身份: ['信使'],
         性别: '女',
-        外貌: '短发',
-        性格: '谨慎',
+        姓名: '纸舟',
         初始年龄: 19,
         生日: { month: 2, day: 8 },
-        背景: '出生于山村',
       },
     });
     expect(floor.creation?.plot).toBeUndefined();
-    expect(floor.creation?.persona).not.toContain('经验档位');
+    const context = creationContext(floor.creation!, []);
+    expect(context).toContain('谨慎，短发。\n\n  出生于山村。');
+    expect(context).not.toContain('经验档位');
+    const cleared = creationContext(activeRole(floor.creation, { persona: '' })!, []);
+    expect(cleared).toContain('信使');
+    expect(cleared).not.toContain('山村');
     expect(data.outline?.content).toBe('归还信件');
     expect(JSON.stringify(floor)).not.toMatch(
       /固定开局|旧人物|目录内部正文|内部评语|只用于生成大纲/,

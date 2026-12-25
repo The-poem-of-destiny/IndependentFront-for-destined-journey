@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue';
-import type { PlayerPersonaDraft } from '@engine/state/state-manager';
+import { computed, ref, watch } from 'vue';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 
@@ -10,7 +9,7 @@ const props = withDefaults(
     name: string;
     identity: string;
     hasPortrait: boolean;
-    persona: PlayerPersonaDraft;
+    persona: string;
     saving?: boolean;
     error?: string;
   }>(),
@@ -24,59 +23,23 @@ const emit = defineEmits<{
   close: [];
   upload: [];
   frame: [];
-  save: [draft: PlayerPersonaDraft];
+  save: [draft: string];
 }>();
 
-const fields = [
-  { key: 'personality', label: '性格', rows: 3 },
-  { key: 'appearance', label: '外貌与体态', rows: 4 },
-  { key: 'background', label: '背景经历', rows: 6 },
-] as const;
-
-const draft = reactive<PlayerPersonaDraft>({
-  personality: '',
-  appearance: '',
-  background: '',
-});
-const baseline = reactive<PlayerPersonaDraft>({
-  personality: '',
-  appearance: '',
-  background: '',
-});
-
-function normalize(value: string): string {
-  return value.replace(/\r\n?/g, '\n').trim();
-}
-
-function normalizedOf(value: PlayerPersonaDraft): PlayerPersonaDraft {
-  return {
-    personality: normalize(value.personality),
-    appearance: normalize(value.appearance),
-    background: normalize(value.background),
-  };
-}
-
-function resetDraft() {
-  Object.assign(baseline, normalizedOf(props.persona));
-  Object.assign(draft, baseline);
-}
+const draft = ref('');
+const baseline = ref('');
 
 watch(
   () => props.open,
   (open) => {
-    if (open) resetDraft();
+    if (!open) return;
+    baseline.value = props.persona.replace(/\r\n?/g, '\n');
+    draft.value = baseline.value;
   },
   { immediate: true },
 );
 
-const dirty = computed(() => {
-  const next = normalizedOf(draft);
-  return (
-    next.personality !== baseline.personality ||
-    next.appearance !== baseline.appearance ||
-    next.background !== baseline.background
-  );
-});
+const dirty = computed(() => draft.value !== baseline.value);
 
 function requestClose() {
   if (props.saving) return;
@@ -90,7 +53,7 @@ function onOpenChange(open: boolean) {
 
 function submit() {
   if (props.saving || !dirty.value) return;
-  emit('save', { ...draft });
+  emit('save', draft.value);
 }
 </script>
 
@@ -122,14 +85,9 @@ function submit() {
             <p v-if="identity">{{ identity }}</p>
           </div>
         </header>
-        <div v-for="field in fields" :key="field.key" class="persona-field">
-          <label :for="`persona-${field.key}`">{{ field.label }}</label>
-          <textarea
-            :id="`persona-${field.key}`"
-            v-model="draft[field.key]"
-            :rows="field.rows"
-            :disabled="saving"
-          />
+        <div class="persona-field">
+          <label for="persona-text">人设</label>
+          <textarea id="persona-text" v-model="draft" rows="14" :disabled="saving" />
         </div>
       </div>
     </div>

@@ -28,12 +28,21 @@ const entry = z.strictObject({
 
 export type CreationEntry = z.infer<typeof entry>;
 
+// 游戏使用的结构化资料与玩家手写的人设分开，编辑人设不改动身份、生日或开局设置。
+const creationProfile = z.object({
+  玩家角色: z.record(z.string(), z.unknown()),
+  开局难度: z.string().optional(),
+  经验档位: z.string().optional(),
+  命定核心: z.string().optional(),
+});
+
 /** 只有第 0 楼持有创建资料。游戏中的实时数值始终读当前楼的 stat。 */
 export const createdRole = z.strictObject({
   name: z.string().trim().min(1),
   remainingPoints: z.number().optional(),
   interactiveProgression: z.boolean().optional(),
   persona: z.string(),
+  profile: creationProfile.optional(),
   plot: z.string().optional(),
   openingPrompt: z.string().refine((text) => !!text.trim()),
   core: entry.optional(),
@@ -77,22 +86,13 @@ export function floorWorkshopSelection(
 export function withoutWorkshopSnapshots(role: CreatedRole | undefined, workshopCoreName?: string) {
   if (!role) return;
   const isWorkshopCore = role.core && workshopCoreUid(role.core);
-  let persona = role.persona;
-  if (isWorkshopCore && role.core && role.core.name !== workshopCoreName) {
-    // 只替换创角自动记录且仍指向原项目的字段，保留玩家自行填写的人设。
-    try {
-      const profile = JSON.parse(persona);
-      if (profile?.玩家角色 && profile.命定核心 === role.core.name) {
-        profile.命定核心 = workshopCoreName;
-        persona = JSON.stringify(profile);
-      }
-    } catch {
-      // 兼容纯文本人设。
-    }
-  }
+  const profile = role.profile;
   return {
     ...role,
-    persona,
+    profile:
+      isWorkshopCore && role.core && profile?.命定核心 === role.core.name
+        ? { ...profile, 命定核心: workshopCoreName }
+        : profile,
     core: isWorkshopCore ? undefined : role.core,
     extraEntries: role.extraEntries.filter((entry) => !isWorkshopEntry(entry)),
   };
@@ -101,27 +101,15 @@ export function withoutWorkshopSnapshots(role: CreatedRole | undefined, workshop
 /** 仅覆盖当前分支确认过的资料，保留第零楼供回退和原条件重抽。 */
 export function activeRole(role: CreatedRole | undefined, meta: unknown) {
   if (!role || !meta || typeof meta !== 'object') return role;
-  const { persona, plot } = meta as Record<string, unknown>;
+  const { persona, profile, plot } = meta as Record<string, unknown>;
+  const currentProfile =
+    profile === undefined ? undefined : creationProfile.safeParse(profile).data;
   return {
     ...role,
+    ...(currentProfile && { profile: currentProfile }),
     ...(typeof persona === 'string' ? { persona } : {}),
     ...(typeof plot === 'string' ? { plot } : {}),
   };
-}
-
-/** 旧档仍保留前端经验偏好，组装原卡请求时不附加战斗经验倍率。 */
-function promptPersona(persona: string) {
-  if (LOCAL_COMBAT_ENABLED || !persona.includes('经验档位')) return persona;
-  try {
-    const profile = JSON.parse(persona);
-    if (profile?.玩家角色 && typeof profile.经验档位 === 'string') {
-      delete profile.经验档位;
-      return JSON.stringify(profile);
-    }
-  } catch {
-    // 玩家可直接填写纯文本人设。
-  }
-  return persona;
 }
 
 /** 在预设编译前绑定角色。宏和模板中的分隔符使用全角形式，资料中保留原名。 */
@@ -133,7 +121,7 @@ export function scopedCardPrompt(base: CardPrompt, role?: CreatedRole): CardProm
   return {
     ...base,
     user,
-    profile: { ...base.profile, persona: filterNsfwText(promptPersona(role.persona)) },
+    profile: { ...base.profile, persona: filterNsfwText(role.persona) },
   };
 }
 
@@ -154,7 +142,12 @@ export function creationContext(
   ].filter((e) => e.content && !trusted.has(e.uid));
   return filterNsfwText(
     [
-      promptPersona(role.persona),
+      role.profile &&
+        JSON.stringify({
+          ...role.profile,
+          经验档位: LOCAL_COMBAT_ENABLED ? role.profile.经验档位 : undefined,
+        }),
+      role.persona,
       role.plot,
       ...local.map((e) => JSON.stringify({ 名称: e.name, 资料: e.content })),
     ]

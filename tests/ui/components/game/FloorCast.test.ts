@@ -81,9 +81,10 @@ function setup(component: Component) {
     blocked: false,
     creation: {
       name: '旅者',
-      persona: JSON.stringify({
+      persona: '旅者',
+      profile: {
         玩家角色: { 身份: ['猎人'], 初始年龄: 22, 生日: { month: 3, day: 10 } },
-      }),
+      },
       openingPrompt: '出发',
       characters: [],
       disabledCharacters: [],

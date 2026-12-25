@@ -1997,11 +1997,8 @@ export interface CreatePreset {
   enabledWorkshopProjectIds?: string[];
   enabledCharacterEntryUids?: string[];
   enabledCharacterDefinitionIds?: string[];
-  /** 角色补充信息 */
-  personality?: string;
-  physics?: string;
-  backstory?: string;
-  extra?: string;
+  /** 玩家自由填写的人设，与开局背景分开保存。 */
+  persona?: string;
   /**
    * 剧情大纲本体 + 结构化章节。此前只存 `plotSettings`（参数），读回预设时生成的大纲丢失。
    * 旧预设没有这两个字段 → `applyPresetData` 保持当前大纲不动（不误清）。

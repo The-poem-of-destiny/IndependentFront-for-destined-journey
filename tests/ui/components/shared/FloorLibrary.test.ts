@@ -71,7 +71,8 @@ const start = (name: string): FloorData => ({
   creation: {
     name,
     openingPrompt: '出发',
-    persona: JSON.stringify({ 玩家角色: { 身份: ['猎人'] }, 经验档位: '普通' }),
+    persona: '一向独行',
+    profile: { 玩家角色: { 身份: ['猎人'] }, 经验档位: '普通' },
     characters: [],
     disabledCharacters: [],
     extraEntries: [],
@@ -165,7 +166,7 @@ it('暂停独立战斗后旧档经验档位不显示，插画统计和存档原�
   wrapper = mount(DataSection);
   await vi.waitFor(() => expect(wrapper.text()).toContain('2 张 / 128 B'));
   expect(wrapper.find('.mode-card').exists()).toBe(false);
-  expect((await db.creation('甲'))?.persona).toContain('普通');
+  expect((await db.creation('甲'))?.profile?.经验档位).toBe('普通');
   expect((await db.branch('甲'))?.head.revision).toBe(0);
 });
 
@@ -197,9 +198,11 @@ it('设置更新本分支的经验档位，保留创建资料和未发行动，�
   await vi.waitFor(() => expect(ui.turnComposer?.revision).toBe(1));
   const next = await db.branch('甲');
   expect(ui.turnComposer).toMatchObject({ input: '在门口等候', headId: next?.head.headId });
-  expect(next?.floor.data.runtime.meta).toMatchObject({ persona: expect.stringContaining('简单') });
-  expect(next?.floor.data.runtime.meta).toMatchObject({ persona: expect.stringContaining('猎人') });
-  expect((await db.creation('甲'))?.persona).toContain('普通');
+  expect(next?.floor.data.runtime.meta).toMatchObject({
+    profile: { 经验档位: expect.stringContaining('简单'), 玩家角色: { 身份: ['猎人'] } },
+  });
+  expect(next?.floor.data.runtime.meta).not.toHaveProperty('persona');
+  expect((await db.creation('甲'))?.profile?.经验档位).toBe('普通');
   expect((await db.branch('乙'))?.head.revision).toBe(0);
 });
 

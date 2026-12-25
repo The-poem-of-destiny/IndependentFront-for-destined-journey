@@ -7,11 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import PlayerPersonaEditorModal from '../../../../src/ui/components/game/PlayerPersonaEditorModal.vue';
 
-const PERSONA = {
-  personality: '天真',
-  appearance: '身形纤细',
-  background: '来自异世界',
-};
+const PERSONA = '天真，身形纤细。\n\n来自异世界。';
 
 function mountModal(overrides: Record<string, unknown> = {}) {
   return mount(PlayerPersonaEditorModal, {
@@ -47,11 +43,11 @@ beforeEach(() => {
 });
 
 describe('PlayerPersonaEditorModal', () => {
-  it('打开时带入三项权威人设，并显示缓存与角色档案', () => {
+  it('打开时只有一个多行人设框，显示完整原文和角色档案', () => {
     const wrapper = mountModal();
 
     const fields = wrapper.findAll('textarea');
-    expect(fields.map((field) => field.element.value)).toEqual(['天真', '身形纤细', '来自异世界']);
+    expect(fields.map((field) => field.element.value)).toEqual([PERSONA]);
     expect(wrapper.get('.persona-heading').text()).toContain('苏婉');
     expect(wrapper.get('.persona-heading').text()).toContain('人族 · 水手');
     expect(wrapper.find('.persona-warning').exists()).toBe(false);
@@ -60,14 +56,14 @@ describe('PlayerPersonaEditorModal', () => {
 
   it('上传肖像与调整取景独立于人设保存，切换素材时保留草稿', async () => {
     const wrapper = mountModal();
-    await wrapper.get('#persona-background').setValue('海边长大');
+    await wrapper.get('#persona-text').setValue('海边长大');
     await wrapper.get('.portrait-upload').trigger('click');
     expect(wrapper.emitted('upload')).toHaveLength(1);
     await wrapper.setProps({ hasPortrait: true });
     await wrapper.get('.portrait-frame-button').trigger('click');
     expect(wrapper.emitted('frame')).toHaveLength(1);
     expect(wrapper.emitted('save')).toBeUndefined();
-    expect(wrapper.get<HTMLTextAreaElement>('#persona-background').element.value).toBe('海边长大');
+    expect(wrapper.get<HTMLTextAreaElement>('#persona-text').element.value).toBe('海边长大');
   });
 
   it('未修改时保存禁用；修改后提交完整草稿', async () => {
@@ -75,36 +71,35 @@ describe('PlayerPersonaEditorModal', () => {
     const buttons = wrapper.findAll('button');
     expect(buttons[buttons.length - 1].attributes('disabled')).toBeDefined();
 
-    await wrapper.find('#persona-personality').setValue('冷静但心软');
+    await wrapper.find('#persona-text').setValue('冷静但心软\n\n  只信任旧友。');
     const dirtyButtons = wrapper.findAll('button');
     expect(dirtyButtons[dirtyButtons.length - 1].attributes('disabled')).toBeUndefined();
     await dirtyButtons[dirtyButtons.length - 1].trigger('click');
 
-    expect(wrapper.emitted('save')).toEqual([
-      [
-        {
-          personality: '冷静但心软',
-          appearance: '身形纤细',
-          background: '来自异世界',
-        },
-      ],
-    ]);
+    expect(wrapper.emitted('save')).toEqual([['冷静但心软\n\n  只信任旧友。']]);
+  });
+
+  it('允许清空人设', async () => {
+    const wrapper = mountModal();
+    await wrapper.get('#persona-text').setValue('');
+    await wrapper.get('footer button:last-child').trigger('click');
+    expect(wrapper.emitted('save')).toEqual([['']]);
   });
 
   it('保存后以最新人设重新打开时恢复为非脏状态', async () => {
     const wrapper = mountModal();
-    await wrapper.find('#persona-personality').setValue('冷静但心软');
+    await wrapper.find('#persona-text').setValue('冷静但心软\n\n  只信任旧友。');
     const dirtyButtons = wrapper.findAll('button');
     expect(dirtyButtons[dirtyButtons.length - 1].attributes('disabled')).toBeUndefined();
 
     await wrapper.setProps({ open: false });
     await wrapper.setProps({
-      persona: { ...PERSONA, personality: '冷静但心软' },
+      persona: '冷静但心软\n\n  只信任旧友。',
       open: true,
     });
 
-    expect((wrapper.find('#persona-personality').element as HTMLTextAreaElement).value).toBe(
-      '冷静但心软',
+    expect((wrapper.find('#persona-text').element as HTMLTextAreaElement).value).toBe(
+      '冷静但心软\n\n  只信任旧友。',
     );
     const reopenedButtons = wrapper.findAll('button');
     expect(reopenedButtons[reopenedButtons.length - 1].attributes('disabled')).toBeDefined();
@@ -112,7 +107,7 @@ describe('PlayerPersonaEditorModal', () => {
 
   it('脏草稿关闭前确认，拒绝确认则保持打开', async () => {
     const wrapper = mountModal();
-    await wrapper.find('#persona-background').setValue('新的背景');
+    await wrapper.find('#persona-text').setValue('新的背景');
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
 
     await wrapper.get('footer button').trigger('click');

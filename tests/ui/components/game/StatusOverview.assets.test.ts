@@ -389,7 +389,7 @@ describe('StatusOverview — 从人设档案上传肖像', () => {
     const click = vi.spyOn(wrapper.get<HTMLInputElement>('input.portrait-file').element, 'click');
     await slot.trigger('click');
     expect(click).not.toHaveBeenCalled();
-    await wrapper.get('#persona-personality').setValue('聪敏');
+    await wrapper.get('#persona-text').setValue('聪敏');
     await wrapper.get('.portrait-upload').trigger('click');
     expect(click).toHaveBeenCalledTimes(1);
     await chooseFile(wrapper, png());
@@ -397,7 +397,7 @@ describe('StatusOverview — 从人设档案上传肖像', () => {
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await flushPromises();
     expect(wrapper.getComponent(AssetCropEditor).props('open')).toBe(false);
-    expect(wrapper.get<HTMLTextAreaElement>('#persona-personality').element.value).toBe('聪敏');
+    expect(wrapper.get<HTMLTextAreaElement>('#persona-text').element.value).toBe('聪敏');
     wrapper.unmount();
   });
 

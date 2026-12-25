@@ -16,16 +16,14 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
     const { uid, name, order, keys } = entry;
     return builtIn.has(uid) ? { uid, name, order, keys } : entry;
   }
-  const persona = JSON.stringify({
+  const { birthday } = parseAgeHint(character.customFields, true);
+  const profile = {
     玩家角色: {
       姓名: character.name,
       身份: character.identity,
       性别: character.gender,
       初始年龄: character.customFields.age,
-      生日: parseAgeHint(character.customFields, true).birthday,
-      外貌: character.appearance || undefined,
-      性格: character.personality || undefined,
-      背景: character.background || undefined,
+      ...(birthday && { 生日: birthday }),
     },
     开局难度: difficulty.label,
     经验档位: LOCAL_COMBAT_ENABLED
@@ -34,7 +32,7 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
         : '普通'
       : undefined,
     命定核心: data.core?.name,
-  });
+  };
   const plot =
     CREATION_PLOT_ENABLED && data.plotSettings.mode !== 'off'
       ? JSON.stringify({
@@ -58,7 +56,8 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
     ...(data.interactiveProgression !== undefined
       ? { interactiveProgression: data.interactiveProgression }
       : {}),
-    persona,
+    persona: character.background ?? '',
+    profile,
     ...(plot ? { plot } : {}),
     openingPrompt: data.openingPrompt,
     ...(data.core ? { core: reference(data.core) } : {}),

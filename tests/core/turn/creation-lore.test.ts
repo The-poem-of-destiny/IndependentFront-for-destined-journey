@@ -57,23 +57,21 @@ const role: CreatedRole = {
 
 describe('创建时选择的人物与核心', () => {
   it('工坊核心名称只跟随本档已启用的安装版本，不改原始或手写人设', () => {
-    const player = { 姓名: '旅人', 背景: '玩家后来编辑的背景' };
+    const player = { 姓名: '旅人' };
     const persona = JSON.stringify({ 玩家角色: player, 命定核心: '旧核心' });
     const current = {
       ...role,
       persona,
+      profile: { 玩家角色: player, 命定核心: '旧核心' },
       core: { uid: 'workshop:p1', name: '旧核心', order: 1, keys: [] },
     };
-    expect(JSON.parse(withoutWorkshopSnapshots(current)!.persona)).toEqual({ 玩家角色: player });
-    expect(JSON.parse(withoutWorkshopSnapshots(current, '新核心')!.persona)).toEqual({
-      玩家角色: player,
-      命定核心: '新核心',
+    expect(withoutWorkshopSnapshots(current)!.profile?.命定核心).toBeUndefined();
+    expect(withoutWorkshopSnapshots(current, '新核心')).toMatchObject({
+      profile: { 玩家角色: player, 命定核心: '新核心' },
+      persona,
     });
-    expect(withoutWorkshopSnapshots(current, '旧核心')!.persona).toBe(persona);
-    for (const text of ['保留旧核心', JSON.stringify({ 玩家角色: player, 命定核心: '自订内容' })]) {
-      expect(withoutWorkshopSnapshots({ ...current, persona: text })!.persona).toBe(text);
-    }
-    expect(current.persona).toBe(persona);
+    expect(withoutWorkshopSnapshots(current)!.persona).toBe(persona);
+    expect(current.profile.命定核心).toBe('旧核心');
     expect(current.core.name).toBe('旧核心');
   });
 

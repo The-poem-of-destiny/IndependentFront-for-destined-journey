@@ -2,7 +2,7 @@
 import { ref, computed } from 'vue';
 import type { FloorData } from '@engine/turn/floor-store';
 import { row as record } from '@engine/turn/actions/shared';
-import { getPersona } from '../../lib/floor-characters';
+import { activeRole } from '@engine/turn/creation';
 import { useFloorUI } from '../../lib/floor-ui';
 import { turnHero, turnHoldings } from '../../lib/turn-overview';
 import { useNsfwText } from '../../composables/useNsfwText';
@@ -18,7 +18,6 @@ import { statusChipDuration, statusDurationLabel } from '../../lib/status-view';
 import { getTierConfig } from '@engine/character/tier-constants';
 import { getRequiredXpForLevel } from '@engine/character/exp-table';
 import type { AllocatableAttr } from '@engine/character/attribute-allocation';
-import type { PlayerPersonaDraft } from '@engine/state/state-manager';
 import ResourceBar from '../shared/ResourceBar.vue';
 import AvatarPanel from '../shared/AvatarPanel.vue';
 import CharacterPortrait from '../shared/CharacterPortrait.vue';
@@ -59,25 +58,10 @@ const { display: fpShown, trend: fpTrend } = useTweenedNumber(() =>
 const personaOpen = ref(false);
 const personaSaving = ref(false);
 const personaError = ref('');
-const roleProfile = computed(() =>
-  getPersona(
-    typeof floor?.meta.persona === 'string' ? floor.meta.persona : floor?.creation?.persona,
-  ),
+const role = computed(() => activeRole(floor?.creation, floor?.meta));
+const playerPersona = computed(() =>
+  props.turnFloor ? (role.value?.persona ?? '') : (legacy.value?.background ?? ''),
 );
-const role = computed(() => record(roleProfile.value.玩家角色));
-const personaFields = { personality: '性格', appearance: '外貌', background: '背景' } as const;
-const playerPersona = computed<PlayerPersonaDraft>(() => {
-  function field(key: keyof PlayerPersonaDraft) {
-    if (!props.turnFloor) return legacy.value?.[key] ?? '';
-    const text = role.value[personaFields[key]];
-    return typeof text === 'string' ? filter(text) : '';
-  }
-  return {
-    personality: field('personality'),
-    appearance: field('appearance'),
-    background: field('background'),
-  };
-});
 const personaBlockedReason = computed(() => {
   if (props.turnFloor)
     return !floor || floor.blocked || props.turnBusy ? '当前回合结束后可编辑人设' : '';
@@ -98,21 +82,14 @@ function closePersonaEditor() {
   personaError.value = '';
 }
 
-async function savePersona(draft: PlayerPersonaDraft) {
+async function savePersona(draft: string) {
   if (personaBlockedReason.value || personaSaving.value) return;
   personaSaving.value = true;
   personaError.value = '';
   try {
     if (floor) {
-      // 仅替换编辑过的三个叙事字段，保留建档时的身份、生日和难度等资料。
-      const playerRole = { ...role.value };
-      for (const key of Object.keys(personaFields) as (keyof PlayerPersonaDraft)[]) {
-        const value = draft[key].replace(/\r\n?/g, '\n').trim();
-        if (value !== playerPersona.value[key].trim()) playerRole[personaFields[key]] = value;
-      }
-      const persona = JSON.stringify({ ...roleProfile.value, 玩家角色: playerRole });
       await floor.edit('编辑人设', ({ meta }) => {
-        meta.persona = persona;
+        meta.persona = draft;
       });
     } else {
       const result = await game.updatePlayerPersona(draft);
@@ -171,7 +148,7 @@ const popBuff = computed(
 const identityFields = computed(() => {
   const h = hero.value;
   if (h) {
-    const identity = role.value.身份;
+    const identity = role.value?.profile?.玩家角色.身份;
     const rank = record(props.turnFloor?.stat.主角).冒险者等级;
     return [
       { label: '种族', value: h.race || '—', cls: '' },
