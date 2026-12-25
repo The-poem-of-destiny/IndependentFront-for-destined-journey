@@ -101,7 +101,13 @@ import {
   type WorkshopEnableOption,
 } from '../lib/workshop-enable';
 import { useBeautifierStore } from './beautifier-store';
-import { creationStepDisabled, MISSING_FIELDS_PREFIX } from '../lib/create-options';
+import {
+  confirmStep,
+  creationStepDisabled,
+  MISSING_FIELDS_PREFIX,
+  PRESET_STEP,
+} from '../lib/create-options';
+import type { CreationPreset } from '../lib/turn-presets';
 
 // ===== 类型 =====
 
@@ -116,7 +122,7 @@ export type { CreatePreset } from '@engine/types/types';
 
 type CreateTurnSave = (saveId: string, input: TurnCreationData) => Promise<void>;
 
-/** 八步创建结果。只含普通数据，由楼层引擎负责建档。 */
+/** 角色创建结果。只含普通数据，由楼层引擎负责建档。 */
 export interface TurnCreationData {
   character: CharacterState;
   generationMode: 'direct' | 'direct_cached';
@@ -187,6 +193,7 @@ interface WizardDraft {
   currentStep: number;
   generationMode: string;
   interactiveProgression?: boolean;
+  creationPreset?: CreationPreset;
   difficultyId: string | null;
   character: Record<string, unknown>;
   equipments: unknown;
@@ -291,6 +298,8 @@ function backgroundTemplate(v: unknown): BackgroundTemplate | null {
 export const useCreateStore = defineStore('create', () => {
   const generationMode = ref<'' | GenerationMode>('');
   const interactiveProgression = ref<boolean>();
+  const creationPreset = ref<CreationPreset>();
+  const lastStep = confirmStep(turnCardEnabled);
   // ═══════════════════════════════════════════════════════
   // 步骤控制
   // ═══════════════════════════════════════════════════════
@@ -357,7 +366,7 @@ export const useCreateStore = defineStore('create', () => {
     }
     // 玩家把开场提示词清空：首条用户消息不能是空的。默认提示词恒非空，所以只看改写稿
     if (openingPromptDraft.value !== null && openingPromptDraft.value.trim() === '') {
-      items.push({ label: '开场提示词', step: 7 });
+      items.push({ label: '开场提示词', step: lastStep });
     }
     return items;
   });
@@ -376,13 +385,14 @@ export const useCreateStore = defineStore('create', () => {
     4: true, // 装备选择
     5: true, // 背景故事
     6: true, // 剧情规划
+    [PRESET_STEP]: true, // 原卡的调整预设。旧入口在下方直接进入确认。
     // 确认提交：聚合全部必填步骤 —— 步骤条可自由跳转、预设可在任一步晚加载，
     // 不能假设玩家「曾经通过过」前面的步骤。
-    7: firstIncompleteStep.value === null,
+    [lastStep]: firstIncompleteStep.value === null,
   }));
 
   function nextStep() {
-    if (currentStep.value < 7 && stepValid.value[currentStep.value])
+    if (currentStep.value < lastStep && stepValid.value[currentStep.value])
       currentStep.value += creationStepDisabled(currentStep.value + 1) ? 2 : 1;
   }
   function prevStep() {
@@ -2633,6 +2643,7 @@ export const useCreateStore = defineStore('create', () => {
     currentStep: currentStep.value,
     generationMode: generationMode.value,
     interactiveProgression: interactiveProgression.value,
+    creationPreset: creationPreset.value,
     difficultyId: difficulty.value?.id ?? null,
     character: {
       name: name.value,
@@ -2786,6 +2797,7 @@ export const useCreateStore = defineStore('create', () => {
     generationMode.value = isDirectMode(d.generationMode) ? d.generationMode : '';
     interactiveProgression.value =
       typeof d.interactiveProgression === 'boolean' ? d.interactiveProgression : undefined;
+    creationPreset.value = turnCardEnabled ? d.creationPreset : undefined;
     difficulty.value = null;
     reincarnationPoints.value = 1000;
     if (typeof d.difficultyId === 'string') selectDifficulty(d.difficultyId);
@@ -2897,7 +2909,7 @@ export const useCreateStore = defineStore('create', () => {
       openingPromptDraftBase.value = null;
     }
 
-    const step = int(d.currentStep, 0, 0, 7);
+    const step = int(d.currentStep, 0, 0, lastStep);
     currentStep.value = creationStepDisabled(step) ? step - 1 : step;
   }
 
@@ -3134,6 +3146,7 @@ export const useCreateStore = defineStore('create', () => {
     birthday.value = null;
     generationMode.value = '';
     interactiveProgression.value = undefined;
+    creationPreset.value = undefined;
     experienceMode.value = 'normal';
     race.value = '人类';
     customRace.value = '';
@@ -3209,6 +3222,7 @@ export const useCreateStore = defineStore('create', () => {
   return {
     generationMode,
     interactiveProgression,
+    creationPreset,
     // 内容加载门（D16/D24）
     contentStatus,
     initContent,

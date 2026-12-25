@@ -9,6 +9,10 @@
 
 /** 保留原来的步骤编号和草稿，暂停向导中的剧情规划。 */
 export const CREATION_PLOT_ENABLED = false;
+export const PRESET_STEP = 7;
+export function confirmStep(withPreset: boolean) {
+  return withPreset ? PRESET_STEP + 1 : PRESET_STEP;
+}
 export function creationStepDisabled(step: number) {
   return step === 6 && !CREATION_PLOT_ENABLED;
 }

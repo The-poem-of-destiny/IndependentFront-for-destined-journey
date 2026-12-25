@@ -8,6 +8,7 @@ import TurnPresetPanel from '@ui/components/settings/TurnPresetPanel.vue';
 const io = vi.hoisted(() => ({
   loadPresetEditor: vi.fn(),
   savePreset: vi.fn(),
+  stageCreationPreset: vi.fn(),
   previewPreset: vi.fn(),
   validatePresetRequest: vi.fn(),
   resetPreset: vi.fn(),
@@ -160,6 +161,30 @@ function button(text: string) {
   return found;
 }
 describe('原卡预设助手', () => {
+  it('向导沿用所选模式，未改动时保持跟随，编辑后只向建档草稿提交', async () => {
+    const panel = mount(TurnPresetPanel, { props: { creation: { mode: 'direct_cached' } } });
+    view = panel;
+    await flushPromises();
+    expect(view.text()).not.toContain('应用为默认');
+    expect(await panel.vm.stage()).toBe(true);
+    expect(view.emitted('staged')).toBeUndefined();
+    await button('工具').trigger('click');
+    expect(view.text()).toContain('本档 · 缓存直出');
+    expect(view.text()).not.toContain('新档默认模式');
+    const temp = view
+      .findAll('label')
+      .find((e) => e.text() === '温度')!
+      .get('input');
+    await temp.setValue('3');
+    expect(await panel.vm.stage()).toBe(false);
+    await temp.setValue('0.4');
+    const staged = { name: '样本甲', preset: { scope: '包甲', patch: {} } };
+    io.stageCreationPreset.mockResolvedValue(staged);
+    expect(await panel.vm.stage()).toBe(true);
+    expect(view.emitted('staged')).toEqual([[staged]]);
+    expect(io.savePreset).not.toHaveBeenCalled();
+  });
+
   it('按包内页面和互斥组显示，预览与应用分开，应用仅写当前档', async () => {
     await display('档甲');
     await view.findAll('input[type=radio]')[1].setValue(true);

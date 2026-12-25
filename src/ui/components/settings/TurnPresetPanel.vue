@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
-import { validateDraft, type PresetDraft } from '@engine/turn/presets';
+import { validateDraft, type PresetDraft, type TurnGenerationMode } from '@engine/turn/presets';
 import {
   getActivePackPayload,
   isProtectedContentInstalled,
@@ -11,6 +11,8 @@ import { turnCardEnabled } from '@ui/lib/turn-route';
 import {
   loadPresetEditor,
   savePreset,
+  stageCreationPreset,
+  type CreationPreset,
   resetPreset,
   followPresetDefault,
   saveProfile,
@@ -37,6 +39,11 @@ const props = withDefaults(
     currentModel?: string;
     disabled?: boolean;
     turn?: TurnPreviewContext;
+    creation?: {
+      mode: TurnGenerationMode;
+      preset?: CreationPreset;
+      interactiveProgression?: boolean;
+    };
   }>(),
   {
     saveId: undefined,
@@ -44,9 +51,13 @@ const props = withDefaults(
     currentModel: undefined,
     disabled: false,
     turn: undefined,
+    creation: undefined,
   },
 );
-const emit = defineEmits<{ saved: [] }>();
+const emit = defineEmits<{
+  saved: [];
+  staged: [result?: Awaited<ReturnType<typeof stageCreationPreset>>];
+}>();
 const draft = ref<PresetDraft>();
 const catalog = shallowRef<Awaited<ReturnType<typeof loadPresetEditor>>>();
 const profiles = ref<string[]>([]);
@@ -66,6 +77,7 @@ const dirty = computed(() => !!draft.value && baseline.value !== draftState.valu
 const blocked = computed(() => props.disabled || !!busy.value);
 const canPreview = turnCardEnabled;
 const ownership = computed(() => {
+  if (props.creation) return props.creation.preset || dirty.value ? '仅此新档' : '跟随默认';
   if (!catalog.value) return props.saveId ? '当前存档' : '默认设置';
   if (props.saveId) return catalog.value.independent ? '本档独立设置' : '本档跟随默认';
   if (catalog.value.configured) return '本机默认设置';
@@ -179,7 +191,10 @@ async function reload() {
   clear();
   await run(
     '正在读取预设',
-    () => loadPresetEditor(props.saveId),
+    () =>
+      props.creation
+        ? loadPresetEditor(undefined, undefined, props.creation)
+        : loadPresetEditor(props.saveId),
     (result) => {
       catalog.value = result;
       profiles.value = result.profiles;
@@ -211,7 +226,41 @@ async function canClose() {
     (await discard())
   );
 }
-defineExpose({ canClose, reload });
+// 向导切步时先校验并暂存，建档成功前不写入本机默认值或任何存档。
+async function stage() {
+  if (!props.creation || busy.value) return false;
+  if (!dirty.value) return true;
+  const current = draft.value;
+  if (!current || issue.value) return false;
+  let staged = false;
+  await run(
+    '正在检查新档预设',
+    () => stageCreationPreset(current),
+    (result) => {
+      baseline.value = JSON.stringify(current);
+      emit('staged', result);
+      staged = true;
+    },
+  );
+  return staged;
+}
+async function followForCreation() {
+  if (!props.creation || !(await discard())) return;
+  await run(
+    '正在读取预设',
+    () =>
+      loadPresetEditor(undefined, undefined, {
+        interactiveProgression: props.creation?.interactiveProgression,
+      }),
+    (result) => {
+      catalog.value = result;
+      edit(result.draft);
+      baseline.value = JSON.stringify(result.draft);
+      emit('staged');
+    },
+  );
+}
+defineExpose({ canClose, reload, stage });
 const selectKey = ref(0);
 async function select(id: string) {
   // 下拉框已由浏览器切换。取消或加载失败后仍需显示原来的预设。
@@ -223,7 +272,7 @@ async function select(id: string) {
     (result) => {
       catalog.value = result;
       edit(result.draft);
-      status.value = '已载入，应用后生效。';
+      status.value = props.creation ? '已载入。' : '已载入，应用后生效。';
     },
   );
 }
@@ -250,7 +299,7 @@ async function reset() {
     () => resetPreset(current.id),
     (value) => {
       edit(value);
-      status.value = '已载入原始设置，应用后生效。';
+      status.value = props.creation ? '已载入原始设置。' : '已载入原始设置，应用后生效。';
     },
   );
 }
@@ -312,7 +361,7 @@ async function restoreProfile() {
     () => loadProfile(value),
     (result) => {
       edit(result);
-      status.value = '已载入「' + value + '」，应用后生效。';
+      status.value = '已载入「' + value + (props.creation ? '」。' : '」，应用后生效。');
     },
   );
 }
@@ -358,7 +407,7 @@ async function upload(event: Event) {
       catalog.value = next;
       profiles.value = next.profiles;
       edit(result);
-      status.value = '预设已导入本机，应用后生效。';
+      status.value = props.creation ? '预设已导入本机。' : '预设已导入本机，应用后生效。';
     },
   );
 }
@@ -437,10 +486,11 @@ function inspect() {
 <template>
   <AppCard class="assistant" padding="md">
     <div class="heading">
-      <h4>预设助手</h4>
+      <h4>{{ creation ? '调整预设' : '预设助手' }}</h4>
       <span>{{ ownership }}</span>
     </div>
-    <p>
+    <p v-if="creation">修改仅用于这次新建的存档，切换步骤时自动保留。</p>
+    <p v-else>
       {{
         saveId ? '应用后，此存档将独立使用所选预设。' : '新档和未单独设置的存档将使用此配置。'
       }}用户预设和方案保存在本机浏览器，原始内容包保持不变。
@@ -457,6 +507,9 @@ function inspect() {
           @update:model-value="select"
         />
         <strong v-else>{{ draft.name }}</strong>
+        <AppButton v-if="creation?.preset" size="sm" @click="followForCreation"
+          >恢复跟随默认</AppButton
+        >
         <AppButton size="sm" @click="input?.click()">导入 JSON</AppButton>
         <AppButton size="sm" :disabled="!!issue || draft.protected" @click="download"
           >导出 JSON</AppButton
@@ -465,7 +518,9 @@ function inspect() {
       <details class="profiles">
         <summary>配置方案与默认值</summary>
         <div class="stack">
-          <p>同一内容包的存档可以共用方案。保存方案会记录当前编辑内容，需另行应用才会影响生成。</p>
+          <p v-if="!creation">
+            同一内容包的存档可以共用方案。保存方案会记录当前编辑内容，需另行应用才会影响生成。
+          </p>
           <div class="toolbar">
             <label class="form-label"
               >方案名称<input
@@ -513,7 +568,7 @@ function inspect() {
         v-model="draft"
         :page="page"
         :current-model="currentModel"
-        :save-mode="saveId ? (turn?.generationMode ?? 'direct') : undefined"
+        :save-mode="creation?.mode ?? (saveId ? (turn?.generationMode ?? 'direct') : undefined)"
       />
     </fieldset>
     <div class="action-bar">
@@ -528,7 +583,7 @@ function inspect() {
       <p v-if="turn?.pendingDraft">请先处理当前草稿，再预览新行动。重试草稿会沿用原请求。</p>
       <p v-if="!canPreview">请从本机原卡入口验证预设、预览请求和生成剧情。旧档沿用建档时的配置。</p>
       <div v-if="draft" class="toolbar">
-        <span class="state">{{ dirty ? '尚未应用' : '已加载' }}</span>
+        <span v-if="!creation" class="state">{{ dirty ? '尚未应用' : '已加载' }}</span>
         <AppButton size="sm" variant="ghost" :disabled="blocked || !dirty" @click="reload"
           >撤销修改</AppButton
         >
@@ -555,6 +610,7 @@ function inspect() {
           >预览请求</AppButton
         >
         <AppButton
+          v-if="!creation"
           variant="primary"
           size="sm"
           :loading="busy === '正在应用'"
@@ -583,7 +639,7 @@ function inspect() {
           {{ preview.estimatedTokens.toLocaleString() }} tokens</strong
         >
         <p>仅在本机组装，未发送给模型。消息可能包含私人剧情和设定。</p>
-        <p v-if="dirty">此预览包含尚未应用的预设修改。请先应用，再按新设置生成。</p>
+        <p v-if="dirty && !creation">此预览包含尚未应用的预设修改。请先应用，再按新设置生成。</p>
         <p>{{ preview.note }}</p>
         <details v-for="(m, i) of preview.messages" :key="i" class="message">
           <summary>

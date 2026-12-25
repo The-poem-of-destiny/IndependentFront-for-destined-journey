@@ -160,7 +160,7 @@ docs/
 │   └── phase8/                  # Phase 8 Agent 上下文可见性
 │       └── phase8_plan.md       # Agent 可见性模型 + 世界书分区 + 预设系统
 ├── reference/                   # 参考文档
-│   ├── turn-replay.md                 # 八步创角、原卡开场与主生成、楼层快照、备份与回滚
+│   ├── turn-replay.md                 # 角色创建、原卡开场与主生成、楼层快照、备份与回滚
 │   ├── original-ui-on-floors.md       # 共用游戏界面各入口、楼层读写边界与逐项验收
 │   ├── direct-generation-cache.md     # 缓存直出：固定存档模式、Delta 接纳与重建、渠道策略和诊断
 │   ├── effect_script_system.md         # 词条效果 & 脚本系统架构 —— **已退役（2026-10-02，Phase 1b/1c）**：

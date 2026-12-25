@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { creationStepDisabled } from '../../lib/create-options';
 
-defineProps<{
+const props = defineProps<{
   current: number;
-  total?: number;
+  withPreset?: boolean;
   disabled?: boolean;
 }>();
 
@@ -11,7 +12,7 @@ const emit = defineEmits<{
   select: [step: number];
 }>();
 
-const STEP_LABELS = [
+const labels = computed(() => [
   '难度选择',
   '基础信息',
   '命定核心',
@@ -19,15 +20,16 @@ const STEP_LABELS = [
   '装备选择',
   '背景故事',
   '剧情规划',
+  ...(props.withPreset ? ['调整预设'] : []),
   '确认提交',
-];
+]);
 
-const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八'];
+const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
 </script>
 
 <template>
   <nav class="create-steps" aria-label="角色创建步骤">
-    <template v-for="(label, i) in STEP_LABELS" :key="i">
+    <template v-for="(label, i) in labels" :key="i">
       <!-- 章节间丝线 -->
       <div
         v-if="i > 0"
@@ -200,8 +202,8 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八'];
   color: var(--theme-text-secondary);
 }
 
-/* 窄屏把当前步骤名移到返回按钮同一行，八个步骤都保留可点击的编号。 */
-@media (max-width: 900px) {
+/* 窄屏把当前步骤名移到返回按钮同一行，各步保留可点击的编号。 */
+@media (max-width: 960px) {
   .create-steps {
     position: relative;
     padding: 2.5rem var(--theme-spacing-xs) var(--theme-spacing-xs);
@@ -214,7 +216,7 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八'];
     padding-inline: 0;
   }
   .step-connector {
-    width: clamp(0px, (100vw - 320px) / 8, 24px);
+    width: clamp(0px, (100vw - 320px) / 9, 24px);
   }
   .step-label {
     display: none;

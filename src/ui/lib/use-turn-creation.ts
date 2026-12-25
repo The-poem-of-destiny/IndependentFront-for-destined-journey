@@ -12,7 +12,11 @@ import { useSettingsStore } from '../stores/settings-store';
 import { useUIStore } from '../stores/ui-store';
 import { buildApiEndpoints } from './endpoint-resolver';
 import { createTurnClient } from './turn-client';
-import { loadNewGamePreset } from './turn-presets';
+import {
+  loadNewGamePreset,
+  startWithCreationPreset,
+  type stageCreationPreset,
+} from './turn-presets';
 import { loadReferenceRules } from './turn-rules';
 import { createStartingFloor } from './turn-creation';
 import type { ReadinessIssue } from './journey-readiness';
@@ -25,6 +29,7 @@ export function useTurnCreation() {
   const sources = useApiSourceStore();
   const settings = useSettingsStore();
   const presetName = ref('');
+  let defaultName = '';
   const presetAvailable = ref(false);
   let defaultProgression: boolean | undefined;
   const warnings = ref<string[]>([]);
@@ -99,9 +104,17 @@ export function useTurnCreation() {
     presetAvailable.value = !!rules.presetFromPack;
     const defaults = rules.presetFromPack ? await loadNewGamePreset() : undefined;
     ensureCurrent();
-    presetName.value = defaults?.name ?? rules.plan.version;
+    defaultName = defaults?.name ?? rules.plan.version;
+    presetName.value = defaultName;
     warnings.value = defaults?.warnings ?? [];
-    if (
+    if (store.creationPreset) {
+      const staged = await loadNewGamePreset(store.creationPreset);
+      ensureCurrent();
+      presetName.value = staged.name;
+      warnings.value = staged.warnings;
+      if (staged.interactiveProgression === undefined || store.interactiveProgression === undefined)
+        store.interactiveProgression = staged.interactiveProgression;
+    } else if (
       defaults?.interactiveProgression === undefined ||
       store.interactiveProgression === undefined ||
       (resetMode && defaultProgression !== defaults.interactiveProgression)
@@ -110,27 +123,41 @@ export function useTurnCreation() {
     defaultProgression = defaults?.interactiveProgression;
     if (!store.generationMode || resetMode) store.generationMode = defaults?.mode ?? 'direct';
   }
+  function stage(result?: Awaited<ReturnType<typeof stageCreationPreset>>) {
+    store.creationPreset = result?.preset;
+    presetName.value = result?.name ?? defaultName;
+    if (result) store.interactiveProgression = result.interactiveProgression;
+    else if (defaultProgression === undefined || store.interactiveProgression === undefined)
+      store.interactiveProgression = defaultProgression;
+  }
   async function save(saveId: string, data: TurnCreationData) {
     ensureCurrent();
     const endpoint = connection.value;
     if (!(await content.ensurePackLeaseActive())) throw new Error('请先在设置中解锁内容包。');
     const rules = await loadReferenceRules();
-    const defaults = rules.presetFromPack ? await loadNewGamePreset() : undefined;
+    const preset = store.creationPreset;
+    const defaults = rules.presetFromPack && !preset ? await loadNewGamePreset() : undefined;
     ensureCurrent();
     if (
-      (defaults && defaults.name !== presetName.value) ||
-      (defaults?.interactiveProgression === undefined) !==
-        (data.interactiveProgression === undefined)
+      !preset &&
+      ((defaults && defaults.name !== presetName.value) ||
+        (defaults?.interactiveProgression === undefined) !==
+          (data.interactiveProgression === undefined))
     )
       throw new Error('默认预设已更改，请重新检查。');
     const floor = createStartingFloor(rules, data, endpoint.id);
     floor.runtime.createdAt = Date.now();
     const floors = new FloorStore();
     try {
-      await floors.start(saveId, floor);
+      if (preset) {
+        await startWithCreationPreset(saveId, preset, data.interactiveProgression, () => {
+          ensureCurrent();
+          return floors.start(saveId, floor);
+        });
+      } else await floors.start(saveId, floor);
     } finally {
       floors.close();
     }
   }
-  return reactive({ options, connection, presetName, presetAvailable, issues, check, save });
+  return reactive({ options, connection, presetName, presetAvailable, issues, check, stage, save });
 }

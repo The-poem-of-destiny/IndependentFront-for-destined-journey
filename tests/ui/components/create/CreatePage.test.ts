@@ -110,7 +110,7 @@ describe('原卡创建向导', () => {
       warnings: [],
     });
     create.generationMode = '';
-    create.currentStep = 7;
+    create.currentStep = 8;
     create.startJourney.mockResolvedValue('card-test');
     create.abortPlotGeneration = vi.fn();
     return () => {
@@ -219,6 +219,40 @@ describe('原卡创建向导', () => {
     expect(wrapper.text()).toContain('测试预设');
     wrapper.unmount();
   });
+  it('读取调整失败可重试，恢复跟随默认时仍保留准备页的互动式推进选择', async () => {
+    const preset = { scope: '测试包', patch: { id: '甲' } };
+    create.creationPreset = preset;
+    create.interactiveProgression = true;
+    const defaults = {
+      name: '默认甲',
+      mode: 'direct' as const,
+      warnings: [],
+      interactiveProgression: false,
+    };
+    vi.mocked(loadNewGamePreset)
+      .mockResolvedValueOnce(defaults)
+      .mockRejectedValueOnce(new Error('读取中断'))
+      .mockResolvedValueOnce(defaults)
+      .mockResolvedValueOnce({ ...defaults, name: '独立乙' });
+    const wrapper = mountCreatePage(true);
+    await flushPromises();
+    const readiness = wrapper.getComponent({ name: 'CreateReadiness' });
+    expect(readiness.props('blocked')).toBe(true);
+    expect(create.creationPreset).toEqual(preset);
+    readiness.vm.$emit('recheck');
+    await flushPromises();
+    expect(wrapper.text()).toContain('独立乙');
+    create.currentStep = 7;
+    readiness.vm.$emit('accept');
+    await flushPromises();
+    const panel = wrapper.getComponent({ name: 'TurnPresetPanel' });
+    expect(panel.props('creation')).toMatchObject({ preset, interactiveProgression: true });
+    panel.vm.$emit('staged');
+    await flushPromises();
+    expect(create.creationPreset).toBeUndefined();
+    expect(create.interactiveProgression).toBe(true);
+    wrapper.unmount();
+  });
   it('大纲在生成中时阻止建档与跨步，离开向导时取消', async () => {
     const wrapper = mountCreatePage(true);
     await flushPromises();
@@ -229,7 +263,7 @@ describe('原卡创建向导', () => {
     expect(footer.props('canNext')).toBe(false);
     footer.vm.$emit('next');
     wrapper.getComponent({ name: 'CreateSteps' }).vm.$emit('select', 1);
-    expect(create.currentStep).toBe(7);
+    expect(create.currentStep).toBe(8);
     expect(create.startJourney).not.toHaveBeenCalled();
     wrapper.unmount();
     expect(create.abortPlotGeneration).toHaveBeenCalledOnce();

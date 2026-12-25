@@ -2015,7 +2015,7 @@ describe('原卡楼层建档', () => {
 
   it('与旧建档共用缺项、点数和空白开场校验，并跳转到首个问题', () => {
     const store = makeStore();
-    store.currentStep = 7;
+    store.currentStep = 8;
     expect(() => store.buildTurnCreation('new')).toThrow(/难度.*角色名.*命定核心/);
     expect(store.currentStep).toBe(0);
     fillRequiredChoices(store);
@@ -2027,7 +2027,31 @@ describe('原卡楼层建档', () => {
     store.destinyPoints = 1;
     store.setOpeningPromptText('   ');
     expect(() => store.buildTurnCreation('new')).toThrow(/开场/);
+    expect(store.currentStep).toBe(8);
+  });
+
+  it('背景后跳过剧情规划，调整预设后才进入确认，重新开始会清空调整', () => {
+    const store = makeStore();
+    store.currentStep = 5;
+    store.nextStep();
     expect(store.currentStep).toBe(7);
+    store.creationPreset = {
+      scope: '测试',
+      patch: { id: '甲', version: '1', values: { temperature: 0.4 }, entries: [] },
+    };
+    store.nextStep();
+    expect(store.currentStep).toBe(8);
+    expect(store.stepValid[8]).toBe(false);
+    store.autoSaveDraft();
+    const restored = makeStore();
+    expect(restored.creationPreset).toEqual(store.creationPreset);
+    expect(restored.currentStep).toBe(8);
+    restored.prevStep();
+    expect(restored.currentStep).toBe(7);
+    restored.prevStep();
+    expect(restored.currentStep).toBe(5);
+    restored.resetAll();
+    expect(restored.creationPreset).toBeUndefined();
   });
 
   it('优先采用内容包目录，同名同 id 装备可独立选择，缺少的技能才加载远程分组', async () => {
