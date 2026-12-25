@@ -18,8 +18,7 @@ import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { checkFloorValues } from './floor-backup';
 import type { PresetSelection } from './preset-adapter';
 import { row } from './actions/shared';
-import { settleRandomEventTrigger } from '../random-events/random-event-scheduler';
-import type { RandomEventSaveFlags } from '../types/types-random-events';
+import { settleFloorEvents, type EventState } from './event-receipt';
 import { nsfwEnabled } from '../content/nsfw-filter';
 
 export type TurnClient = Omit<TurnRequest, 'messages'> & {
@@ -49,7 +48,6 @@ const turnSelection = z.object({
   pluginNotes: z.array(z.object({ id: z.string(), pluginId: z.string(), text: z.string() })),
 });
 type TurnSelection = z.infer<typeof turnSelection>;
-type EventState = { day: number; flags: RandomEventSaveFlags };
 type SavedPrompt = {
   eventState?: EventState;
   selection?: TurnSelection;
@@ -363,16 +361,7 @@ export class TurnSession {
         ? {}
         : { originalRaw: draft.runtime.originalRaw }),
     };
-    if (prompt.eventState) {
-      const { day, flags } = prompt.eventState;
-      const event = row(data.stat.事件);
-      const before = row(base.stat.事件);
-      const triggered =
-        event.开启 === true && (before.开启 !== true || event.标题 !== before.标题)
-          ? settleRandomEventTrigger(flags, String(event.标题 ?? ''), day)
-          : null;
-      data.runtime.meta = { ...row(data.runtime.meta), randomEvents: triggered?.flags ?? flags };
-    }
+    settleFloorEvents(base, data, prompt.eventState);
     const plotThreads = advanceFloorThreads(prepared.parent, data);
     if (plotThreads) data.runtime.meta = { ...row(data.runtime.meta), plotThreads };
     draft.data = data;

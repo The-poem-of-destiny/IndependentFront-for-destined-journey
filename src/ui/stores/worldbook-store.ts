@@ -107,8 +107,12 @@ export const useWorldBookStore = defineStore('worldbook', () => {
    * —— 用户编辑不丢。
    */
   async function mergeBuiltIns(): Promise<void> {
+    // 已装包时禁止将开发目录或占位书补入用户库。等待网络期间也可能完成装包。
+    const installed = () => !!getActivePackPayload() || isProtectedContentInstalled();
+    if (installed()) return;
     try {
       const builtIn = await loadBuiltInWorldBooks();
+      if (installed()) return;
       const existingIds = new Set(diskBooks.value.map((b) => b.id));
       const missing = builtIn.filter((b) => !existingIds.has(b.id)).map(toRow);
       if (missing.length === 0) return;

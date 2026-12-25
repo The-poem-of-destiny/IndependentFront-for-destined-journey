@@ -195,7 +195,28 @@ describe('从原创建向导交接楼层存档', () => {
   const path = process.env.POD_CARD_RUNTIME;
   it.skipIf(!path)('真实原卡初值不套用问候或误判升级', async () => {
     const runtime = JSON.parse(readFileSync(path!, 'utf8'));
-    installRuntimePack({ packId: 'test', turnPresets: { runtime } } as ContentPack, true);
+    installRuntimePack(
+      {
+        packId: 'test',
+        turnPresets: { runtime },
+        worldBooks: [
+          {
+            partition: 'variable',
+            entries: [
+              {
+                uid: 'sample:variable/view',
+                key: [],
+                keysecondary: [],
+                content: '测试展示',
+                enabled: true,
+                extra: { turn: { projection: true } },
+              },
+            ],
+          },
+        ],
+      } as unknown as ContentPack,
+      true,
+    );
     try {
       const rules = await loadReferenceRules();
       const start = createStartingFloor({ ...rules, opening: '' }, input());

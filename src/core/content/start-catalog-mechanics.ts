@@ -43,6 +43,7 @@ export interface CatalogItem {
   id: string;
   name: string;
   category: 'equipment' | 'item' | 'skill';
+  group?: string; // 内容包保留原技能学派，旧扁平目录仍按类型分组
   type: string;
   rarity: CatalogRarityCode;
   tag: string[];

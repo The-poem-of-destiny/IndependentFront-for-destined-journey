@@ -30,7 +30,7 @@
 | 战斗 | 行动入口及独立战斗已暂停。本地攻击不可执行，战斗交给原卡回合 | CombatPanel.floor、TurnActions |
 | 正文、美化和更新卡 | 选择带对话美化的核心，从游戏进入「输出美化」核对自动管理规则。整楼和逐节阅读都应显示对话卡，关闭美化后只显示台词。复制和配图不带标签属性，切档不沿用上一档规则 | ChatFlow、BeautifiedNarrative、StagedNarrative、BeautifierSection、floor-notices、useBeautify |
 | 消息操作、可选行动 | 右键编辑末楼回复，保存后主动重算变量，重复操作不叠加。重新生成先回退再组装提示。替换和直发前保护未发文字与赠礼，追加无需确认 | ChatFlow、turn-narrative、GamePage.turn |
-| 消息配图、图鉴 | 插画提示词使用图像设置中选定的文字模型和采样参数，显式绑定失效时停止请求。手动配图按钮灰显。仍可收藏、重画、导出或定位已有图片。窄屏从工具页跳回故事。旧图随楼层定位，回看不会重复生图 | ChatFlow.floor-images、CgGalleryPanel、GamePage.turn、scene-image-seams |
+| 消息配图、图鉴 | 暂停自动与手动配图。配图设置、重试和重画入口灰显，保留原设置。仍可查看、收藏、导出或定位已有图片。窄屏从工具页跳回故事 | ChatFlow.floor-images、CgGalleryPanel、GamePage.turn、scene-image-seams |
 | 存档 | 预览名称、种族、等级、资源与五维。改名、导出、恢复和重复导入，核对分支和原档。删除前校验备份和最新进度 | FloorLibrary、TurnSaveRemoval、floor-backup、floor-media |
 | 开发者工具 | 打开调试和逐楼记录，核对提示来源、结算、主线及随机事件。统计导出不含正文、密钥或私有预设 | DebugPanel.history、DebugPanel.random-events、TurnInspector、floor-store |
 | 创意工坊 | 首页、设置或游戏菜单打开扩展管理，进入工坊翻页、搜索与安装。返回后按档勾选，或在创角「命定核心」选择。停用、更新、卸载均影响后续请求，不改历史楼层 | WorkshopPage、WorkshopBrowseModal、CommunityExtensionSettings、workshop-store、floor-plugin-prompt |

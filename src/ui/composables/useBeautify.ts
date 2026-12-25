@@ -21,6 +21,7 @@ import {
   selectedWorkshopProjectIds,
 } from '../lib/workshop-enable';
 import { workshopBookId } from '@engine/workshop/workshop-types';
+import { getActivePackPayload } from '@engine/content/pack-runtime';
 import type { FloorUI } from '../lib/floor-ui';
 import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
 
@@ -39,9 +40,18 @@ export function floorRenderableRules(rules: BeautifierRule[]): BeautifierRule[] 
 export function floorBeautifierEntries(creation: FloorUI['creation']): string[] {
   const role = withoutWorkshopSnapshots(creation);
   if (!role) return [];
-  return [...(role.core ? [role.core] : []), ...role.characters, ...role.extraEntries].map(
-    (entry) => entry.uid,
-  );
+  const core = role.core?.uid;
+  const attached = core
+    ? getActivePackPayload()
+        ?.worldBooks?.find((b) => b.partition === 'system_core')
+        ?.entries.filter((e) => e.extra?.turn?.withCores?.includes(core))
+    : undefined;
+  return [
+    ...(role.core ? [role.core] : []),
+    ...(attached ?? []),
+    ...role.characters,
+    ...role.extraEntries,
+  ].map((entry) => entry.uid);
 }
 
 export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {

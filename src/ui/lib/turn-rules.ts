@@ -1,5 +1,6 @@
 import type { ReplayRules } from '@engine/turn/replay';
 import { creationEntries } from '@engine/turn/creation';
+import { packLore } from '@engine/turn/prompt/pack-lore';
 import { hashMediaBytes } from '@engine/assets/media-hash';
 import {
   getActivePackPayload,
@@ -8,8 +9,8 @@ import {
 } from '@engine/content/pack-runtime';
 import type { QuickJSWASMModule } from 'quickjs-emscripten';
 
-// 固定核验卡片、世界书、规则与适配代码的完整组合。更新预设不会改变存档标识。
-const fingerprint = '408b6d0078d08efd441364188a044c7befef3d23e704d1aeb3a02c9d1bfd62a7';
+// 核验移除旧世界书快照后的运行资料与隔离代码。正文始终从当前包的 worldBooks 读取。
+const fingerprint = '184341a8ec6cbf7b69924c0f11ef722d5e81e177883969cc5bb762ed225ec408';
 type Pack = NonNullable<ReturnType<typeof getActivePackPayload>>;
 let active: { pack: Pack; rules: ReplayRules; release: () => void } | undefined;
 
@@ -105,13 +106,17 @@ export async function loadReferenceRules(): Promise<ReplayRules> {
   if (sample.length > 4 * 1024 * 1024 || module.length > 2 * 1024 * 1024)
     throw new Error('原卡运行资料超过支持的大小');
   const bytes = new TextEncoder().encode(JSON.stringify({ apiVersion, sample, module }));
-  if ((await hashMediaBytes(bytes)) !== fingerprint)
+  const digest = await hashMediaBytes(bytes);
+  if (digest === '408b6d0078d08efd441364188a044c7befef3d23e704d1aeb3a02c9d1bfd62a7')
+    throw new Error('旧内容包仍包含独立世界书快照，请更新内容包后继续原存档');
+  if (digest !== fingerprint)
     throw new Error('原卡资料与当前引擎不匹配，请通过安全连接打开并核对版本');
   const { getQuickJS } = await import('quickjs-emscripten');
   const quickJS = await getQuickJS();
   if (!current(pack)) throw new Error('内容包已切换或锁定，请重新读取');
   if (active?.pack === pack) return active.rules;
   const data = JSON.parse(sample);
+  data.prompt.lore = packLore(pack.worldBooks ?? [], data.prompt.projection);
   const sandbox = isolate(quickJS, module, pack);
   const rules: ReplayRules = {
     ...data,

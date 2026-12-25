@@ -93,11 +93,12 @@ export function floorSupplements(
     const ongoing = projectPlotThreadSurface(floorThreads(meta, floor.data.stat));
     if (ongoing.length) events.push(plain({ 已揭示的主线进展: ongoing }));
     const random =
-      !card.discussion && (replay ? replay.eventState : settings.randomEventsEnabled !== false)
+      !card.discussion && (!replay || replay.eventState)
         ? floorEventOffers(
             floor,
             settings.randomEventsFrequency ?? 1,
             replay ? replay.eventState : undefined,
+            settings.randomEventsEnabled !== false,
           )
         : undefined;
     if (random?.offer.length) events.push(plain({ 候选事件: random.offer }));
@@ -122,7 +123,7 @@ export function floorSupplements(
       ...extra,
       ...(workshopCoreName ? { workshopCoreName } : {}),
       ...(matches.length ? { memories: [plain({ 记忆: matches })] } : {}),
-      ...(random ? { eventState: { day: random.day, flags: random.flags } } : {}),
+      ...(random ? { eventState: random.state } : {}),
       events,
       plugins: { notes, contexts },
       ...(!card.discussion && !preview

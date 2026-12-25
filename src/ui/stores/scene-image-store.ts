@@ -34,6 +34,7 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
+import { isSceneImageGenerationPaused } from '../lib/scene-image-availability';
 import type {
   ComposeWarning,
   ImageGenFailure,
@@ -697,6 +698,8 @@ export const useSceneImageStore = defineStore('sceneImage', () => {
    * 一张一张点。
    */
   function generate(input: SceneImageGenerateInput): Promise<SceneImageGenerateResult> {
+    if (isSceneImageGenerationPaused())
+      return Promise.resolve({ ok: false, reason: 'aborted', message: '配图暂未开放' });
     // 🔴 读-判-写整段进闸（见 `serializeAdmission`）：限额是拿落库前读到的记录集算的，
     //    两次调用交错就会各自读到旧快照、双双放行。这是唯一一条会**多花钱**的竞态。
     const owner = queueGeneration;

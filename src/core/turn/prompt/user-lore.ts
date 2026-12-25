@@ -19,7 +19,7 @@ function plainLore(entry: WorldBookEntry) {
 }
 
 /**
- * 原卡已加载内置目录。只补玩家另外启用的条目，不把编辑器中的内容交给模板执行。
+ * 主请求已加载内容包目录。只补玩家另外启用的条目，不把编辑器中的内容交给模板执行。
  * 勾选“正文”或“直出”的独立世界书均由现在的主请求读取，工坊由每档自己的勾选控制。
  */
 export function userLore(
@@ -34,7 +34,14 @@ export function userLore(
   const creationOverrides: CreationOverrides = {};
   const local: WorldBook[] = [];
   const chosen = new Map<string, WorldBookEntry>();
+  const byUid = new Map(card.lore.filter((e) => e.uid).map((e) => [e.uid, e.id]));
   const removeOriginal = (entry: WorldBookEntry) => {
+    if (byUid.size) {
+      const id = byUid.get(entry.uid);
+      if (id !== undefined && id !== card.projection) excluded.add(id);
+      return;
+    }
+    // 仅原卡对照实验没有命名空间 UID。
     const matching = card.lore.filter(
       (e) => e.order === entry.order && deepEqualVars(e.keys, entry.key),
     );
@@ -90,7 +97,8 @@ export function userLore(
     }
     for (const before of base?.entries ?? []) {
       const after = entries.get(before.uid);
-      if (after && deepEqualVars(before, after)) entries.delete(before.uid);
+      if (byUid.get(before.uid) === card.projection || (after && deepEqualVars(before, after)))
+        entries.delete(before.uid);
       else removeOriginal(before);
     }
     if (entries.size)

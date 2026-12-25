@@ -692,6 +692,102 @@ describe('原卡回合的请求、草稿与分支', () => {
     });
   });
 
+  it('随机事件只按第一条候选回执结算，编辑重算、重抽、回退分别读取原候选快照', async () => {
+    const eventState = {
+      day: 5,
+      flags: {
+        lastRollDay: 5,
+        pending: [
+          { name: '甲', brief: '初访', forced: true, placeKey: '渡口', armedDay: 5, priority: 1 },
+          { name: '乙', brief: '路遇', armedDay: 5, priority: 0 },
+        ],
+      },
+      offered: ['甲', '乙'],
+    };
+    client.supplements = vi.fn(async () => ({ eventState }));
+    const raw = (name: string) =>
+      reply().replace('正文', `<gametxt>正文</gametxt><event_trigger name="${name}"/>`);
+    const flags = async () => row(row((await current()).floor.data.runtime.meta).randomEvents);
+    transport.mockResolvedValue({ raw: raw('甲'), metrics });
+    expect((await generate()).status).toBe('saved');
+    expect((await current()).floor.data.text).toBe('正文');
+    expect((await current()).floor.data.stat).toEqual(rules.initial);
+    expect(await flags()).toEqual({
+      lastRollDay: 5,
+      lastTriggerDay: 5,
+      visited: ['渡口'],
+      fired: { 甲: { count: 1, lastDay: 5 } },
+    });
+    await session.editReply(saveId, (await current()).head, raw('乙'));
+    expect((await flags()).visited).toEqual(['渡口']);
+    for (let i = 0; i < 2; i++) {
+      await session.recalculate(saveId, (await current()).head);
+      expect(await flags()).toEqual({
+        lastRollDay: 5,
+        lastTriggerDay: 5,
+        pending: [eventState.flags.pending[0]],
+        fired: { 乙: { count: 1, lastDay: 5 } },
+      });
+    }
+    transport.mockResolvedValue({ raw: reply(), metrics });
+    expect((await generate((await current()).head, { mode: 'resample' })).status).toBe('saved');
+    expect(await flags()).toEqual(eventState.flags);
+    expect(client.supplements).toHaveBeenCalledTimes(1);
+    await store.checkout(saveId, (await current()).head, '0');
+    expect(await flags()).toEqual({});
+  });
+
+  it('主线同名、未展示的池内事件、示例和补丁里的回执都不会触发随机事件', async () => {
+    const flags = {
+      pending: [
+        { name: '甲', brief: '路遇', armedDay: 1, priority: 1 },
+        { name: '乙', brief: '未展示', armedDay: 1, priority: 0 },
+      ],
+    };
+    client.supplements = async () => ({ eventState: { day: 1, flags, offered: ['甲'] } });
+    const samples = [
+      '<think><event_trigger name="甲"/></think>',
+      '<event_trigger name="乙"/>',
+      '<event_trigger name="丙"/><event_trigger name="甲"/>',
+      '',
+    ];
+    for (const sample of samples) {
+      const raw = reply(
+        { op: 'insert', path: '/事件', value: { 开启: true, 标题: '甲' } },
+        { op: 'insert', path: '/备注', value: '<event_trigger name="甲"/>' },
+      ).replace('正文', '<gametxt>正文</gametxt>' + sample);
+      transport.mockResolvedValue({ raw, metrics });
+      expect((await generate((await current()).head)).status).toBe('saved');
+      const { runtime, stat } = (await current()).floor.data;
+      expect(stat.事件).toMatchObject({ 开启: true, 标题: '甲' });
+      expect(row(runtime.meta).randomEvents).toEqual(flags);
+      if (sample.startsWith('<event_trigger'))
+        expect(runtime.warnings).toContain('随机事件回执与本轮候选不符，已忽略');
+    }
+  });
+
+  it('停用期间仅更新最后掷骰日，保留待触发事件和已有档案', async () => {
+    const flags = {
+      lastRollDay: 1,
+      pending: [{ name: '甲', brief: '路遇', armedDay: 1, priority: 1 }],
+      visited: ['甲地'],
+    };
+    client.supplements = async () => ({
+      eventState: { day: 1, flags, offered: [], disabled: true },
+    });
+    const raw = reply({
+      op: 'insert',
+      path: '/世界',
+      value: { 时间: '纪元488年-1月-15日-星期日-8:00' },
+    }).replace('正文', '正文<event_trigger name="甲"/>');
+    transport.mockResolvedValue({ raw, metrics });
+    expect((await generate()).status).toBe('saved');
+    expect(row((await current()).floor.data.runtime.meta).randomEvents).toEqual({
+      ...flags,
+      lastRollDay: 14,
+    });
+  });
+
   it('主线关键事件随正式结算推进，重抽与回退不串入后续事件或隐藏剧情', async () => {
     const id = '事件测试';
     const creation = {

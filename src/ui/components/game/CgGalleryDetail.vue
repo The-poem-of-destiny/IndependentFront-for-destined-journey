@@ -28,6 +28,7 @@
  *    更糟。
  */
 import { computed, ref, watch } from 'vue';
+import { isSceneImageGenerationPaused } from '../../lib/scene-image-availability';
 import AppButton from '../shared/AppButton.vue';
 import {
   composeWarningLines,
@@ -38,6 +39,8 @@ import {
 } from './cg-gallery';
 import { REDRAW_DIALECT_MISMATCH_HINT, isRedrawDialectMismatch } from './scene-image-actions';
 import type { SceneImageRecord } from '@engine/types/types-image';
+
+const paused = isSceneImageGenerationPaused();
 
 const props = defineProps<{
   /** 当前正在看的那一 take */
@@ -238,8 +241,14 @@ function timeText(ts: number): string {
       <div v-if="dropped" class="cg-dropped">
         <span class="cg-dropped-mark" aria-hidden="true">▨</span>
         <span class="cg-dropped-text">字节已清理</span>
-        <span class="cg-dropped-hint">配方（提示词 / seed / 模型）都还在，重画即可</span>
-        <AppButton variant="secondary" size="sm" :loading="busy" @click="emit('redraw')">
+        <span class="cg-dropped-hint">提示词、seed 和模型记录仍保留</span>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          :disabled="paused"
+          :loading="busy"
+          @click="emit('redraw')"
+        >
           重画一张
         </AppButton>
       </div>
@@ -326,9 +335,9 @@ function timeText(ts: number): string {
         class="cg-prompt"
         rows="4"
         aria-label="场景提示词"
-        placeholder="改完点「保存并重画」，这一张就按你写的来"
+        placeholder="编辑这张图的场景提示词"
       ></textarea>
-      <p class="cg-note">
+      <p v-if="!paused" class="cg-note">
         改过之后重画会直接用你写的这份，不再跑一次提示词生成。清空即回到原来那份。
       </p>
       <!-- C14：这份手改是为另一方言写的 —— 提示，不阻断（「保存并重画」照样点得动） -->
@@ -347,6 +356,7 @@ function timeText(ts: number): string {
           variant="primary"
           size="sm"
           :loading="busy"
+          :disabled="paused"
           @click="emit('saveAndRedraw', promptDraft)"
         >
           保存并重画
@@ -359,7 +369,13 @@ function timeText(ts: number): string {
       <!-- C14：这里的「重画」同样会逐字沿用那份手改提示词（D26 跳过侧链），说一声 -->
       <p v-if="dialectMismatch" class="cg-dialect-hint">{{ REDRAW_DIALECT_MISMATCH_HINT }}</p>
       <div class="cg-actions">
-        <AppButton variant="secondary" size="sm" :loading="busy" @click="emit('redraw')">
+        <AppButton
+          variant="secondary"
+          size="sm"
+          :disabled="paused"
+          :loading="busy"
+          @click="emit('redraw')"
+        >
           重画
         </AppButton>
         <AppButton

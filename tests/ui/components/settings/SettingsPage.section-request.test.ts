@@ -146,6 +146,21 @@ describe('SettingsPage 分区跳转请求', () => {
     expect(ui.requestedSettingsSection).toBeNull();
   });
 
+  it('楼层模式灰掉图像生成，旧快捷入口也无法打开配置', async () => {
+    context.card = true;
+    const ui = useUIStore();
+    ui.openSettings('image');
+    const wrapper = mount(SettingsPage);
+    await flushPromises();
+    const image = wrapper.findAll('.main-nav button').find((b) => b.text() === '图像生成')!;
+    expect(image.attributes('disabled')).toBeDefined();
+    expect(activeLabel(wrapper)).toBe('API 配置');
+    ui.openSettings('image');
+    await flushPromises();
+    expect(wrapper.find('.stub-ImageSection').exists()).toBe(false);
+    expect(ui.requestedSettingsSection).toBeNull();
+  });
+
   it('请求 agent 分区时同样恢复上次选中的 Agent（走 selectSection）', async () => {
     const ui = useUIStore();
     ui.navigate('settings');

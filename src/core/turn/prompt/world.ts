@@ -1,4 +1,6 @@
 import type { Activation, LoreEntry } from './types';
+import type { LoreReadContext } from '../../types/types';
+import { passesLoreReadWhen } from '../../content/lore-activation';
 
 export type Selected = { entry: LoreEntry; content: string; activation: Activation };
 
@@ -14,17 +16,24 @@ export function selectLore(
   previous: Record<string, number>,
   expand: (id: string, text: string) => string,
   scanOnly: string[] = [],
+  context?: LoreReadContext,
 ) {
   const size = history.length;
   let scan = [...history.slice(-2), ...scanOnly].join('\n').toLowerCase();
   const selected = new Map<number, Selected>();
   const sticky: Record<string, number> = {};
-  const sorted = [...entries].sort(
-    (a, b) =>
-      Number(previous[b.id] > size) - Number(previous[a.id] > size) ||
-      b.order - a.order ||
-      a.id - b.id,
-  );
+  const sorted = entries
+    .filter(
+      (e) =>
+        passesLoreReadWhen(e.activation, context) &&
+        !e.activation?.excludeKeywords?.some((k) => matches(scan, k)),
+    )
+    .sort(
+      (a, b) =>
+        Number(previous[b.id] > size) - Number(previous[a.id] > size) ||
+        b.order - a.order ||
+        a.id - b.id,
+    );
   for (let pass = 0; pass <= entries.length; pass++) {
     const batch: string[] = [];
     for (const entry of sorted) {
@@ -35,10 +44,14 @@ export function selectLore(
       else if (previous[id] > size) activation = { id, reason: 'sticky' };
       else {
         const hit = (k: string) => matches(scan, k);
-        const key = entry.keys.find(hit);
+        const location = entry.activation?.locations?.find(
+          (k) => k && context?.location.includes(k),
+        );
+        const key = location || entry.keys.find(hit);
         if (
           !key ||
-          (entry.secondary.length &&
+          (!location &&
+            entry.secondary.length &&
             !(entry.all ? entry.secondary.every(hit) : entry.secondary.some(hit)))
         )
           continue;
@@ -51,6 +64,19 @@ export function selectLore(
     }
     if (!batch.length) break;
     scan += '\n' + batch.join('\n').toLowerCase();
+  }
+  // 依赖只能补入已通过读取条件的包条目。按 UID 去重，不能复活禁用或被覆盖的资料。
+  const readable = new Map(sorted.filter((e) => e.uid).map((e) => [e.uid, e]));
+  for (const { entry } of selected.values()) {
+    for (const uid of entry.dependsOn ?? []) {
+      const dep = readable.get(uid);
+      if (!dep || selected.has(dep.id)) continue;
+      selected.set(dep.id, {
+        entry: dep,
+        content: expand('lore.' + dep.id, dep.content),
+        activation: { id: dep.id, reason: 'recursive', key: entry.uid },
+      });
+    }
   }
   return { selected: [...selected.values()], sticky };
 }

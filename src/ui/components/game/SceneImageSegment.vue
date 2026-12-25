@@ -46,6 +46,7 @@ import { useImagePresetStore } from '../../stores/image-preset-store';
 import { useCharacterAppearanceStore } from '../../stores/character-appearance-store';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmLeaveGame } from '../../lib/leave-game-guard';
+import { isSceneImageGenerationPaused } from '../../lib/scene-image-availability';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import {
@@ -55,6 +56,8 @@ import {
   nextTakeId,
 } from './scene-image-actions';
 import { missingPresetHint, resolveSceneImageView } from './scene-image-view';
+
+const paused = isSceneImageGenerationPaused();
 
 const props = withDefaults(
   defineProps<{
@@ -466,13 +469,15 @@ async function goPresets(): Promise<void> {
       v-if="view.kind === 'offer'"
       type="button"
       class="si-frame si-offer"
-      :disabled="busy"
+      :disabled="paused || busy"
       @click="fire"
     >
       <span class="si-glyph" aria-hidden="true">❖</span>
       <span class="si-title">{{ view.title }}</span>
       <span class="si-intent">{{ view.intent }}</span>
-      <span class="si-action-label">{{ busy ? '正在排队…' : '生成插画' }}</span>
+      <span class="si-action-label">{{
+        paused ? '配图暂未开放' : busy ? '正在排队…' : '生成插画'
+      }}</span>
     </button>
 
     <!-- 排队中：一个字节都没花，取消是免费的 -->
@@ -572,7 +577,7 @@ async function goPresets(): Promise<void> {
         <span class="si-cap-title">{{ view.title }}</span>
         <span v-if="view.description" class="si-cap-desc">{{ view.description }}</span>
       </figcaption>
-      <p v-if="presetHint" class="si-hint">
+      <p v-if="presetHint && !paused" class="si-hint">
         {{ presetHint }}
         <button type="button" class="si-link" @click="goPresets">去设置</button>
       </p>
@@ -585,7 +590,9 @@ async function goPresets(): Promise<void> {
       <span class="si-status">字节已清理</span>
       <!-- C14：手改提示词是为另一方言写的 —— 提示，不阻断（重画照样点得动） -->
       <span v-if="dialectMismatch" class="si-dialect-hint">{{ REDRAW_DIALECT_MISMATCH_HINT }}</span>
-      <AppButton variant="secondary" size="sm" :loading="busy" @click="redraw">重画</AppButton>
+      <AppButton variant="secondary" size="sm" :disabled="paused" :loading="busy" @click="redraw"
+        >重画</AppButton
+      >
     </div>
 
     <!-- 失败：一行可读原因，绝不静默留白 -->
@@ -597,6 +604,7 @@ async function goPresets(): Promise<void> {
       <div class="si-actions">
         <AppButton
           v-if="view.retryable"
+          :disabled="paused"
           variant="secondary"
           size="sm"
           :loading="busy"
@@ -604,7 +612,9 @@ async function goPresets(): Promise<void> {
         >
           重试
         </AppButton>
-        <AppButton variant="ghost" size="sm" @click="openPrompt">自己写提示词</AppButton>
+        <AppButton variant="ghost" size="sm" :disabled="paused" @click="openPrompt"
+          >自己写提示词</AppButton
+        >
       </div>
       <div v-if="promptOpen" class="si-prompt">
         <textarea
@@ -617,7 +627,7 @@ async function goPresets(): Promise<void> {
           <AppButton
             variant="primary"
             size="sm"
-            :disabled="!promptDraft.trim()"
+            :disabled="paused || !promptDraft.trim()"
             @click="submitPrompt"
           >
             用这份提示词重画
@@ -688,6 +698,11 @@ async function goPresets(): Promise<void> {
   transition:
     background var(--theme-transition-fast),
     border-color var(--theme-transition-fast);
+}
+
+.si-offer:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .si-offer:hover:not(:disabled) {

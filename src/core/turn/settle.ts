@@ -1,6 +1,23 @@
 import { applyPatches } from './patch';
 
 type Stat = Record<string, unknown>;
+type FloorMetadataTag = 'character_updates' | 'event_trigger';
+
+// 编年史 JSON 与补丁一样可以包含标签字样。遇到缺损的可选区块时，
+// 在下一个协议边界恢复，不能吞掉随后独立的变量更新。
+function chronicleBoundary(raw: string, start: number) {
+  // 字符串必须在合法的 JSON 分隔符前结束。否则缺失的引号会借用下一段
+  // 补丁中 "op" 的首引号，连同两段间明确的闭合标签一起跳过。
+  const tokens =
+    /"(?:\\[^\r\n]|[^"\\\r\n])*"(?=\s*(?:[:,}\]]|<\/character_updates\s*>))|<\/character_updates\s*>|<\/?(?:character_updates|event_trigger|updatevariable|jsonpatch|gametxt|recorder_after_format|options|action_options|summary)\b/gi;
+  tokens.lastIndex = start;
+  let token;
+  while ((token = tokens.exec(raw))) {
+    if (token[0][0] === '"') continue;
+    return /^<\/character_updates/i.test(token[0]) ? tokens.lastIndex : token.index;
+  }
+  return raw.length;
+}
 
 // MVU 先识别一整块是否是操作数组，再对已识别命令逐条应用字段规则。
 function isPatchEntry(value: unknown) {
@@ -75,18 +92,20 @@ function parse(
   source: string,
   mode: 'story' | 'preview' | 'discussion' = 'story',
   requireBody = false,
+  capture?: { tag: FloorMetadataTag; blocks: string[] },
 ) {
   const partial = mode !== 'story';
   const raw = stripUnopenedThinking(source);
   const operations: unknown[] = [];
   const warnings: string[] = [];
   const tokens =
-    /<!--|`+|<\/?(?:[a-z][\w-]{0,63}_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre|updatevariable|jsonpatch|direct_updates)\b[^>]*>|_\.(?:set|add|insert|delete|remove|move)\s*\(/gi;
+    /<!--|`+|<\/?(?:[a-z][\w-]{0,63}_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre|updatevariable|jsonpatch|direct_updates|character_updates|event_trigger|gametxt)\b[^>]*>|_\.(?:set|add|insert|delete|remove|move)\s*\(/gi;
   const ignored: string[] = [];
   let cursor = 0;
   let text = '';
   let block = 0;
   let updateStart = -1;
+  let inStory = false;
   let token;
   while ((token = tokens.exec(raw))) {
     const tag = token[0].toLowerCase();
@@ -104,7 +123,7 @@ function parse(
         !ignored.length &&
         updateStart < 0 &&
         (tag === '<!--' ||
-          /<\/?(?:gametxt|jsonpatch|updatevariable|options|action_options|summary|tp)\b/i.test(
+          /<\/?(?:gametxt|jsonpatch|updatevariable|options|action_options|summary|tp|character_updates|event_trigger)\b/i.test(
             raw.slice(token.index, end),
           ))
       ) {
@@ -131,6 +150,27 @@ function parse(
       continue;
     }
     if (ignored.length) continue;
+    if (name === 'gametxt') {
+      inStory = !closing;
+      continue;
+    }
+    if (name === 'character_updates' || name === 'event_trigger') {
+      // 尾部 JSON 尚未收齐时，字符串内的标签可能看起来像下一段。预览到此结束。
+      if (partial && !inStory) {
+        text += raw.slice(cursor, token.index);
+        cursor = raw.length;
+        break;
+      }
+      if (name === 'character_updates' && !closing && !tag.endsWith('/>'))
+        tokens.lastIndex = chronicleBoundary(raw, tokens.lastIndex);
+      if (updateStart < 0) {
+        text += raw.slice(cursor, token.index);
+        cursor = tokens.lastIndex;
+        if (!inStory && !closing && capture?.tag === name)
+          capture.blocks.push(raw.slice(token.index, cursor));
+      }
+      continue;
+    }
     if (partial) {
       text += raw.slice(cursor, token.index);
       cursor = raw.length;
@@ -160,6 +200,8 @@ function parse(
       throw new Error('检测到混用的更新协议');
     }
   }
+  // 旧楼层可能没有完整的更新块，仍可以查看其独立编年史。
+  if (capture) return { operations, choices: [], history: '', text: '', warnings };
   if (partial) {
     if (!ignored.length) text += raw.slice(cursor);
     if (mode === 'discussion')
@@ -225,6 +267,19 @@ function parse(
     history: text,
     text: (story?.[1] ?? plain.replace(/<StatusPlaceHolderImpl\s*\/>/gi, '')).trim(),
   };
+}
+
+/** 只消费本轮独立区块，跳过正文、思考、代码示例、其他元数据和补丁字符串。 */
+export function floorResponseMetadata(raw: string, tag: FloorMetadataTag): string {
+  if (!raw.toLowerCase().includes('<' + tag)) return '';
+  const blocks: string[] = [];
+  try {
+    parse(raw, 'story', false, { tag, blocks });
+  } catch {
+    // 无法确认旧回复的边界时，不从原文猜测角色经历或事件回执。
+    return '';
+  }
+  return blocks.join('\n');
 }
 
 /** 流式预览与存档历史共用回复分区，不把思考里的示例当正文或当前变量。 */

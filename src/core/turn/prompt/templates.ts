@@ -1,4 +1,5 @@
 import { createQuickJsBackend } from '../../ejs/ejs-quickjs-backend';
+import { nsfwEnabled } from '../../content/nsfw-filter';
 import type { TemplateState, PromptTrace } from './types';
 
 const backend = createQuickJsBackend({ budget: { entryTimeoutMs: 400 } });
@@ -105,7 +106,7 @@ export async function renderTemplates(
     .sort(new Intl.Collator('zh-Hans-CN').compare);
   const ranks = Object.fromEntries(names.map((name, index) => [name, index]));
   const outcomes = await backend.runPass([{ uid: 'adapter', content: adapter }, ...entries], {
-    stats: { message: { stat_data: stat }, geo, ranks },
+    stats: { message: { stat_data: stat }, geo, ranks, explicit: nsfwEnabled() },
     historyText: '',
     vars,
     seed: String(trace.seed),

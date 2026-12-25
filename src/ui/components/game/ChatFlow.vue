@@ -34,6 +34,7 @@ import {
 import TurnRecoveryPanel from './TurnRecoveryPanel.vue';
 import { useUIStore } from '../../stores/ui-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
+import { isSceneImageGenerationPaused } from '../../lib/scene-image-availability';
 import { computeConversationalDepths } from '../../lib/chat-depth';
 import { isPlaytestFeedbackVisible } from '../../lib/playtest-client';
 import type { PlaytestExcerpt } from '@engine/types/types-playtest';
@@ -1164,6 +1165,7 @@ function ctxFeedback() {
 watch(
   () => props.turn?.generatedFloorId,
   async (id, _, onCleanup) => {
+    if (isSceneImageGenerationPaused()) return;
     if (!id || s.imageGenMode !== 'auto' || head.value?.id !== id || head.value.kind !== 'story')
       return;
     const saveId = head.value.saveId;

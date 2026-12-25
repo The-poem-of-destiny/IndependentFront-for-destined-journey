@@ -18,6 +18,8 @@ const hidden = new Set([
   'noscript',
   'updatevariable',
   'jsonpatch',
+  'character_updates',
+  'event_trigger',
   'think',
   'charthink',
   'charsheet',
@@ -140,7 +142,7 @@ function project(
     }
     cursor = tags.lastIndex = end + 1;
     if (hiddenTag(name)) {
-      if (!close && source[end - 1] !== '/') {
+      if (!close && source[end - 1] !== '/' && name !== 'event_trigger') {
         // 名称只可能来自上面的固定白名单。未闭合时不展示内部内容。
         const stop = new RegExp('</\\s*' + name + '\\s*>', 'ig');
         stop.lastIndex = cursor;

@@ -173,11 +173,17 @@ function summaryBackground(
   const { selected } = selectLore(
     // 含动态模板的资料依赖剧情当时的状态。不能传出源码或以今日状态代算旧事。
     card.lore.filter(
-      (e) => e.position !== 4 && e.id !== card.projection && !e.content.includes('<%'),
+      (e) =>
+        (explicit || !e.nsfw) &&
+        e.position !== 4 &&
+        e.id !== card.projection &&
+        !e.content.includes('<%'),
     ),
     [text],
     {},
     (id, source) => expand(id, applyNsfwMode(source, explicit)),
+    [],
+    { location: '', recentText: text },
   );
   selected.sort((a, b) => b.entry.order - a.entry.order).reverse();
   const group = (position: 0 | 1) =>

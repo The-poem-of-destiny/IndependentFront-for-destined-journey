@@ -7,7 +7,8 @@ import { getRandomEventPack } from '@engine/random-events/random-event-runtime';
 import { buildRandomEventOffer } from '@engine/random-events/random-event-context';
 import { armFirstVisitEvent, rollRandomEvents } from '@engine/random-events/random-event-scheduler';
 import { resolveRandomEventPlaceKey } from '@engine/random-events/random-event-snapshot';
-import { getSeason, getTimeOfDay, GAME_EPOCH_YEAR } from '@engine/time/time-system';
+import { getSeason, getTimeOfDay } from '@engine/time/time-system';
+import { floorEventDay, type EventState } from '@engine/turn/event-receipt';
 import { row, visible } from '@engine/turn/actions/shared';
 import { turnScene } from './turn-overview';
 
@@ -16,10 +17,8 @@ export function floorEventContext(floor: Floor) {
   const { stat, runtime } = floor.data;
   const { time, location } = turnScene(floor.data, (str) => str ?? '');
   if (!time) return;
-  const date = new Date(0);
-  date.setUTCFullYear(time.year, time.month - 1, time.day);
-  if (date.getUTCMonth() !== time.month - 1) return;
-  const day = (date.getTime() - Date.UTC(GAME_EPOCH_YEAR, 0, 1)) / 86400000;
+  const day = floorEventDay(time);
+  if (day === undefined) return;
   const level = row(stat.主角).等级;
   const ctx: RandomEventRollContext = {
     locationPath: location,
@@ -44,7 +43,8 @@ export function floorEventContext(floor: Floor) {
 export function floorEventOffers(
   floor: Floor,
   frequency: number,
-  previous?: { flags: RandomEventSaveFlags; day: number },
+  previous?: EventState,
+  enabled = true,
 ) {
   const { config, defs } = getRandomEventPack();
   if (!defs.length) return;
@@ -52,15 +52,22 @@ export function floorEventOffers(
   if (!context) return;
   const { day, ctx } = context;
   if (previous) {
+    const offer = previous.disabled
+      ? []
+      : buildRandomEventOffer(defs, config, previous.flags, ctx, previous.day);
     return {
-      ...previous,
-      offer: buildRandomEventOffer(defs, config, previous.flags, ctx, previous.day),
+      state: previous,
+      offer: offer.filter(({ name }) => previous.offered?.includes(name) ?? true),
     };
+  }
+  if (!enabled) {
+    if (context.flags.lastRollDay === undefined) return;
+    return { state: { flags: context.flags, day, offered: [], disabled: true }, offer: [] };
   }
   const args = { saveSeed: floor.saveId, currentDay: day, frequency };
   let flags = rollRandomEvents(defs, config, context.flags, ctx, args) ?? context.flags;
   if (ctx.placeKey)
     flags = armFirstVisitEvent(defs, flags, ctx, { ...args, placeKey: ctx.placeKey }) ?? flags;
   const offer = buildRandomEventOffer(defs, config, flags, ctx, day);
-  return { flags, day, offer };
+  return { state: { flags, day, offered: offer.map(({ name }) => name) }, offer };
 }
