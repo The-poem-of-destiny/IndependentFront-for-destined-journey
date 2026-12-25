@@ -29,7 +29,7 @@
  *    全部同口径走默认端点，不必各自判来源；用户覆写层的失效 id 仍原样到达本解析器 → stale-binding。
  */
 import type { ApiEndpoint } from '@engine/types/types';
-import type { LlmDefaultParameters } from '@engine/types/types-api';
+import { DEFAULT_LLM_TIMEOUT_MS, type LlmDefaultParameters } from '@engine/types/types-api';
 import { coerceTransportMode } from '@engine/api/source-config';
 import { detach } from '../stores/db-write';
 
@@ -171,8 +171,8 @@ export function buildApiEndpoints(apiPool: readonly unknown[]): ApiEndpoint[] {
         apiKey: entry.apiKey || '',
         defaultModel: entry.defaultModel || entry.model || '', // ← 关键：ApiEntry.model → ApiEndpoint.defaultModel
         models: entry.models || [],
-        timeout: entry.timeout ?? 60000,
-        timeoutMs: entry.timeoutMs ?? entry.timeout ?? 60000,
+        timeout: entry.timeoutMs ?? entry.timeout ?? DEFAULT_LLM_TIMEOUT_MS,
+        timeoutMs: entry.timeoutMs ?? entry.timeout ?? DEFAULT_LLM_TIMEOUT_MS,
         kind: 'llm',
         protocol: entry.protocol ?? 'openai-chat',
         bodyOverrides: entry.bodyOverrides ?? {},

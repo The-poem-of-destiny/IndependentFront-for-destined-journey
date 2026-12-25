@@ -16,9 +16,39 @@ const local = {
 };
 const remote = { ...local, id: 'remote', apiKey: 'secret', baseUrl: 'https://example.test/v1' };
 const messages = [{ role: 'user' as const, content: '测试' }];
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('新档模型连接', () => {
+  it.each([
+    [undefined, 600_000],
+    [45_000, 45_000],
+  ])('对话超时设置为 %s 时，等待到第 %i 毫秒才取消请求', async (timeoutMs, expected) => {
+    vi.useFakeTimers();
+    const aborted = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal!.addEventListener('abort', () => {
+            aborted();
+            reject(new Error('请求已取消'));
+          });
+        }),
+    );
+    const { transport, ...config } = createTurnClient([{ ...local, timeoutMs }]);
+    const attempt = expect(
+      transport({ ...config, messages }, new AbortController().signal, vi.fn()),
+    ).rejects.toThrow(/超时/u);
+    await vi.advanceTimersByTimeAsync(expected - 1);
+    expect(aborted).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await attempt;
+    expect(aborted).toHaveBeenCalledOnce();
+  });
+
   it('响应式设置跳过检索源，直接使用 Ollama 兼容端点，记录实际采样且不记录凭据', async () => {
     const pool = reactive([{ kind: 'embedding' }, local, remote]);
     const { transport, ...config } = createTurnClient(pool);

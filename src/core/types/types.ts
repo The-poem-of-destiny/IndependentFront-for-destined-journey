@@ -4,10 +4,11 @@
  * v4: 多 Agent 引擎架构 — 新增角色/记忆/剧情/存档/Agent 管线类型
  */
 
-// Q-11：本文件唯一的**运行时** import。field-enums 自己零 import（叶子模块），
+// Q-11：field-enums 自己零 import（叶子模块），
 // 所以这条边不成环。品质集合是铁律 5 指定的中文枚举 SSOT，`QualityLevel` /
 // `QUALITY_RANK` / `QUALITY_BY_RANK` 一律从它派生，不再手抄第二份。
 import { RARITY_LEVELS, type Rarity } from '../content/field-enums';
+import { DEFAULT_LLM_TIMEOUT_MS } from './types-api';
 
 import type { GameTime } from '../time/time-system';
 // type-only 单向边：types-image.ts **不 import 本文件**（图像子系统的类型全部自持），
@@ -907,7 +908,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',
     model: 'gpt-3.5-turbo',
-    timeout: 60000,
+    timeout: DEFAULT_LLM_TIMEOUT_MS,
   },
   apiMode: 'single',
   activePresetId: null,

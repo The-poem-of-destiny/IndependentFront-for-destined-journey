@@ -1,7 +1,7 @@
 import { getDatabase } from '@engine/persistence/database';
 import type { ApiEndpoint } from '@engine/types/types';
 import type { ApiTransportMode } from '@engine/types/types-api';
-import { coerceTransportMode } from '@engine/api/source-config';
+import { coerceTransportMode, defaultApiTimeoutMs } from '@engine/api/source-config';
 
 type AppDatabase = ReturnType<typeof getDatabase>;
 
@@ -97,6 +97,7 @@ function readEntries(settings: Record<string, unknown>): StoredApiEntry[] {
 
 export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
   const kind = entry.apiType === 'chat' ? 'llm' : entry.apiType;
+  const timeoutMs = defaultApiTimeoutMs(kind);
   const protocol =
     kind === 'embedding'
       ? 'openai-embeddings'
@@ -111,8 +112,8 @@ export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
     apiKey: entry.apiKey,
     defaultModel: entry.model,
     models: [...entry.models],
-    timeout: 60000,
-    timeoutMs: 60000,
+    timeout: timeoutMs,
+    timeoutMs,
     kind: kind === 'image' ? undefined : kind,
     protocol: kind === 'image' ? undefined : protocol,
     bodyOverrides: {},

@@ -797,6 +797,17 @@ describe('buildAgentConfigs — combat 侧链装配', () => {
 });
 
 describe('buildAgentConfigs / buildEndpoints —— Delta 会话两个配置面（T4）', () => {
+  it.each([
+    [undefined, 600_000],
+    [45_000, 45_000],
+  ])('正文沿用连接超时设置 %s，缺省时等待十分钟', (timeoutMs, expected) => {
+    const pipeline = makePipeline({}, { apiPool: [{ id: 'ep1', model: 'm', timeoutMs }] });
+    const configs = (pipeline as any).buildAgentConfigs({});
+    expect(configs.find((config: AgentConfig) => config.agentId === 'story').timeout).toBe(
+      expected,
+    );
+  });
+
   it('buildAgentConfigs 把覆写层 tailPrompt 灌进 AgentConfig', () => {
     const pipeline = makePipeline();
     const settings = (pipeline as any).settings.settings;

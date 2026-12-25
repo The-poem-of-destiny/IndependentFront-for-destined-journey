@@ -1,15 +1,18 @@
-import type {
-  ApiProtocol,
-  ApiSource,
-  ApiSourceKind,
-  ApiTransportMode,
-  JsonObject,
-  JsonValue,
-  LlmDefaultParameters,
+import {
+  DEFAULT_LLM_TIMEOUT_MS,
+  type ApiProtocol,
+  type ApiSource,
+  type ApiSourceKind,
+  type ApiTransportMode,
+  type JsonObject,
+  type JsonValue,
+  type LlmDefaultParameters,
 } from '../types/types-api';
 import { normalizeHeaderOverrides } from './header-overrides';
 
-const DEFAULT_API_TIMEOUT_MS = 60_000;
+export function defaultApiTimeoutMs(kind: ApiSourceKind | 'image'): number {
+  return kind === 'llm' ? DEFAULT_LLM_TIMEOUT_MS : 60_000;
+}
 
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -158,7 +161,7 @@ export function parseApiSource(input: unknown): ApiSource {
   if (!Array.isArray(modelsRaw) || modelsRaw.some((model) => typeof model !== 'string')) {
     throw new ApiSourceValidationError('models must be an array of strings');
   }
-  const timeoutMs = input.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const timeoutMs = input.timeoutMs ?? defaultApiTimeoutMs(kind);
   if (!Number.isSafeInteger(timeoutMs) || (timeoutMs as number) <= 0) {
     throw new ApiSourceValidationError('timeoutMs must be a positive integer');
   }
