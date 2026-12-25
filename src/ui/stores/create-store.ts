@@ -811,9 +811,10 @@ export const useCreateStore = defineStore('create', () => {
   async function loadCreationBooks(): Promise<WorldBook[]> {
     const wb = useWorldBookStore();
     await Promise.all([wb.init(), ensureContentRegistryLoaded()]);
-    if (turnSource !== 'pinned' || getActivePackPayload()) {
-      return loadWorldBooksWithFallback(wb.books);
-    }
+    const pack = getActivePackPayload();
+    if (pack) return wb.books.length ? wb.books : [...(pack.worldBooks ?? [])];
+    if (isProtectedContentInstalled()) throw new Error('请先解锁内容包');
+    if (turnSource !== 'pinned') return loadWorldBooksWithFallback(wb.books);
     const local = await loadBuiltInWorldBooks();
     if (!local.length) throw new Error('本机原卡的世界书加载失败，请重试');
     return [
@@ -836,7 +837,7 @@ export const useCreateStore = defineStore('create', () => {
       migrateCharacterSelections();
       systemCoreEntries.value = books
         .filter((b) => b.partition === 'system_core')
-        .flatMap((b) => b.entries);
+        .flatMap((b) => b.entries.filter((entry) => !entry.extra?.turn?.withCores));
       characterEntries.value = books
         .filter((b) => b.partition === 'character')
         .flatMap((b) =>
@@ -1080,7 +1081,8 @@ export const useCreateStore = defineStore('create', () => {
     const groups: Record<string, CatalogItem[]> = Object.create(null);
     const used = new Set<string>();
     for (const item of pool) {
-      const group = (item.category === 'equipment' && item.tag?.[0]) || item.type || '其他';
+      const group =
+        item.group || (item.category === 'equipment' && item.tag?.[0]) || item.type || '其他';
       // 不同版本的同名装备可能共用 id，选择、删除和恢复草稿都需要区分它们。
       let id = item.id;
       for (let i = 2; used.has(id); i++) id = `${item.id}#${i}`;
@@ -1090,8 +1092,7 @@ export const useCreateStore = defineStore('create', () => {
     return groups;
   }
 
-  // 楼层模式先使用已加载目录，只有缺失的分类才回落到原始分组文件。
-  // 不等待外部仓库响应，不能让技能加载阻塞已可用的装备、物品。
+  // 正式楼层只用当前包，空池不得从另一版本的仓库补入内容。
   let selectionRevision = 0;
   function warmSelectionCatalog() {
     const revision = ++selectionRevision;
@@ -1103,7 +1104,10 @@ export const useCreateStore = defineStore('create', () => {
       pool: CatalogItem[] = [],
     ) {
       target.value = groupSelectionPool(pool);
-      if (!pool.length) {
+      if (
+        !pool.length &&
+        (!turnCardEnabled || (turnSource === 'pinned' && !getActivePackPayload()))
+      ) {
         missing.push(
           loadGroupedCatalog(`${category}s`, category).then((groups) => {
             if (revision === selectionRevision) target.value = groups;

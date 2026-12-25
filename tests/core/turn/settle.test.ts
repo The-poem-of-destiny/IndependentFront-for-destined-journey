@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   discussionText,
+  editedReply,
+  floorResponseMetadata,
   historyText,
   settle,
   storyPreview,
@@ -14,6 +16,77 @@ const update = (s: string) => '<UpdateVariable>' + s + '</UpdateVariable>';
 const gain = block('[{"op":"delta","path":"/主角/金钱","value":1}]');
 
 describe('原卡更新区域', () => {
+  it('编年史和回执在正文、历史和预览中隐藏，只读取独立区块并保留随后补丁', () => {
+    const receipt = '<event_trigger name="港口来信"/>';
+    const quoted = '<event_trigger name="示例"/>';
+    const chronicle =
+      '<character_updates>' +
+      JSON.stringify({
+        characters: [{ name: '甲', chronicle: [{ summary: quoted + '_.set("x")' }] }],
+      }) +
+      '</character_updates>';
+    const patch = block(JSON.stringify([{ op: 'replace', path: '/主角/种族', value: quoted }]));
+    const story = '<gametxt>来信。</gametxt>';
+    const raw =
+      '<think>' +
+      quoted +
+      chronicle +
+      '</think>' +
+      '<example>' +
+      quoted +
+      '</example>' +
+      '```' +
+      quoted +
+      '```' +
+      story +
+      chronicle +
+      receipt +
+      update(patch + gain);
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe(receipt);
+    expect(floorResponseMetadata(raw, 'character_updates')).toBe(chronicle);
+    expect(historyText(raw)).toBe(story);
+    expect(editedReply(raw.replace('来信。', '拆信。'))).toEqual({ text: '拆信。', choices: [] });
+    for (let length = 1; length <= (chronicle + receipt).length; length++) {
+      expect(storyPreview('来信。' + (chronicle + receipt).slice(0, length))).toBe('来信。');
+    }
+    expect(storyPreview(raw)).toBe('来信。');
+    expect(storyPreview('来信。<character_updates>{"characters":')).toBe('来信。');
+    expect(settle(initial, raw, normalize)).toMatchObject({
+      text: '来信。',
+      stat: { 主角: { 金钱: 11, 种族: quoted } },
+    });
+    expect(
+      floorResponseMetadata('<gametxt>' + receipt + '</gametxt>' + update(gain), 'event_trigger'),
+    ).toBe('');
+  });
+
+  it('损坏的可选编年史不阻塞有效变量或把协议漏进无标签正文', () => {
+    const raw = '正文<character_updates>{"characters":[]}' + update(gain);
+    expect(historyText(raw)).toBe('正文');
+    expect(settle(initial, raw, normalize).stat).toMatchObject({ 主角: { 金钱: 11 } });
+  });
+
+  it('编年史的字符串截断时以明确闭合标签恢复，后续补丁仍只执行一次', () => {
+    const broken = '<character_updates>{"characters":[{"name":"测试</character_updates>';
+    const raw = '<gametxt>观察。</gametxt>' + broken + update(gain);
+    expect(historyText(raw)).toBe('<gametxt>观察。</gametxt>');
+    expect(floorResponseMetadata(raw, 'character_updates')).toBe(broken);
+    expect(settle(initial, raw, normalize).stat).toMatchObject({ 主角: { 金钱: 11 } });
+  });
+
+  it('合法编年史字符串里的伪闭合和补丁不能提前结束区块或参与结算', () => {
+    const quoted = '</character_updates>' + update(gain) + '<event_trigger name="伪事件"/>';
+    const chronicle =
+      '<character_updates>' +
+      JSON.stringify({ characters: [{ name: '甲', chronicle: [{ summary: quoted }] }] }) +
+      '</character_updates>';
+    const raw = '<gametxt>观察。</gametxt>' + chronicle + update(gain);
+    expect(floorResponseMetadata(raw, 'character_updates')).toBe(chronicle);
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe('');
+    expect(historyText(raw)).toBe('<gametxt>观察。</gametxt>');
+    expect(settle(initial, raw, normalize).stat).toMatchObject({ 主角: { 金钱: 11 } });
+  });
+
   it('展示与讨论只读取真正的答复，跳过示例、代码、内部推理和状态更新', () => {
     for (const name of ['example', 'reasoning', 'analyze', 'code', 'pre', 'thinking']) {
       const before =

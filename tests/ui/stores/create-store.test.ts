@@ -2054,7 +2054,7 @@ describe('原卡楼层建档', () => {
     expect(restored.creationPreset).toBeUndefined();
   });
 
-  it('优先采用内容包目录，同名同 id 装备可独立选择，缺少的技能才加载远程分组', async () => {
+  it('只采用包内目录，同名装备可独立选择，空技能池不混入外部仓库', async () => {
     const { getContentRegistry, ensureContentRegistryLoaded } =
       await import('../../../src/ui/stores/content-store');
     await ensureContentRegistryLoaded();
@@ -2079,9 +2079,18 @@ describe('原卡楼层建档', () => {
     store.activeCategory = 'item';
     expect(store.filteredPool).toEqual(FIXTURE_ITEM_POOL);
     store.activeCategory = 'skill';
-    await vi.waitFor(() => expect(store.filteredPool[0]?.name).toBe('占位技'));
-    expect(fallback).toHaveBeenCalledTimes(1);
-    expect(fallback).toHaveBeenCalledWith(expect.stringMatching(/\/skills\.json$/));
+    expect(store.filteredPool).toEqual([]);
+    expect(fallback).not.toHaveBeenCalled();
+    setContentRegistry({
+      ...getContentRegistry(),
+      catalog: {
+        ...FIXTURE_CATALOG,
+        skillPool: [{ ...first, category: 'skill', name: '照明', group: '学派甲' }],
+      },
+    });
+    await store.initContent(true);
+    expect(store.filteredPool[0]?.name).toBe('照明');
+    expect(store.subCategories).toEqual(['学派甲']);
   });
 
   it('快速重复提交只建一个楼层档，回调成功后再清草稿', async () => {
@@ -2226,7 +2235,9 @@ describe('原卡楼层建档', () => {
     setContentRegistry({ ...getContentRegistry(), characters: [native] });
     installRuntimePack({ worldBooks: books, characters: [native] } as unknown as ContentPack, true);
     expect(useWorldBookStore().books).toHaveLength(2);
+    vi.mocked(fetch).mockClear();
     await store.loadWorldBookEntries();
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/data/worldbooks/'));
     expect(useWorldBookStore().books).toHaveLength(2);
     expect(store.coreCatalogStatus).toBe('loaded');
     expect(store.characterEntries.map((e) => e.uid)).toEqual(['npc2']);

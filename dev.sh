@@ -21,12 +21,12 @@ echo
 
 # ------------------------------------------------------------------
 # 内容仓模式（内容-引擎分离波 4，D14）。
-# 默认自动启用：兄弟目录 ../fated_poem_independent_assets/data 存在就进内容仓模式。
-# --no-content 强制退回占位模式；--content 为历史兼容参数（等价默认行为）。
+# 默认使用已安装的包，仅 --content 启用相邻内容仓。--no-content 优先。
 # 已显式设置的 POEM_CONTENT_DIR 永远优先，不覆盖。
-NO_CONTENT=""
+NO_CONTENT=1
 for arg in "$@"; do
-  if [ "$arg" = "--no-content" ]; then NO_CONTENT=1; fi
+  if [ "$arg" = "--no-content" ]; then NO_CONTENT=1; break; fi
+  if [ "$arg" = "--content" ]; then NO_CONTENT=""; fi
 done
 
 if [ -z "${POEM_CONTENT_DIR:-}" ] && [ -z "$NO_CONTENT" ]; then

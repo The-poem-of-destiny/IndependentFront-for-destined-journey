@@ -3,6 +3,11 @@ import Dexie from 'dexie';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FloorStore } from '@engine/turn/floor-store';
+import {
+  installRandomEventPack,
+  resetRandomEventRuntime,
+} from '@engine/random-events/random-event-runtime';
+import { DEFAULT_RANDOM_EVENT_CONFIG } from '@engine/types/types-random-events';
 import type { CardPrompt } from '@engine/turn/prompt/types';
 import type { PluginRecord } from '@engine/types/types-plugin';
 import { floorSupplements } from '@ui/lib/floor-supplements';
@@ -98,10 +103,60 @@ beforeEach(async () => {
   }, id);
 });
 afterEach(async () => {
+  resetRandomEventRuntime();
   resetPluginRunSignalsForTest();
   vi.unstubAllGlobals();
   store.close();
   await Dexie.delete(name);
+});
+
+it('首访只提供当前候选，讨论、停用和停用时生成的楼层重抽都不补发', async () => {
+  installRandomEventPack({
+    config: DEFAULT_RANDOM_EVENT_CONFIG,
+    defs: [
+      {
+        name: '初至渡口',
+        trigger: { type: 'first_visit', scope: { anyOf: ['渡口'] } },
+        brief: '初到{{place}}。',
+        detail: '来自包的演绎说明',
+        priority: 5,
+      },
+    ],
+  });
+  const settings = useSettingsStore().settings;
+  settings.randomEventsEnabled = true;
+  const parent = (await store.branch(id))!;
+  parent.floor.data.stat.世界 = { 地点: '沿海-渡口', 时间: '纪元488年-1月-2日-星期一-8:00' };
+  const build = floorSupplements(card);
+  const active = await build(parent, '进城', signal, false);
+  expect(active.events?.map((item) => JSON.parse(item))).toContainEqual({
+    候选事件: [
+      {
+        name: '初至渡口',
+        forced: true,
+        priority: 5,
+        brief: '初到渡口。',
+        detail: '来自包的演绎说明',
+      },
+    ],
+  });
+  expect(active.eventState).toMatchObject({ day: 1, offered: ['初至渡口'] });
+  expect(JSON.stringify(active.eventState)).not.toContain('来自包的演绎说明');
+  expect(
+    (await floorSupplements({ ...card, discussion: true })(parent, '讨论', signal, false)).events,
+  ).toEqual([]);
+  settings.randomEventsEnabled = false;
+  expect((await build(parent, '进城', signal, { eventState: active.eventState })).events).toEqual(
+    active.events,
+  );
+  parent.floor.data.runtime.meta = { randomEvents: active.eventState!.flags };
+  const disabled = await build(parent, '进城', signal, false);
+  expect(disabled.events).toEqual([]);
+  expect(disabled.eventState).toMatchObject({ disabled: true, offered: [] });
+  settings.randomEventsEnabled = true;
+  expect((await build(parent, '进城', signal, { eventState: disabled.eventState })).events).toEqual(
+    [],
+  );
 });
 
 it('主请求和预览均按当前档的工坊核心投影名称，停用或卸载后不再提供', async () => {

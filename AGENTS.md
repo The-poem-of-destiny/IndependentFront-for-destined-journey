@@ -607,7 +607,7 @@ bash scripts/notify.sh "<Phase名称> 完成!" "<关键指标>"
 
 > 详细记录见 `docs/CHANGELOG.md`。架构变更同步更新下方架构图。
 
-开发与发行共用 `src/ui/components/game/GamePage.vue`。本机固定资料用 `npm run dev:card`，验证已安装的内容包用 `npm run dev:pack`。两种来源均通过 `src/core/turn/` 读写楼层，首页和游戏内共用存档管理。长档仍待单独验收。
+开发与发行共用 `src/ui/components/game/GamePage.vue`。`npm run dev` 和 `npm run dev:pack` 默认使用已安装的内容包。创角与回合共用包内 `worldBooks`，运行资料不再携带世界书快照。仅在未装包时通过 `npm run dev:card` 使用本机对照资料。两种入口均通过 `src/core/turn/` 读写楼层，首页和游戏内共用存档管理。长档仍待单独验收。
 
 原有面板通过 `src/ui/lib/use-floor-surface.ts` 接到当前分支。功能入口和复验见[原界面逐项验收](docs/reference/original-ui-on-floors.md)。不再按资料来源或进入设置前的页面选择另一套游戏界面。玩家在新建角色过程中进入设置，只能调整默认预设与创角连接，不能改动返回游戏所需的存档上下文。
 

@@ -10,6 +10,21 @@ import { loadReferenceRules } from '@ui/lib/turn-rules';
 function pack(runtime?: TurnPresetCatalog['runtime']): ContentPack {
   return {
     packId: 'test',
+    worldBooks: [
+      {
+        partition: 'variable',
+        entries: [
+          {
+            uid: 'sample:variable/view',
+            key: [],
+            keysecondary: [],
+            enabled: true,
+            content: '测试展示',
+            extra: { turn: { projection: true } },
+          },
+        ],
+      },
+    ],
     turnPresets: { items: [], defaultId: 'test', runtime },
   } as unknown as ContentPack;
 }

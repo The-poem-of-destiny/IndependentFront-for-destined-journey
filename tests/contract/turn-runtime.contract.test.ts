@@ -11,6 +11,8 @@ import { createTurnTransport } from '@engine/turn/transport';
 import { TurnSession, type TurnClient } from '@engine/turn/session';
 import { openReference } from '@engine/turn/replay';
 import { loadReferenceRules } from '@ui/lib/turn-rules';
+import { floorResponseMetadata } from '@engine/turn/settle';
+import { parseCharacterUpdates } from '@engine/character/character-updates';
 import {
   loadPresetEditor,
   savePreset,
@@ -38,6 +40,15 @@ it.skipIf(!payload?.turnPresets?.runtime)(
     try {
       installRuntimePack(payload, true);
       const rules = await loadReferenceRules();
+      expect(JSON.parse(payload!.turnPresets!.runtime!.sample).prompt.lore).toEqual([]);
+      const catalog = new Map(
+        payload!.worldBooks!.flatMap((book) => book.entries.map((e) => [e.uid, e] as const)),
+      );
+      for (const entry of rules.prompt!.lore) {
+        expect(catalog.get(entry.uid!)?.content.replace(/\r\n?/g, '\n') === entry.content).toBe(
+          true,
+        );
+      }
       const original = openReference(rules).data;
       original.runtime.generationMode = 'direct_cached';
       await store.start(saveId, original);
@@ -76,10 +87,33 @@ it.skipIf(!payload?.turnPresets?.runtime)(
         client,
       };
       const { prompt } = await session.prepare(args);
+      const hasMarker = (messages: { content: string }[], tag: string) =>
+        messages.some((m) => m.content.includes(tag));
+      expect(hasMarker(prompt.request.messages, '<character_updates>')).toBe(true);
+      expect(hasMarker(prompt.request.messages, '<event_trigger name=')).toBe(false);
+      const event = payload!.randomEvents?.defs[0] ?? { name: '测试事件', brief: '旅人抵达城门' };
+      const nameOfEvent = event.name;
+      client.supplements = async () => ({
+        events: [
+          JSON.stringify({ 候选事件: [{ name: nameOfEvent, brief: event.brief, forced: false }] }),
+        ],
+        eventState: {
+          day: 1,
+          offered: [nameOfEvent],
+          flags: { pending: [{ name: nameOfEvent, brief: event.brief, priority: 1, armedDay: 1 }] },
+        },
+      });
+      const offered = await session.prepare(args);
+      expect(hasMarker(offered.prompt.request.messages, '<event_trigger name=')).toBe(true);
       const tool = prompt.request.outputTool;
       if (option) expect(!!tool).toBe(true);
       const raw =
-        '<gametxt>一行离线正文。</gametxt><UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>' +
+        '<gametxt>一行离线正文。</gametxt>' +
+        '<character_updates>{"characters":[{"name":"测试旅人","chronicle":[{"title":"进城","summary":"抵达城门。","importance":7,"time":{"kind":"this_turn"}}]}]}</character_updates>' +
+        '<event_trigger name="' +
+        nameOfEvent +
+        '"/>' +
+        '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/主角/金钱","value":27}]</JSONPatch></UpdateVariable>' +
         (tool?.until ?? '');
       const response = () =>
         Response.json({
@@ -118,6 +152,14 @@ it.skipIf(!payload?.turnPresets?.runtime)(
       const first = (await store.branch(saveId))!;
       const data = first.floor.data;
       expect(data.text).toBe('一行离线正文。');
+      expect(data.stat).toMatchObject({ 主角: { 金钱: 27 }, 事件: original.stat.事件 });
+      expect(data.runtime.meta).toMatchObject({
+        randomEvents: { fired: { [nameOfEvent]: { count: 1 } } },
+      });
+      expect(
+        parseCharacterUpdates(floorResponseMetadata(data.raw, 'character_updates')).updates[0]
+          ?.chronicle,
+      ).toMatchObject([{ title: '进城', importance: 7 }]);
       expect(data.runtime).toMatchObject({
         request: { messages: [] },
         template: { macros: {} },

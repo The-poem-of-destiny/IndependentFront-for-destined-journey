@@ -52,6 +52,7 @@ import ImageSection from './image/ImageSection.vue';
 import DataSection from './DataSection.vue';
 import TurnPresetPanel from './TurnPresetPanel.vue';
 import { turnCardEnabled } from '@ui/lib/turn-route';
+import { isSceneImageGenerationPaused } from '@ui/lib/scene-image-availability';
 import { turnSettingsScope } from './turn-settings-scope';
 import DeveloperSection from './DeveloperSection.vue';
 
@@ -147,7 +148,9 @@ const navItems = computed(() =>
 );
 
 // 旧快捷入口、已挂载时的分区请求以及内容包切换都经过相同的可见性判断。
+const imagesPaused = isSceneImageGenerationPaused();
 function availableSection(section: Section): Section {
+  if (section === 'image' && imagesPaused) return 'api';
   if (navItems.value.some(({ key }) => key === section)) return section;
   if (cardSettings.value) return 'turn-preset';
   return section === 'turn-preset' && !hasTurnPresets.value ? 'content-pack' : 'agent';
@@ -318,6 +321,8 @@ onMounted(() => {
           :key="item.key"
           class="nav-item"
           :class="{ 'nav-active': activeSection === item.key }"
+          :disabled="item.key === 'image' && imagesPaused"
+          :title="item.key === 'image' && imagesPaused ? '配图暂未开放' : undefined"
           @click="selectSection(item.key)"
         >
           <span class="nav-icon"><i :class="item.icon" aria-hidden="true"></i></span>
@@ -550,7 +555,11 @@ onMounted(() => {
     border-color var(--theme-transition-fast);
   text-align: left;
 }
-.nav-item:hover {
+.nav-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.nav-item:hover:not(:disabled) {
   background: var(--theme-tab-hover-bg);
   color: var(--theme-text-primary);
 }

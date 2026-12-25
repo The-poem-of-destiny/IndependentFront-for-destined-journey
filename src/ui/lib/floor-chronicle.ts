@@ -1,6 +1,7 @@
 import { toRaw } from 'vue';
 import { authorChronicle, turnChronicle } from '@engine/character/character-chronicle';
 import { parseCharacterUpdates } from '@engine/character/character-updates';
+import { floorResponseMetadata } from '@engine/turn/settle';
 import type { CharacterState } from '@engine/types/types';
 import type { CharacterChronicleEntry } from '@engine/types/types-character';
 import type { FloorUI } from './floor-ui';
@@ -24,9 +25,12 @@ export async function floorChronicle(
   for (const [index, message] of (floor.view?.history ?? []).entries()) {
     if (index >= beforeIndex || cancelled()) break;
     if (message.kind === 'local') continue;
-    const update = parseCharacterUpdates(message.data.raw).updates.find(
-      (u) => u.name === character.name,
+    const parsed = parseCharacterUpdates(
+      floorResponseMetadata(message.data.raw, 'character_updates'),
     );
+    const update = parsed.updates.find((u) => u.name === character.name);
+    // 新协议明确声明本轮无经历时，不再把单纯提及姓名的句子算作角色亲历。
+    if (parsed.present && !parsed.warnings.length && !update?.chronicle.length) continue;
     const body = splitSceneImageSegments(floorStory(filter(message.data.text)).content)
       .map((part) => (part.kind === 'text' ? part.text : ''))
       .join('');

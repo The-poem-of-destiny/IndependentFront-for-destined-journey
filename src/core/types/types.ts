@@ -60,6 +60,7 @@ export interface WorldBookEntry {
   uid: string; // 全局唯一命名空间标识：namespace:partition/slug
   name: string; // 条目名称（对应 ST 的 comment）
   content: string; // 注入正文
+  constant?: boolean; // 原书常驻标记，旧目录可能缺省
   enabled: boolean; // 开关（false 时该条目对所有 agent 都不注入）
   key: string[]; // 关键词
   keysecondary: string[]; // 辅助关键词
@@ -71,6 +72,8 @@ export interface WorldBookEntry {
    * 目前只有创意工坊一种来源；未来其它来源在此并列加字段，不改 WorldBookEntry 顶层形状。
    */
   extra?: {
+    /** 内容包编译的楼层位置与核心附属规则。用户修改不授予模板权限。 */
+    turn?: { depth?: number; projection?: boolean; withCores?: string[] };
     workshop?: {
       projectId: string;
       projectName: string;

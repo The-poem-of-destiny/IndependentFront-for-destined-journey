@@ -28,12 +28,11 @@ echo.
 :: "save as default" button appear (it is hidden unless the
 :: __POEM_CONTENT_DIR__ define is true).
 ::
-:: Default: AUTO-ENABLED -- if the sibling content repo exists, dev
-:: starts in content mode with no extra args. Pass --no-content to
-:: force placeholder mode (read-only, button hidden). --content is
-:: accepted for compatibility. A pre-set POEM_CONTENT_DIR env var
-:: always wins (no override).
-:: --no-content wins: skip auto-detect even if the sibling repo exists.
+:: Default: installed pack only. Use --content for local authoring.
+:: An explicit POEM_CONTENT_DIR still wins.
+set "NO_CONTENT=1"
+if /i "%~1"=="--content" set "NO_CONTENT="
+if /i "%~2"=="--content" set "NO_CONTENT="
 if /i "%~1"=="--no-content" set "NO_CONTENT=1"
 if /i "%~2"=="--no-content" set "NO_CONTENT=1"
 if not defined POEM_CONTENT_DIR if not defined NO_CONTENT (

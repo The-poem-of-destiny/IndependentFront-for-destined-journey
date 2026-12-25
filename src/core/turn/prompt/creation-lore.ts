@@ -1,4 +1,4 @@
-import { isNsfwEntry, nsfwEnabled } from '../../content/nsfw-filter';
+import { filterNsfwText, isNsfwEntry, nsfwEnabled } from '../../content/nsfw-filter';
 import { uidPartition } from '../../content/worldbook-uid';
 import type { WorldBookEntry } from '../../types/types';
 import { row } from '../actions/shared';
@@ -60,14 +60,19 @@ export function creationLore(
   const added: LoreEntry[] = [];
   const maxId = base.reduce((value, e) => Math.max(value, e.id), 0);
   const explicit = nsfwEnabled();
+  const fromPack = base.some((item) => item.uid);
   for (const [index, e] of entries.entries()) {
     if (e.extra?.workshop) continue;
     const partition = uidPartition(e.uid);
     const core = partition === 'system_core';
     // 人物目录的首尾标签没有关键词，不属于创角候选。
     if (!core && (partition !== 'character' || !e.key.some((k) => k.trim()))) continue;
-    const selected = core ? role.core?.uid === e.uid : enabled.has(e.uid) && !disabled.has(e.uid);
-    const native = nativeEntry(base, e);
+    const companions = e.extra?.turn?.withCores;
+    const selected = core
+      ? role.core?.uid === e.uid || !!companions?.includes(role.core?.uid ?? '')
+      : enabled.has(e.uid) && !disabled.has(e.uid);
+    // 包目录中的人物与核心仅在这里按档加入，不能按关键词误删同名的其他条目。
+    const native = fromPack ? undefined : nativeEntry(base, e);
     if (native === null) continue;
     const override = overrides?.[e.uid];
     if (!selected || (!explicit && isNsfwEntry(e)) || override === null) {
@@ -83,7 +88,7 @@ export function creationLore(
       plainText.set(id, override.text);
     }
 
-    const source = e.content.replace(/\r\n?/g, '\n');
+    const source = filterNsfwText(e.content).replace(/\r\n?/g, '\n');
     const content =
       override?.text !== undefined
         ? ''
@@ -91,8 +96,9 @@ export function creationLore(
     added.push({
       // 按目录位置分配，切换勾选不会使其余条目复用别人的编号。
       id,
+      ...(fromPack ? { uid: e.uid, dependsOn: e.extra?.lore?.dependsOn } : {}),
       order: override?.order ?? e.order,
-      constant: core || !!native?.constant,
+      constant: (core && !companions) || !!native?.constant,
       keys: override?.keys ?? e.key,
       secondary: override?.secondary ?? e.keysecondary,
       all: override?.all ?? e.selectiveLogic === 3,

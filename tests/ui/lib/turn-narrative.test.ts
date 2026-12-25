@@ -30,6 +30,8 @@ describe('原卡正文只读展示', () => {
     '<script>内部',
     '<recorder_thinking>内部',
     '<UpdateVariable>变量',
+    '<character_updates>{"characters":[',
+    '<event_trigger name="回执',
   ])('未收到闭合的 %s 不闪现', (suffix) => {
     expect(splitTurnNarrative('正文' + suffix, true)).toEqual([{ kind: 'story', text: '正文' }]);
   });
@@ -53,6 +55,14 @@ describe('原卡正文只读展示', () => {
 });
 
 describe('楼层可见文字', () => {
+  it('回看旧楼、润色或复制不会显示编年史 JSON 和事件回执', () => {
+    const raw =
+      '甲<character_updates>{"characters":[]}</character_updates><event_trigger name="回执"/>乙';
+    expect(floorStory(raw).content).toBe('甲乙');
+    expect(floorProse(raw)).toBe('甲乙');
+    expect(floorStory('甲<event_trigger name="回执">乙').content).toBe('甲乙');
+  });
+
   it('复制时保留卡片文字，排除图意、思考与分节标记', () => {
     const anchors = [
       '<item_info>剑</item_info>',

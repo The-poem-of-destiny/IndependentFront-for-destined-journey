@@ -48,7 +48,8 @@ const licenses = ['lodash', 'zod']
   .join('\n');
 const runtime = {
   apiVersion: 1,
-  sample: JSON.stringify(sample),
+  // 原卡仅提供运行机制和存档兼容数据。世界书只由内容包编译。
+  sample: JSON.stringify({ ...sample, prompt: { ...sample.prompt, lore: [] } }),
   module: '/*\n' + licenses + '\n*/\n' + chunks[0].code,
 };
 const raw = JSON.stringify(runtime);

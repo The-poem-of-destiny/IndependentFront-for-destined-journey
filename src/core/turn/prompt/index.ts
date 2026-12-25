@@ -25,6 +25,9 @@ import {
 import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
 import { renderFloorPluginPrompt } from '../../plugins/floor-plugin-prompt';
+import { filterNsfwText, nsfwEnabled } from '../../content/nsfw-filter';
+import { floorTime } from '../floor-context';
+import { row } from '../actions/shared';
 
 type Injection = TurnMessage & {
   should_scan: boolean;
@@ -177,12 +180,21 @@ export async function assemblePrompt(
         creationText,
       )
     : card.lore;
+  const world = row(parent.stat.世界);
   const { selected, sticky } = selectLore(
-    ignored.size ? lore.filter((entry) => !ignored.has(entry.id)) : lore,
+    lore.filter((entry) => !ignored.has(entry.id) && (!entry.nsfw || nsfwEnabled())),
     past.map((m) => m.content),
     state.sticky,
-    expand,
+    (id, content) => expand(id, filterNsfwText(content)),
     injections.filter((p) => p.should_scan).map((p) => p.content),
+    {
+      location: String(world.地点 ?? ''),
+      recentText: past
+        .slice(-2)
+        .map((m) => m.content)
+        .join('\n'),
+      gameTime: floorTime(String(world.时间 ?? '')) ?? undefined,
+    },
   );
   state.sticky = sticky;
   trace.sticky = sticky;
