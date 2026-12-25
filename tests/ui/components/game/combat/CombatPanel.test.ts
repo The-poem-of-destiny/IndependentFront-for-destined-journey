@@ -179,6 +179,25 @@ describe('CombatPanel 战斗中', () => {
     expect(wrapper.find('.resbar').exists()).toBe(true);
   });
 
+  it('同坐标（pos 相同）的多个单位在坐标轴上各自保持阵营/存活样式与错层纵向偏移', async () => {
+    const state = makeState();
+    state.units['理查德'].pos = 0;
+    state.units['骷髅兵'].pos = 0;
+    state.units['骷髅兵'].alive = false;
+    mockGame.combatState = state;
+    const wrapper = await mountPanel();
+
+    const boxes = wrapper.findAll('.unitbox');
+    expect(boxes).toHaveLength(2);
+    const allyBox = boxes.find((b) => b.text().includes('理查德'))!;
+    const enemyBox = boxes.find((b) => b.text().includes('骷髅兵'))!;
+    expect(allyBox.classes()).toContain('ally');
+    expect(allyBox.classes()).not.toContain('dead');
+    expect(enemyBox.classes()).toContain('enemy');
+    expect(enemyBox.classes()).toContain('dead');
+    expect(allyBox.attributes('style')).not.toBe(enemyBox.attributes('style'));
+  });
+
   it('主持人空闲（combatBusy=false）→ 渲染行动规划区；忙碌 → 显示「敌方行动中…」', async () => {
     mockGame.combatState = makeState({ pendingPlayerUnit: '理查德' });
     mockGame.combatPendingUnit = '理查德';

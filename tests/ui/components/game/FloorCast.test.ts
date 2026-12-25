@@ -271,4 +271,13 @@ describe('原面板的楼层操作', () => {
     await expect(pending).rejects.toThrow('已离开原楼层');
     expect(data().主角.背包.指环).toMatchObject({ 数量: 2, 描述: '旧指环' });
   });
+
+  it('重铸主角物品时优先使用 stat.主角.姓名，再回退 creation.name', async () => {
+    const { floor, ask, data } = setup(ItemsPanel);
+    (data().主角 as Record<string, unknown>).姓名 = '新主角名';
+    ask.mockResolvedValueOnce('{"描述":"改名后重铸"}');
+    await rewriteFloorEntry(floor, null, '背包', '指环', '改一下', new AbortController().signal);
+    const payload = JSON.parse(String((ask.mock.calls[0] as unknown[])[1]));
+    expect(payload.持有者).toBe('新主角名');
+  });
 });

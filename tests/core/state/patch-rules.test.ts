@@ -80,4 +80,44 @@ describe('validateStatePatch：静态形状', () => {
       validateStatePatch(patch({ op: 'update_character', target: 'characters.旅人' })),
     ).not.toThrow();
   });
+  it('P1-18: set/delta_hp/mp/sp 拒绝 NaN / Infinity / 非数字，remove_item 拒绝 <=0 / NaN / Infinity', () => {
+    for (const op of ['set_hp', 'set_mp', 'set_sp'] as const) {
+      expect(() =>
+        validateStatePatch(patch({ op, target: 'characters.旅人', value: Number.NaN })),
+      ).toThrow('有限数值');
+      expect(() =>
+        validateStatePatch(patch({ op, target: 'characters.旅人', value: Infinity })),
+      ).toThrow('有限数值');
+      expect(() =>
+        validateStatePatch(patch({ op, target: 'characters.旅人', value: '50' })),
+      ).toThrow('有限数值');
+    }
+    for (const op of ['delta_hp', 'delta_mp', 'delta_sp'] as const) {
+      expect(() =>
+        validateStatePatch(patch({ op, target: 'characters.旅人', amount: Number.NaN })),
+      ).toThrow('有限数值');
+      expect(() =>
+        validateStatePatch(patch({ op, target: 'characters.旅人', amount: -Infinity })),
+      ).toThrow('有限数值');
+      expect(() =>
+        validateStatePatch(patch({ op, target: 'characters.旅人', amount: '10' as any })),
+      ).toThrow('有限数值');
+    }
+    for (const badQty of [0, -2, Number.NaN, Infinity, '1']) {
+      expect(() =>
+        validateStatePatch(
+          patch({
+            op: 'remove_item',
+            target: 'characters.旅人',
+            value: { name: '药水', quantity: badQty },
+          }),
+        ),
+      ).toThrow('大于 0 的有限数值');
+    }
+    expect(() =>
+      validateStatePatch(
+        patch({ op: 'remove_item', target: 'characters.旅人', value: { name: '药水' } }),
+      ),
+    ).not.toThrow();
+  });
 });

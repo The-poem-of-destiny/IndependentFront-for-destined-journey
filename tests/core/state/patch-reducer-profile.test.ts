@@ -141,6 +141,52 @@ describe('档案域：变量 / 命运点', () => {
     expect(s.profile.variables.sys.计数).toBe(2);
     expect(s.profile.variables.profile).toBeUndefined();
   });
+
+  it('P2-26: set_variable profile.fp 校验有限数字并直写 profile.fp，不落伪变量', () => {
+    const s = state();
+    reduceStatePatch(s, p('set_variable', 'profile.fp', { value: 25 }), ctx(false));
+    expect(s.profile.fp).toBe(25);
+    expect(s.profile.variables.sys?.profile).toBeUndefined();
+    expect(() =>
+      reduceFatePointPatch(s.profile, p('set_variable', 'profile.fp', { value: Number.NaN }), {
+        clampSpend: false,
+      }),
+    ).toThrow('有限数字');
+    expect(s.profile.fp).toBe(25);
+
+    reduceFatePointPatch(s.profile, p('set_variable', 'profile.fp', { value: 18 }), {
+      clampSpend: false,
+      ledger: { reason: '覆写', id: 'tx-set', timestamp: 456 },
+    });
+    expect(s.profile.fp).toBe(18);
+    expect(s.profile.fpHistory).toContainEqual({
+      id: 'tx-set',
+      timestamp: 456,
+      amount: -7,
+      reason: '覆写',
+      balance: 18,
+      source: 'other',
+    });
+  });
+
+  it('P2-27: move_variable 目标路径含危险键或空白时抛错且不删源变量', () => {
+    const s = state();
+    expect(() =>
+      reduceVariablePatch(
+        s.profile,
+        p('move_variable', 'variables.sys.计数', { metadata: { toPath: 'sys.__proto__.bad' } }),
+      ),
+    ).toThrow('目标路径非法');
+    expect(s.profile.variables.sys.计数).toBe(1);
+
+    expect(() =>
+      reduceVariablePatch(
+        s.profile,
+        p('move_variable', 'variables.sys.计数', { metadata: { toPath: '   ' } }),
+      ),
+    ).toThrow('目标路径非法');
+    expect(s.profile.variables.sys.计数).toBe(1);
+  });
 });
 
 describe('档案域：任务 / 好感 / 新闻', () => {

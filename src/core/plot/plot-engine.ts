@@ -323,11 +323,17 @@ export async function postCheckPlot(
     }
   }
 
-  // 5. 如有世界线变动 → 级联传播
+  // 5. 如有世界线变动 → 级联传播并落库
   if (parsed.worldLineChanged && parsed.changeLevel !== 'minor') {
     const changedIds = eventsUpdated.filter((e) => e.worldLineChanged).map((e) => e.id);
+    const propagated = new Map<string, PlotEvent>();
     for (const changedId of changedIds) {
-      propagateWorldLineChange(allEvents, changedId, 2); // 默认 2 层
+      for (const affected of propagateWorldLineChange(allEvents, changedId, 2)) {
+        propagated.set(affected.id, affected);
+      }
+    }
+    if (propagated.size > 0) {
+      await savePlotEvents([...propagated.values()]);
     }
   }
 
@@ -360,12 +366,15 @@ export function propagateWorldLineChange(
   if (!changedEvent) return [];
 
   const queue = [...changedEvent.childrenIds];
+  const visited = new Set<string>([changedId]);
   let currentDepth = 0;
 
   while (queue.length > 0 && currentDepth < depth) {
     const levelSize = queue.length;
     for (let i = 0; i < levelSize; i++) {
       const childId = queue.shift()!;
+      if (visited.has(childId)) continue;
+      visited.add(childId);
       const child = eventMap.get(childId);
       if (!child) continue;
 

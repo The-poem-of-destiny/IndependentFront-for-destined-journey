@@ -106,6 +106,6 @@ async function revalidate() {
   margin-bottom: 0.6rem;
 }
 .access-error {
-  color: var(--theme-danger, #c44);
+  color: var(--theme-error);
 }
 </style>

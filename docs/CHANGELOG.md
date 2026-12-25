@@ -7,6 +7,20 @@
 
 ---
 
+## 2026-12-25 · 三轮跨模块兼容性修复、内容包与创意工坊双域隔离及服务端/内核全面加固｜分支 `fix/cross-module-compat-and-pack-protection`，**已实施，离线全过、待公网真机复测**
+
+- **官方内容包与创意工坊双域隔离加固**：
+  - 创意工坊下载内容正式纳入保护：拦截导入/投稿洗白 `workshop:` 书、`creative_workshop` 分区、`workshop.*:` 条目与 `workshop-rule:` 规则，禁止单书/美化/素材 ZIP 导出工坊内容，受保护态整库与单档备份剥离官方及工坊明文，锁包时响应式隐藏并撤回远程素材与 `db.mapBlobs`（退登/卸载/换包同步清理），保留已登录解锁态正常阅读与操作体验。
+  - 会话密钥租约改为内存 `WeakMap` 不可导出 `CryptoKey` + `unwrapKey`（停止写入 `localStorage`）；便携版支持注入公开验签公钥并对齐受保护调试导出脱敏；封堵 `PresetManager` 模板预览、创角草稿与 `createPresets`、PNG 文本元数据块、生图方言剪贴板/导出、直出缓存配置初始化（`initializeCachedDirectSettings` 零提示词拷贝）、`AgentClient` 报错回显、`MapPanel` 官方预设标记拷贝落盘、美化帧无脚本远程外联、非楼层 EJS 跨书读取及 `entity_gen` `query_lore` 自定义书 EJS 隔离绕过。
+- **服务端流式代理 SSRF 与稳定性加固**：
+  - 将 `server/app.ts` 的 `bindProxyForwardPolicy` 移入 `hono/body-limit` 放行回调内，封堵 `Transfer-Encoding: chunked` 或无 `Content-Length` 流式 POST 重建 `c.req.raw` 导致公网 SSRF/DNS Rebinding 策略丢失的高危漏口。
+  - `server/security/ssrf-guard.ts` 补拦 IPv6 6to4（`2002::/16`）、Teredo（`2001:0000::/32`）与 IPv4-translated（`::ffff:0:0:0/96`），修复 `gzip`/`deflate`/`br` 解压流错误/中止双向传导与 `205` 空体响应崩溃；`server/routes/proxy.ts` 拒收 3xx 前主动 `cancel()` 上游流，`content-pack`/`playtest` 透传联动 `AbortSignal.any`；`server/app.ts` 新增 `TRUST_PROXY` 开关防止免鉴权模式下伪造 `X-Forwarded-For` 绕过限流，`ProxyRateLimiter` 满桶对未知新主体 fail-closed；便携版与公网独立服补齐 WS 金丝雀 `upgrade` 挂载与公网扩容。
+- **原卡楼层、状态事务、战斗/锻造/剧情内核与多主题兼容修复**：
+  - 原卡楼层：补齐受保护预设 `$notesDelta: 1` 增量补丁、插件提示与 KV 跨分支隔离、本地卸装 `_隐藏` 清洗、无官方包纪元（`'元年'`）旅行/收租时间解析、OpenAI/Gemini `output-tool` 流式边界与非流式提前闭合标签一致性、`settle.ts` 忽略区反引号/注释隔离、`TurnSession.repair` 异常落盘、`PlotTimeline` 公历纪元对齐、`BeautifierSection`/`CommunityExtensionSettings` 统一走 `turnSettingsScope(ui)` 排除 `TURN_LIST`、新增 `src/ui/lib/fx-item-flight-bus.ts` 恢复原卡物品飞入动效；`scripts/turn-lab/{lab,play-content}.mjs` 修复离线回放 `esnext`/WASM 构建与白名单。
+  - 状态与多 Agent 内核：修复 `AgentConfigPanel` 提示词纯默认层 diff、`PatchRehearsal` 支持同批 `add_character`/`remove_character`、`settlePendingMapIncome` 重复借据防双重入账、`amendCurrentTurnSnapshot` 独立记忆截断水位防回档丢失插件记忆、`set/delta_hp/mp/sp` 与 `remove_item` 有限正数强校验、`event_trigger` 无正文标记防吞正文、`entity_gen` 保留真实 `entityType` 并按 `owner` 分组归属、`applyCompression` 单事务落库与删档孤儿记忆防护、`pickStoryRecallByLlm` 窗口输出预算封顶、`model-json` 括号配平提取。
+  - 领域与外观主题：修复战斗沙盒终局 `tempSource`/叠层翻倍/`NaN` 结算与伤害管线边界、锻造准备失败零损耗与非装备成品防双发、剧情世界线级联落库与多月窗口终点、10 套主题 `color-scheme` 及浅色主题变量兼容。
+- **验证（2026-12-25 实测）**：`npm run typecheck` / `typecheck:vue` / `typecheck:tools` / `lint`（`--max-warnings 0`）/ `knip:ratchet`（128 条基线、0 新增）/ `build`（1398 模块）/ Prettier / UTF-8 / `layering-gate`（18/18）/ `ui-url-sink-gate`（7/7）全绿；全量测试 **725 passed | 2 skipped（727 文件），15148 passed | 17 skipped（15165 用例），0 failed**。公网反向代理、真实供应商流式网关与浏览器端真机联动仍待上线前复测。
+
 ## 2026-12-24 · 实机测试结构化问卷、楼层引擎埋点与预览锁补齐｜分支 `fix/turn-preview-lock-and-playtest`
 
 - **实机测试结构化问卷（三入口 + 汇总）**：新增 `src/core/playtest/playtest-survey.ts`、`src/ui/components/shared/PlaytestSurveyModal.vue` 并扩展 `src/core/types/types-playtest.ts` 与 `src/ui/lib/playtest-client.ts`，消费中心服 `/api/v1/playtest/config` 下发的 `survey` 定义（支持 `rating` / `single` / `multi` / `text` 四种题型，允许表单为空；为空时不显示入口）。接入**首页常驻按钮**（`HomePage.vue`）、**游戏菜单项**（`GameMenu.vue` / `GamePage.vue`）与**退出游戏回首页弹出入口**（`PlaytestRatingBar.vue`：有问卷时弹出问卷替换打分条，无问卷时回退原 1-5 星评价条）；`scripts/playtest-report.mjs` 新增独立 `## 问卷` 聚合章节与概览表「问卷」列。

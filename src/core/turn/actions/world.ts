@@ -18,7 +18,7 @@ function calendar(year: number, month: number, day: number) {
 
 function clock(time: unknown) {
   const match =
-    /^(.+纪元)(\d{1,4})年-(\d{1,2})月-(\d{1,2})日-星期([一二三四五六日天])-((?:[01]?\d|2[0-3]):[0-5]\d)$/.exec(
+    /^([^\r\n]*?)(?<!\d)(\d{1,4})年-(\d{1,2})月-(\d{1,2})日-星期([一二三四五六日天])-((?:[01]?\d|2[0-3]):[0-5]\d)$/.exec(
       String(time),
     );
   if (!match) throw new Error('请先核对世界时间格式');

@@ -54,7 +54,9 @@ export function translateSkill(
     const built = buildSkillFields(picked, ctx.notes, true);
     ctx.value = picked;
     if (!skill || w.op === 'add') {
-      h.commit([{ op: 'add_skill', target, value: { name, ...built.fields } }]);
+      const payload: Partial<Skill> & { name: string } = { name, ...built.fields };
+      if (skill && built.clearCost) Object.assign(payload, { cost: undefined, costText: '' });
+      h.commit([{ op: 'add_skill', target, value: payload }]);
       return;
     }
     const changes: Partial<Skill> = { ...built.fields };

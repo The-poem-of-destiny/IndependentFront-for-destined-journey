@@ -62,6 +62,12 @@ export interface BffAppOptions {
   proxyMaxBodyBytes?: number;
   /** 公网转发上游建连 / 响应超时（ms）。 */
   proxyUpstreamTimeoutMs?: number;
+  /**
+   * 是否采信反向代理转发头（`X-Forwarded-For` / `X-Real-IP`）作为限流主体 IP：
+   * - 默认 `false`（或由 `TRUST_PROXY` 环境变量显式开启），仅使用真实 socket 对端地址，防伪造头绕过限流；
+   * - `true` 或正整数 `n` 表示可信反代跳数（取 `X-Forwarded-For` 右侧第 `n` 个地址而非客户端可控首段）。
+   */
+  trustProxy?: boolean | number;
   /** 测试注入用自定义 DNS 解析函数（仅公网模式生效）。 */
   ssrfLookup?: SsrfLookupFn;
   /**
@@ -171,14 +177,42 @@ function isOriginAllowed(
   return origin === requestOrigin;
 }
 
-function extractClientIp(headers: Headers): string {
-  const forwarded = headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+function resolveTrustedProxyHops(option: boolean | number | undefined): number {
+  if (option === true) return 1;
+  if (typeof option === 'number' && Number.isFinite(option) && option > 0) {
+    return Math.floor(option);
   }
-  const realIp = headers.get('x-real-ip')?.trim();
-  return realIp || 'unknown';
+  if (option === false || option === 0) return 0;
+  const raw = process.env.TRUST_PROXY?.trim().toLowerCase();
+  if (!raw || raw === 'false' || raw === '0') return 0;
+  if (raw === 'true') return 1;
+  if (/^\d+$/.test(raw)) return Math.max(0, Number(raw));
+  return 0;
+}
+
+function extractPeerAddress(env: unknown): string | null {
+  const remote = (env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined)
+    ?.incoming?.socket?.remoteAddress;
+  if (typeof remote === 'string' && remote.trim()) return remote.trim();
+  return null;
+}
+
+function extractClientIp(headers: Headers, env: unknown, trustedProxyHops: number): string {
+  if (trustedProxyHops > 0) {
+    const forwarded = headers.get('x-forwarded-for');
+    if (forwarded) {
+      const parts = forwarded
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        return parts[Math.max(0, parts.length - trustedProxyHops)];
+      }
+    }
+    const realIp = headers.get('x-real-ip')?.trim();
+    if (realIp) return realIp;
+  }
+  return extractPeerAddress(env) ?? 'direct';
 }
 
 function wrapBodyWithRelease(res: Response, release: () => void): Response {
@@ -302,6 +336,7 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
 
   // 公网代理路由统一门控：默认关闭；显式开启时强制请求体上限 + 会话鉴权 + 限流 + DNS 级 SSRF 防护
   if (publicDeployMode || !proxyEnabled) {
+    const trustedProxyHops = resolveTrustedProxyHops(options.trustProxy);
     const proxyBodyLimit = bodyLimit({
       maxSize: options.proxyMaxBodyBytes ?? DEFAULT_PUBLIC_PROXY_MAX_BODY_BYTES,
       onError: (c) =>
@@ -323,7 +358,7 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         );
       }
 
-      let subjectKey = `ip:${extractClientIp(c.req.raw.headers)}`;
+      let subjectKey = `ip:${extractClientIp(c.req.raw.headers, c.env, trustedProxyHops)}`;
       if (options.proxyAuth) {
         const authResult = await options.proxyAuth(c.req.header(PROXY_AUTH_HEADER));
         if (!authResult.ok) {
@@ -356,17 +391,21 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         release = decision.release;
       }
 
-      if (publicDeployMode) {
-        bindProxyForwardPolicy(c.req.raw, {
-          publicDeployMode: true,
-          upstreamTimeoutMs: options.proxyUpstreamTimeoutMs,
-          lookupFn: options.ssrfLookup,
-        });
-      }
-
       let handedOffToBody = false;
       try {
-        await proxyBodyLimit(c, next);
+        // 🔴 策略必须在 proxyBodyLimit 放行后的 next 回调内绑定到最终的 c.req.raw：
+        //    hono/body-limit 遇到 Transfer-Encoding: chunked 或无 Content-Length 时会重建
+        //    c.req.raw = new Request(...)，在它之前写入 WeakMap 会导致下游 forward() 丢失公网策略。
+        await proxyBodyLimit(c, async () => {
+          if (publicDeployMode) {
+            bindProxyForwardPolicy(c.req.raw, {
+              publicDeployMode: true,
+              upstreamTimeoutMs: options.proxyUpstreamTimeoutMs,
+              lookupFn: options.ssrfLookup,
+            });
+          }
+          await next();
+        });
         if (release && c.res) {
           c.res = wrapBodyWithRelease(c.res, release);
           handedOffToBody = true;

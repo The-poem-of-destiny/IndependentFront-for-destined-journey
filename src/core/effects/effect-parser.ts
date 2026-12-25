@@ -77,8 +77,9 @@ const CHINESE_TO_KEY: Record<string, string> = {
 
 /** 解析单个效果键值对 (如 "攻击力: +50" → {key:'atk', value:50}) */
 function parseSingleEffect(segment: string): ParsedEffect | null {
-  const colonIdx = segment.indexOf(':');
-  if (colonIdx === -1) return null;
+  const colonMatch = /[:：]/.exec(segment);
+  if (!colonMatch) return null;
+  const colonIdx = colonMatch.index;
 
   const rawKey = segment.slice(0, colonIdx).trim();
   const rawValue = segment.slice(colonIdx + 1).trim();

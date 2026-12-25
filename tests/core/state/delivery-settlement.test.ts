@@ -17,7 +17,7 @@ import {
   saveSaveSlot,
 } from '../../../src/core/persistence/database';
 import { createStateManager } from '../../../src/core/state/state-manager';
-import { getProfile } from '../../../src/core/state/save-profile';
+import { getProfile, updateProfile } from '../../../src/core/state/save-profile';
 import { getVar } from '../../../src/core/variables/var-resolver';
 import {
   DELIVERY_PENDING_HINT_MARKER,
@@ -29,6 +29,7 @@ import {
   constrainSummaryByDeliverySettlement,
   getDeliveryConflictsForTurn,
   isDeliveryAlreadySettled,
+  rehearseAndVerifyDeliveryBundle,
   rehearseDeliveryBundle,
 } from '../../../src/core/state/delivery-settlement';
 import { AgentOrchestrator } from '../../../src/core/agents/agent-orchestrator';
@@ -39,6 +40,7 @@ import {
   type ApiEndpoint,
   type Pipeline,
   type SaveSlot,
+  type StatePatch,
   type TurnDeliverySettlementReport,
 } from '../../../src/core/types/types';
 import type { ParsedStoryTurnSummary } from '../../../src/core/memory/story-turn-summary';
@@ -3080,5 +3082,89 @@ describe('CTX-01 Round-5: 多笔交付顺序工作态演进、锁内净额复核
     const profile = await getProfile(SAVE_ID);
     expect(isDeliveryAlreadySettled(profile, SAVE_ID, 'stale-plan-turn', 'order-b')).toBe(false);
     expect(getDeliveryConflictsForTurn(profile, 'stale-plan-turn')).toHaveLength(1);
+  });
+
+  it('P1-15: rehearseDeliveryBundle 与 rehearseAndVerifyDeliveryBundle 支持同批 add_character 后操作并拦截已删角色', () => {
+    const player = makePlayer({ money: 100 });
+    const summoned = createDefaultCharacterState({
+      id: 'npc-new-1',
+      saveId: SAVE_ID,
+      name: '新随从',
+      type: 'npc',
+      money: 0,
+      inventory: [],
+    });
+    const addAndEquipPatches: StatePatch[] = [
+      { op: 'add_character', target: 'characters.新随从', value: summoned },
+      { op: 'add_item', target: 'characters.新随从', value: { name: '信物', quantity: 1 } },
+      { op: 'update_character', target: 'characters.新随从', value: { money: 25 } },
+    ];
+
+    expect(rehearseDeliveryBundle(addAndEquipPatches, [player])).toEqual({ ok: true, errors: [] });
+
+    const verified = rehearseAndVerifyDeliveryBundle({
+      deliveryId: 'd-add-char',
+      patches: addAndEquipPatches,
+      beforeCharacters: [player],
+      beforeProfile: { fp: 5, quests: {} },
+    });
+    expect(verified.ok).toBe(true);
+    const afterNpc = verified.afterCharacters?.find((c) => c.name === '新随从');
+    expect(afterNpc?.money).toBe(25);
+    expect(afterNpc?.inventory.find((i) => i.name === '信物')?.quantity).toBe(1);
+
+    // 移除角色后再对其操作 → 两者均拦截
+    const removeThenTouch: StatePatch[] = [
+      { op: 'add_character', target: 'characters.新随从', value: summoned },
+      { op: 'remove_character', target: 'characters.新随从' },
+      { op: 'add_item', target: 'characters.新随从', value: { name: '信物', quantity: 1 } },
+    ];
+    expect(rehearseDeliveryBundle(removeThenTouch, [player]).ok).toBe(false);
+    expect(
+      rehearseAndVerifyDeliveryBundle({
+        deliveryId: 'd-remove-char',
+        patches: removeThenTouch,
+        beforeCharacters: [player],
+        beforeProfile: { fp: 5, quests: {} },
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('P2-26: set_variable profile.fp 在预演与 commitDeliverySettlement 真实提交一致直写 profile.fp', async () => {
+    await seedTurnState(10, 0);
+    const profileBefore = await getProfile(SAVE_ID);
+    profileBefore.fp = 12;
+    await updateProfile(profileBefore);
+
+    const sm = createStateManager(SAVE_ID);
+    const outcome = await sm.commitDeliverySettlement({
+      sourceTurnKey: 'turn-fp-set',
+      deliveryId: 'delivery-fp-set',
+      patches: [{ op: 'set_variable', target: 'profile.fp', value: 20 }],
+      netContract: {
+        strict: true,
+        moneyDeltas: [],
+        fpDelta: { expectedDelta: 8 },
+        itemDeltas: [],
+        expectedEntities: [],
+        questExpectations: [],
+        allowedQuestNames: [],
+        forbidQuestContradictions: true,
+      },
+    });
+
+    expect(outcome.status).toBe('committed');
+    const profileAfter = await getProfile(SAVE_ID);
+    expect(profileAfter.fp).toBe(20);
+    expect((profileAfter.variables as Record<string, any>)?.sys?.profile).toBeUndefined();
+
+    // 非有限数字被拒且不污染 profile.fp
+    const bad = await sm.commitDeliverySettlement({
+      sourceTurnKey: 'turn-fp-set-bad',
+      deliveryId: 'delivery-fp-set-bad',
+      patches: [{ op: 'set_variable', target: 'profile.fp', value: Number.NaN }],
+    });
+    expect(bad.status).toBe('failed');
+    expect((await getProfile(SAVE_ID)).fp).toBe(20);
   });
 });

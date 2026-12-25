@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { PlotEvent } from '@engine/types/types';
-import { toEpochMinutes } from '@engine/time/time-system';
+import { toEpochMinutes, toGregorianEpochMinutes } from '@engine/time/time-system';
 import { buildPlotTimeline } from '../../../../src/ui/components/game/plot-timeline';
 import type {
   ThreadDisplayNode,
@@ -278,5 +278,35 @@ describe('buildPlotTimeline — 现在游标', () => {
     expect(model.nowX).not.toBeNull();
     expect(model.nowX!).toBeGreaterThan(e1.x);
     expect(model.nowX!).toBeLessThan(e2.x);
+  });
+
+  it('原卡公历模式（gregorian: true）下，大纲事件、标尺与现在游标共享公历纪元', () => {
+    const nowGregorian = toGregorianEpochMinutes({
+      era: '',
+      year: 2026,
+      month: 2,
+      day: 15,
+      weekday: 7,
+      hour: 0,
+      minute: 0,
+    });
+    const model = buildPlotTimeline({
+      events: [
+        ev({ id: 'g1', title: '一月事件', timeWindow: { start: '2026-01', end: '2026-01' } }),
+        ev({ id: 'g2', title: '三月事件', timeWindow: { start: '2026-03', end: '2026-03' } }),
+      ],
+      threadView: null,
+      nowEpochMinutes: nowGregorian,
+      pxPerDay: 10,
+      gregorian: true,
+    });
+    const g1 = model.nodes.find((n) => n.id === 'g1')!;
+    const g2 = model.nodes.find((n) => n.id === 'g2')!;
+    // 公历 2026-01-15 到 2026-03-15 相隔 31 + 28 = 59 天（而非 30 天制 60 天）
+    expect(g2.x - g1.x).toBe(59 * 10);
+    expect(model.nowX).not.toBeNull();
+    expect(model.nowX!).toBeGreaterThan(g1.x);
+    expect(model.nowX!).toBeLessThan(g2.x);
+    expect(model.rulerTicks.some((tick) => tick.label.startsWith('2026-'))).toBe(true);
   });
 });

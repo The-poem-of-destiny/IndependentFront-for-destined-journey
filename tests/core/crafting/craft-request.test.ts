@@ -96,14 +96,22 @@ describe('buildCraftRequest', () => {
     expect(req.materials[0].quality).toBe('普通');
   });
 
-  it('materials 按下标发 itemId，dcModifier 留给 craft-quality 算', () => {
+  it('materials 按下标发 itemId，并按品质确定性计算 dcModifier', () => {
     const req = buildCraftRequest(
       makeCharacter(),
-      { materials: [{ name: '铁锭', quantity: 3, quality: '优良' }, { name: '木炭' }] },
+      {
+        materials: [
+          { name: '铁锭', quantity: 3, quality: '优良' },
+          { name: '秘银', quantity: 1, quality: '稀有' },
+          { name: '木炭' },
+        ],
+      },
       TAPE,
     );
-    expect(req.materials.map((m) => m.itemId)).toEqual(['mat_0', 'mat_1']);
-    expect(req.materials.every((m) => m.dcModifier === 0)).toBe(true);
+    expect(req.materials.map((m) => m.itemId)).toEqual(['mat_0', 'mat_1', 'mat_2']);
+    expect(req.materials[0].dcModifier).toBeGreaterThan(0);
+    expect(req.materials[1].dcModifier).toBeGreaterThan(req.materials[0].dcModifier);
+    expect(req.materials[2].dcModifier).toBe(0);
   });
 
   it('三条骰全部落进请求（此前 d20Rolls 恒为空数组）', () => {

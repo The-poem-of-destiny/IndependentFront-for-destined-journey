@@ -255,4 +255,37 @@ describe('buildCraftPatches', () => {
     const patches = buildCraftPatches(output, null, '理查德');
     expect(ops(patches, 'delta_variable')).toHaveLength(0);
   });
+
+  it('成功且 item_gen 将同名产物细化为 inventory（药水/菜肴）时不重复追加装备占位 add_item', () => {
+    const output = makeCraftOutput({
+      productName: '秘药·复苏',
+      craftParams: {
+        industry: '炼金',
+        targetQuality: '稀有',
+        stage: '成品',
+        quantity: 2,
+        materials: '草药',
+        expGained: 100,
+        fpGained: 3,
+      },
+    });
+    const itemOutput: EntityGenOutput = {
+      skills: [],
+      equipment: [],
+      inventory: [
+        {
+          name: '秘药·复苏',
+          description: '恢复生命值的炼金药水',
+          quantity: 2,
+          type: '消耗品',
+          rarity: '稀有',
+        },
+      ],
+    };
+    const patches = buildCraftPatches(output, itemOutput, '理查德');
+    const addItems = ops(patches, 'add_item');
+    expect(addItems).toHaveLength(1);
+    expect((addItems[0].value as any).name).toBe('秘药·复苏');
+    expect((addItems[0].value as any).type).toBe('消耗品');
+  });
 });

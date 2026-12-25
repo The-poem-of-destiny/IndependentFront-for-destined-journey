@@ -256,6 +256,28 @@ describe('apply (BuffRegistry.apply / applyBuff)', () => {
     expect(r.merged.remainingTime).toBe(null); // 永久 buff 不被覆盖成有限
   });
 
+  it('有限 buff 叠加同源永久 buff（remainingTime=null）→ 升级为永久并清零 carryMinutes', () => {
+    const existing = [
+      makeEffect({
+        name: '庇护',
+        sourceKey: '圣殿',
+        stacks: 1,
+        remainingTime: 3,
+        carryMinutes: 45,
+      }),
+    ];
+    const newEffect = makeEffect({
+      name: '庇护',
+      sourceKey: '圣殿',
+      stacks: 0,
+      remainingTime: null,
+    });
+    const r = applyBuff(existing, newEffect);
+    expect(r.action).toBe('refreshed');
+    expect(r.merged.remainingTime).toBe(null);
+    expect(r.merged.carryMinutes).toBeUndefined();
+  });
+
   it('OOP 包装 BuffRegistry.apply 与纯函数 applyBuff 行为一致', () => {
     const registry = new BuffRegistry();
     const existing = [makeEffect({ name: '流血', sourceKey: '剑', stacks: 1 })];
@@ -325,6 +347,21 @@ describe('remove (BuffRegistry.remove / removeBuff)', () => {
     const existing = [makeEffect({ name: '流血', sourceKey: '剑' })];
     removeBuff(existing, '剑.流血');
     expect(existing).toHaveLength(1);
+  });
+
+  it('带点号的 buff 名称可按裸名移除，也可按完整 sourceKey.name 精确移除', () => {
+    const existing = [
+      makeEffect({ name: 'v1.2祝福', sourceKey: '法典A' }),
+      makeEffect({ name: 'v1.2祝福', sourceKey: '法典B' }),
+    ];
+    const byFull = removeBuff(existing, '法典A.v1.2祝福');
+    expect(byFull.removed).toHaveLength(1);
+    expect(byFull.remaining).toHaveLength(1);
+    expect(byFull.remaining[0].sourceKey).toBe('法典B');
+
+    const byBare = removeBuff(existing, 'v1.2祝福');
+    expect(byBare.removed).toHaveLength(2);
+    expect(byBare.remaining).toHaveLength(0);
   });
 });
 

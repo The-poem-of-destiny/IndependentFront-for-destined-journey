@@ -102,7 +102,7 @@ export function floorNotices({ stat, runtime, text }: FloorData): FloorNotice[] 
             : brief(row(after), ['状态', '目标', '进展', '奖励'], '已加入任务列表');
         add('quest_update', id, detail);
       } else if (questFields.has(keys[2]))
-        add('quest_update', id, describe(keys[2], before, after));
+        add('quest_update', id, describe(keys.slice(2).join(' · '), before, after));
       continue;
     }
     if (root !== '主角' && root !== '关系列表') continue;
@@ -111,7 +111,9 @@ export function floorNotices({ stat, runtime, text }: FloorData): FloorNotice[] 
     if (!name) continue;
     const person = hero ? row(stat.主角) : row(row(stat.关系列表)[name]);
     if (person._隐藏) continue;
-    const [field, key, part] = keys.slice(hero ? 1 : 2);
+    const [field, key, ...rest] = keys.slice(hero ? 1 : 2);
+    const part = rest[0];
+    const subPath = rest.join(' · ');
     if (!field && !hero) {
       if (after === undefined) add('character_update', name, '已从关系列表移除');
       else if (before === undefined && Object.keys(row(after)).length)
@@ -129,8 +131,8 @@ export function floorNotices({ stat, runtime, text }: FloorData): FloorNotice[] 
       const item = items.get(key) ?? { newItem: true, details: [] as string[] };
       const added = !part && before === undefined && after !== undefined;
       item.newItem &&= added;
-      const detail = part
-        ? describe(part, before, after)
+      const detail = subPath
+        ? describe(subPath, before, after)
         : added
           ? brief(row(after), ['数量', '位置', '品质', '类型'], '新增')
           : after === undefined
@@ -146,7 +148,7 @@ export function floorNotices({ stat, runtime, text }: FloorData): FloorNotice[] 
       (key && row(row(person[field])[key])._隐藏)
     )
       continue;
-    const label = [field, key, part].filter(Boolean).join(' · ');
+    const label = [field, key, ...rest].filter(Boolean).join(' · ');
     if (attack && ['生命值', '体力值', '法力值'].includes(field))
       add('combat', '攻击结算', name + ' · ' + describe(label, before, after));
     else add('character_update', name, describe(label, before, after));

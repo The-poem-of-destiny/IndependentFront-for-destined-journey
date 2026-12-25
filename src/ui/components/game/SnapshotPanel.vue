@@ -29,18 +29,28 @@ const bookmarks = computed(() => row(floor?.notes.bookmarks));
 const snapshots = computed(() => {
   if (!floor) return legacy.value;
   const all: SnapshotMeta[] = (floor.view?.history ?? [])
-    .map(({ id, presentation }, index) => ({
-      id,
-      saveId: floor.saveId,
-      turn: index,
-      reason: bookmarks.value[id] ? ('manual' as const) : ('turn' as const),
-      createdAt: presentation?.createdAt ?? 0,
-      preview: {
-        playerName: filter(floor.creation?.name),
-        hp: presentation?.hp,
-        maxHp: presentation?.maxHp,
-      },
-    }))
+    .map(({ id, data, presentation }, index) => {
+      const entryStatName = row(row(row(data).stat).主角).姓名;
+      const activeStatName = row(row(floor.stat).主角).姓名;
+      const rawName =
+        (typeof entryStatName === 'string' && entryStatName.trim() ? entryStatName : undefined) ??
+        (typeof activeStatName === 'string' && activeStatName.trim()
+          ? activeStatName
+          : undefined) ??
+        floor.creation?.name;
+      return {
+        id,
+        saveId: floor.saveId,
+        turn: index,
+        reason: bookmarks.value[id] ? ('manual' as const) : ('turn' as const),
+        createdAt: presentation?.createdAt ?? 0,
+        preview: {
+          playerName: filter(rawName),
+          hp: presentation?.hp,
+          maxHp: presentation?.maxHp,
+        },
+      };
+    })
     .reverse();
   const limit = settings.memorySnapshotLimit || 30;
   if (showAll.value || all.length <= limit) return all;

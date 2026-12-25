@@ -735,15 +735,15 @@ async function doRewrite() {
   padding: 5px 12px;
   font-size: 0.75rem;
   font-family: inherit;
-  color: var(--theme-danger, #e5484d);
-  background: color-mix(in srgb, var(--theme-danger, #e5484d) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--theme-danger, #e5484d) 40%, transparent);
+  color: var(--theme-error);
+  background: color-mix(in srgb, var(--theme-error) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--theme-error) 40%, transparent);
   border-radius: var(--theme-radius-sm, 4px);
   cursor: pointer;
   transition: all var(--theme-transition-fast);
 }
 .remove-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--theme-danger, #e5484d) 18%, transparent);
+  background: color-mix(in srgb, var(--theme-error) 18%, transparent);
 }
 .remove-btn:disabled {
   opacity: 0.5;

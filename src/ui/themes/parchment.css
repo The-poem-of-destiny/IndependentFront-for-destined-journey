@@ -1,5 +1,6 @@
 /* Wayfarer's Atlas: ivory folios, printed ink, and fine brass rules. */
 [data-theme='parchment'] {
+  color-scheme: light;
   --theme-window-bg: #e9e6dd;
   --theme-window-border: #c6c0b2;
   --theme-content-bg: #f5f2e9;

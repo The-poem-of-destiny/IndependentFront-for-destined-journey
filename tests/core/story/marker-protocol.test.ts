@@ -672,6 +672,15 @@ describe('scanEventTriggers', () => {
     expect(list.map((m) => m.name)).toEqual(['甲', '乙']);
     expect(list[0].position).toBeLessThan(list[1].position);
   });
+
+  it('P1-19：漏写自闭合 / 且位于正文开头或中段时，只剥孤立开标签不吞后续正文', () => {
+    const text = '开篇。<event_trigger name="神秘商人">商队缓缓驶入城门，车轮吱呀作响。';
+    const [m] = scanEventTriggers(text);
+    expect(m.name).toBe('神秘商人');
+    expect(m.rawContent).toBe('<event_trigger name="神秘商人">');
+    expect(m.bodyText).toBe('');
+    expect(scanMarkers(text).cleanText).toBe('开篇。商队缓缓驶入城门，车轮吱呀作响。');
+  });
 });
 
 // ========== 防漏扫闸门（Q-05） ==========

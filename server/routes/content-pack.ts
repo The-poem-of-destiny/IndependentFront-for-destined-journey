@@ -38,6 +38,11 @@ export function createPackServerForwarder(
             },
             503,
           );
+        const timeoutSignal = AbortSignal.timeout(30000);
+        const signal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([c.req.raw.signal, timeoutSignal])
+            : timeoutSignal;
         const response = await fetch(`${base}${upstream}`, {
           method,
           headers:
@@ -45,7 +50,7 @@ export function createPackServerForwarder(
               ? { Authorization: authorization, 'Content-Type': 'application/json' }
               : { Authorization: authorization },
           ...(method === 'POST' ? { body: await c.req.text() } : {}),
-          signal: AbortSignal.timeout(30000),
+          signal,
           redirect: 'error',
         });
         const headers = new Headers({

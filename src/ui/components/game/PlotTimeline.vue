@@ -70,6 +70,7 @@ const model = computed(() =>
     nowEpochMinutes: nowEpochMinutes.value,
     peekedEventIds: peekedEvents.value,
     pxPerDay: pxPerDay.value,
+    gregorian: Boolean(floor.value),
   }),
 );
 

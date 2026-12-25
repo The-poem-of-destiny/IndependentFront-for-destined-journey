@@ -885,9 +885,9 @@ onMounted(() => {
       style="
         margin-top: 10px;
         padding: 12px;
-        background: var(--color-surface);
+        background: var(--theme-surface-muted);
         border-radius: 8px;
-        border: 1px solid var(--color-border);
+        border: 1px solid var(--theme-card-border);
       "
     >
       <p class="form-hint">
@@ -902,9 +902,9 @@ onMounted(() => {
       style="
         margin-top: 10px;
         padding: 12px;
-        background: var(--color-surface);
+        background: var(--theme-surface-muted);
         border-radius: 8px;
-        border: 1px solid var(--color-border);
+        border: 1px solid var(--theme-card-border);
       "
     >
       <p class="form-hint">

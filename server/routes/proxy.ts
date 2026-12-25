@@ -263,6 +263,7 @@ export async function forward(c: Context, suffix: string): Promise<Response> {
   // 仍会跟随 —— 等于绕过本端策略。改为显式策略错误，提示用户直接在
   // X-Target-Base-URL 配置最终地址。
   if (upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => {});
     return c.json(
       {
         error: `upstream redirect (${upstream.status}) rejected by proxy redirect policy; configure the final base URL directly`,

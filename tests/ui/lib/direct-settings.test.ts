@@ -132,3 +132,34 @@ it('keeps the cached profile and preset independent after initialization', () =>
     expect.objectContaining({ blocking: true }),
   );
 });
+
+it('never copies protected/default prompts into direct_cached and preserves user maxRetries (P0-2)', () => {
+  const settings = {
+    agents: {
+      direct_main: { model: 'ep', temperature: 0.7 },
+      direct_cached: { maxRetries: 2 },
+    },
+    directInitialized: true,
+    apiPool: [{ id: 'ep', model: 'test', baseUrl: 'http://localhost:1234/v1', apiType: 'chat' }],
+  } as unknown as UiSettings;
+  const defaults = {
+    direct_main: {
+      model: 'ep',
+      systemPrompt: 'PROTECTED_SYSTEM_PROMPT',
+      template: 'PROTECTED_TEMPLATE',
+      tailPrompt: 'PROTECTED_TAIL',
+      temperature: 0.9,
+      historyLayers: 8,
+    },
+  };
+  initializeCachedDirectSettings(settings, defaults);
+  expect(settings.agents.direct_cached).toMatchObject({
+    model: 'ep',
+    temperature: 0.7,
+    historyLayers: 8,
+    maxRetries: 2,
+  });
+  expect('systemPrompt' in settings.agents.direct_cached).toBe(false);
+  expect('template' in settings.agents.direct_cached).toBe(false);
+  expect('tailPrompt' in settings.agents.direct_cached).toBe(false);
+});

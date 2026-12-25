@@ -42,7 +42,12 @@ import { useMarkerDraft } from '../../composables/useMarkerDraft';
 import { getLocationNode, getLocationNodes } from '@engine/map/location-db';
 import { getMapMarkers, persistMapMarkers } from '@engine/state/save-profile';
 import type { LocationNode, MapMarker } from '@engine/types/types';
-import { getContentRegistry, ensureContentRegistryLoaded } from '../../stores/content-store';
+import {
+  getContentRegistry,
+  ensureContentRegistryLoaded,
+  contentRegistryRevision,
+} from '../../stores/content-store';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 
 const nsfw = useNsfwText();
 
@@ -67,7 +72,8 @@ const contentReady = ref(false);
 
 /** 预设标记（注册表 markers 面；非数组 → 空） */
 const presetMarkers = computed<MapMarker[]>(() => {
-  void contentReady.value; // 注册表是模块级非响应式的，靠这个门重算
+  void contentReady.value; // 注册表是模块级非响应式的，靠加载门 + 修订号重算
+  void contentRegistryRevision.value;
   const raw = getContentRegistry().markers;
   return Array.isArray(raw) ? (raw as MapMarker[]) : [];
 });
@@ -80,13 +86,15 @@ const presetMarkers = computed<MapMarker[]>(() => {
  * 这件事就只在一半的地方成立。
  */
 const locationNodes = computed<LocationNode[]>(() => {
-  void contentReady.value; // 注册表是模块级非响应式的，靠这个门重算
+  void contentReady.value;
+  void contentRegistryRevision.value;
   return getLocationNodes();
 });
 
 /** 地图图源（注册表 branding 面的 `mapSources`；公开仓默认空 → 空态） */
 const mapSources = computed(() => {
   void contentReady.value;
+  void contentRegistryRevision.value;
   return resolveMapSources(getContentRegistry().branding);
 });
 
@@ -113,13 +121,17 @@ function matchLocationToMarker(location: string, markers: MapMarker[]): MapMarke
 
   for (const name of tryNames) {
     const qn = name.trim().toLowerCase();
-    // 精确匹配
-    let m = markers.find((mk) => mk.name.toLowerCase() === qn);
+    if (!qn) continue;
+    // 精确匹配（跳过空名标记，防止 qn.includes('') 恒为 true）
+    let m = markers.find((mk) => {
+      const mn = mk.name.trim().toLowerCase();
+      return mn.length > 0 && mn === qn;
+    });
     if (m) return m;
     // 双向包含
     m = markers.find((mk) => {
-      const mn = mk.name.toLowerCase();
-      return mn.includes(qn) || qn.includes(mn);
+      const mn = mk.name.trim().toLowerCase();
+      return mn.length > 0 && (mn.includes(qn) || qn.includes(mn));
     });
     if (m) return m;
   }
@@ -287,6 +299,7 @@ const playerLocationNode = computed(() => {
  *    （同样是上面那条取值口径）。整格覆盖天然覆盖了这一情形。
  */
 const PERSIST_DEBOUNCE_MS = 1000;
+const USER_CUSTOM_MARKER_ID_RE = /^marker-\d+-[0-9a-f]+$/i;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 /** 上一次落库的样子（id → JSON）。`null` = 基线还没建立（挂载途中），此时不落任何东西 */
 let persistedSnapshot: Map<string, string> | null = null;
@@ -300,14 +313,80 @@ function snapshotOf(list: MapMarker[]): Map<string, string> {
   return new Map(list.map((m) => [m.id, JSON.stringify(m)]));
 }
 
+function parseFloorSavedMarkers(saved: unknown[], presetById: Map<string, MapMarker>): MapMarker[] {
+  const restored: MapMarker[] = [];
+  for (const value of saved) {
+    const { id, name, group, description, color, icon, position } = row(value);
+    const { nx, ny } = row(position);
+    if (
+      typeof id !== 'string' ||
+      typeof name !== 'string' ||
+      typeof nx !== 'number' ||
+      typeof ny !== 'number'
+    )
+      continue;
+    const marker: MapMarker = { id, name, position: { nx, ny } };
+    if (typeof group === 'string') marker.group = group;
+    if (typeof description === 'string') marker.description = description;
+    if (typeof color === 'string') marker.color = color;
+    marker.icon = MARKER_ICON_OPTIONS.find((option) => option === icon);
+    marker.imageUrls = presetById.get(id)?.imageUrls;
+    restored.push(marker);
+  }
+  return restored;
+}
+
+function loadMarkersForCurrentState(): void {
+  const raw = presetMarkers.value;
+  const protectedMode = isProtectedContentInstalled();
+  const presetById = new Map(raw.map((marker) => [marker.id, marker]));
+
+  if (protectedMode) {
+    // 受保护内容包模式：预设标记始终实时读取内存注册表，存档仅持久化玩家自建自定义标记
+    let customSaved: MapMarker[] = [];
+    if (floor) {
+      const saved = floor.notes.mapMarkers;
+      if (Array.isArray(saved)) {
+        customSaved = parseFloorSavedMarkers(saved, presetById).filter(
+          (m) => !presetById.has(m.id) && USER_CUSTOM_MARKER_ID_RE.test(m.id),
+        );
+      }
+    } else if (game.saveProfile && Array.isArray(game.saveProfile.worldFlags?.mapMarkers)) {
+      customSaved = getMapMarkers(game.saveProfile).filter(
+        (m) => !presetById.has(m.id) && USER_CUSTOM_MARKER_ID_RE.test(m.id),
+      );
+    }
+    setMarkers([...raw, ...customSaved]);
+    return;
+  }
+
+  if (floor) {
+    const saved = floor.notes.mapMarkers;
+    // 空列表表示玩家已删光标记，仅首次打开时采用内容包预设。
+    if (!Array.isArray(saved)) setMarkers(raw);
+    else setMarkers(parseFloorSavedMarkers(saved, presetById));
+  } else if (game.saveProfile) {
+    // 与楼层模式一致：显式空数组表示玩家删光了标记，仅缺席（首次打开）时灌入预设
+    const rawSaved = game.saveProfile.worldFlags?.mapMarkers;
+    setMarkers(Array.isArray(rawSaved) ? getMapMarkers(game.saveProfile) : raw);
+  } else {
+    setMarkers(raw);
+  }
+}
+
 async function flushPersist(): Promise<void> {
   const profile = floor ? undefined : game.saveProfile;
   const baseline = persistedSnapshot;
   if ((!profile && !floor) || baseline === null) return;
 
   const current = plainMarkers();
-  const next = snapshotOf(current);
-  const changed = current.filter((m) => baseline.get(m.id) !== next.get(m.id));
+  const protectedMode = isProtectedContentInstalled();
+  const presetIds = new Set(presetMarkers.value.map((m) => m.id));
+  const payload = protectedMode
+    ? current.filter((m) => !presetIds.has(m.id) && USER_CUSTOM_MARKER_ID_RE.test(m.id))
+    : current;
+  const next = snapshotOf(payload);
+  const changed = payload.filter((m) => baseline.get(m.id) !== next.get(m.id));
   const removed = [...baseline.keys()].filter((id) => !next.has(id));
   if (changed.length === 0 && removed.length === 0) return;
 
@@ -316,17 +395,17 @@ async function flushPersist(): Promise<void> {
       if (mountedSaveId !== floor.saveId) return;
       await floor.annotate((notes) => {
         // 只保存工作台可编辑的内容，图片始终取自当前内容包。
-        notes.mapMarkers = current.map(({ imageUrls: _images, ...marker }) => marker);
+        notes.mapMarkers = payload.map(({ imageUrls: _images, ...marker }) => marker);
       });
       persistedSnapshot = next;
       return;
     }
     if (!profile) return;
-    await persistMapMarkers(profile.saveId, current);
+    await persistMapMarkers(profile.saveId, payload);
     // 库里已是这一份：同步回内存，下次挂载按「存档里有就用存档的」取到它。
     // 写锁排队期间 store 可能整份换掉了 saveProfile（refreshFromDb），所以 await 之后重取、核对同一存档再写回
     const live = game.saveProfile;
-    if (live && live.saveId === profile.saveId) live.worldFlags.mapMarkers = current;
+    if (live && live.saveId === profile.saveId) live.worldFlags.mapMarkers = payload;
     persistedSnapshot = next;
   } catch (err) {
     ui.toast('地图标记保存失败，请重试', 'error');
@@ -438,12 +517,29 @@ watch(status, (s) => {
       setTimeout(() => {
         syncOverlays();
         syncActiveMarkerCardPosition();
-        // 绑定动画同步
-        const v = viewerRef.value;
-        if (v) setupViewerAnimationSync(v);
       }, 300);
     });
   }
+});
+
+// 内容包锁包/切换/卸载后实时刷新标记列表与底图源
+watch(contentRegistryRevision, () => {
+  if (!contentReady.value) return;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  clearOverlays();
+  selectMarker(null);
+  loadMarkersForCurrentState();
+  const current = plainMarkers();
+  const presetIds = new Set(presetMarkers.value.map((m) => m.id));
+  persistedSnapshot = snapshotOf(
+    isProtectedContentInstalled()
+      ? current.filter((m) => !presetIds.has(m.id) && USER_CUSTOM_MARKER_ID_RE.test(m.id))
+      : current,
+  );
+  requestLoadSource(mapSources.value[0]?.key ?? '');
 });
 
 // activeMarker 变化 → 同步 overlays 高亮 + 卡片位置 + 重置轮播
@@ -482,46 +578,22 @@ onMounted(async () => {
   contentReady.value = true;
 
   // 预设标记：存档里的 worldFlags 优先，否则用注册表供给的预设标记
-  const raw = presetMarkers.value;
-  if (floor) {
-    const saved = floor.notes.mapMarkers;
-    // 空列表表示玩家已删光标记，仅首次打开时采用内容包预设。
-    if (!Array.isArray(saved)) setMarkers(raw);
-    else {
-      const byId = new Map(raw.map((marker) => [marker.id, marker]));
-      const restored: MapMarker[] = [];
-      for (const value of saved) {
-        const { id, name, group, description, color, icon, position } = row(value);
-        const { nx, ny } = row(position);
-        if (
-          typeof id !== 'string' ||
-          typeof name !== 'string' ||
-          typeof nx !== 'number' ||
-          typeof ny !== 'number'
-        )
-          continue;
-        const marker: MapMarker = { id, name, position: { nx, ny } };
-        if (typeof group === 'string') marker.group = group;
-        if (typeof description === 'string') marker.description = description;
-        if (typeof color === 'string') marker.color = color;
-        marker.icon = MARKER_ICON_OPTIONS.find((option) => option === icon);
-        marker.imageUrls = byId.get(id)?.imageUrls;
-        restored.push(marker);
-      }
-      setMarkers(restored);
-    }
-  } else if (game.saveProfile) {
-    const existing = getMapMarkers(game.saveProfile);
-    setMarkers(existing.length > 0 ? existing : raw);
-  } else {
-    setMarkers(raw);
-  }
+  loadMarkersForCurrentState();
   // 落库基线 = 刚灌进去的这一份（见 flushPersist 那条注释：少了它，挂载本身就会把
   // 内容包的预设复制进存档，此后预设更新对这个存档永远不生效）
-  persistedSnapshot = snapshotOf(plainMarkers());
+  const initialMarkers = plainMarkers();
+  const initialPresetIds = new Set(presetMarkers.value.map((m) => m.id));
+  persistedSnapshot = snapshotOf(
+    isProtectedContentInstalled()
+      ? initialMarkers.filter(
+          (m) => !initialPresetIds.has(m.id) && USER_CUSTOM_MARKER_ID_RE.test(m.id),
+        )
+      : initialMarkers,
+  );
 
   await nextTick();
   createViewer();
+  if (viewerRef.value) setupViewerAnimationSync(viewerRef.value);
   // 首个可用图源；一个都没有时 loadSource 落 error 态并说明「需要内容包」
   requestLoadSource(mapSources.value[0]?.key ?? '');
 });

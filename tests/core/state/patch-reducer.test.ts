@@ -105,6 +105,22 @@ describe('patch-reducer：资源', () => {
     reduceCharacterPatch(d, { op: 'delta_hp', target: 'characters.布兰', amount: -500 });
     expect(d.hp).toBe(0);
   });
+
+  it('P1-18: set/delta 资源拒绝 NaN / Infinity / 非数字，不污染角色资源', () => {
+    const c = npc({ hp: 40, maxHp: 100, mp: 20, maxMp: 50, sp: 10, maxSp: 30 });
+    expect(() => reduceCharacterPatch(c, patch('set_hp', Number.NaN))).toThrow('有限数值');
+    expect(() => reduceCharacterPatch(c, patch('set_mp', Infinity))).toThrow('有限数值');
+    expect(() => reduceCharacterPatch(c, patch('set_sp', '10'))).toThrow('有限数值');
+    expect(() =>
+      reduceCharacterPatch(c, { op: 'delta_hp', target: 'characters.布兰', amount: Number.NaN }),
+    ).toThrow('有限数值');
+    expect(() =>
+      reduceCharacterPatch(c, { op: 'delta_mp', target: 'characters.布兰', amount: -Infinity }),
+    ).toThrow('有限数值');
+    expect(c.hp).toBe(40);
+    expect(c.mp).toBe(20);
+    expect(c.sp).toBe(10);
+  });
 });
 
 describe('patch-reducer：状态效果', () => {
@@ -155,6 +171,58 @@ describe('patch-reducer：物品', () => {
     expect(c.inventory[0].quantity).toBe(2);
     reduceCharacterPatch(c, patch('remove_item', { name: '药水', quantity: 2 }));
     expect(c.inventory).toEqual([]);
+  });
+
+  it('P1-18: remove_item 拒绝负数 / 0 / NaN，杜绝反向增物或污染 quantity', () => {
+    const c = npc({ inventory: [{ name: '药水', quantity: 2 }] });
+    for (const badQty of [0, -5, Number.NaN, Infinity]) {
+      expect(() =>
+        reduceCharacterPatch(c, patch('remove_item', { name: '药水', quantity: badQty })),
+      ).toThrow('大于 0 的有限数值');
+    }
+    expect(c.inventory[0].quantity).toBe(2);
+  });
+
+  it('P2-25: add_item 与 update_item 写入非空 equippedSlot 校验堆叠禁穿并顶替同槽旧装备', () => {
+    const c = npc({
+      inventory: [
+        { name: '旧铁剑', quantity: 1, equippedSlot: '武器' },
+        { name: '木棒', quantity: 1, equippedSlot: null },
+        { name: '飞镖', quantity: 4, equippedSlot: null },
+      ],
+    });
+    // add_item 堆叠物品带 equippedSlot 抛错且不修改旧装备
+    expect(() =>
+      reduceCharacterPatch(
+        c,
+        patch('add_item', { name: '手里剑', quantity: 3, equippedSlot: '武器' }),
+      ),
+    ).toThrow('堆叠物品不可直接穿戴');
+    expect(findByName(c.inventory, '手里剑')).toBeUndefined();
+    expect(findByName(c.inventory, '旧铁剑')?.equippedSlot).toBe('武器');
+
+    // add_item 单件带 equippedSlot → 顶替同槽旧装备
+    reduceCharacterPatch(c, patch('add_item', { name: '圣剑', quantity: 1, equippedSlot: '主手' }));
+    expect(findByName(c.inventory, '旧铁剑')?.equippedSlot).toBeNull();
+    expect(findByName(c.inventory, '圣剑')?.equippedSlot).toBe('武器');
+
+    // update_item 堆叠物品写 equippedSlot 抛错且不卸下圣剑
+    expect(() =>
+      reduceCharacterPatch(
+        c,
+        patch('update_item', { name: '飞镖', changes: { equippedSlot: '武器' } }),
+      ),
+    ).toThrow('堆叠物品不可直接穿戴');
+    expect(findByName(c.inventory, '圣剑')?.equippedSlot).toBe('武器');
+    expect(findByName(c.inventory, '飞镖')?.equippedSlot).toBeNull();
+
+    // update_item 单件写 equippedSlot → 顶替圣剑
+    reduceCharacterPatch(
+      c,
+      patch('update_item', { name: '木棒', changes: { equippedSlot: '武器' } }),
+    );
+    expect(findByName(c.inventory, '圣剑')?.equippedSlot).toBeNull();
+    expect(findByName(c.inventory, '木棒')?.equippedSlot).toBe('武器');
   });
 
   it('穿戴顶替同槽旧装备；堆叠物品不可穿戴', () => {

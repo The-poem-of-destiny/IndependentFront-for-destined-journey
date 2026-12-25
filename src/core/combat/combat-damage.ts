@@ -25,9 +25,14 @@ import { getCombatCoefficient } from '../character/tier-constants';
 // Re-export for convenience
 export { getHitRating } from '../types/types';
 
-/** 🆕 M3: clamp 到 [0, 1]（modifier 累加后兜底，防止穿透/DR 超界） */
+/** 🆕 M3: clamp 到 [0, 1]（modifier 累加后兜底，防止穿透/DR 超界及 NaN 穿透） */
 function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   return Math.min(1, Math.max(0, v));
+}
+
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
 // ========== Step 1: 初始伤害 ==========
@@ -56,12 +61,13 @@ export function applyMultiSplit(
   initialDamage: number,
   multiHitCount: number,
 ): { perHitDamage: number; count: number } {
-  if (multiHitCount <= 1) {
+  const safeCount = Number.isFinite(multiHitCount) ? Math.floor(multiHitCount) : 1;
+  if (safeCount <= 1) {
     return { perHitDamage: initialDamage, count: 1 };
   }
   return {
-    perHitDamage: Math.floor(initialDamage / multiHitCount),
-    count: multiHitCount,
+    perHitDamage: Math.floor(initialDamage / safeCount),
+    count: safeCount,
   };
 }
 
@@ -246,13 +252,25 @@ export interface PipelineModifiers {
  * 返回逐步分解的伤害计算结果。
  */
 export function runDamagePipeline(input: DamagePipelineInput): CombatDamageBreakdown {
+  const relevantAttribute = finiteOr(input.relevantAttribute, 0);
+  const attackerTier = finiteOr(input.attackerTier, 1);
+  const skillPower = finiteOr(input.skillPower, 0);
+  const weaponAtk = finiteOr(input.weaponAtk, 0);
+  const defenderDefense = finiteOr(input.defenderDefense, 0);
+  const penetrationRate = finiteOr(input.penetrationRate, 0);
+  const ratingCoefficient = Math.max(0, finiteOr(input.ratingCoefficient, 1));
+  const intentionCoefficient = Math.max(0, finiteOr(input.intentionCoefficient, 1));
+  const drRate = finiteOr(input.drRate, 0);
+  const defenderAttributes = {
+    str: finiteOr(input.defenderAttributes?.str, 0),
+    dex: finiteOr(input.defenderAttributes?.dex, 0),
+    con: finiteOr(input.defenderAttributes?.con, 0),
+    int: finiteOr(input.defenderAttributes?.int, 0),
+    spi: finiteOr(input.defenderAttributes?.spi, 0),
+  };
+
   // Step 1: 初始伤害
-  const initial = calcInitialDamage(
-    input.relevantAttribute,
-    input.attackerTier,
-    input.skillPower,
-    input.weaponAtk,
-  );
+  const initial = calcInitialDamage(relevantAttribute, attackerTier, skillPower, weaponAtk);
 
   // Step 2: 多段分割
   const multiSplit = applyMultiSplit(initial.damage, input.multiHitCount);
@@ -260,42 +278,43 @@ export function runDamagePipeline(input: DamagePipelineInput): CombatDamageBreak
 
   // Step 3: 穿透修正 (M3: + modifier 穿透，含登神压制率)
   const penetration = applyPenetration(
-    input.defenderDefense,
-    clamp01(input.penetrationRate + (input.modifiers?.penetrationRateBonus ?? 0)),
+    defenderDefense,
+    clamp01(penetrationRate + finiteOr(input.modifiers?.penetrationRateBonus, 0)),
   );
 
   // Step 4: 装备减免
   const equipReduction = applyEquipmentReduction(afterSplit, penetration.effectiveDef);
 
   // Step 5: 类型减免
-  const typeReduction = calcDamageTypeReduction(input.damageType, input.defenderAttributes);
+  const typeReduction = calcDamageTypeReduction(input.damageType, defenderAttributes);
   const typeApplied = applyTypeReduction(
     equipReduction.afterReduction,
     typeReduction.reductionRate,
   );
 
-  // Step 6: 评级系数 × 意图系数 (M3: × modifier 乘算)
+  // Step 6: 评级系数 × 意图系数 (M3: × modifier 乘算；减伤总和 >100% 时下钳为 0，不出负伤)
   let afterRating = applyRatingAndIntention(
     typeApplied.afterReduction,
-    input.ratingCoefficient,
-    input.intentionCoefficient,
+    ratingCoefficient,
+    intentionCoefficient,
   );
-  const damageMultiplier = input.modifiers?.damageMultiplier ?? 0;
+  const damageMultiplier = finiteOr(input.modifiers?.damageMultiplier, 0);
   if (damageMultiplier !== 0) {
-    afterRating = Math.floor(afterRating * (1 + damageMultiplier));
+    afterRating = Math.floor(afterRating * Math.max(0, 1 + damageMultiplier));
   }
 
   // Step 6a: + 额外固定伤害 (世界书: 武器附魔/品质固伤等 + M3 modifier 固伤)
-  const fixedBonus = (input.fixedDamageBonus ?? 0) + (input.modifiers?.fixedDamageBonus ?? 0);
-  const afterFixed = afterRating + fixedBonus;
+  const fixedBonus =
+    finiteOr(input.fixedDamageBonus, 0) + finiteOr(input.modifiers?.fixedDamageBonus, 0);
+  const afterFixed = Math.max(0, afterRating + fixedBonus);
 
-  // Step 6b: × 攻击次数 (世界书: 多段/连击恢复总伤害)
-  const afterAttackCount = afterFixed * input.multiHitCount;
+  // Step 6b: × 攻击次数 (使用钳位后的 multiSplit.count，防 multiHitCount<=0 归零或负伤)
+  const afterAttackCount = afterFixed * multiSplit.count;
 
   // Step 7: DR 修正 (M3: + modifier DR，登神压制时为负削减守方 DR)
   const drApplied = applyDR(
     afterAttackCount,
-    clamp01(input.drRate + (input.modifiers?.drRateBonus ?? 0)),
+    clamp01(drRate + finiteOr(input.modifiers?.drRateBonus, 0)),
   );
 
   // Step 8: 集群修正 → 最终伤害
@@ -307,7 +326,7 @@ export function runDamagePipeline(input: DamagePipelineInput): CombatDamageBreak
 
     afterMultiSplit: afterSplit,
     multiSplitInfo:
-      input.multiHitCount > 1 ? { count: input.multiHitCount, perHit: afterSplit } : undefined,
+      multiSplit.count > 1 ? { count: multiSplit.count, perHit: afterSplit } : undefined,
 
     penetration: {
       originalDef: penetration.originalDef,
@@ -322,11 +341,11 @@ export function runDamagePipeline(input: DamagePipelineInput): CombatDamageBreak
     typeReductionAmount: typeApplied.reductionAmount,
     afterTypeReduction: typeApplied.afterReduction,
 
-    ratingCoefficient: input.ratingCoefficient,
-    intentionCoefficient: input.intentionCoefficient,
+    ratingCoefficient,
+    intentionCoefficient,
     afterRating,
 
-    drRate: input.drRate,
+    drRate,
     drReduction: drApplied.reductionAmount,
     afterDr: drApplied.afterDR,
 

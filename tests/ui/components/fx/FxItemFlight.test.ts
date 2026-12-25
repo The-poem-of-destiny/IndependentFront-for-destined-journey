@@ -35,6 +35,7 @@ vi.mock('../../../../src/ui/lib/fx-item-flight', async (importOriginal) => {
 });
 
 import FxItemFlight from '../../../../src/ui/components/fx/FxItemFlight.vue';
+import { emitFloorItemFlight } from '../../../../src/ui/lib/fx-item-flight-bus';
 
 const store = reactive<{ messages: ChatMessage[] }>({ messages: [] });
 mocks.holder.store = store;
@@ -111,5 +112,14 @@ describe('FxItemFlight', () => {
     const w = mount(FxItemFlight);
     w.unmount();
     expect(mocks.dispose).toHaveBeenCalled();
+  });
+
+  it('P2-1: 跨组件树通过楼层事件总线触发物品飞入动效，卸载后自动退订', () => {
+    const w = mount(FxItemFlight);
+    emitFloorItemFlight();
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    w.unmount();
+    emitFloorItemFlight();
+    expect(mocks.request).toHaveBeenCalledTimes(1);
   });
 });

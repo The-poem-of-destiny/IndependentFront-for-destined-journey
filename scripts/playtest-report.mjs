@@ -640,6 +640,8 @@ export function readPlaytestExportFile(filePath, thresholdBytes = STREAM_PARSE_T
             state = 'array';
           } else if (currentKey === 'schema' || currentKey === 'source') {
             token = '';
+            inString = false;
+            escaped = false;
             state = 'scalar';
           } else {
             depth = 0;
@@ -661,9 +663,19 @@ export function readPlaytestExportFile(filePath, thresholdBytes = STREAM_PARSE_T
           token += ch;
         }
       } else if (state === 'array') {
+        if (/\s/.test(ch)) continue;
         if (ch === '[') {
           // enter array elements
           state = 'arrayWait';
+        } else {
+          // 遇到非数组值（如 null）时停止按数组解析，交回 skipValue 避免吞并后续同名/异名数组字段
+          activeArray = null;
+          result[currentKey] = null;
+          depth = 0;
+          inString = false;
+          escaped = false;
+          state = 'skipValue';
+          i -= 1;
         }
       } else if (state === 'arrayWait') {
         if (ch === ']') {

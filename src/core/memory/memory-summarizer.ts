@@ -10,7 +10,7 @@
  */
 
 import type { MemoryRecord } from '../types/types';
-import { getAllMemoryIds, saveMemory } from '../persistence/database';
+import * as database from '../persistence/database';
 import {
   buildEmbeddingText,
   computeEmbeddingWithMeta,
@@ -65,7 +65,7 @@ export function allocateMemoryIds(existingIds: string[], count: number): string[
  * 故本函数**不收 saveId**：收了会让调用方以为编号是按存档分配的，而那正是被修掉的 bug。
  */
 export async function generateMemoryId(): Promise<string> {
-  const existingIds = await getAllMemoryIds();
+  const existingIds = await database.getAllMemoryIds();
   return allocateMemoryIds(existingIds, 1)[0];
 }
 
@@ -230,8 +230,21 @@ export async function summarizeAndSave(
       }
     }
 
-    // 5. 持久化
-    await saveMemory(memory);
+    // 5. 持久化（若支持真库事务，先在同事务校验存档仍存活，防并发删档后复活孤儿记忆）
+    const getDb = Object.prototype.hasOwnProperty.call(database, 'getDatabase')
+      ? database.getDatabase
+      : undefined;
+    if (typeof getDb === 'function') {
+      const db = getDb();
+      const saved = await db.transaction('rw', [db.saves, db.memories], async () => {
+        const slot = await db.saves.get(saveId);
+        if (!slot) return false;
+        await db.memories.put(memory);
+        return true;
+      });
+      return saved ? memory : null;
+    }
+    await database.saveMemory(memory);
     return memory;
   });
 }

@@ -26,6 +26,7 @@ import {
   pickKnownKeys,
 } from '../state-tree-codecs';
 import type { ResolvedTreePath } from '../state-tree-patch';
+import { joinStateTreePath } from '../state-tree-sections';
 import {
   ATTRIBUTE_LABELS,
   CHARACTER_CATEGORY_TYPES,
@@ -202,11 +203,21 @@ export function createCharacter(h: TranslatorHost, ctx: OpContext, t: ResolvedTr
           ? take(coerceResourceCurrent(res[r.current], max), notes, `${label}.${r.current}`)
           : max;
     }
-    // 随身条目：坏的只丢那一条
-    character.inventory = [
-      ...entryList(v['背包'], '背包', notes, (n, raw) => newItem(n, raw, false, notes)),
-      ...entryList(v['装备'], '装备', notes, (n, raw) => newItem(n, raw, true, notes)),
-    ];
+    // 随身条目：坏的只丢那一条；背包与装备同名时以装备条目优先去重（维持 inventory 唯一名不变式）
+    const bagItems = entryList(v['背包'], '背包', notes, (n, raw) => newItem(n, raw, false, notes));
+    const equipItems = entryList(v['装备'], '装备', notes, (n, raw) =>
+      newItem(n, raw, true, notes),
+    );
+    const equipNames = new Set(equipItems.map((it) => it.name));
+    const dedupedBagItems: InventoryItem[] = [];
+    for (const it of bagItems) {
+      if (equipNames.has(it.name)) {
+        notes.push(`物品「${it.name}」同时出现在背包与装备，已按装备条目去重保留`);
+        continue;
+      }
+      dedupedBagItems.push(it);
+    }
+    character.inventory = [...dedupedBagItems, ...equipItems];
     const slots = new Set<string>();
     for (const it of character.inventory) {
       if (!it.equippedSlot) continue;
@@ -281,7 +292,7 @@ export function createCharacter(h: TranslatorHost, ctx: OpContext, t: ResolvedTr
   h.newCharacters.push(character);
   if (character.name !== name) {
     ctx.notes.push(`按作者定义绑定为「${character.name}」`);
-    ctx.pointer = `/关系列表/${character.name}`;
+    ctx.pointer = joinStateTreePath(['关系列表', character.name]);
     ctx.segments = ['关系列表', character.name];
   }
 }

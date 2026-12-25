@@ -1,5 +1,6 @@
 /* Gilded Orrery (玄金星盘) — black-stone armillary instrument. */
 [data-theme='obsidian'] {
+  color-scheme: dark;
   --theme-window-bg: #090b10;
   --theme-window-border: #343033;
   --theme-content-bg: #090c11;

@@ -313,7 +313,7 @@ async function submit() {
   border-radius: var(--theme-radius-md);
 }
 .survey-question.is-missing {
-  border-color: var(--theme-danger, #d9534f);
+  border-color: var(--theme-error);
 }
 .survey-q-title {
   display: flex;
@@ -328,7 +328,7 @@ async function submit() {
   color: var(--theme-primary);
 }
 .survey-required {
-  color: var(--theme-danger, #d9534f);
+  color: var(--theme-error);
 }
 .survey-q-desc {
   margin: 0;
@@ -450,7 +450,7 @@ async function submit() {
 .survey-error {
   margin: 0;
   font-size: 0.75rem;
-  color: var(--theme-danger, #d9534f);
+  color: var(--theme-error);
 }
 .survey-note {
   margin: 0;

@@ -1395,9 +1395,11 @@ describe('MapPanel — 标记落库（persistMapMarkers，真库）', () => {
   });
 
   /** 往真库里种一份档案，再读回来包成 reactive —— 与游戏页 store 手里那份同形 */
-  async function seedReactiveProfile(markers: MapMarker[]) {
+  async function seedReactiveProfile(markers?: MapMarker[]) {
     const seeded = createDefaultSaveProfile(SAVE_ID);
-    seeded.worldFlags = { ...seeded.worldFlags, mapMarkers: markers };
+    if (markers !== undefined) {
+      seeded.worldFlags = { ...seeded.worldFlags, mapMarkers: markers };
+    }
     await saveSaveProfile(seeded);
     return reactive((await getSaveProfile(SAVE_ID))!);
   }
@@ -1461,7 +1463,7 @@ describe('MapPanel — 标记落库（persistMapMarkers，真库）', () => {
   });
 
   it('存档无标记时第一次编辑 → 把当前整份（含预设）种进库', async () => {
-    const profile = await seedReactiveProfile([]);
+    const profile = await seedReactiveProfile(undefined);
     await useGameStub({ saveProfile: profile });
     setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
     const wrapper = await mountPanel();
@@ -1478,7 +1480,7 @@ describe('MapPanel — 标记落库（persistMapMarkers，真库）', () => {
   it('存档无标记时改名 → 内容注册表与 MARKERS 常量一格不变（不污染其他存档）', async () => {
     // 🔴 setMarkers 若不拷贝入参，标记数组就是注册表那一份本体，改名会直接改进内容注册表
     const pristine = JSON.parse(JSON.stringify(MARKERS)) as MapMarker[];
-    const profile = await seedReactiveProfile([]);
+    const profile = await seedReactiveProfile(undefined);
     await useGameStub({ saveProfile: profile });
     setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
     const wrapper = await mountPanel();
@@ -1497,7 +1499,7 @@ describe('MapPanel — 标记落库（persistMapMarkers，真库）', () => {
   it('挂载时灌入的预设不算改动 —— 绝不悄悄复制进存档', async () => {
     // 🔴 若挂载本身就落库，内容包此后更新地图标记，这个存档永远看不到（取值口径是
     //    「存档里有就用存档的」）。这条用例守的就是那道静默的单向门。
-    const profile = await seedReactiveProfile([]);
+    const profile = await seedReactiveProfile(undefined);
     await useGameStub({ saveProfile: profile });
     setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
     await mountPanel();
@@ -1507,7 +1509,96 @@ describe('MapPanel — 标记落库（persistMapMarkers，真库）', () => {
     await flushPromises();
 
     expect(persistMapMarkers).not.toHaveBeenCalled();
-    expect(await readMarkers()).toEqual([]);
+    expect(await readMarkers()).toBeUndefined();
+  });
+
+  it('普通模式下显式空数组（已删光全部标记）重开不再复活预设', async () => {
+    const profile = await seedReactiveProfile([]);
+    await useGameStub({ saveProfile: profile });
+    setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
+    const wrapper = await mountPanel();
+    await clickButton(wrapper, '.toolbar-actions', '标记工作台');
+    expect(wrapper.findAll('.marker-item')).toHaveLength(0);
+  });
+
+  it('空名称标记不会误匹配角色位置', async () => {
+    const emptyNameMarker: MapMarker = {
+      id: 'marker-1700000000000-aaaaaa',
+      name: '   ',
+      position: { nx: 0.1, ny: 0.1 },
+    };
+    const profile = await seedReactiveProfile([emptyNameMarker]);
+    await useGameStub({
+      saveProfile: profile,
+      player: { location: '王都' } as any,
+    });
+    setContentRegistry({ ...emptyRegistry(), markers: [emptyNameMarker] });
+    const wrapper = await mountPanel();
+    expect(wrapper.find('.loc-matched').exists()).toBe(false);
+  });
+
+  it('受保护内容包模式下不将官方预设标记写入存档，锁包重灌注册表后立即清退官方预设', async () => {
+    const { installRuntimePack } = await import('../../../../src/core/content/pack-runtime');
+    // 先跑完首轮占位加载（幂等），再挂载受保护运行时包，避免 hydrate 覆盖内存态
+    await ensureContentRegistryLoaded();
+    installRuntimePack(
+      {
+        packId: 'protected-map-pack',
+        packVersion: '1.0.0',
+        mapMarkers: MARKERS,
+      } as any,
+      true,
+    );
+    try {
+      const customMarker: MapMarker = {
+        id: 'marker-1700000000000-abcdef',
+        name: '玩家自建营地',
+        position: { nx: 0.5, ny: 0.5 },
+      };
+      const profile = await seedReactiveProfile([customMarker]);
+      await useGameStub({ saveProfile: profile });
+      setContentRegistry({ ...emptyRegistry(), markers: MARKERS });
+      const wrapper = await mountPanel();
+      await clickButton(wrapper, '.toolbar-actions', '标记工作台');
+      expect(wrapper.findAll('.marker-item').map((el) => el.text())).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining(MARKERS[0].name),
+          expect.stringContaining('玩家自建营地'),
+        ]),
+      );
+
+      // 编辑玩家自建标记并落库：绝不能把 MARKERS 里的官方预设写进 saveProfile
+      const customItem = wrapper
+        .findAll('.marker-item')
+        .find((el) => el.text().includes('玩家自建营地'))!;
+      await customItem.trigger('click');
+      await wrapper.vm.$nextTick();
+      vi.useFakeTimers();
+      const input = wrapper.find('.workbench-editor .form-input');
+      await input.setValue('玩家改名营地');
+      await input.trigger('change');
+      vi.advanceTimersByTime(1000);
+      vi.useRealTimers();
+
+      await vi.waitFor(async () => {
+        const saved = (await readMarkers()) as MapMarker[];
+        expect(saved).toHaveLength(1);
+        expect(saved[0].id).toBe(customMarker.id);
+        expect(saved[0].name).toBe('玩家改名营地');
+      });
+
+      // 模拟锁包清空注册表：面板实时响应并清退官方预设，仅保留玩家自建标记
+      setContentRegistry(emptyRegistry());
+      await flushPromises();
+      await wrapper.vm.$nextTick();
+      await wrapper.find('.wb-tab').trigger('click');
+      await wrapper.vm.$nextTick();
+      const remainingTexts = wrapper.findAll('.marker-item').map((el) => el.text());
+      expect(remainingTexts).toHaveLength(1);
+      expect(remainingTexts[0]).toContain('玩家改名营地');
+    } finally {
+      installRuntimePack(undefined, false);
+    }
   });
 
   it('没有存档时不落库也不抛', async () => {

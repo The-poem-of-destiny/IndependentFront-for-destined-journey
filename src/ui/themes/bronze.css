@@ -8,6 +8,7 @@
  * FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
  */
 [data-theme='bronze'] {
+  color-scheme: dark;
   --theme-window-bg: #120e0b;
   --theme-window-border: #7a552e;
   --theme-content-bg: #100c09;

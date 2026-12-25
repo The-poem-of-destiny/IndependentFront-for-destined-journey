@@ -101,8 +101,8 @@ function lastMatch(text: string, pattern: RegExp): RegExpExecArray | null {
   return last;
 }
 
-function extractMainText(raw: string): string {
-  const open = lastMatch(raw, MAIN_TEXT_OPEN);
+function extractMainText(raw: string, partial = false): string {
+  const open = lastMatch(raw, partial ? STREAM_MAIN_TEXT_OPEN : MAIN_TEXT_OPEN);
   if (!open) return raw;
 
   const afterOpen = raw.slice(open.index + open[0].length);
@@ -177,7 +177,7 @@ function stripTrailingPartialControlTag(text: string): string {
 
 function project(raw: string, partial: boolean): StoryProjection {
   const options = extractOptions(raw);
-  let content = extractMainText(stripCodeFences(raw));
+  let content = extractMainText(stripCodeFences(raw), partial);
 
   for (const tag of CONTROL_TAGS) content = stripControlSection(content, tag);
 

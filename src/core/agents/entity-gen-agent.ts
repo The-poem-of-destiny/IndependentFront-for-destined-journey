@@ -433,9 +433,10 @@ export function buildEntityRequestsXML(markers: EntityGenRequestMarker[]): strin
   for (const marker of markers) {
     const type = marker.attributes.entityType;
     const owner = marker.attributes.owner ? ` owner="${marker.attributes.owner}"` : '';
-    const defaultType = type === 'status' || type === 'ascension' ? type : 'equipment';
-    const slotAttr = type === 'equipment' ? ` slot="${guessSlot(marker.bodyText, type)}"` : '';
-    lines.push(`  <request type="${defaultType}"${slotAttr}${owner}>`);
+    const requestType = type?.trim() || 'equipment';
+    const slotAttr =
+      requestType === 'equipment' ? ` slot="${guessSlot(marker.bodyText, requestType)}"` : '';
+    lines.push(`  <request type="${requestType}"${slotAttr}${owner}>`);
     lines.push(`    ${(marker.bodyText ?? '').trim()}`);
     lines.push(`  </request>`);
   }
@@ -444,8 +445,8 @@ export function buildEntityRequestsXML(markers: EntityGenRequestMarker[]): strin
 }
 
 /**
- * 物品/技能/状态/登神批量生成：一次 `entity_gen` 调用产 `<entity_result>`，
- * 按产出块构造 patches（owner 缺省取玩家名）。
+ * 物品/技能/状态/登神批量生成：按各 marker 的真实 `owner`（缺省取玩家名）分组调用 `entity_gen`
+ * 并向各自对应角色生成补丁；单 `owner` 批次保持单次请求零额外开销。
  */
 async function runEntityItemGen(
   request: EntityGenRequest,
@@ -453,37 +454,88 @@ async function runEntityItemGen(
   deps: EntityGenDeps,
 ): Promise<EntityGenChainResult> {
   const playerName = request.context.characters?.find((c) => c.type === 'player')?.name;
-  const characterId = markers[0]?.attributes.owner ?? playerName;
-  if (!characterId) {
-    console.warn(
-      '[entity-gen] 无 owner 且无玩家角色，跳过该 entity_gen_request:',
-      markers[0]?.bodyText.slice(0, 50),
-    );
+  const ownerGroups = new Map<string, EntityGenRequestMarker[]>();
+  for (const marker of markers) {
+    const owner = marker.attributes.owner?.trim() || playerName;
+    if (!owner) {
+      console.warn(
+        '[entity-gen] 无 owner 且无玩家角色，跳过该 entity_gen_request:',
+        marker.bodyText.slice(0, 50),
+      );
+      continue;
+    }
+    const group = ownerGroups.get(owner);
+    if (group) group.push(marker);
+    else ownerGroups.set(owner, [marker]);
+  }
+  if (ownerGroups.size === 0) {
     return { patches: [], narrativeSummary: '', itemOutput: EMPTY_OUTPUT };
   }
 
-  const localParams: Record<string, string> = {
-    ENTITY_REQUEST: buildEntityRequestsXML(markers),
-    REWRITE_TARGET: '',
-    REWRITE_REASON: '',
-    CRAFT_RESULT: '',
+  const allPatches: StatePatch[] = [];
+  const mergedOutput: EntityGenOutput = {
+    skills: [],
+    equipment: [],
+    inventory: [],
+    statuses: [],
   };
-
-  const loreRequest = buildEntityLoreRequestFromMarkers(markers, request.context);
   let diagnostics: EntityGenExecutionDiagnostics | undefined;
-  const output = await callEntityGenRaw(request, deps, localParams, {
-    loreRequest,
-    onDiagnostics: (d) => {
-      diagnostics = d;
-    },
-  });
-  const patches = buildEntityGenPatches(output, characterId);
 
-  if (deps.stateManager && patches.length > 0) {
-    await deps.stateManager.commitDomainCommand(patches);
+  for (const [characterId, ownerMarkers] of ownerGroups) {
+    const localParams: Record<string, string> = {
+      ENTITY_REQUEST: buildEntityRequestsXML(ownerMarkers),
+      REWRITE_TARGET: '',
+      REWRITE_REASON: '',
+      CRAFT_RESULT: '',
+    };
+
+    const loreRequest = buildEntityLoreRequestFromMarkers(ownerMarkers, request.context);
+    let groupDiagnostics: EntityGenExecutionDiagnostics | undefined;
+    const output = await callEntityGenRaw(request, deps, localParams, {
+      loreRequest,
+      onDiagnostics: (d) => {
+        groupDiagnostics = d;
+      },
+    });
+    allPatches.push(...buildEntityGenPatches(output, characterId));
+
+    mergedOutput.skills.push(...output.skills);
+    mergedOutput.equipment.push(...output.equipment);
+    mergedOutput.inventory.push(...output.inventory);
+    if (output.statuses?.length) {
+      mergedOutput.statuses = [...(mergedOutput.statuses ?? []), ...output.statuses];
+    }
+    if (output.ascension) mergedOutput.ascension = output.ascension;
+    if (output.elements?.length) {
+      mergedOutput.elements = [...(mergedOutput.elements ?? []), ...output.elements];
+    }
+    if (output.authorities?.length) {
+      mergedOutput.authorities = [...(mergedOutput.authorities ?? []), ...output.authorities];
+    }
+
+    if (groupDiagnostics) {
+      diagnostics = diagnostics
+        ? {
+            ...groupDiagnostics,
+            toolsEnabled: diagnostics.toolsEnabled || groupDiagnostics.toolsEnabled,
+            loreQueryToolEnabled:
+              diagnostics.loreQueryToolEnabled || groupDiagnostics.loreQueryToolEnabled,
+            providerRounds: diagnostics.providerRounds + groupDiagnostics.providerRounds,
+            peakRoundTokens: Math.max(
+              diagnostics.peakRoundTokens,
+              groupDiagnostics.peakRoundTokens,
+            ),
+            peakRoundChars: Math.max(diagnostics.peakRoundChars, groupDiagnostics.peakRoundChars),
+          }
+        : groupDiagnostics;
+    }
   }
 
-  return { patches, narrativeSummary: '', itemOutput: output, diagnostics };
+  if (deps.stateManager && allPatches.length > 0) {
+    await deps.stateManager.commitDomainCommand(allPatches);
+  }
+
+  return { patches: allPatches, narrativeSummary: '', itemOutput: mergedOutput, diagnostics };
 }
 
 /**
@@ -733,6 +785,23 @@ export async function callEntityGenRaw(
       return loreQueryEjsContext;
     };
 
+    let customLoreQueryEjsContext: AgentContext['ejsPass'] | undefined;
+    const getCustomLoreQueryEjsContext = () => {
+      if (!customLoreQueryEjsContext) {
+        customLoreQueryEjsContext = buildReadOnlyEjsContext(
+          'entity_gen',
+          contextWithStory,
+          entityConfig,
+          request.configs,
+          request.worldBooks,
+          request.worldBooks,
+          undefined,
+          { isolateCustomBooks: true },
+        );
+      }
+      return customLoreQueryEjsContext;
+    };
+
     let cumulativeToolChars = 0;
     let peakRoundChars = promptChars;
 
@@ -744,6 +813,7 @@ export async function callEntityGenRaw(
         name === ENTITY_LORE_QUERY_TOOL_NAME && loreQueryToolEnabled && filteredLore
           ? await executeEntityLoreQueryTool(args, filteredLore.validEntries, {
               ejsContext: getLoreQueryEjsContext(),
+              customEjsContext: getCustomLoreQueryEjsContext,
               fixedLore: contextWithStory.fixedLore,
             })
           : await executeToolCall(name, args, toolContext);

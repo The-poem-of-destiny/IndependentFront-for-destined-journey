@@ -20,7 +20,8 @@
 
 import type { EmbeddingMetadata, MemoryRecord } from '../types/types';
 export type { EmbeddingMetadata } from '../types/types';
-import { getMemories, saveMemory, deleteMemories } from '../persistence/database';
+import * as database from '../persistence/database';
+import { withGlobalWriteLock } from '../state/state-write-queue';
 import type { ApiTransportMode, JsonObject } from '../types/types-api';
 import { coerceTransportMode } from '../api/source-config';
 import { requestEmbedding } from '../api/embedding';
@@ -427,7 +428,7 @@ export async function recallMemoriesLocally(
   saveId: string,
   topK: number,
 ): Promise<RecalledMemory[]> {
-  return rankByImportanceRecency(await getMemories(saveId))
+  return rankByImportanceRecency(await database.getMemories(saveId))
     .slice(0, topK)
     .map((memory) => ({ memory, score: 0, source: 'fallback' as const }));
 }
@@ -451,7 +452,7 @@ export async function recallMemories(
   onEmbeddingRequest?: EmbeddingRequestObserver,
   onRecall?: RecallObserver,
 ): Promise<RecalledMemory[]> {
-  const allMemories = await getMemories(saveId);
+  const allMemories = await database.getMemories(saveId);
   const recalled = await recallByEmbedding(
     allMemories.map((memory) => ({
       item: memory,
@@ -534,6 +535,9 @@ export async function recallByEmbedding<T>(
     diag.queryModel = queryResult.meta.model;
     diag.queryDimensions = queryResult.embedding.length;
   } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw error;
+    }
     diag.queryError = error instanceof Error ? error.message : String(error);
     reportDiag();
     // 兜底：按调用方口径排序，score=0（不伪装成余弦分）
@@ -603,7 +607,7 @@ export async function recallByEmbedding<T>(
  * 更精确的实现可以通过 SaveSlot.metadata.totalTurns
  */
 export async function getRoundCount(saveId: string): Promise<number> {
-  const memories = await getMemories(saveId);
+  const memories = await database.getMemories(saveId);
   return memories.length;
 }
 
@@ -617,7 +621,7 @@ export async function checkCompressionNeeded(
   saveId: string,
   threshold: number,
 ): Promise<{ needed: boolean; oldMemories: MemoryRecord[] }> {
-  const allMemories = await getMemories(saveId);
+  const allMemories = await database.getMemories(saveId);
   if (allMemories.length <= threshold) {
     return { needed: false, oldMemories: [] };
   }
@@ -646,11 +650,36 @@ export async function applyCompression(
   oldMemories: MemoryRecord[],
   summaryMemory: MemoryRecord,
 ): Promise<void> {
-  // 删除旧记忆（一次 bulkDelete，压缩一次可涉及几十条，逐条删就是几十次 IDB 往返）
-  await deleteMemories(oldMemories.map((mem) => mem.id));
-
-  // 保存摘要记忆
-  await saveMemory(summaryMemory);
+  if (summaryMemory.saveId !== saveId) {
+    throw new Error(
+      `applyCompression: 摘要记忆 saveId (${summaryMemory.saveId}) 与目标存档 (${saveId}) 不一致`,
+    );
+  }
+  for (const mem of oldMemories) {
+    if (mem.saveId !== saveId) {
+      throw new Error(
+        `applyCompression: 待压缩记忆 ${mem.id} 的 saveId (${mem.saveId}) 与目标存档 (${saveId}) 不一致`,
+      );
+    }
+  }
+  const oldIds = oldMemories.map((mem) => mem.id);
+  const getDb = Object.prototype.hasOwnProperty.call(database, 'getDatabase')
+    ? database.getDatabase
+    : undefined;
+  if (typeof getDb === 'function') {
+    // 原子单事务 + 全局写锁：避免删旧记忆成功而存摘要失败导致旧记忆不可逆丢失
+    await withGlobalWriteLock(async () => {
+      const db = getDb();
+      await db.transaction('rw', [db.memories], async () => {
+        if (oldIds.length > 0) await db.memories.bulkDelete(oldIds);
+        await db.memories.put(summaryMemory);
+      });
+    });
+    return;
+  }
+  // 单测 mock 掉 database 模块且未提供 getDatabase 时的兼容回退
+  await database.deleteMemories(oldIds);
+  await database.saveMemory(summaryMemory);
 }
 
 // ========== 带 Embedding 的记忆保存 ==========
@@ -679,6 +708,6 @@ export async function saveMemoryWithEmbedding(
     memory.embeddingMeta = undefined;
   }
 
-  await saveMemory(memory);
+  await database.saveMemory(memory);
   return memory;
 }

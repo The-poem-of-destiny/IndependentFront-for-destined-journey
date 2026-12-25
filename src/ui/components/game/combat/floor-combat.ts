@@ -17,7 +17,7 @@ export function floorCombat(active: Floor, player: string, filter: (s: string) =
   const hero = row(data.stat.主角);
   const nearby = row(data.stat.关系列表);
   const entries = nearby._隐藏 ? [] : visible(nearby).filter(({ item }) => item.在场 === true);
-  const actor = text(player) || text(hero.姓名) || '主角';
+  const actor = text(hero.姓名) || text(player) || '主角';
   const local =
     data.runtime.kind === 'local' && Array.isArray(data.runtime.localActions)
       ? data.runtime.localActions.map(row)

@@ -1,6 +1,6 @@
 # 公网网页版前后端分离部署说明
 
-状态：2026-12-19 已实施（Phase 1 + Phase 2 + Phase 3 双块隔离与强校验防盗，分支 `feat/web-separation`）。
+状态：2026-12-25 已更新（Phase 1 + Phase 2 + Phase 3 双块隔离、创意工坊内容保护、公网流式 SSRF 与限流加固，分支 `fix/cross-module-compat-and-pack-protection`）。
 
 ## 架构概览
 
@@ -34,8 +34,8 @@
 开启后自动生效的安全红线：
 
 - 代理请求使用独立头 `X-Poem-Auth: Bearer <dps1>`，不占用上游模型 `Authorization`；
-- 按账号 / IP 施加 RPM 速率限制与单账号并发上限（超限返回 `429` + `Retry-After`），并施加请求体大小与上游超时上限；
-- 建连期自定义 DNS `lookup`（`server/security/ssrf-guard.ts`）对全部 A/AAAA 记录校验私有、回环、链路本地、CGNAT 与云元数据 IP 段（含 IPv4-mapped IPv6），封堵 DNS Rebinding，同时保持 `redirect: 'manual'` 拒绝 3xx；
+- 按账号 / IP 施加 RPM 速率限制与单账号并发上限（超限返回 `429` + `Retry-After`），并施加请求体大小与上游超时上限；限流默认不采信客户端可控的 `X-Forwarded-For` / `X-Real-IP`（仅在显式设置 `TRUST_PROXY=true` 或反代跳数 `TRUST_PROXY=<n>` 时从右侧取可信反代地址，否则使用真实连接对端地址），活跃桶饱和时对未知新主体 fail-closed；
+- 建连期自定义 DNS `lookup`（`server/security/ssrf-guard.ts`）对全部 A/AAAA 记录校验私有、回环、链路本地、CGNAT 与云元数据 IP 段（含 IPv4-mapped IPv6、IPv4-translated `::ffff:0:0:0/96`、6to4 `2002::/16` 与 Teredo `2001:0000::/32`），封堵 DNS Rebinding，同时保持 `redirect: 'manual'` 拒绝 3xx 并主动取消被拒 3xx 上游流；策略绑定位于 `hono/body-limit` 放行回调内，确保 `Transfer-Encoding: chunked` 与无 `Content-Length` 流式 POST 同样强制执行公网 SSRF 与解压流生命周期防护；
 - 强制锁定写回接口（`contentDir: null`，`/api/worldbooks/*` 与 `/api/defaults/*` 恒回 `501`）与服务器本地插件目录（`pluginsDir` 禁用，`GET /api/plugins` 返回 `enabled: false`）；
 - CORS 严格按 `CORS_ALLOWED_ORIGINS` 白名单放行（公网模式禁止 `*`；即使在同域 HTTPS 反向代理终止 TLS 的部署下，也应在环境变量中显式填写前端公开 HTTPS origin，例如 `CORS_ALLOWED_ORIGINS=https://play.example.com`）。
 - 中心服地址联动：若同域反代由 Nginx 直接将 `/api/v1/*` 转发给 `fate-content-pack-server`，前端构建期可设置 `VITE_PACK_SERVER_URL=https://play.example.com`；若留空 `VITE_PACK_SERVER_URL` 改由 `poem-web-server` 透传 `/api/content-pack/*` 与 `/api/playtest/*`，则后端必须设置 `POEM_PACK_SERVER_URL`（如 `https://play.example.com`、`https://packs.example.com` 或同宿主机回环 `http://127.0.0.1:8787`）。
@@ -50,10 +50,10 @@
    - **密文哈希闸**：解密前对密文字节现算 `SHA-256` 并恒定时间比对 `ciphertextSha256`；
    - **官方签名闸**：以内置 ECDSA P-256 公钥在解密前校验不可变密文体签名 `bodySignatureB64`（不绑定 `expiresAt`，与 `POST /api/v1/pack/renew` 仅换头续期兼容）；
    - **账号强绑定闸**：解密前校验当前登录且具备社区资格的 Discord 账号 `user.id === boundUserId`，换号或未登录直接拒收不解密；
-   - **运行时内存解密**：前 4 步全部通过后，仅凭官方服签发的 `PackKeyLease` 在内存中解密并核对 `plainSha256`，IndexedDB 只保存密文信封。
-3. **双块物理隔离（官方保护块 vs 玩家自定义块）**：
-   - 世界书管理拆分为「自定义世界书」与「内容包世界书」两区，外部导入仅进入自定义区且禁止覆盖官方保留书 ID 或夹带 `builtIn: true` / `fated:` UID；
-   - 受保护官方预设禁用复制与导出（保留 `presetEntryToggles` 条目开关），非预设 Agent 官方提示词只读不落入 `localStorage`，`importAllData` / `exportAllData` / `session-backup` 与严格模式下的调试导出均剥离受保护官方明文。
+   - **运行时内存解密**：前 4 步全部通过后，仅凭官方服签发的 `PackKeyLease` 在内存中经不可导出 `CryptoKey`（`WeakMap` 隔离与 `unwrapKey`，不向 `localStorage` 落盘裸密钥租约）解密并核对 `plainSha256`，IndexedDB 只保存密文信封。
+3. **双块物理隔离与创意工坊内容保护（官方/工坊保护块 vs 玩家自定义块）**：
+   - 世界书管理拆分为「自定义世界书」与「内容包世界书」两区，外部导入与投稿仅进入自定义区且禁止覆盖官方保留书 ID 或夹带 `builtIn: true`、`fated:`、`workshop:`、`creative_workshop`、`workshop.*:`、`workshop-rule:` 等受保护标识；
+   - 受保护官方预设禁用复制与导出（保留 `presetEntryToggles` 与 `$notesDelta: 1` 结构化用户增量），非预设 Agent 官方提示词只读不落入持久化设置；单书/美化/素材 ZIP 禁止导出受保护与工坊内容，锁包时响应式隐藏已装工坊内容并清理远程素材与 `db.mapBlobs`，`importAllData` / `exportAllData` / `session-backup` / `floor-backup` 与调试导出均剥离受保护明文（便携版构建亦支持注入公开验签公钥并启用同口径调试导出脱敏）。
 
 ## 构建与运行
 

@@ -553,7 +553,7 @@ async function handleWorldBookUpdate(updated: WorldBook) {
                 v-if="!strictProtectedReadonly || !isProtectedPackBookId(book.id)"
                 variant="ghost"
                 size="sm"
-                style="color: var(--color-warning)"
+                style="color: var(--theme-warning)"
                 @click="resetSingleWorldBook(book.id)"
               >
                 重置

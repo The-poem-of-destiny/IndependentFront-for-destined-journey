@@ -39,6 +39,8 @@ export async function rewriteFloorEntry(
   const owner = (stat: Row) =>
     character === null ? row(stat.主角) : lookup(stat.关系列表, character);
   const original = owner(floor.stat);
+  const heroName =
+    typeof original.姓名 === 'string' && original.姓名.trim() ? original.姓名.trim() : undefined;
   const target = lookup(original[group], name);
   const { saveId, floorId } = floor;
   const response = await floor.ask(
@@ -47,7 +49,7 @@ export async function rewriteFloorEntry(
       (group === '技能' ? '、消耗（字符串）' : '') +
       '。不得改变名称、位置、数量及持有者。保留未要求改变的内容。',
     JSON.stringify({
-      持有者: character ?? floor.creation?.name ?? '主角',
+      持有者: character ?? heroName ?? floor.creation?.name ?? '主角',
       等级: original.等级,
       生命层级: original.生命层级,
       职业: original.职业,

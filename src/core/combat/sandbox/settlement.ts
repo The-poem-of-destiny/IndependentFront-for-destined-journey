@@ -152,18 +152,26 @@ export function buildCombatSettlementPatches(
     if (!saved) continue;
 
     const target = `characters.${unit.name}`;
-    patches.push({ op: 'set_hp', target, value: unit.hp });
-    patches.push({ op: 'set_mp', target, value: unit.mp });
-    patches.push({ op: 'set_sp', target, value: unit.sp });
+    if (Number.isFinite(unit.hp)) patches.push({ op: 'set_hp', target, value: unit.hp });
+    if (Number.isFinite(unit.mp)) patches.push({ op: 'set_mp', target, value: unit.mp });
+    if (Number.isFinite(unit.sp)) patches.push({ op: 'set_sp', target, value: unit.sp });
 
+    // 战斗临时效果（tempSource: 蓄力/定位/临时）终局丢弃，不落盘为正式存档状态
+    const persistent = unit.statusEffects.filter((fx) => !fx.tempSource);
     const initial = saved.statusEffects ?? [];
-    const finalNames = new Set(unit.statusEffects.map((fx) => fx.name));
+    const initialNames = new Set(initial.map((fx) => fx.name));
+    const finalNames = new Set(persistent.map((fx) => fx.name));
     for (const fx of initial) {
       if (!finalNames.has(fx.name)) {
         patches.push({ op: 'remove_status_effect', target, value: { name: fx.name } });
       }
     }
-    for (const fx of unit.statusEffects) {
+    for (const fx of persistent) {
+      // 终局结算是快照语义而非再次叠层：战前已存在的同名状态先移后加，
+      // 防止 reduceAddStatusEffect 对可叠加状态层数翻倍或用 Math.max 还原已衰减时长
+      if (initialNames.has(fx.name)) {
+        patches.push({ op: 'remove_status_effect', target, value: { name: fx.name } });
+      }
       patches.push({ op: 'add_status_effect', target, value: toSaveStatus(fx) });
     }
   }

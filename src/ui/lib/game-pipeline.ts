@@ -89,7 +89,11 @@ import {
   type StagedStreamingStory,
 } from '@engine/story/story-output';
 import { loadWorldBooksWithFallback } from '@engine/content/builtin-worldbooks';
-import { getActivePackPayload, subscribePackRuntime } from '@engine/content/pack-runtime';
+import {
+  getActivePackPayload,
+  isProtectedContentInstalled,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
 import { useContentStore } from '../stores/content-store';
 import { filterBooksByEnabledEntries } from '@engine/content/worldbook-loader';
 import { buildStatData } from '@engine/character/stat-projection';
@@ -2504,6 +2508,7 @@ export class GamePipeline {
         saveId,
         timeout: agentId === 'item_gen' ? 300000 : undefined, // 300s；其余 agent 沿用 endpoint.timeout
         maxRetries: chainCfg?.maxRetries ?? 1,
+        protectedContent: isProtectedContentInstalled(),
       });
       const label = AGENT_LABELS[agentId] ?? agentId;
       const record = (
@@ -4539,7 +4544,6 @@ export class GamePipeline {
       const memory = await summarizeAndSave({
         saveId: this.saveId,
         agentRawOutput: raw,
-        gameTimeRange: this.currentContext?.gameTime ? { start: '未知', end: '未知' } : undefined,
         embeddingEndpoint,
         onEmbeddingRequest: embeddingEndpoint
           ? (trace: EmbeddingRequestTrace) =>
@@ -5528,49 +5532,61 @@ export class GamePipeline {
     const storyOutput = ctx.agentOutputs?.get('story') ?? '';
 
     const size = GamePipeline.ENTITY_GEN_BATCH_SIZE;
+    const playerName = ctx.characters?.find((c) => c.type === 'player')?.name ?? '';
     const runBatches = async (
       list: EntityGenRequestMarker[],
       targetStateManager: Parameters<typeof runEntityGenChain>[1]['stateManager'],
       deliveryId?: string,
     ) => {
+      // 按归属者分组后再切片，避免不同 owner 混入同一批导致全部实体错落到 markers[0] 名下
+      const byOwner = new Map<string, EntityGenRequestMarker[]>();
+      for (const marker of list) {
+        const ownerKey = marker.attributes.owner ?? playerName;
+        const bucket = byOwner.get(ownerKey) ?? [];
+        bucket.push(marker);
+        byOwner.set(ownerKey, bucket);
+      }
       let stagedPatches = 0;
       let aborted = false;
-      for (let start = 0; start < list.length; start += size) {
-        const batch = list.slice(start, start + size);
-        this.updateAgentActivityStatus('entity_gen', runActivityId);
-        try {
-          const result = await runEntityGenChain(
-            {
-              saveId: this.saveId,
-              markers: batch,
-              storyOutput,
-              context: ctx,
-              endpoint,
-              // 真机修: 完整 systemPrompt/世界书注入
-              configs: this.chainData?.agentConfigs,
-              worldBooks: this.chainData?.worldBooks,
-              presets: this.chainData?.presets,
-            },
-            { clientFactory, stateManager: targetStateManager },
-          );
-          stagedPatches += result?.patches?.length ?? 0;
-          this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
-        } catch (err) {
-          if (isAbortError(err)) {
-            this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
-            console.log('[GamePipeline] entity_gen 批量链已取消（离开游戏页 / 停止生成）');
-            aborted = true;
-            break;
-          }
-          this.clearAgentActivityStatus('entity_gen', String(err), runActivityId);
-          if (deliveryId && ctx.deliverySettlementCollector) {
-            ctx.deliverySettlementCollector.recordStageFailure(
-              deliveryId,
-              'entity_gen',
-              err instanceof Error ? err.message : String(err),
+      for (const ownerGroup of byOwner.values()) {
+        if (aborted) break;
+        for (let start = 0; start < ownerGroup.length; start += size) {
+          const batch = ownerGroup.slice(start, start + size);
+          this.updateAgentActivityStatus('entity_gen', runActivityId);
+          try {
+            const result = await runEntityGenChain(
+              {
+                saveId: this.saveId,
+                markers: batch,
+                storyOutput,
+                context: ctx,
+                endpoint,
+                // 真机修: 完整 systemPrompt/世界书注入
+                configs: this.chainData?.agentConfigs,
+                worldBooks: this.chainData?.worldBooks,
+                presets: this.chainData?.presets,
+              },
+              { clientFactory, stateManager: targetStateManager },
             );
+            stagedPatches += result?.patches?.length ?? 0;
+            this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
+          } catch (err) {
+            if (isAbortError(err)) {
+              this.clearAgentActivityStatus('entity_gen', undefined, runActivityId);
+              console.log('[GamePipeline] entity_gen 批量链已取消（离开游戏页 / 停止生成）');
+              aborted = true;
+              break;
+            }
+            this.clearAgentActivityStatus('entity_gen', String(err), runActivityId);
+            if (deliveryId && ctx.deliverySettlementCollector) {
+              ctx.deliverySettlementCollector.recordStageFailure(
+                deliveryId,
+                'entity_gen',
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+            console.error('[GamePipeline] entity_gen 批量链失败（本批不落库，下回合重试）:', err);
           }
-          console.error('[GamePipeline] entity_gen 批量链失败（本批不落库，下回合重试）:', err);
         }
       }
       if (!aborted && deliveryId && ctx.deliverySettlementCollector) {

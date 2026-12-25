@@ -6,29 +6,55 @@
  * 行动者与面向。坐标范围 / 位置全部来自状态，组件不写死任何刻度或单位。
  */
 import { computed } from 'vue';
-import type { CombatState } from '@engine/combat/sandbox/types';
+import type { CombatState, CombatUnit } from '@engine/combat/sandbox/types';
 import { COMBAT_FACING_LABELS, axisTicks, posToPercent } from './combat-view';
 
 const props = defineProps<{ state: CombatState }>();
 
+const UNIT_BOX_BASE_BOTTOM = 26;
+const UNIT_BOX_STACK_STEP = 44;
+
 const range = computed(() => props.state.meta.coordinateRange);
 const ticks = computed(() => axisTicks(range.value));
-const units = computed(() => Object.values(props.state.units));
 const currentName = computed(() => props.state.meta.pendingPlayerUnit ?? null);
 
-function boxClass(pos: number): Record<string, boolean> {
-  const unit = Object.values(props.state.units).find((u) => u.pos === pos);
+/** 为每个单位按坐标计算同格堆叠序号，避免同位置多单位互相遮挡 */
+const placedUnits = computed(() => {
+  const counts = new Map<number, number>();
+  return Object.values(props.state.units).map((unit) => {
+    const key = Number.isFinite(unit.pos) ? unit.pos : 0;
+    const stackIndex = counts.get(key) ?? 0;
+    counts.set(key, stackIndex + 1);
+    return { unit, stackIndex };
+  });
+});
+
+const maxStack = computed(() =>
+  placedUnits.value.reduce((max, item) => Math.max(max, item.stackIndex + 1), 1),
+);
+
+const axisStyle = computed(() => ({
+  height: `${74 + (maxStack.value - 1) * UNIT_BOX_STACK_STEP}px`,
+}));
+
+function boxClass(unit: CombatUnit): Record<string, boolean> {
   return {
-    ally: unit?.side === 'ally',
-    enemy: unit?.side === 'enemy',
-    current: !!currentName.value && unit?.name === currentName.value,
-    dead: !!unit && !unit.alive,
+    ally: unit.side === 'ally',
+    enemy: unit.side === 'enemy',
+    current: !!currentName.value && unit.name === currentName.value,
+    dead: !unit.alive,
   };
 }
 
-function facingOf(pos: number): string {
-  const unit = Object.values(props.state.units).find((u) => u.pos === pos);
-  return unit ? (COMBAT_FACING_LABELS[unit.facing] ?? '') : '';
+function facingOf(unit: CombatUnit): string {
+  return COMBAT_FACING_LABELS[unit.facing] ?? '';
+}
+
+function boxStyle(unit: CombatUnit, stackIndex: number): Record<string, string> {
+  return {
+    left: posToPercent(unit.pos, range.value) + '%',
+    bottom: `${UNIT_BOX_BASE_BOTTOM + stackIndex * UNIT_BOX_STACK_STEP}px`,
+  };
 }
 </script>
 
@@ -38,7 +64,7 @@ function facingOf(pos: number): string {
       <span class="ah-title">坐标轴与站位</span>
       <span class="ah-sub">坐标范围 0 ~ {{ range }}</span>
     </div>
-    <div class="axis">
+    <div class="axis" :style="axisStyle">
       <div class="axis-line" />
       <span
         v-for="tick in ticks"
@@ -49,14 +75,14 @@ function facingOf(pos: number): string {
         {{ tick }}
       </span>
       <div
-        v-for="unit in units"
+        v-for="{ unit, stackIndex } in placedUnits"
         :key="unit.name"
         class="unitbox"
-        :class="boxClass(unit.pos)"
-        :style="{ left: posToPercent(unit.pos, range) + '%' }"
+        :class="boxClass(unit)"
+        :style="boxStyle(unit, stackIndex)"
       >
         <div class="ub-name">{{ unit.name }}</div>
-        <div v-if="facingOf(unit.pos)" class="ub-face">{{ facingOf(unit.pos) }}</div>
+        <div v-if="facingOf(unit)" class="ub-face">{{ facingOf(unit) }}</div>
       </div>
     </div>
     <div class="legend">

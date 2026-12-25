@@ -1775,8 +1775,6 @@ export function rehearseAndVerifyDeliveryBundle(input: {
     quests: cloneJson(beforeProfile.quests ?? {}),
     fpHistory: [],
   };
-  const addedCharacters: CharacterState[] = [];
-  const removedCharacterNames = new Set<string>();
 
   for (const patch of patches) {
     try {
@@ -1787,28 +1785,13 @@ export function rehearseAndVerifyDeliveryBundle(input: {
           throw new Error(`${patch.op} 的 quantity 必须为正整数，实际为 ${JSON.stringify(rawQty)}`);
         }
       }
-      if (patch.op === 'delta_variable' && patch.target === 'profile.fp') {
+      if (
+        (patch.op === 'delta_variable' || patch.op === 'set_variable') &&
+        patch.target === 'profile.fp'
+      ) {
         reduceFatePointPatch(simulatedProfile, patch, { clampSpend: false });
-      } else if (patch.op === 'set_variable' && patch.target === 'profile.fp') {
-        if (typeof patch.value !== 'number' || !Number.isFinite(patch.value)) {
-          throw new Error(`profile.fp 的值必须是有限数字，实际为 ${JSON.stringify(patch.value)}`);
-        }
-        simulatedProfile.fp = patch.value;
       } else if (patch.op === 'update_quest' || patch.op === 'remove_quest') {
         reduceQuestPatch(simulatedProfile, patch);
-      } else if (patch.op === 'add_character') {
-        const val = patch.value as Partial<CharacterState> | undefined;
-        const name =
-          (typeof val?.name === 'string' && val.name.trim()) ||
-          characterKeyOfTarget(patch.target)?.trim() ||
-          '';
-        if (name) {
-          removedCharacterNames.delete(name);
-          addedCharacters.push(cloneJson({ ...(val as CharacterState), name }));
-        }
-      } else if (patch.op === 'remove_character') {
-        const name = characterKeyOfTarget(patch.target)?.trim() ?? '';
-        if (name) removedCharacterNames.add(name);
       } else {
         const apply = rehearsal.vet(patch);
         apply();
@@ -1822,19 +1805,7 @@ export function rehearseAndVerifyDeliveryBundle(input: {
     }
   }
 
-  const afterCharacters: CharacterState[] = [];
-  for (const ch of beforeCharacters) {
-    if (removedCharacterNames.has(ch.name)) continue;
-    afterCharacters.push(cloneJson(rehearsal.inspectCharacter(ch.name)));
-  }
-  for (const added of addedCharacters) {
-    if (
-      !removedCharacterNames.has(added.name) &&
-      !afterCharacters.some((c) => c.name === added.name)
-    ) {
-      afterCharacters.push(added);
-    }
-  }
+  const afterCharacters: CharacterState[] = rehearsal.listCharacters().map((ch) => cloneJson(ch));
 
   if (contract) {
     const contractErrors = verifyDeliveryNetContract({

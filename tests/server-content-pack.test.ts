@@ -131,4 +131,24 @@ describe('protected content pack BFF', () => {
       ).status,
     ).toBe(413);
   });
+
+  it('P2-6: 下游请求取消时将 abort 信号传导至中心服上游 fetch', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const clientAbort = new AbortController();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined;
+        clientAbort.abort();
+        return Response.json({ ok: true });
+      }),
+    );
+
+    await buildHonoApp().request('/api/content-pack/blob', {
+      headers: auth,
+      signal: clientAbort.signal,
+    });
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });

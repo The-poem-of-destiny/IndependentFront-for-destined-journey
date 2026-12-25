@@ -250,7 +250,8 @@ export async function callCraftGenAgent(
     );
 
     if (result.error) {
-      // 如果 Agentic 失败，回退到普通 chat
+      // 如果 Agentic 失败，回退到普通 chat；清空失败多轮中可能已暂存的结算补丁，避免脏补丁泄漏
+      settlementPatches.length = 0;
       const fallbackResult = await client.chat(messages);
       if (fallbackResult.output) {
         return parseOutput(fallbackResult.output);
@@ -425,9 +426,10 @@ export function buildCraftPatches(
   // M3: item_gen equipment 已细化同名产物时跳过 — 以 item_gen 的完整数据为准
   // 不再两步落库；stats/durability/maxDurability 直写 value（#7）
   // S4d（2026-08-01 失败品链路）：失败时跳过主产物——失败品由 item_gen 以 <item_requests> 产出（下方第 2 步）
-  if (craftOutput.success) {
+  if (craftOutput.success && productName) {
     const productElaboratedByItemGen =
-      itemOutput?.equipment.some((e) => e.name === productName) ?? false;
+      (itemOutput?.equipment.some((e) => e.name === productName) ?? false) ||
+      (itemOutput?.inventory.some((i) => i.name === productName) ?? false);
     if (!productElaboratedByItemGen) {
       patches.push({
         op: 'add_item',

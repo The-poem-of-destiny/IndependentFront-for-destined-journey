@@ -139,6 +139,15 @@ function isPrivateOrReservedIpv6(ip: string): boolean {
     const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
     return isPrivateOrReservedIpv4(v4);
   }
+  // IPv4-translated IPv6（::ffff:0:0:0/96，RFC 2765）→ 递归按 IPv4 校验
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) {
+    const v4 = `${g[6] >> 8}.${g[6] & 0xff}.${g[7] >> 8}.${g[7] & 0xff}`;
+    return isPrivateOrReservedIpv4(v4);
+  }
+  // 6to4（2002::/16，RFC 3056 / RFC 7526，可内嵌任意 IPv4）
+  if (g[0] === 0x2002) return true;
+  // Teredo（2001:0000::/32，RFC 4380，可内嵌混淆 IPv4）
+  if (g[0] === 0x2001 && g[1] === 0) return true;
   // 64:ff9b::/96（NAT64 知名段）与 64:ff9b:1::/48（本地 NAT64）
   if (g[0] === 0x0064 && g[1] === 0xff9b) return true;
   // 100::/64（丢弃前缀）
@@ -278,24 +287,56 @@ export interface SsrfSafeFetchOptions {
   lookupFn?: SsrfLookupFn;
 }
 
-function decodeResponseStream(res: http.IncomingMessage): Readable {
+interface DecodedResponseStream {
+  stream: Readable;
+  destroy: (err?: Error) => void;
+}
+
+function createDecodedResponseStream(res: http.IncomingMessage): DecodedResponseStream {
   const encoding = (res.headers['content-encoding'] ?? '').trim().toLowerCase();
-  if (encoding === 'gzip' || encoding === 'x-gzip') {
-    const gunzip = zlib.createGunzip();
-    res.pipe(gunzip);
-    return gunzip;
+  const decoder =
+    encoding === 'gzip' || encoding === 'x-gzip'
+      ? zlib.createGunzip()
+      : encoding === 'deflate'
+        ? zlib.createInflate()
+        : encoding === 'br'
+          ? zlib.createBrotliDecompress()
+          : null;
+
+  if (!decoder) {
+    return {
+      stream: res,
+      destroy: (err?: Error) => {
+        if (!res.destroyed) res.destroy(err);
+      },
+    };
   }
-  if (encoding === 'deflate') {
-    const inflate = zlib.createInflate();
-    res.pipe(inflate);
-    return inflate;
-  }
-  if (encoding === 'br') {
-    const brotli = zlib.createBrotliDecompress();
-    res.pipe(brotli);
-    return brotli;
-  }
-  return res;
+
+  const failDecoder = (err: Error) => {
+    if (!decoder.destroyed) decoder.destroy(err);
+  };
+  res.on('error', failDecoder);
+  res.on('aborted', () => failDecoder(new Error('upstream response aborted')));
+  res.on('close', () => {
+    if (!res.complete && !decoder.destroyed && !decoder.writableEnded) {
+      decoder.destroy(new Error('upstream response closed prematurely'));
+    }
+  });
+  decoder.on('error', () => {
+    if (!res.destroyed) res.destroy();
+  });
+  decoder.on('close', () => {
+    if (!res.destroyed && !res.complete) res.destroy();
+  });
+  res.pipe(decoder);
+
+  return {
+    stream: decoder,
+    destroy: (err?: Error) => {
+      if (!decoder.destroyed) decoder.destroy(err);
+      if (!res.destroyed) res.destroy(err);
+    },
+  };
 }
 
 function toWebHeaders(raw: http.IncomingHttpHeaders): Headers {
@@ -351,23 +392,48 @@ export function ssrfSafeFetch(targetUrl: string, options: SsrfSafeFetchOptions):
         ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}),
       },
       (res) => {
-        if (settled) return;
-        settled = true;
+        if (settled) {
+          res.resume();
+          return;
+        }
         const status = res.statusCode ?? 502;
         const headers = toWebHeaders(res.headers);
-        const bodyStream =
-          status === 204 || status === 304 || options.method === 'HEAD'
-            ? null
-            : (Readable.toWeb(decodeResponseStream(res)) as ReadableStream<Uint8Array>);
+        const isNullBody =
+          status === 204 || status === 205 || status === 304 || options.method === 'HEAD';
+        const decoded = isNullBody ? null : createDecodedResponseStream(res);
+        if (isNullBody) {
+          res.resume();
+        }
+        const destroyAll = (err?: Error) => {
+          if (decoded) decoded.destroy(err);
+          else if (!res.destroyed) res.destroy(err);
+        };
+        let response: Response;
+        try {
+          const bodyStream = decoded
+            ? (Readable.toWeb(decoded.stream) as ReadableStream<Uint8Array>)
+            : null;
+          response = new Response(bodyStream, { status, headers });
+        } catch (err) {
+          destroyAll(err instanceof Error ? err : new Error(String(err)));
+          req.destroy();
+          fail(err);
+          return;
+        }
+        settled = true;
         if (options.signal) {
-          const onAbort = () => res.destroy();
-          if (options.signal.aborted) res.destroy();
-          else {
+          const onAbort = () =>
+            destroyAll(new DOMException('The operation was aborted.', 'AbortError'));
+          if (options.signal.aborted) {
+            onAbort();
+          } else {
             options.signal.addEventListener('abort', onAbort, { once: true });
-            res.once('close', () => options.signal?.removeEventListener('abort', onAbort));
+            const cleanup = () => options.signal?.removeEventListener('abort', onAbort);
+            res.once('close', cleanup);
+            if (decoded && decoded.stream !== res) decoded.stream.once('close', cleanup);
           }
         }
-        resolve(new Response(bodyStream, { status, headers }));
+        resolve(response);
       },
     );
 
@@ -376,9 +442,11 @@ export function ssrfSafeFetch(targetUrl: string, options: SsrfSafeFetchOptions):
       req.destroy(new Error('upstream request timed out'));
     });
 
+    let uploadStream: Readable | null = null;
     if (options.signal) {
       const onAbort = () => {
         const abortErr = new DOMException('The operation was aborted.', 'AbortError');
+        uploadStream?.destroy(abortErr);
         req.destroy(abortErr);
         fail(abortErr);
       };
@@ -394,6 +462,7 @@ export function ssrfSafeFetch(targetUrl: string, options: SsrfSafeFetchOptions):
       const nodeStream = Readable.fromWeb(
         options.body as unknown as import('node:stream/web').ReadableStream<Uint8Array>,
       );
+      uploadStream = nodeStream;
       nodeStream.on('error', (err) => {
         req.destroy(err);
         fail(err);

@@ -62,7 +62,7 @@ describe('buildCombatSettlementPatches', () => {
     expect(patches).toEqual([]);
   });
 
-  it('状态差量：初始有终局无 → remove；终局有 → add', () => {
+  it('状态差量：初始有终局无 → remove；非临时终局状态 → add；战斗临时效果（tempSource）不写回', () => {
     const poison: StatusEffect = {
       name: '中毒',
       description: '中毒',
@@ -77,15 +77,63 @@ describe('buildCombatSettlementPatches', () => {
     const state = createCombatState({ combatants: [{ character: initial, side: 'ally' }] });
 
     const finalState = cloneCombatState(state);
-    finalState.units['艾莉丝'].statusEffects = [{ name: '祝福', tempSource: '临时' }];
+    finalState.units['艾莉丝'].statusEffects = [
+      { name: '临时护盾', tempSource: '临时' },
+      { name: '祝福', stacks: 2, remainingTime: 5, timeUnit: '分钟' },
+    ];
 
     const patches = buildCombatSettlementPatches(finalState, [initial]);
     const removes = findPatches(patches, 'remove_status_effect', 'characters.艾莉丝');
     const adds = findPatches(patches, 'add_status_effect', 'characters.艾莉丝');
     expect(removes.map((p) => p.value.name)).toEqual(['中毒']);
     expect(adds.map((p) => p.value.name)).toEqual(['祝福']);
-    // 战斗临时标记不落进写回值
+    // 战斗临时效果必须丢弃，不写回持久存档
+    expect(adds.some((p) => p.value.name === '临时护盾')).toBe(false);
     expect((adds[0].value as Record<string, unknown>).tempSource).toBeUndefined();
+  });
+
+  it('已存在的同名状态在结算写回时先 remove 再 add，避免层数翻倍与剩余时间回退', () => {
+    const bleed: StatusEffect = {
+      name: '流血',
+      description: '流血',
+      category: '减益',
+      stacks: 2,
+      remainingTime: 5,
+      timeUnit: '回合',
+      source: '利刃',
+      effects: {},
+    };
+    const initial = makeChar('艾莉丝', [bleed]);
+    const state = createCombatState({ combatants: [{ character: initial, side: 'ally' }] });
+    const finalState = cloneCombatState(state);
+    finalState.units['艾莉丝'].statusEffects = [
+      { name: '流血', stacks: 2, remainingTime: 2, timeUnit: '回合', source: '利刃' },
+    ];
+
+    const patches = buildCombatSettlementPatches(finalState, [initial]);
+    const statusOps = patches.filter(
+      (p) => p.op === 'remove_status_effect' || p.op === 'add_status_effect',
+    );
+    expect(statusOps.map((p) => [p.op, p.value.name])).toEqual([
+      ['remove_status_effect', '流血'],
+      ['add_status_effect', '流血'],
+    ]);
+    expect(statusOps[1].value.remainingTime).toBe(2);
+    expect(statusOps[1].value.stacks).toBe(2);
+  });
+
+  it('非有限 hp/mp/sp 不发出写回补丁', () => {
+    const initial = makeChar('艾莉丝');
+    const state = createCombatState({ combatants: [{ character: initial, side: 'ally' }] });
+    const finalState = cloneCombatState(state);
+    finalState.units['艾莉丝'].hp = Number.NaN;
+    finalState.units['艾莉丝'].mp = Number.POSITIVE_INFINITY;
+    finalState.units['艾莉丝'].sp = 15;
+
+    const patches = buildCombatSettlementPatches(finalState, [initial]);
+    expect(findPatches(patches, 'set_hp', 'characters.艾莉丝')).toEqual([]);
+    expect(findPatches(patches, 'set_mp', 'characters.艾莉丝')).toEqual([]);
+    expect(findPatches(patches, 'set_sp', 'characters.艾莉丝')[0]?.value).toBe(15);
   });
 
   it('expByUnit 只写有存档角色的单位，fpDelta 写 profile.fp', () => {

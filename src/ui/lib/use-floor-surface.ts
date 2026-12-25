@@ -18,6 +18,7 @@ import { useApiSourceStore } from '../stores/api-source-store';
 import { getContentRegistry } from '../stores/content-store';
 import { useNsfwText } from '../composables/useNsfwText';
 import { daypartOf } from './fx-game-state';
+import { emitFloorItemFlight } from './fx-item-flight-bus';
 import { buildSceneImageSeams, runFloorImagePrompt } from './scene-image-seams';
 import { provideFloorUI, type FloorUI } from './floor-ui';
 import { floorCharacters } from './floor-characters';
@@ -241,6 +242,35 @@ export function useFloorSurface(session: TurnControls) {
     },
     { immediate: true },
   );
+  let lastFlightSaveId = floor.saveId;
+  let seenFlightIds = new Set<string>((floor.view?.history ?? []).map((entry) => entry.id));
+
+  watch(
+    () => [floor.saveId, floor.view?.history ?? [], floor.view?.history.length ?? 0] as const,
+    ([saveId, history]) => {
+      if (!saveId || saveId !== lastFlightSaveId) {
+        lastFlightSaveId = saveId;
+        seenFlightIds = new Set(history.map((entry) => entry.id));
+        return;
+      }
+      // 分支切换/回退时历史长度缩短或未增长，仅重新记账不起飞
+      if (history.length <= seenFlightIds.size) {
+        seenFlightIds = new Set(history.map((entry) => entry.id));
+        return;
+      }
+      let gained = false;
+      for (const entry of history) {
+        if (seenFlightIds.has(entry.id)) continue;
+        seenFlightIds.add(entry.id);
+        if (entry.presentation?.notices?.some((notice) => notice.type === 'item_gen')) {
+          gained = true;
+        }
+      }
+      if (gained) emitFloorItemFlight();
+    },
+    { flush: 'post' },
+  );
+
   onBeforeUnmount(() => {
     game.closeModal();
     game.characters = [];

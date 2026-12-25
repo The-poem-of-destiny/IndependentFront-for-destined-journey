@@ -396,6 +396,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   帧经 fx-ticker 合并，宿主不再挂 pointermove、不直接调 rAF（只挂 pointerenter / pointerleave）
 │   ├── fx-item-flight.ts            ← 🆕 [特效层] 获得物品消息出现时一道光沿弧线飞向侧栏背包按钮、按钮轻弹；
 │   │                                   闸门关 / 页面隐藏 / 目标不可见 / 已有一次在飞时整个跳过。只读 DOM、不碰数据
+│   ├── fx-item-flight-bus.ts        ← 🆕 [特效层] 原卡楼层 `use-floor-surface.ts` → 应用级 `FxItemFlight.vue` 跨树
+│   │                                   物品飞入通知总线（`emitFloorItemFlight` / `onFloorItemFlight`）
 │   ├── narrative-reveal.ts          ← 🆕 [特效层] 流式正文「墨迹洇开」纯状态机：只有新追加的尾巴成 chunk，
 │   │                                   各片拼接恒等于正文；单次至多 12 片、同时至多 48 片，420ms 后并回纯文本
 │   ├── narrative-names.ts           ← 🆕 [特效层] 「名字初次登场」纯判定：最长优先、每条至多 3 个、只活在本次会话

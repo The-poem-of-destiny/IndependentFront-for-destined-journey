@@ -53,9 +53,34 @@ const TILE_OP_NAMES = new Set<string>([
   'tile_history_note',
 ]);
 
-/** 非空字符串（`tile_ops` 各 op 的必填串字段判据） */
-function isFilledString(raw: unknown): boolean {
+/** 非空字符串（`tile_ops` 与各分节必填串字段判据） */
+function isFilledString(raw: unknown): raw is string {
   return typeof raw === 'string' && raw.trim().length > 0;
+}
+
+/** 纯对象守卫（排除 null / 数组 / 原始值） */
+function isPlainObject(raw: unknown): raw is Record<string, any> {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+}
+
+/** 安全读取数组分节：非数组时记告警并跳过，不抛 TypeError 连坐整批 */
+function readArraySection(raw: unknown, section: string): unknown[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    console.warn(`[Orchestrator] vars_update <json> 结构不符：${section} 不是数组，已跳过`);
+    return [];
+  }
+  return raw;
+}
+
+/** 安全读取对象分节：非纯对象时记告警并跳过 */
+function readObjectSection(raw: unknown, section: string): Record<string, any> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isPlainObject(raw)) {
+    console.warn(`[Orchestrator] vars_update <json> 结构不符：${section} 不是对象，已跳过`);
+    return undefined;
+  }
+  return raw;
 }
 
 /** 某条 `tile_ops` 除 `tile` 之外还缺不缺必填字段（缺了整条丢，不产半条补丁） */
@@ -199,11 +224,25 @@ export function buildDispatcherPatches(parsed: Record<string, any>): {
   deltaTime: number | undefined;
 } {
   const patches: StatePatch[] = [];
+  if (!isPlainObject(parsed)) {
+    if (parsed !== undefined && parsed !== null) {
+      console.warn('[Orchestrator] dispatcher 载荷不是对象，已跳过');
+    }
+    return { patches, deltaTime: undefined };
+  }
 
-  for (const r of parsed.replace ?? []) {
+  for (const r of readArraySection(parsed.replace, 'replace')) {
+    if (!isPlainObject(r)) {
+      console.warn('[Orchestrator] replace 条目不是对象，跳过:', r);
+      continue;
+    }
     // M5: 世界新闻 → add_news（#16 双轨退役）— 不再写 variables.世界新闻，改落 profile.news
     if (isWorldNewsPath(r.path)) {
       patches.push(...buildNewsPatches(r.value, 'replace'));
+      continue;
+    }
+    if (!isFilledString(r.path)) {
+      console.warn('[Orchestrator] replace 条目缺 path，跳过:', r);
       continue;
     }
     patches.push({
@@ -217,10 +256,18 @@ export function buildDispatcherPatches(parsed: Record<string, any>): {
       },
     });
   }
-  for (const ins of parsed.insert ?? []) {
+  for (const ins of readArraySection(parsed.insert, 'insert')) {
+    if (!isPlainObject(ins)) {
+      console.warn('[Orchestrator] insert 条目不是对象，跳过:', ins);
+      continue;
+    }
     // M5: 世界新闻 → add_news（#16 双轨退役）— insert 路径同样拦截
     if (isWorldNewsPath(ins.path)) {
       patches.push(...buildNewsPatches(ins.value, 'insert'));
+      continue;
+    }
+    if (!isFilledString(ins.path)) {
+      console.warn('[Orchestrator] insert 条目缺 path，跳过:', ins);
       continue;
     }
     patches.push({
@@ -267,15 +314,31 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
 } {
   const patches: StatePatch[] = [];
   const issues: VarsUpdateTranslationIssue[] = [];
+  if (!isPlainObject(parsed)) {
+    if (parsed !== undefined && parsed !== null) {
+      console.warn('[Orchestrator] vars_update 载荷不是对象，已跳过');
+    }
+    return { patches, issues };
+  }
+
+  const charactersSection = readObjectSection(parsed.characters, 'characters');
 
   // --- characters.replace → set_hp/set_mp/set_sp/set_location/update_character ---
   // M4: 名字寻址唯一化（铁律1）— key 只认 name，缺 name 跳过
-  for (const r of parsed.characters?.replace ?? []) {
-    const key = r.name;
-    if (!key) {
+  for (const r of readArraySection(charactersSection?.replace, 'characters.replace')) {
+    if (!isPlainObject(r)) {
+      console.warn('[Orchestrator] characters.replace 条目不是对象，跳过:', r);
+      continue;
+    }
+    if (!isFilledString(r.name)) {
       console.warn('[Orchestrator] characters.replace 条目缺 name，跳过');
       continue;
     }
+    if (!isFilledString(r.path)) {
+      console.warn('[Orchestrator] characters.replace 条目缺 path，跳过');
+      continue;
+    }
+    const key = r.name;
     const { path, value } = r;
     const deliveryMeta = readDeliveryMeta(r);
     switch (path) {
@@ -332,12 +395,20 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
 
   // --- characters.delta → delta_hp/delta_mp/delta_sp/update_character(delta) ---
   // M4: 名字寻址唯一化（铁律1）— key 只认 name，缺 name 跳过
-  for (const d of parsed.characters?.delta ?? []) {
-    const key = d.name;
-    if (!key) {
+  for (const d of readArraySection(charactersSection?.delta, 'characters.delta')) {
+    if (!isPlainObject(d)) {
+      console.warn('[Orchestrator] characters.delta 条目不是对象，跳过:', d);
+      continue;
+    }
+    if (!isFilledString(d.name)) {
       console.warn('[Orchestrator] characters.delta 条目缺 name，跳过');
       continue;
     }
+    if (!isFilledString(d.path)) {
+      console.warn('[Orchestrator] characters.delta 条目缺 path，跳过');
+      continue;
+    }
+    const key = d.name;
     const { path, amount } = d;
     const deliveryMeta = readDeliveryMeta(d);
     switch (path) {
@@ -386,12 +457,20 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
 
   // --- characters.add → add_status_effect/add_skill/add_item（M3: 零 id 生成，装备单 patch） ---
   // M4: 名字寻址唯一化（铁律1）— key 只认 name，缺 name 跳过
-  for (const a of parsed.characters?.add ?? []) {
-    const key = a.name;
-    if (!key) {
+  for (const a of readArraySection(charactersSection?.add, 'characters.add')) {
+    if (!isPlainObject(a)) {
+      console.warn('[Orchestrator] characters.add 条目不是对象，跳过:', a);
+      continue;
+    }
+    if (!isFilledString(a.name)) {
       console.warn('[Orchestrator] characters.add 条目缺 name，跳过');
       continue;
     }
+    if (!isFilledString(a.path)) {
+      console.warn('[Orchestrator] characters.add 条目缺 path，跳过');
+      continue;
+    }
+    const key = a.name;
     const { path, value } = a;
     const deliveryMeta = readDeliveryMeta(a);
     switch (path) {
@@ -413,10 +492,11 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
         break;
       case 'inventory': {
         // CTX-01 第 1 步：唯一映射到 characters.add.inventory → add_item；显式 quantity 必须为正整数
-        const itemName = typeof value?.name === 'string' ? value.name.trim() : '';
-        const qty = readPatchQuantity(value?.quantity, 1);
+        const valObj = isPlainObject(value) ? value : undefined;
+        const itemName = typeof valObj?.name === 'string' ? valObj.name.trim() : '';
+        const qty = readPatchQuantity(valObj?.quantity, 1);
         if (qty === null) {
-          const message = `characters.add.inventory「${itemName || '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(value?.quantity)}`;
+          const message = `characters.add.inventory「${itemName || '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(valObj?.quantity)}`;
           console.warn('[Orchestrator]', message);
           issues.push({
             code: 'invalid_quantity',
@@ -433,11 +513,11 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
           target: `characters.${key}`,
           value: {
             name: itemName || '未知物品',
-            description: value?.description,
+            description: valObj?.description,
             quantity: qty,
-            type: value?.type,
-            rarity: value?.rarity,
-            equippedSlot: value?.equippedSlot ?? null,
+            type: valObj?.type,
+            rarity: valObj?.rarity,
+            equippedSlot: valObj?.equippedSlot ?? null,
           },
           metadata: { source: 'vars_update', path, add: true, ...deliveryMeta },
         });
@@ -446,17 +526,18 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
       case 'equipment': {
         // M3: 装备=带 equippedSlot 的物品，单 add_item 落库（不再 add_item+equip_item 两步）
         // M4: itemId 过渡读拆除（原 itemId 语义已废，只认 name）
-        const eqName = value?.name ?? '未知装备';
-        const eqSlot = normalizeSlot(value?.slot ?? '');
+        const valObj = isPlainObject(value) ? value : undefined;
+        const eqName = valObj?.name ?? '未知装备';
+        const eqSlot = normalizeSlot(valObj?.slot ?? '');
         patches.push({
           op: 'add_item',
           target: `characters.${key}`,
           value: {
             name: eqName,
-            description: value?.description,
+            description: valObj?.description,
             quantity: 1,
             type: '装备',
-            rarity: value?.rarity,
+            rarity: valObj?.rarity,
             equippedSlot: eqSlot, // null = 槽位不可识别，留背包
           },
           metadata: { source: 'vars_update', path, add: true, ...deliveryMeta },
@@ -475,12 +556,24 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
 
   // --- characters.remove → remove_status_effect/unequip_item/remove_skill（M3: 统一 {name} 对象形态） ---
   // M4: 名字寻址唯一化（铁律1）— key 只认 name，缺 name 跳过
-  for (const rm of parsed.characters?.remove ?? []) {
-    const key = rm.name;
-    if (!key) {
+  for (const rm of readArraySection(charactersSection?.remove, 'characters.remove')) {
+    if (!isPlainObject(rm)) {
+      console.warn('[Orchestrator] characters.remove 条目不是对象，跳过:', rm);
+      continue;
+    }
+    if (!isFilledString(rm.name)) {
       console.warn('[Orchestrator] characters.remove 条目缺 name，跳过');
       continue;
     }
+    if (!isFilledString(rm.path)) {
+      console.warn('[Orchestrator] characters.remove 条目缺 path，跳过');
+      continue;
+    }
+    if (rm.path !== 'equipment' && !isFilledString(rm.target)) {
+      console.warn('[Orchestrator] characters.remove 条目缺 path/target，跳过');
+      continue;
+    }
+    const key = rm.name;
     const { path, target: rmTarget } = rm;
     const deliveryMeta = readDeliveryMeta(rm);
     switch (path) {
@@ -496,7 +589,10 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
         patches.push({
           op: 'unequip_item',
           target: `characters.${key}`,
-          value: { name: rmTarget },
+          value: {
+            ...(isFilledString(rmTarget) ? { name: rmTarget } : {}),
+            ...(isFilledString(rm.slot) ? { slot: rm.slot } : {}),
+          },
           metadata: { source: 'vars_update', ...deliveryMeta },
         });
         break;
@@ -511,27 +607,41 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
     }
   }
 
+  const itemsSection = readObjectSection(parsed.items, 'items');
+
   // --- items.add（禁止：唯一映射是 characters.add.inventory → add_item） ---
-  for (const invalidAdd of parsed.items?.add ?? []) {
+  for (const invalidAdd of readArraySection(itemsSection?.add, 'items.add')) {
+    if (!isPlainObject(invalidAdd)) {
+      console.warn('[Orchestrator] items.add 条目不是对象，跳过:', invalidAdd);
+      continue;
+    }
     const deliveryMeta = readDeliveryMeta(invalidAdd);
-    const itemName = invalidAdd?.target ?? invalidAdd?.name;
+    const itemName = invalidAdd.target ?? invalidAdd.name;
     const message = `items.add 不受支持（物品「${itemName ?? '未知'}」增量必须走 characters.add.inventory → add_item）`;
     console.warn('[Orchestrator]', message);
     issues.push({
       code: 'forbidden_items_add',
       message,
       deliveryId: deliveryMeta.deliveryId,
-      owner: invalidAdd?.owner,
+      owner: invalidAdd.owner,
       itemName,
     });
   }
 
   // --- items.consume → remove_item ---
-  for (const c of parsed.items?.consume ?? []) {
+  for (const c of readArraySection(itemsSection?.consume, 'items.consume')) {
+    if (!isPlainObject(c)) {
+      console.warn('[Orchestrator] items.consume 条目不是对象，跳过:', c);
+      continue;
+    }
+    if (!isFilledString(c.owner) || !isFilledString(c.target)) {
+      console.warn('[Orchestrator] items.consume 条目缺 owner/target，跳过:', c);
+      continue;
+    }
     const deliveryMeta = readDeliveryMeta(c);
     const qty = readPatchQuantity(c.quantity, 1);
     if (qty === null) {
-      const message = `items.consume「${c.target ?? '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(c.quantity)}`;
+      const message = `items.consume「${c.target}」的 quantity 必须为正整数，实际为 ${JSON.stringify(c.quantity)}`;
       console.warn('[Orchestrator]', message);
       issues.push({
         code: 'invalid_quantity',
@@ -551,7 +661,15 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
   }
 
   // --- items.equip → equip_item ---
-  for (const e of parsed.items?.equip ?? []) {
+  for (const e of readArraySection(itemsSection?.equip, 'items.equip')) {
+    if (!isPlainObject(e)) {
+      console.warn('[Orchestrator] items.equip 条目不是对象，跳过:', e);
+      continue;
+    }
+    if (!isFilledString(e.owner) || !isFilledString(e.target)) {
+      console.warn('[Orchestrator] items.equip 条目缺 owner/target，跳过:', e);
+      continue;
+    }
     // M2: e.target 本来就是物品名 → {name, slot}（杀 #23）// M3 重写
     patches.push({
       op: 'equip_item',
@@ -562,7 +680,15 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
   }
 
   // --- items.unequip → unequip_item ---
-  for (const u of parsed.items?.unequip ?? []) {
+  for (const u of readArraySection(itemsSection?.unequip, 'items.unequip')) {
+    if (!isPlainObject(u)) {
+      console.warn('[Orchestrator] items.unequip 条目不是对象，跳过:', u);
+      continue;
+    }
+    if (!isFilledString(u.owner) || !isFilledString(u.target)) {
+      console.warn('[Orchestrator] items.unequip 条目缺 owner/target，跳过:', u);
+      continue;
+    }
     // M2: u.target 是物品名 → {name} 对象形态（applyUnequipItem 按名脱）// M3 重写
     patches.push({
       op: 'unequip_item',
@@ -573,11 +699,19 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
   }
 
   // --- items.transfer → transfer_item（M3: 单 patch 原子转移，杀 #5 transfer 断裂） ---
-  for (const t of parsed.items?.transfer ?? []) {
+  for (const t of readArraySection(itemsSection?.transfer, 'items.transfer')) {
+    if (!isPlainObject(t)) {
+      console.warn('[Orchestrator] items.transfer 条目不是对象，跳过:', t);
+      continue;
+    }
+    if (!isFilledString(t.from) || !isFilledString(t.to) || !isFilledString(t.target)) {
+      console.warn('[Orchestrator] items.transfer 条目缺 from/to/target，跳过:', t);
+      continue;
+    }
     const deliveryMeta = readDeliveryMeta(t);
     const qty = readPatchQuantity(t.quantity, 1);
     if (qty === null) {
-      const message = `items.transfer「${t.target ?? '未知物品'}」的 quantity 必须为正整数，实际为 ${JSON.stringify(t.quantity)}`;
+      const message = `items.transfer「${t.target}」的 quantity 必须为正整数，实际为 ${JSON.stringify(t.quantity)}`;
       console.warn('[Orchestrator]', message);
       issues.push({
         code: 'invalid_quantity',
@@ -597,16 +731,24 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
   }
 
   // --- items.modify → update_item ---
-  for (const m of parsed.items?.modify ?? []) {
+  for (const m of readArraySection(itemsSection?.modify, 'items.modify')) {
+    if (!isPlainObject(m)) {
+      console.warn('[Orchestrator] items.modify 条目不是对象，跳过:', m);
+      continue;
+    }
+    if (!isFilledString(m.owner) || !isFilledString(m.target)) {
+      console.warn('[Orchestrator] items.modify 条目缺 owner/target，跳过:', m);
+      continue;
+    }
     // M2: itemUpdate 假字段被 update_character 白名单拒 → 改专用 op update_item {name, changes} // M3 重写
     // changes 里的 name/quantity/id 是 update_item 禁改键 → 剥离（防 AI 夹带触发 throw），
     // 且严禁从 description 推测任何数量变化。
-    const rawChanges = (m.changes ?? {}) as Record<string, any>;
+    const rawChanges = isPlainObject(m.changes) ? m.changes : {};
     const deliveryMeta = readDeliveryMeta(m);
     if ('quantity' in rawChanges && rawChanges.quantity !== undefined) {
       issues.push({
         code: 'forbidden_modify_quantity',
-        message: `items.modify「${m.target ?? '未知物品'}」禁止修改 quantity（已剥离；数量变更请走 characters.add.inventory 或 items.consume）`,
+        message: `items.modify「${m.target}」禁止修改 quantity（已剥离；数量变更请走 characters.add.inventory 或 items.consume）`,
         deliveryId: deliveryMeta.deliveryId,
         owner: m.owner,
         itemName: m.target,
@@ -621,10 +763,16 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
     });
   }
 
+  const affectionsSection = readObjectSection(parsed.affections, 'affections');
+
   // --- affections.set/delta → set_affection/delta_affection（M5: #15 #44 好感度接线，写 profile.affections） ---
   // M4 prompt 教的键格式: {"affections":{"set":[{name,value}],"delta":[{name,amount}]}}
-  for (const s of parsed.affections?.set ?? []) {
-    if (!s.name) {
+  for (const s of readArraySection(affectionsSection?.set, 'affections.set')) {
+    if (!isPlainObject(s)) {
+      console.warn('[Orchestrator] affections.set 条目不是对象，跳过:', s);
+      continue;
+    }
+    if (!isFilledString(s.name)) {
       console.warn('[Orchestrator] affections.set 条目缺 name，跳过');
       continue;
     }
@@ -635,8 +783,12 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
       metadata: { source: 'vars_update', ...readDeliveryMeta(s) },
     });
   }
-  for (const d of parsed.affections?.delta ?? []) {
-    if (!d.name) {
+  for (const d of readArraySection(affectionsSection?.delta, 'affections.delta')) {
+    if (!isPlainObject(d)) {
+      console.warn('[Orchestrator] affections.delta 条目不是对象，跳过:', d);
+      continue;
+    }
+    if (!isFilledString(d.name)) {
       console.warn('[Orchestrator] affections.delta 条目缺 name，跳过');
       continue;
     }
@@ -652,13 +804,14 @@ export function buildVarsUpdatePatchesWithIssues(parsed: Record<string, any>): {
   // 🔴 FP 不在角色身上 —— `customFields.destinyPoints` 只是建号快照（`create-journey.ts` 已把它
   //    作为开局 FP 计入 profile.fp）。故 AI 只声明 `fp.delta`，由既有 FP 账务（addFP/spendFP）落库；
   //    只接受有限非零数值，0 / 缺省不产 patch。
-  const fpDelta = parsed.fp?.delta;
+  const fpSection = readObjectSection(parsed.fp, 'fp');
+  const fpDelta = fpSection?.delta;
   if (typeof fpDelta === 'number' && Number.isFinite(fpDelta) && fpDelta !== 0) {
     patches.push({
       op: 'delta_variable',
       target: 'profile.fp',
       amount: fpDelta,
-      metadata: { source: 'vars_update', ...readDeliveryMeta(parsed.fp) },
+      metadata: { source: 'vars_update', ...readDeliveryMeta(fpSection) },
     });
   }
 
@@ -673,10 +826,23 @@ export function buildVarsUpdatePatches(parsed: Record<string, any>): StatePatch[
 /** vars_update 的 `<json>.quests` → 任务补丁（Phase 10g） */
 export function buildQuestPatches(quests: Record<string, any>): StatePatch[] {
   const patches: StatePatch[] = [];
+  if (!isPlainObject(quests)) {
+    if (quests !== undefined && quests !== null) {
+      console.warn('[Orchestrator] quests 不是对象，已跳过');
+    }
+    return patches;
+  }
 
-  for (const q of quests.upsert ?? []) {
+  for (const q of readArraySection(quests.upsert, 'quests.upsert')) {
+    if (!isPlainObject(q)) {
+      console.warn('[Orchestrator] quests.upsert 条目不是对象，跳过:', q);
+      continue;
+    }
     const { name, deliveryId: _d, delivery: _d2, order: _o, ...questFields } = q;
-    if (!name) continue;
+    if (!isFilledString(name)) {
+      console.warn('[Orchestrator] quests.upsert 条目缺 name，跳过');
+      continue;
+    }
     patches.push({
       op: 'update_quest',
       target: `quests.${name}`,
@@ -685,7 +851,15 @@ export function buildQuestPatches(quests: Record<string, any>): StatePatch[] {
     });
   }
 
-  for (const q of quests.remove ?? []) {
+  for (const q of readArraySection(quests.remove, 'quests.remove')) {
+    if (!isPlainObject(q)) {
+      console.warn('[Orchestrator] quests.remove 条目不是对象，跳过:', q);
+      continue;
+    }
+    if (!isFilledString(q.name)) {
+      console.warn('[Orchestrator] quests.remove 条目缺 name，跳过');
+      continue;
+    }
     patches.push({
       op: 'remove_quest',
       target: `quests.${q.name}`,

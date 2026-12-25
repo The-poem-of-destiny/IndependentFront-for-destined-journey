@@ -332,4 +332,25 @@ describe('clone / snapshot / 查询 / 状态转换', () => {
     const skills = state.units['艾莉丝'].skills ?? [];
     expect(skills.map((s) => s.cost)).toEqual(['一段记忆', 'MP 20', undefined]);
   });
+
+  it('applyOps 拒绝原型污染键、非法属性子键及 NaN/Infinity 数值，且 toSaveStatus 清洗非法层数', () => {
+    const state = createCombatState({ combatants: [{ character: makeChar(), side: 'ally' }] });
+    const beforeHp = state.units['艾莉丝'].hp;
+    const beforeAttrs = { ...state.units['艾莉丝'].attributes };
+
+    const after = applyOps(state, '艾莉丝', [
+      { op: 'set', field: 'attributes.__proto__', value: 1 },
+      { op: 'set', field: 'attributes.unknownAttr', value: 5 },
+      { op: 'set', field: 'hp', value: Number.NaN },
+      { op: 'inc', field: 'hp', value: Number.POSITIVE_INFINITY },
+    ]);
+    expect(after.units['艾莉丝'].hp).toBe(beforeHp);
+    expect(after.units['艾莉丝'].attributes).toEqual(beforeAttrs);
+    expect('unknownAttr' in after.units['艾莉丝'].attributes).toBe(false);
+
+    const cleanStatus = toSaveStatus({ name: '畸形状态', stacks: Number.NaN });
+    expect(cleanStatus.stacks).toBe(1);
+    const zeroStatus = toSaveStatus({ name: '零层状态', stacks: 0 });
+    expect(zeroStatus.stacks).toBe(1);
+  });
 });

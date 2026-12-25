@@ -47,6 +47,17 @@ describe('extractJsonPayload —— 四种包裹形态', () => {
     expect(extractJsonPayload('完全没有 JSON')).toBeNull();
     expect(extractJsonPayload('')).toBeNull();
   });
+
+  it('P2-22：裸 JSON 尾部夹带解说文字应按括号配平剥尾', () => {
+    expect(extractJsonPayload('{"a":1}\n以上是结果')).toBe('{"a":1}');
+    expect(extractJsonPayload('{"text":"a}b\\"c"}\n补充说明')).toBe('{"text":"a}b\\"c"}');
+    expect(extractJsonPayload('[{"a":1},{"b":2}]\n完成')).toBe('[{"a":1},{"b":2}]');
+  });
+
+  it('P2-22：夹带前导文字的对象数组应完整抠出数组而非截断内部对象', () => {
+    expect(extractJsonPayload('结果如下：[{"a":1},{"b":2}] 完')).toBe('[{"a":1},{"b":2}]');
+    expect(parseModelJson('结果如下：[{"a":1},{"b":2}]', (p) => p)).toEqual([{ a: 1 }, { b: 2 }]);
+  });
 });
 
 describe('parseModelJson —— 剥壳 + parse + 一次 normalize', () => {

@@ -38,8 +38,10 @@ const conditionalTitle = /条件|每次|首次|触发|持续|濒死|低于|高�
 // 穿脱时已处理的固定上限词条，战斗中无需再叠加。
 export function equipmentBonus(title: string, text: string) {
   if (conditionalTitle.test(title.trim())) return null;
-  const pattern = /^(生命值|体力值|法力值)上限\s*[:：]?\s*([+-]\d+)$/;
-  return pattern.exec(text) ?? pattern.exec(title + text);
+  const trimmedTitle = title.trim();
+  const trimmedText = text.trim();
+  const pattern = /^(生命值|体力值|法力值)上限\s*[:：]?\s*([+-]\d+)[。]?$/;
+  return pattern.exec(trimmedText) ?? pattern.exec(trimmedTitle + trimmedText);
 }
 
 // 只支持明确的固定上限修正。复杂效果保持原文，不能由界面传入数值或解释为脚本。
@@ -95,6 +97,7 @@ export function unequipPlan(hero: Row, name: string): Plan {
   const item = lookup(hero.装备, name);
   const restored: Row = { ...item, 数量: 1 };
   delete restored.位置;
+  Reflect.deleteProperty(restored, '_隐藏');
   const path = '/主角/背包/' + key(name);
   let credit: Edit = { op: 'insert', path, value: restored };
   if (Object.prototype.hasOwnProperty.call(row(hero.背包), name)) {

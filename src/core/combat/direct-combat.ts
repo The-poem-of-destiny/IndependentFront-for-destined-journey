@@ -176,37 +176,26 @@ export function buildDirectCombat(
     )
       throw new Error('战斗参与者的资源／状态只能由 combat 声明');
   }
-  const settlementState = {
-    ...state,
-    units: Object.fromEntries(
-      Object.entries(state.units).map(([name, unit]) => [
-        name,
-        { ...unit, statusEffects: unit.statusEffects.filter((fx) => !fx.tempSource) },
-      ]),
-    ),
-  };
-  // Settlement is a final snapshot, not another application of stackable buffs.
-  const settlement = buildCombatSettlementPatches(settlementState, characters).flatMap((patch) => {
-    if (patch.op !== 'add_status_effect') return [patch];
+  // buildCombatSettlementPatches 已过滤 tempSource 并对既有状态先发 remove_status_effect；
+  // 这里仅补合并直出元数据（protocolText/tags）与旧存档字段。
+  const settlement = buildCombatSettlementPatches(state, characters).map((patch) => {
+    if (patch.op !== 'add_status_effect') return patch;
     const name = (patch.value as { name: string }).name;
     const saved = characters
       .find((c) => `characters.${c.name}` === patch.target)
       ?.statusEffects.find((fx) => fx.name === name);
-    return [
-      { op: 'remove_status_effect' as const, target: patch.target, value: { name } },
-      {
-        ...patch,
-        value: mergeSavedStatus(
-          saved,
-          patch.value as StatusEffect,
-          directStatusMetadata(
-            state.units[patch.target.slice('characters.'.length)]?.statusEffects.find(
-              (effect) => effect.name === name,
-            ),
+    return {
+      ...patch,
+      value: mergeSavedStatus(
+        saved,
+        patch.value as StatusEffect,
+        directStatusMetadata(
+          state.units[patch.target.slice('characters.'.length)]?.statusEffects.find(
+            (effect) => effect.name === name,
           ),
         ),
-      },
-    ];
+      ),
+    };
   });
   return {
     record: { sourceTurnKey, state },

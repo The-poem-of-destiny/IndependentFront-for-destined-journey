@@ -6,6 +6,8 @@
  */
 import { computed, onMounted, ref } from 'vue';
 import { useUIStore } from '../../stores/ui-store';
+import { TURN_LIST } from '../../lib/turn-route';
+import { turnSettingsScope } from '../settings/turn-settings-scope';
 import { useBeautifierStore } from '../../stores/beautifier-store';
 import { usePluginStore } from '../../stores/plugin-store';
 import { useWorkshopStore } from '../../stores/workshop-store';
@@ -91,9 +93,17 @@ const missingItems = computed(() => {
   return [...seen.values()];
 });
 
+function resolveActiveTurnSaveId(): string | null {
+  if (Array.isArray(ui.viewHistory)) {
+    const scoped = turnSettingsScope(ui).saveId;
+    return scoped && scoped !== TURN_LIST ? scoped : null;
+  }
+  return ui.turnSaveId && ui.turnSaveId !== TURN_LIST ? ui.turnSaveId : null;
+}
+
 function chooseDefaultSave() {
   if (selectedSave.value) return;
-  const current = ui.turnSaveId || plugins.activeFloorId;
+  const current = resolveActiveTurnSaveId() || plugins.activeFloorId;
   selectedSaveId.value =
     current && savesByRecent.value.some((save) => save.saveId === current)
       ? current

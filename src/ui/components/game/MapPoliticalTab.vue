@@ -29,7 +29,7 @@ import { row } from '@engine/turn/actions/shared';
 import { useFloorUI } from '../../lib/floor-ui';
 import { turnScene } from '../../lib/turn-overview';
 import { useNsfwText } from '../../composables/useNsfwText';
-import { getContentRegistry } from '../../stores/content-store';
+import { contentRegistryRevision, getContentRegistry } from '../../stores/content-store';
 import { resolveMapSources } from '../../composables/useMapViewer';
 import { useMapPolitical } from '../../composables/useMapPolitical';
 import { useAssetImage } from '../../composables/useAssetImage';
@@ -144,6 +144,7 @@ const {
   stage: polStage,
   diagnostics: polDiagnostics,
   ensureBuilt: ensurePolBuilt,
+  release: releasePol,
 } = useMapPolitical();
 
 /** 就绪态的舞台（`useMapPolitical` 不导出这个类型，从值上取，避免第二处声明漂移） */
@@ -201,6 +202,7 @@ let tintSourceStage: PoliticalStage | null = null;
 let tintSourceMode: MapTintMode | null = null;
 /** 卸载后仍可能落地的解码 —— 落地时拿它判「还要不要」 */
 let disposed = false;
+let baseArtSeq = 0;
 let resizeObserver: ResizeObserver | null = null;
 let frameRaf = 0;
 /** settle 防抖句柄（0 = 没有在等） */
@@ -325,9 +327,12 @@ const playerPinStyle = computed(() => {
   return { transform: `translate(${screen.x}px, ${screen.y}px) translate(-50%, -100%)` };
 });
 
-const playerName = computed(() =>
-  floor ? filter(floor.creation?.name) : (game.player?.name ?? ''),
-);
+const playerName = computed(() => {
+  if (!floor) return game.player?.name ?? '';
+  const statName = row(row(floor.stat ?? floor.active?.data.stat).主角).姓名;
+  const rawName = typeof statName === 'string' && statName.trim() ? statName : floor.creation?.name;
+  return filter(rawName);
+});
 /**
  * 棋子上的脸。**刻意不传 `'头像'` 这一个类型**，走 composable 默认的脸位链
  * （头像 → 立绘 → 立绘bg）：传裸类型会让回退链失效，只有立绘的角色在头像位显示首字母 ——
@@ -1063,6 +1068,7 @@ function focusPlayer(): void {
  *    底图是装饰，缺了它地块、边界、命中一样都不少，不值得为它弹一个错误态。
  */
 async function loadBaseArt(): Promise<void> {
+  const seq = ++baseArtSeq;
   // jsdom 与老浏览器没有 createImageBitmap —— 没有它就没有底图，其余一切照旧
   if (typeof createImageBitmap !== 'function') return;
   const sources = resolveMapSources(getContentRegistry().branding);
@@ -1092,11 +1098,12 @@ async function loadBaseArt(): Promise<void> {
   } catch {
     return;
   }
-  // 解码是异步的，落地时组件可能已经卸载 —— 那就地释放，别把它挂在一个死组件上
-  if (disposed) {
+  // 解码是异步的，落地时组件可能已卸载或内容包已切换 —— 就地释放旧位图
+  if (disposed || seq !== baseArtSeq) {
     bitmap.close();
     return;
   }
+  baseBitmap?.close();
   baseBitmap = bitmap;
   // 舞台可能早就就绪、`paintTint` 也早跑过了（那时还没有底图）—— 补画一次
   if (polStage.value !== null) paintTint();
@@ -1143,6 +1150,26 @@ watch(
   { immediate: true },
 );
 
+watch(contentRegistryRevision, () => {
+  baseArtSeq++;
+  baseBitmap?.close();
+  baseBitmap = null;
+  tintSource = null;
+  tintSourceStage = null;
+  tintSourceMode = null;
+  selectedTileId.value = 0;
+  hoverTileId.value = 0;
+  viaTileIds.value = [];
+  avoidTileIds.value = [];
+  routeVisible.value = false;
+  void loadBaseArt();
+  if (props.active === true) {
+    void ensurePolBuilt();
+  } else {
+    releasePol();
+  }
+});
+
 onMounted(() => {
   void loadBaseArt();
   window.addEventListener('keydown', onWindowKeydown, true);
@@ -1167,7 +1194,22 @@ onMounted(() => {
 watch(
   () => polStage.value,
   async (stage) => {
-    if (stage === null) return;
+    if (stage === null) {
+      tintSource = null;
+      tintSourceStage = null;
+      tintSourceMode = null;
+      const tintCanvas = tintRef.value;
+      if (tintCanvas) {
+        const ctx = tintCanvas.getContext('2d');
+        ctx?.clearRect(0, 0, tintCanvas.width, tintCanvas.height);
+      }
+      const fxCanvas = fxRef.value;
+      if (fxCanvas) {
+        const ctx = fxCanvas.getContext('2d');
+        ctx?.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+      }
+      return;
+    }
     await nextTick();
     fitView();
     // 首次就绪不是手势 —— 立刻对齐，否则头 150ms 会拿退化视图（s=1）的档去画第一帧

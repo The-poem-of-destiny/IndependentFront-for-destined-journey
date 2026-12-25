@@ -1067,4 +1067,41 @@ describe('outlineToEvents with new fields', () => {
     expect(keyEvent.npcAgendas).toBeUndefined();
     expect(keyEvent.ifAbsent).toBeUndefined();
   });
+
+  it('parseOutlineXml 兼容 XML 属性顺序重排与空自检标签', () => {
+    const xml = `
+<outline>
+  <title>重排大纲</title>
+  <summary>摘要</summary>
+  <timerange end="488-06" start="488-01" />
+  <content>正文内容</content>
+  <chapter end="488-03" summary="开场" title="序幕" start="488-01">
+    <event title="初入王都">
+      <time end="488-02" start="488-01" />
+      <desc>进城遭遇盘查</desc>
+      <trigger>抵达城门</trigger>
+      <complete>完成</complete>
+    </event>
+  </chapter>
+  <self_critique score="8">
+    <strength></strength>
+    <strength>结构紧凑</strength>
+  </self_critique>
+</outline>`;
+    const parsed = parseOutlineXml(xml);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.timeRange).toEqual({ start: '488-01', end: '488-06' });
+    expect(parsed!.chapters).toHaveLength(1);
+    expect(parsed!.chapters[0].title).toBe('序幕');
+    expect(parsed!.chapters[0].summary).toBe('开场');
+    expect(parsed!.chapters[0].keyEvents).toHaveLength(1);
+    expect(parsed!.chapters[0].keyEvents[0]).toMatchObject({
+      title: '初入王都',
+      description: '进城遭遇盘查',
+      triggerHint: '抵达城门',
+      completeHint: '完成',
+      timeWindow: { start: '488-01', end: '488-02' },
+    });
+    expect(parsed!.selfCritique).toContain('结构紧凑');
+  });
 });

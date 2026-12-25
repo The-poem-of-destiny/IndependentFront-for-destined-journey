@@ -1,6 +1,7 @@
 import { hashMediaBytes } from '../assets/media-hash';
 import { isDirectMode } from '../story/generation-mode';
-import { isProtectedContentInstalled } from '../content/pack-runtime';
+import { getActivePackPayload, isProtectedContentInstalled } from '../content/pack-runtime';
+import { getContentRegistry as getInstalledContentRegistry } from '../content/content-registry-runtime';
 import { createdRole } from './creation';
 import { DANGEROUS_PATH_SEGMENTS } from '../variables/var-resolver';
 import {
@@ -385,18 +386,63 @@ function sanitizeProtectedFloorPatch(floor: Floor): Floor {
   };
 }
 
+const USER_CUSTOM_MARKER_ID_RE = /^marker-\d+-[0-9a-f]+$/i;
+
+function sanitizeProtectedFloorNotes(
+  notes: Record<string, unknown> | undefined,
+  isProtected: boolean,
+): Record<string, unknown> | undefined {
+  if (!notes || !isProtected || !Array.isArray(notes.mapMarkers)) return notes;
+  const officialIds = new Set<string>();
+  const activeMarkers = getActivePackPayload()?.mapMarkers;
+  if (Array.isArray(activeMarkers)) {
+    for (const m of activeMarkers) {
+      if (record(m) && typeof m.id === 'string' && m.id) officialIds.add(m.id);
+    }
+  }
+  const regMarkers = getInstalledContentRegistry().markers;
+  if (Array.isArray(regMarkers)) {
+    for (const m of regMarkers) {
+      if (record(m) && typeof m.id === 'string' && m.id) officialIds.add(m.id);
+    }
+  }
+  const kept: unknown[] = [];
+  let changed = false;
+  for (const entry of notes.mapMarkers) {
+    if (
+      !record(entry) ||
+      typeof entry.id !== 'string' ||
+      officialIds.has(entry.id) ||
+      !USER_CUSTOM_MARKER_ID_RE.test(entry.id)
+    ) {
+      changed = true;
+      continue;
+    }
+    kept.push(entry);
+  }
+  if (!changed) return notes;
+  return { ...notes, mapMarkers: kept };
+}
+
 /** 删除预检还需保留未标记清理的原始媒体快照，以辨认预检后发生的编辑。 */
 export async function prepareFloorBackup(store: FloorStore, saveId: string) {
   const view = await store.read(saveId);
   if (!view) throw new Error('存档不存在');
   const original = await readFloorMedia(saveId);
   const media = mediaForBackup(original);
+  const hasProtectedFloor =
+    isProtectedContentInstalled() ||
+    view.floors.some(
+      (f) =>
+        record(f.data?.runtime?.presetSnapshot) && f.data.runtime.presetSnapshot.protected === true,
+    );
+  const sanitizedNotes = sanitizeProtectedFloorNotes(view.notes, hasProtectedFloor);
   const payload = {
     saveId,
     head: view.head,
     floors: view.floors.map(sanitizeProtectedFloorPatch),
     ...(view.journal ? { journal: view.journal } : {}),
-    ...(view.notes ? { notes: view.notes } : {}),
+    ...(sanitizedNotes ? { notes: sanitizedNotes } : {}),
     ...(media ? { media } : {}),
   };
   validate(payload);
@@ -404,7 +450,7 @@ export async function prepareFloorBackup(store: FloorStore, saveId: string) {
     format: FORMAT,
     formatVersion: media
       ? MEDIA_VERSION
-      : view.notes
+      : sanitizedNotes
         ? NOTES_VERSION
         : view.journal
           ? JOURNAL_VERSION

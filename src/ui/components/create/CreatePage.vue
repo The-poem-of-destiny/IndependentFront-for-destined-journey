@@ -146,21 +146,7 @@ async function checkReadiness(resetMode = false) {
       settings.loadAgentProjectDefaults(),
       store.loadWorldBookEntries(),
     ]);
-    const safeDefaults = isProtectedContentInstalled()
-      ? Object.fromEntries(
-          Object.entries(settings.projectAgentDefaults.agents).map(([id, entry]) => {
-            if (!entry || typeof entry !== 'object') return [id, entry];
-            const {
-              systemPrompt: _sp,
-              template: _tpl,
-              tailPrompt: _tp,
-              ...rest
-            } = entry as unknown as Record<string, unknown>;
-            return [id, rest];
-          }),
-        )
-      : settings.projectAgentDefaults.agents;
-    initializeCachedDirectSettings(settings.settings, safeDefaults);
+    initializeCachedDirectSettings(settings.settings, settings.projectAgentDefaults.agents);
   } catch (error) {
     checkError.value =
       (turn || packLocked.value) && error instanceof Error

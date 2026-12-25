@@ -101,7 +101,9 @@ export function buildCraftPanelLines(
   lines.push('{生产结算}');
   lines.push(`| 类型: ${request.stage} |`);
 
-  if (request.stage === '基础加工' && check.breakdown.rating !== '大失败') {
+  if (!prep.canProceed) {
+    lines.push('| 状态: [制作终止] 准备阶段未通过，未消耗材料与资源 |');
+  } else if (request.stage === '基础加工' && check.breakdown.rating !== '大失败') {
     lines.push('| 状态: 基础加工完成，无损耗 |');
   } else if (sb.materialLoss.lossRate > 0) {
     lines.push(

@@ -31,8 +31,10 @@ import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
 import RuleEditorModal from './RuleEditorModal.vue';
 import { useUIStore } from '../../stores/ui-store';
+import { TURN_LIST } from '../../lib/turn-route';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { parseRuleImport } from './beautifier-import';
+import { turnSettingsScope } from './turn-settings-scope';
 
 const cfg = useSettingsStore();
 const s = cfg.settings;
@@ -60,8 +62,17 @@ const floorEntries = ref<string[]>([]);
 const floorCreation = ref<CreatedRole | undefined>(undefined);
 const floorNotes = ref<FloorNotes>({});
 
+const activeTurnSaveId = computed<string | null>(() => {
+  if (Array.isArray(ui.viewHistory)) {
+    const scoped = turnSettingsScope(ui).saveId;
+    return scoped && scoped !== TURN_LIST ? scoped : null;
+  }
+  return ui.turnSaveId && ui.turnSaveId !== TURN_LIST ? ui.turnSaveId : null;
+});
+
 const activeSignals = computed(() => {
-  const entries = ui.turnSaveId
+  const isTurnSave = activeTurnSaveId.value !== null;
+  const entries = isTurnSave
     ? floorEntries.value
     : (game.activeSave?.metadata?.enabledWorldBookEntries ?? []);
   const books = worldbooks?.books ?? [];
@@ -71,7 +82,7 @@ const activeSignals = computed(() => {
     books,
     beautifier.userRules,
   );
-  const activeWorkshopProjectIds = ui.turnSaveId
+  const activeWorkshopProjectIds = isTurnSave
     ? floorWorkshopProjectIds(workshopOptions, {
         workshopEntries: floorWorkshopSelection(floorCreation.value, floorNotes.value),
       })
@@ -79,7 +90,7 @@ const activeSignals = computed(() => {
   for (const projectId of activeWorkshopProjectIds) {
     activeWorldBookIds.add(workshopBookId(projectId));
   }
-  if (ui.turnSaveId) {
+  if (isTurnSave) {
     for (const option of workshopOptions) {
       if (activeWorkshopProjectIds.includes(option.projectId)) {
         for (const uid of option.entryUids) activeEntryUids.add(uid);
@@ -122,7 +133,7 @@ onMounted(async () => {
     if (workshop && !workshop.ready) {
       await workshop.init().catch(() => {});
     }
-    const saveId = ui.turnSaveId;
+    const saveId = activeTurnSaveId.value;
     if (saveId) {
       const { FloorStore } = await import('@engine/turn/floor-store');
       const floors = new FloorStore();

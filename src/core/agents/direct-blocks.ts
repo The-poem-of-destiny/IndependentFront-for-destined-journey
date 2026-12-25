@@ -55,6 +55,8 @@ interface TagEvent {
   start: number;
   /** 标签终点（开标签缺 `>` 时到串尾） */
   end: number;
+  /** 闭标签是否格式完整（`>` 紧跟标签名，中间至多有空白）；开标签恒为 true */
+  complete: boolean;
 }
 
 interface PairedBlock {
@@ -100,7 +102,8 @@ function tagEvents(text: string, tags: readonly string[]): TagEvent[] {
     const gt = text.indexOf('>', start);
     // 开标签缺 `>`（流到一半被截断）照样算开标签，只是没有内文起点
     const end = gt < 0 ? text.length : gt + 1;
-    events.push({ tag: match[2].toLowerCase(), kind, start, end });
+    const complete = kind === 'open' || COMPLETE_CLOSE.test(text.slice(start, end));
+    events.push({ tag: match[2].toLowerCase(), kind, start, end, complete });
   }
   return events;
 }
@@ -120,6 +123,9 @@ function scanFamily(text: string, tags: readonly string[]): FamilyScan {
       stack.push(event);
       continue;
     }
+    // 闭标签缺 `>`（如截断的 `</maintext`）不构成合法闭标签：不参与配对（保留开标签在 truncated 中），
+    // 同时仍留在 `closes` 里供救回规则识别并拒收。
+    if (!event.complete) continue;
     lastClose = Math.max(lastClose, event.start);
     const open = stack.pop();
     if (open) blocks.push({ tag: event.tag, open, close: event });
@@ -190,7 +196,7 @@ function rescueEnvelope(
     const close = envelope.closes[0];
     if (close.start < bodyStart || close.start > structureStart) return null;
     // 闭标签缺 `>` 时 end 会落到后面别的标签上，吞掉它
-    if (!COMPLETE_CLOSE.test(stripped.slice(close.start, close.end))) return null;
+    if (!close.complete) return null;
     end = close.start;
     resume = close.end;
     tag = close.tag;

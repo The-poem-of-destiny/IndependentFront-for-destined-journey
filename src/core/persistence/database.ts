@@ -74,6 +74,7 @@ import {
   isProtectedContentInstalled,
   overlayRows,
 } from '../content/pack-runtime';
+import { getContentRegistry as getInstalledContentRegistry } from '../content/content-registry-runtime';
 import {
   isOfficialOrProtectedPresetRow,
   isOfficialOrProtectedWorldBookRow,
@@ -169,6 +170,8 @@ export interface ContentPackRecord {
 
 const TURN_FLOORS_DB_NAME = 'pod-if-turn-floors';
 const TURN_PREFERENCES_DB_NAME = 'pod-if-turn-preferences';
+const USER_CUSTOM_MARKER_ID_RE = /^marker-\d+-[0-9a-f]+$/i;
+const deletedSaveIds = new Set<string>();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -176,6 +179,52 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function shouldStripProtectedPersistence(): boolean {
   return isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+}
+
+function collectOfficialMarkerIds(): Set<string> {
+  const ids = new Set<string>();
+  const activeMarkers = getActivePackPayload()?.mapMarkers;
+  if (Array.isArray(activeMarkers)) {
+    for (const m of activeMarkers) {
+      if (isPlainRecord(m) && typeof m.id === 'string' && m.id) ids.add(m.id);
+    }
+  }
+  const regMarkers = getInstalledContentRegistry().markers;
+  if (Array.isArray(regMarkers)) {
+    for (const m of regMarkers) {
+      if (isPlainRecord(m) && typeof m.id === 'string' && m.id) ids.add(m.id);
+    }
+  }
+  return ids;
+}
+
+function sanitizeSaveProfileRow(profile: SaveProfile): SaveProfile {
+  if (!profile || !isPlainRecord(profile.worldFlags)) return profile;
+  const rawMarkers = profile.worldFlags.mapMarkers;
+  if (!Array.isArray(rawMarkers)) return profile;
+  const officialIds = collectOfficialMarkerIds();
+  const kept: unknown[] = [];
+  let changed = false;
+  for (const entry of rawMarkers) {
+    if (
+      !isPlainRecord(entry) ||
+      typeof entry.id !== 'string' ||
+      officialIds.has(entry.id) ||
+      !USER_CUSTOM_MARKER_ID_RE.test(entry.id)
+    ) {
+      changed = true;
+      continue;
+    }
+    kept.push(entry);
+  }
+  if (!changed) return profile;
+  return {
+    ...profile,
+    worldFlags: {
+      ...profile.worldFlags,
+      mapMarkers: kept,
+    },
+  };
 }
 
 function sanitizeSaveRow(save: SaveSlot): SaveSlot {
@@ -512,9 +561,11 @@ export async function purgeProtectedPackPlaintext(): Promise<void> {
       db.presets,
       db.beautifierRules,
       db.saves,
+      db.saveProfiles,
       db.characters,
       db.snapshotPayloads,
       db.createPresets,
+      db.mapBlobs,
       db.promptSessions,
       db.debugTurns,
       db.combatSandboxes,
@@ -589,6 +640,16 @@ export async function purgeProtectedPackPlaintext(): Promise<void> {
           }
         }
         if (dirtyCreatePresets.length > 0) await db.createPresets.bulkPut(dirtyCreatePresets);
+
+        const allSaveProfiles = await db.saveProfiles.toArray();
+        const dirtySaveProfiles: SaveProfile[] = [];
+        for (const profile of allSaveProfiles) {
+          const cleaned = sanitizeSaveProfileRow(profile);
+          if (cleaned !== profile) dirtySaveProfiles.push(cleaned);
+        }
+        if (dirtySaveProfiles.length > 0) await db.saveProfiles.bulkPut(dirtySaveProfiles);
+
+        await db.mapBlobs.clear();
       }
       if (protectedPack) {
         await db.promptSessions.clear();
@@ -1346,8 +1407,13 @@ export async function initializeDatabase(): Promise<void> {
   //    `表名: null`，会永久抹掉老用户的行），只是停止读写。
 }
 
+export async function clearMapBlobs(): Promise<void> {
+  await getDatabase().mapBlobs.clear();
+}
+
 export async function clearAllData(): Promise<void> {
   invalidateAllDirectContexts();
+  deletedSaveIds.clear();
   const db = getDatabase();
   await db.delete();
   dbInstance = null;
@@ -1525,6 +1591,9 @@ export async function exportAllData(): Promise<FullBackup> {
   const exportedCreatePresets = filterOfficialBlocks
     ? createPresets.map(sanitizeCreatePresetRecord)
     : createPresets;
+  const exportedSaveProfiles = filterOfficialBlocks
+    ? saveProfiles.map(sanitizeSaveProfileRow)
+    : saveProfiles;
 
   return {
     version: DB_VERSION,
@@ -1541,7 +1610,7 @@ export async function exportAllData(): Promise<FullBackup> {
     saves: exportedSaves,
     apiRateLimitPolicies,
     plotOutlines,
-    saveProfiles,
+    saveProfiles: exportedSaveProfiles,
     createPresets: exportedCreatePresets,
     createCustomItems,
     messages,
@@ -1679,6 +1748,9 @@ export async function importAllData(backup: FullBackup): Promise<ReconcileResult
     ...(stripProtected && Array.isArray(backup.createPresets)
       ? { createPresets: backup.createPresets.map(sanitizeCreatePresetRecord) }
       : {}),
+    ...(stripProtected && Array.isArray(backup.saveProfiles)
+      ? { saveProfiles: backup.saveProfiles.map(sanitizeSaveProfileRow) }
+      : {}),
   };
 
   const db = getDatabase();
@@ -1793,7 +1865,10 @@ async function doImportAllData(
       if (metas.length > 0) await db.snapshots.bulkPut(metas);
       if (payloads.length > 0) await db.snapshotPayloads.bulkPut(payloads);
     }
-    if (Array.isArray(backup.saves)) await db.saves.bulkPut(backup.saves);
+    if (Array.isArray(backup.saves)) {
+      await db.saves.bulkPut(backup.saves);
+      for (const s of backup.saves) deletedSaveIds.delete(s.id);
+    }
   });
 
   // v23：旧备份对 RPM 策略无话可说，字段缺席时整表保留。
@@ -2229,9 +2304,20 @@ export async function getMemoriesByIds(ids: string[]): Promise<MemoryRecord[]> {
     .then((arr) => arr.filter(Boolean) as MemoryRecord[]);
 }
 
-export async function saveMemory(memory: MemoryRecord): Promise<string> {
-  await getDatabase().memories.put(memory);
-  return memory.id;
+export async function saveMemory(
+  memory: MemoryRecord,
+  options?: { requireSaveExists?: boolean },
+): Promise<string> {
+  const db = getDatabase();
+  return db.transaction('rw', [db.saves, db.memories], async () => {
+    if (options?.requireSaveExists || deletedSaveIds.has(memory.saveId)) {
+      const exists = await db.saves.get(memory.saveId);
+      if (!exists) return '';
+      deletedSaveIds.delete(memory.saveId);
+    }
+    await db.memories.put(memory);
+    return memory.id;
+  });
 }
 
 export async function deleteMemory(id: string): Promise<void> {
@@ -3081,12 +3167,14 @@ export async function getSaveBySlot(slot: number): Promise<SaveSlot | undefined>
 export async function saveSaveSlot(saveSlot: SaveSlot): Promise<string> {
   saveSlot.updatedAt = Date.now();
   const row = shouldStripProtectedPersistence() ? sanitizeSaveRow(saveSlot) : saveSlot;
+  deletedSaveIds.delete(row.id);
   await getDatabase().saves.put(row);
   return row.id;
 }
 
 export async function deleteSaveSlot(id: string): Promise<void> {
   invalidateDirectContext(id);
+  deletedSaveIds.add(id);
   const db = getDatabase();
   // 级联删除关联数据 — M6 Task 4: Dexie 事务包裹（M1 终审 Minor 遗留），
   // 任一步失败整体回滚，杜绝半删存档（如部分表已删但 saves/characters 残留）。
@@ -3290,7 +3378,8 @@ export async function getSaveProfile(saveId: string): Promise<SaveProfile | unde
 
 export async function saveSaveProfile(profile: SaveProfile): Promise<void> {
   profile.updatedAt = Date.now();
-  await getDatabase().saveProfiles.put(profile);
+  const row = shouldStripProtectedPersistence() ? sanitizeSaveProfileRow(profile) : profile;
+  await getDatabase().saveProfiles.put(row);
 }
 
 export async function deleteSaveProfile(saveId: string): Promise<void> {

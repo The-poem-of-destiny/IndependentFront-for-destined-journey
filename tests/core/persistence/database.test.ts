@@ -93,6 +93,7 @@ import {
   characterAppearanceKey,
   getCharacterAppearances,
   saveCharacterAppearance,
+  purgeProtectedPackPlaintext,
   DB_VERSION,
 } from '../../../src/core/persistence/database';
 import type { CreateCustomItemRecord, FullBackup } from '../../../src/core/persistence/database';
@@ -446,6 +447,69 @@ describe('Memories CRUD', () => {
     const recent = await getRecentMemories('save_test', 2);
     expect(recent).toHaveLength(2);
     expect(recent[0].createdAt).toBeGreaterThan(recent[1].createdAt);
+  });
+
+  it('deleteSaveSlot 后迟到的 saveMemory 不应回写孤儿记忆', async () => {
+    await saveSaveSlot(
+      makeSaveSlot({
+        id: 'save_tombstone',
+        slot: 9,
+        name: '待删存档',
+      }),
+    );
+    await saveMemory(makeMemory({ saveId: 'save_tombstone', id: 'MEM_BEFORE' }));
+    await deleteSaveSlot('save_tombstone');
+
+    const lateId = await saveMemory(makeMemory({ saveId: 'save_tombstone', id: 'MEM_LATE' }));
+    expect(lateId).toBe('');
+    expect(await getMemories('save_tombstone')).toEqual([]);
+  });
+
+  it('purgeProtectedPackPlaintext 清空 mapBlobs 并剥离 saveProfiles 中的官方预设地图标记', async () => {
+    const { installRuntimePack } = await import('../../../src/core/content/pack-runtime');
+    const db = getDatabase();
+    await db.mapBlobs.put({
+      url: 'https://example.invalid/map.webp',
+      blob: new Blob(['map-bytes']),
+      updatedAt: Date.now(),
+    });
+    const profile = createDefaultSaveProfile('save_map_purge');
+    profile.worldFlags = {
+      mapMarkers: [
+        { id: 'official_preset_1', name: '官方地标', position: { nx: 0.1, ny: 0.2 } },
+        { id: 'marker-1700000000000-123456', name: '玩家笔记', position: { nx: 0.4, ny: 0.5 } },
+      ],
+    };
+    await db.saveProfiles.put(profile);
+
+    installRuntimePack(
+      {
+        packId: 'protected-purge-pack',
+        packVersion: '1.0.0',
+        mapMarkers: [{ id: 'official_preset_1', name: '官方地标', position: { nx: 0.1, ny: 0.2 } }],
+      } as any,
+      true,
+    );
+    await db.contentPacks.put({
+      packId: 'protected-purge-pack',
+      packVersion: '1.0.0',
+      installedAt: Date.now(),
+      source: 'legacy-locked',
+      ownedBookIds: [],
+      ownedPresetIds: [],
+      ownedBeautifierRuleIds: [],
+    });
+
+    try {
+      await purgeProtectedPackPlaintext();
+      expect(await db.mapBlobs.count()).toBe(0);
+      const cleaned = await db.saveProfiles.get('save_map_purge');
+      expect(cleaned?.worldFlags.mapMarkers).toEqual([
+        { id: 'marker-1700000000000-123456', name: '玩家笔记', position: { nx: 0.4, ny: 0.5 } },
+      ]);
+    } finally {
+      installRuntimePack(undefined, false);
+    }
   });
 });
 

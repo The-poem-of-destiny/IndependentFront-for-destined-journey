@@ -249,4 +249,61 @@ describe('PatchRehearsal：建补丁预演', () => {
     const r = new PatchRehearsal(cast());
     expect(() => r.vet(p('add_status_effect', { name: '中毒' }))()).not.toThrow();
   });
+
+  it('P1-15: 同批 add_character / remove_character 维护动态角色状态，并支持 snapshot/restore 回滚', () => {
+    const r = new PatchRehearsal(cast());
+    // 非角色 op 即使 target 以 characters. 开头也不误调用 resolve
+    expect(() =>
+      r.vet({ op: 'add_news', target: 'characters.不存在', value: { title: 't', content: 'c' } })(),
+    ).not.toThrow();
+
+    const newNpc = createDefaultCharacterState({
+      id: 'n-merchant',
+      saveId: 's',
+      name: '新商贩',
+      inventory: [{ name: '银币袋', quantity: 1 }],
+    });
+    const beforeAdd = r.snapshot();
+    // 新增角色 → 同批对其追加物品 / 改属性 / 转移物品均正常预演
+    expect(
+      run(r, [
+        p('add_character', newNpc, 'characters.新商贩'),
+        p('add_item', { name: '香料', quantity: 2 }, 'characters.新商贩'),
+        p('update_character', { money: 80 }, 'characters.新商贩'),
+        p('transfer_item', { name: '香料', to: '旅人', quantity: 1 }, 'characters.新商贩'),
+      ]),
+    ).toEqual([null, null, null, null]);
+    expect(r.inspectCharacter('新商贩').money).toBe(80);
+    expect(r.inspectCharacter('新商贩').inventory.find((i) => i.name === '香料')?.quantity).toBe(1);
+    expect(r.inspectCharacter('旅人').inventory.find((i) => i.name === '香料')?.quantity).toBe(1);
+
+    // 同批重复添加同名不同 id 角色被拦截
+    expect(() =>
+      r.vet(
+        p(
+          'add_character',
+          createDefaultCharacterState({ id: 'n-dup', saveId: 's', name: '新商贩' }),
+          'characters.新商贩',
+        ),
+      ),
+    ).toThrow('同名角色已存在: 新商贩');
+
+    // 移除角色后，对其后续操作必被拦截
+    const beforeRemove = r.snapshot();
+    r.vet({ op: 'remove_character', target: 'characters.新商贩' })();
+    expect(() => r.vet(p('add_item', { name: '木棍' }, 'characters.新商贩'))).toThrow(
+      '角色不存在: 新商贩',
+    );
+    expect(r.listCharacters().map((c) => c.name)).not.toContain('新商贩');
+
+    // 回滚到 remove 前：新商贩恢复可见
+    r.restore(beforeRemove);
+    expect(r.inspectCharacter('新商贩').money).toBe(80);
+
+    // 回滚到 add 前：新商贩消失
+    r.restore(beforeAdd);
+    expect(() => r.vet(p('add_item', { name: '木棍' }, 'characters.新商贩'))).toThrow(
+      '角色不存在: 新商贩',
+    );
+  });
 });

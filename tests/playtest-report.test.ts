@@ -411,4 +411,29 @@ describe('playtest-report', () => {
     expect(md).toContain('没有本局评价。');
     expect(md).toContain('没有反馈。');
   });
+
+  it('P3-2: 流式解析器遇 events: null 时不吞并后续 reports 数组，且 schema 校验正常拒绝', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'report-stream-null-'));
+    try {
+      const p = join(dir, 'malformed.json');
+      writeFileSync(
+        p,
+        '{"schema": 1, "source": "server", "events": null, "reports": [{"id":"r1","at":1}]}',
+        'utf8',
+      );
+      const parsed = readPlaytestExportFile(p, 1) as {
+        schema: number;
+        events: unknown;
+        reports: Array<{ id: string; at: number }>;
+      };
+      expect(parsed.schema).toBe(1);
+      expect(parsed.events).toBeNull();
+      expect(parsed.reports).toEqual([{ id: 'r1', at: 1 }]);
+      expect(() => buildPlaytestReport([{ name: 'malformed.json', data: parsed }])).toThrow(
+        '不是 schema 1 的实机测试导出文件',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -209,3 +209,13 @@ it('无目标和待处理草稿保留明确提示，解除锁定后组合动作�
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   expect(floor.close).toHaveBeenCalledTimes(2);
 });
+
+it('主角在 stat.主角.姓名 中改名后，楼层战斗面板优先显示改名后的姓名', async ({
+  onTestFinished,
+}) => {
+  const data = fixture();
+  (data.stat.主角 as Record<string, unknown>).姓名 = '改名后的主角';
+  const { wrapper, cleanup } = await setup(data);
+  onTestFinished(cleanup);
+  expect(wrapper.text()).toContain('改名后的主角');
+});

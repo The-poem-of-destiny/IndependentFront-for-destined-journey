@@ -289,6 +289,28 @@ describe('路径写法', () => {
     });
   });
 
+  it('P3-14: 点号写法方括号引号内包含 / 或 ] 时不被误判或提前截断', () => {
+    expect(normalizeTreePath('主角.背包["A/B"].数量')).toMatchObject({
+      ok: true,
+      segments: ['主角', '背包', 'A/B', '数量'],
+      style: 'dot',
+    });
+    expect(normalizeTreePath('主角.背包["a]b/c"].数量')).toMatchObject({
+      ok: true,
+      segments: ['主角', '背包', 'a]b/c', '数量'],
+      style: 'dot',
+    });
+    expect(normalizeTreePath("主角.背包['[特]殊/剑'].耐久.当前")).toMatchObject({
+      ok: true,
+      segments: ['主角', '背包', '[特]殊/剑', '耐久', '当前'],
+      style: 'dot',
+    });
+    expect(ok(resolve('主角.背包["A/B"].数量')).target).toMatchObject({
+      pointer: '/主角/背包/A~1B/数量',
+    });
+    expect(normalizeTreePath('主角.背包["未闭合]').ok).toBe(false);
+  });
+
   it('段数组写法', () => {
     expect(normalizeTreePath(['stat_data', '主角', '背包', 'A/B'])).toMatchObject({
       ok: true,

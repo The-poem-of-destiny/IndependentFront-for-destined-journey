@@ -38,10 +38,24 @@ export function initializeCachedDirectSettings(
   initializeDirectSettings(settings, defaults);
   if (settings.directCachedInitialized || !settings.directInitialized) return;
   const current = getAgentSettings(settings, 'direct_main', defaults);
+  const resolved = resolveAgentEndpoint({
+    boundPoolId: current.model,
+    apiPool: buildApiEndpoints(settings.apiPool),
+  });
+  const previous: Partial<AgentSettingsEntry> = settings.agents.direct_cached ?? {};
+  // 只拷贝连接与有效采样/上下文参数，绝不拷贝 systemPrompt / template / tailPrompt
   patchAgentSettings(settings, 'direct_cached', {
-    ...current,
-    ...settings.agents.direct_cached,
+    model: resolved.status === 'resolved' ? resolved.endpoint.id : current.model,
+    ...resolveAgentLlmParams(
+      settings,
+      'direct_main',
+      defaults,
+      resolved.status === 'resolved' ? resolved.endpoint.defaultParameters : undefined,
+    ),
+    ...(current.historyLayers !== undefined ? { historyLayers: current.historyLayers } : {}),
+    ...(current.historySlice !== undefined ? { historySlice: current.historySlice } : {}),
     maxRetries: 0,
+    ...previous,
   });
   settings.directCacheProvider ??= 'prefix';
   settings.directCachedInitialized = true;

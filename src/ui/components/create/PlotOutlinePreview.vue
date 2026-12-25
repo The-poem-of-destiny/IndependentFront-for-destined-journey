@@ -225,7 +225,7 @@ function formatRemaining(sec: number): string {
 .stream-progress {
   height: 4px;
   border-radius: 2px;
-  background: var(--theme-accent);
+  background: var(--theme-primary);
   transition: width 0.3s ease;
   max-width: 100%;
 }
@@ -359,12 +359,12 @@ function formatRemaining(sec: number): string {
   border-radius: 10px;
 }
 .badge-pending {
-  background: var(--theme-badge-bg, #333);
+  background: var(--theme-surface-muted);
   color: var(--theme-text-muted);
 }
 .badge-active {
-  background: var(--theme-accent);
-  color: #fff;
+  background: var(--theme-primary);
+  color: var(--theme-primary-text);
 }
 .badge-completed {
   background: var(--theme-success, #4a4);
@@ -401,7 +401,7 @@ function formatRemaining(sec: number): string {
 .event-bullet {
   width: 4px;
   height: 4px;
-  background: var(--theme-accent);
+  background: var(--theme-primary);
   border-radius: 50%;
   flex-shrink: 0;
 }

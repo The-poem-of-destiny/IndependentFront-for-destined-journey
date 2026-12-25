@@ -85,6 +85,11 @@ interface MarkerSpec<M extends DetectedMarker> {
    * 也会被剥掉，不该因为 AI 记没记得写闭合标签而改变去留。
    */
   lenientClosing?: boolean;
+  /**
+   * 无正文回执标记（如 `<event_trigger/>`）：漏写自闭合 `/` 且无紧邻闭标签时，
+   * 只剥掉孤立开标签本身，绝不向后吞并后续正文。
+   */
+  bodyless?: boolean;
 }
 
 // ========== scene_image 字段助手（设计 §3.1 / §3.2）==========
@@ -267,6 +272,7 @@ const MARKER_SPECS: { [K in BlockMarkerType]: MarkerSpec<MarkerOf<K>> } = {
   event_trigger: {
     emptyBody: '',
     lenientClosing: true,
+    bodyless: true,
     fields: (a) => ({ name: a['name'] }),
   },
 };
@@ -434,10 +440,8 @@ function scanLenientTag<K extends BlockMarkerType>(
   // 属性段用 `"…"|'…'|[^>"']` 逐段吞，于是属性值里的 `>` `/` 不会被当成标签结束；
   // `i` 标志兼容 AI 写成大写的情况（与 scanPlayAudioMarkers 同口径）。
   const attrs = `((?:"[^"]*"|'[^']*'|[^>"'])*?)`;
-  const regex = new RegExp(
-    `<${t}${attrs}\\/>|<${t}${attrs}>([\\s\\S]*?)<\\/${t}\\s*>|<${t}${attrs}>`,
-    'gi',
-  );
+  const pairPart = `<${t}${attrs}>([\\s\\S]*?)<\\/${t}\\s*>`;
+  const regex = new RegExp(`<${t}${attrs}\\/>|${pairPart}|<${t}${attrs}>`, 'gi');
   const markers: MarkerOf<K>[] = [];
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
@@ -450,6 +454,10 @@ function scanLenientTag<K extends BlockMarkerType>(
       body = ''; // 自闭合 = 没有正文 = 没说要画什么
     } else if (pairAttrs !== undefined) {
       body = match[3]?.trim() ?? '';
+    } else if (spec.bodyless) {
+      // 无正文标记漏写自闭合 `/`：只剥孤立开标签本身，绝不吞掉其后正文
+      body = '';
+      rawContent = match[0];
     } else {
       // 只有开标签: 正文吃到下一个已知标记或正文末尾，并连同吃掉的那段进 rawContent
       const bodyStart = match.index + match[0].length;

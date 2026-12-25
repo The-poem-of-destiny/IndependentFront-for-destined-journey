@@ -4,9 +4,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import CommunityExtensionSettings from '../../../../src/ui/components/workshop/CommunityExtensionSettings.vue';
+import { TURN_LIST } from '../../../../src/ui/lib/turn-route';
 
 const h = vi.hoisted(() => ({
-  ui: { turnSaveId: null as string | null },
+  ui: {
+    turnSaveId: null as string | null,
+    currentView: 'extensions' as string,
+    viewHistory: undefined as string[] | undefined,
+  },
   beautifier: { userRules: [] as any[] },
   plugins: {
     activeFloorId: null as string | null,
@@ -38,6 +43,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.plugins.activeFloorId = null;
   h.ui.turnSaveId = null;
+  h.ui.currentView = 'extensions';
+  h.ui.viewHistory = undefined;
   h.beautifier.userRules = [];
   h.plugins.floorSaves = [
     {
@@ -185,5 +192,26 @@ describe('CommunityExtensionSettings', () => {
         order: 0,
       },
     ]);
+  });
+
+  it('P1-3: turnSaveId 为 TURN_LIST 或来自创角页时忽略伪/旧档 ID 并正确回退', async () => {
+    h.plugins.floorSaves.push({ saveId: 'save-2', name: '旅途二', workshopEntries: [] });
+    h.plugins.activeFloorId = 'save-1';
+    h.ui.turnSaveId = TURN_LIST;
+
+    const fromList = mount(CommunityExtensionSettings);
+    await flushPromises();
+    expect(fromList.get('select').element.value).toBe('save-1');
+    fromList.unmount();
+
+    h.plugins.activeFloorId = null;
+    h.ui.turnSaveId = 'save-1';
+    h.ui.viewHistory = ['turn', 'create'];
+    h.ui.currentView = 'extensions';
+    const fromCreate = mount(CommunityExtensionSettings);
+    await flushPromises();
+    // 来自创角向导，忽略暂存的上一局 save-1，回退到最近存档 save-2
+    expect(fromCreate.get('select').element.value).toBe('save-2');
+    fromCreate.unmount();
   });
 });

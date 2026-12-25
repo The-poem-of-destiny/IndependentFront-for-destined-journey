@@ -576,4 +576,91 @@ describe('buildPlotThreadSnapshot / projectPlotThreadSurface', () => {
     flags = applyPlotThreadRevealed(flags, ['X']).flags;
     expect(projectPlotThreadSurface(flags).map((e) => e.name)).toEqual(['R']);
   });
+
+  it('近期终态按 resolvedAt 优先排序，晚种早结的旧条目不会挤掉早种晚结的最新终态', () => {
+    let flags = { nodes: {} } as PlotThreadFlags;
+    // 先种 EarlySeeded（seededAt=10），最后才解决（resolvedAt=9999）
+    flags = applyThreadDeclarations(
+      flags,
+      [
+        {
+          name: 'EarlySeeded',
+          gist: 'g',
+          thread: 't',
+          motive: 'm',
+          involvedNpcs: [],
+          status: 'active',
+        },
+      ],
+      10,
+    ).flags;
+    // 后种 10 条 LateSeeded（seededAt=500），但很早解决（resolvedAt=600..609）
+    for (let i = 0; i < 10; i++) {
+      flags = applyThreadDeclarations(
+        flags,
+        [
+          {
+            name: `Late${i}`,
+            gist: 'g',
+            thread: 't',
+            motive: 'm',
+            involvedNpcs: [],
+            status: 'active',
+          },
+        ],
+        500 + i,
+      ).flags;
+      flags = applyThreadUpdates(flags, [{ name: `Late${i}`, status: 'resolved' }], 600 + i).flags;
+    }
+    flags = applyThreadUpdates(flags, [{ name: 'EarlySeeded', status: 'resolved' }], 9999).flags;
+
+    const snap = buildPlotThreadSnapshot(flags, 10000);
+    const names = snap.entries.map((e) => e.name);
+    expect(names).toHaveLength(10);
+    expect(names).toContain('EarlySeeded');
+    expect(names).not.toContain('Late0');
+  });
+
+  it('evaluateNextPlotWindow 跨月区间应按 end 月份末尾而非 start 月份末尾判定', () => {
+    const startTime: GameTime = {
+      era: '',
+      year: 488,
+      month: 1,
+      day: 1,
+      weekday: 1,
+      hour: 0,
+      minute: 0,
+    };
+    const inSecondMonth: GameTime = {
+      era: '',
+      year: 488,
+      month: 2,
+      day: 15,
+      weekday: 1,
+      hour: 0,
+      minute: 0,
+    };
+    const afterEnd: GameTime = {
+      era: '',
+      year: 488,
+      month: 4,
+      day: 1,
+      weekday: 1,
+      hour: 0,
+      minute: 0,
+    };
+    const events = [{ timeWindow: { start: '488-01', end: '488-03' } }];
+    expect(evaluateNextPlotWindow(events, startTime)).toEqual({
+      windowStart: '488-01',
+      distanceDays: 0,
+      insideWindow: true,
+    });
+    // 488-02-15 仍在 488-01 ~ 488-03 窗口内，不应提前被当成已过期
+    expect(evaluateNextPlotWindow(events, inSecondMonth)).toEqual({
+      windowStart: '488-01',
+      distanceDays: 0,
+      insideWindow: true,
+    });
+    expect(evaluateNextPlotWindow(events, afterEnd)).toBeNull();
+  });
 });

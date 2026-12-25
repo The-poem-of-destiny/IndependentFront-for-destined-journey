@@ -15,9 +15,8 @@
  */
 
 import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
-import { isProtectedContentInstalled, isProtectedPackBookId } from '../content/pack-runtime';
+import { isProtectedContentInstalled } from '../content/pack-runtime';
 import {
-  isOfficialWorldBookEntryUid,
   isProtectedFixedLoreKey,
   shouldRedactProtectedDebugExports,
 } from '../content/pack-policy-runtime';
@@ -49,6 +48,8 @@ import { buildLoreDefinitions } from '../content/lore-definitions';
 import {
   filterEntityLoreForRequest,
   inferEntityLoreFilterRequestFromLocalParams,
+  isProtectedOrWorkshopBook,
+  isProtectedOrWorkshopEntry,
   type EntityLoreFilterRequest,
   type EntityLoreFilterResult,
 } from '../content/entity-lore-filter';
@@ -196,24 +197,6 @@ function resolveContextWeather(ctx: AgentContext): string {
   const sys = ctx.variables?.['sys'] as Record<string, unknown> | undefined;
   const raw = sys?.['天气'];
   return typeof raw === 'string' && raw.trim() !== '' ? raw : '';
-}
-
-/** 判断世界书是否属于受保护官方内容包、内置书或创意工坊书（用户自定义书不得跨界读取）。 */
-function isProtectedOrWorkshopBook(book: WorldBook | undefined): boolean {
-  if (!book) return false;
-  return (
-    book.builtIn === true ||
-    isProtectedPackBookId(book.id) ||
-    book.partition === 'creative_workshop' ||
-    book.id.startsWith('workshop:')
-  );
-}
-
-function isProtectedOrWorkshopEntry(entry: WorldBookEntry, book: WorldBook | undefined): boolean {
-  if (isProtectedOrWorkshopBook(book)) return true;
-  if (isOfficialWorldBookEntryUid(entry.uid)) return true;
-  if (entry.extra?.workshop) return true;
-  return false;
 }
 
 /**
@@ -418,7 +401,9 @@ export function buildEjsPassContext(
   configs?: AgentConfig[],
   worldBooks?: WorldBook[],
   definitionWorldBooks?: WorldBook[],
+  options?: { isolateCustomBooks?: boolean },
 ): NonNullable<AgentContext['ejsPass']> {
+  const isolateCustom = options?.isolateCustomBooks === true;
   const sysVars = (ctx.variables?.sys ?? {}) as Record<string, any>;
   const draft = deepCloneVars(sysVars);
 
@@ -426,7 +411,15 @@ export function buildEjsPassContext(
     ctx.ejsVarsDrafts.set(agentId, { base: deepCloneVars(sysVars), draft });
   }
 
-  const defBooks = definitionWorldBooks ?? worldBooks;
+  const rawDefBooks = definitionWorldBooks ?? worldBooks;
+  const defBooks = isolateCustom
+    ? rawDefBooks
+        ?.filter((book) => !isProtectedOrWorkshopBook(book))
+        .map((book) => ({
+          ...book,
+          entries: (book.entries ?? []).filter((entry) => !isProtectedOrWorkshopEntry(entry, book)),
+        }))
+    : rawDefBooks;
   return {
     stats: deepCloneVars(ctx.statData ?? {}),
     vars: draft,
@@ -437,10 +430,13 @@ export function buildEjsPassContext(
     // 🔴 少了这一行，§3.5-§3.12 的八个 namespace 在生产里全取默认空值：
     // `char.all()` 空数组、`quest.has()` 恒 false、`lore.get()` 恒 null、`ui.notify` 无出口。
     // 字段可选，所以漏接**编译期不报**——由 backend-parity 与 wiring 测试盯住（见 agent-templates.test.ts）。
-    capabilities: buildCapabilityInput(agentId, ctx, config, configs, worldBooks),
+    capabilities: buildCapabilityInput(agentId, ctx, config, configs, worldBooks, {
+      isolateCustomBooks: isolateCustom,
+    }),
     // 种子**不掺 agentId**：同一回合多个 Agent 装配同一条目时应看到同一个掷骰结果，
     // 否则「战斗 Agent 与叙事 Agent 对同一事件掷出不同的数」——那是分裂，不是随机（设计 §7）。
-    seed: ctx.ejsSeed,
+    // 自定义书隔离模式不注入 `seed`。
+    seed: isolateCustom ? undefined : ctx.ejsSeed,
   };
 }
 
@@ -458,6 +454,7 @@ export function buildReadOnlyEjsContext(
   worldBooks?: WorldBook[],
   definitionWorldBooks?: WorldBook[],
   stDefinitionsOverride?: Readonly<Record<string, string>>,
+  options?: { isolateCustomBooks?: boolean },
 ): NonNullable<AgentContext['ejsPass']> {
   const readOnlyCtx: AgentContext =
     ctx.ejsVarsDrafts !== undefined ? { ...ctx, ejsVarsDrafts: undefined } : ctx;
@@ -468,8 +465,9 @@ export function buildReadOnlyEjsContext(
     configs,
     worldBooks,
     definitionWorldBooks,
+    options,
   );
-  if (stDefinitionsOverride) {
+  if (stDefinitionsOverride && !options?.isolateCustomBooks) {
     pass.stDefinitions = stDefinitionsOverride;
   }
   return pass;

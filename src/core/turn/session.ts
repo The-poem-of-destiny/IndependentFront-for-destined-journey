@@ -671,17 +671,17 @@ export class TurnSession {
     draft.replaces = draftTarget(previous);
     const prompt = savedPrompt(draft.runtime);
     const parent = await this.read(saveId, draft.expected, draft.parent);
-    const report = await this.refreshPluginReport(draft.runtime, raw, options.plugin);
     draft.runtime = {
       ...draft.runtime,
       originalRaw: draft.runtime?.originalRaw ?? draft.raw,
       correction: true,
       ...(complete ? { metrics: { mainRequests: 1, backgroundRequests: 0 } } : {}),
     };
-    if (report) draft.runtime.report = report;
-    else delete draft.runtime.report;
+    delete draft.runtime.report;
     draft.raw = raw;
     try {
+      const report = await this.refreshPluginReport(draft.runtime, raw, options.plugin);
+      if (report) draft.runtime.report = report;
       this.settle({ draft, base: parent.floor.data, prompt, parent });
     } catch (error) {
       return this.failed(saveId, draft, error);

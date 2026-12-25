@@ -600,6 +600,18 @@ function validateEntityRow(
     named(status.name, `${statusLabel}.name`);
     named(status.owner, `${statusLabel}.owner`);
     check(status.owner === owner, '实体初始状态的归属错误');
+    check(
+      typeof status.description === 'string' && among(DIRECT_EFFECT_CATEGORIES, status.category),
+      '效果缺少描述／分类',
+    );
+    check(typeof status.stacks === 'number' && status.stacks > 0, '效果层数无效');
+    check(
+      status.remainingTime === undefined ||
+        status.remainingTime === null ||
+        (typeof status.remainingTime === 'number' && status.remainingTime >= 0),
+      '效果时长无效',
+    );
+    check(among(DIRECT_EFFECT_TIME_UNITS, status.timeUnit), '效果时间单位无效');
     const key = `${owner}/${status.name}`;
     check(!effectOwners.has(key) && !claimed.includes(key), '状态效果重复声明');
     claimed.push(key);
@@ -982,7 +994,8 @@ export function parseDirectOutput(
     validated = normalizeAndValidate(parsed, pool, notes, { structuredCombat, plotEnabled });
   }
   // character_updates 坏了不再拒收整楼：解析告警记入 dropped，无损纠正并入 normalized
-  const character = parseCharacterUpdates(raw);
+  // 在已剔除思考块的 layout.text 上解析，避免思考块内提及或草拟 <character_updates> 污染正式更新
+  const character = parseCharacterUpdates(layout.text);
   if (!character.present)
     notes.dropped.push('character_updates：缺少 character_updates 区块，已忽略');
   notes.dropped.push(...character.warnings.map((warning) => `character_updates：${warning}`));

@@ -90,29 +90,6 @@ function parse(
   let token;
   while ((token = tokens.exec(raw))) {
     const tag = token[0].toLowerCase();
-    if (tag === '<!--' || tag.startsWith('`')) {
-      const close = tag === '<!--' ? '-->' : tag;
-      const end = raw.indexOf(close, tokens.lastIndex);
-      if (partial && end < 0) {
-        if (!ignored.length) text += raw.slice(cursor, token.index);
-        cursor = raw.length;
-        break;
-      }
-      if (end < 0) throw new Error('注释或代码示例未闭合');
-      tokens.lastIndex = end + close.length;
-      if (
-        !ignored.length &&
-        updateStart < 0 &&
-        (tag === '<!--' ||
-          /<\/?(?:gametxt|jsonpatch|updatevariable|options|action_options|summary|tp)\b/i.test(
-            raw.slice(token.index, end),
-          ))
-      ) {
-        text += raw.slice(cursor, token.index);
-        cursor = tokens.lastIndex;
-      }
-      continue;
-    }
     const name = tag.match(/^<\/?([\w-]+)/)?.[1];
     const closing = tag.startsWith('</');
     if (
@@ -131,6 +108,28 @@ function parse(
       continue;
     }
     if (ignored.length) continue;
+    if (tag === '<!--' || tag.startsWith('`')) {
+      const close = tag === '<!--' ? '-->' : tag;
+      const end = raw.indexOf(close, tokens.lastIndex);
+      if (partial && end < 0) {
+        text += raw.slice(cursor, token.index);
+        cursor = raw.length;
+        break;
+      }
+      if (end < 0) throw new Error('注释或代码示例未闭合');
+      tokens.lastIndex = end + close.length;
+      if (
+        updateStart < 0 &&
+        (tag === '<!--' ||
+          /<\/?(?:gametxt|jsonpatch|updatevariable|options|action_options|summary|tp)\b/i.test(
+            raw.slice(token.index, end),
+          ))
+      ) {
+        text += raw.slice(cursor, token.index);
+        cursor = tokens.lastIndex;
+      }
+      continue;
+    }
     if (partial) {
       text += raw.slice(cursor, token.index);
       cursor = raw.length;

@@ -399,6 +399,24 @@ describe('checkGreatFailureImmunity', () => {
   it('传说无大失败豁免', () => {
     expect(checkGreatFailureImmunity('传说')).toBe(false);
   });
+
+  it('未知品质回退到普通基准 DC，不产出 NaN', () => {
+    const dc = calcFinalDC('表外品质' as QualityLevel, []);
+    expect(Number.isFinite(dc)).toBe(true);
+    expect(dc).toBeGreaterThanOrEqual(1);
+    const check = calcCraftCheck({
+      targetQuality: '表外品质' as QualityLevel,
+      materials: [
+        { itemId: 'm0', itemName: '石块', quantity: 1, quality: '普通', dcModifier: Number.NaN },
+      ],
+      crafterTier: 1,
+      coreAttributeValue: 10,
+      d20Rolls: [12],
+    });
+    expect(Number.isFinite(check.baseDC)).toBe(true);
+    expect(Number.isFinite(check.finalDC)).toBe(true);
+    expect(check.materialDCModifier).toBe(0);
+  });
 });
 
 // ========== Quality Upgrade ==========

@@ -41,6 +41,7 @@ import {
   updateProfile,
 } from '../../../src/core/state/save-profile';
 import { createStateManager } from '../../../src/core/state/state-manager';
+import { withSaveWriteLock } from '../../../src/core/state/state-write-queue';
 import { setEngineSettingsProvider } from '../../../src/core/runtime/engine-settings';
 import {
   getRandomEventPack,
@@ -829,5 +830,51 @@ describe('devForceArmRandomEvent —— 开发者面板专用的强制入池', (
       START_DAY,
     );
     expect(offer.map((e) => [e.name, e.forced])).toEqual([['Encounter', true]]);
+  });
+
+  it('P3-15: devForceArmRandomEvent 经 withSaveWriteLock 串行，不与并发写交错覆盖 SaveProfile', async () => {
+    installRandomEventPack(
+      buildPack([alwaysDef('Encounter', { trigger: { type: 'mtth', mtthDays: 1e12 } })]),
+    );
+    await seedProfile();
+    await seedPlayer('Camp');
+
+    let releaseLock!: () => void;
+    let enteredLock!: () => void;
+    const lockEntered = new Promise<void>((r) => {
+      enteredLock = r;
+    });
+    const lockGate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+
+    const holder = withSaveWriteLock(SAVE_ID, async () => {
+      enteredLock();
+      await lockGate;
+      const profile = await getProfile(SAVE_ID);
+      profile.worldFlags.concurrentMarker = 'preserved';
+      await updateProfile(profile);
+    });
+    await lockEntered;
+
+    let finished = false;
+    const armPromise = createStateManager(SAVE_ID)
+      .devForceArmRandomEvent('Encounter')
+      .then((res) => {
+        finished = true;
+        return res;
+      });
+
+    // 锁未释放前不应越过锁完成写盘
+    await new Promise((r) => setTimeout(r, 20));
+    expect(finished).toBe(false);
+
+    releaseLock();
+    await holder;
+    expect(await armPromise).toEqual({ ok: true });
+
+    const finalProfile = await getProfile(SAVE_ID);
+    expect(finalProfile.worldFlags.concurrentMarker).toBe('preserved');
+    expect(await pendingNames()).toEqual(['Encounter']);
   });
 });

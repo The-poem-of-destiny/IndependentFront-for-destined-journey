@@ -643,14 +643,99 @@ describe('runEntityGenChain', () => {
 });
 
 describe('buildEntityRequestsXML', () => {
-  it('N 个 marker → N 个 <request>（装备带 slot，owner 透传）', () => {
+  it('N 个 marker → N 个 <request>（保留真实 type，仅装备带 slot，owner 透传）', () => {
     const xml = buildEntityRequestsXML([
       makeMarker({ attributes: { entityType: 'equipment', owner: '理查德' }, bodyText: '长剑' }),
       makeMarker({ attributes: { entityType: 'skill', owner: '理查德' }, bodyText: '火球术' }),
+      makeMarker({ attributes: { entityType: 'item', owner: '艾琳' }, bodyText: '治疗药水' }),
+      makeMarker({ attributes: { entityType: 'status', owner: '艾琳' }, bodyText: '灼烧' }),
+      makeMarker({ attributes: { entityType: 'ascension', owner: '理查德' }, bodyText: '星穹' }),
+      makeMarker({ attributes: { entityType: '' as never, owner: '理查德' }, bodyText: '缺省' }),
     ]);
-    expect(xml).toContain('<request type="equipment"');
-    expect(xml).toContain('owner="理查德"');
-    expect((xml.match(/<request /g) || []).length).toBe(2);
+    expect(xml).toContain('<request type="equipment" slot="武器" owner="理查德">');
+    expect(xml).toContain('<request type="skill" owner="理查德">');
+    expect(xml).toContain('<request type="item" owner="艾琳">');
+    expect(xml).toContain('<request type="status" owner="艾琳">');
+    expect(xml).toContain('<request type="ascension" owner="理查德">');
+    expect(xml).toContain('<request type="equipment" slot="身体" owner="理查德">');
+    expect((xml.match(/<request /g) || []).length).toBe(6);
+  });
+});
+
+describe('P1-21: runEntityItemGen 按各 marker 的 owner 分组生成补丁', () => {
+  it('多 owner 批次按 owner 分组分别调用并投递至各自角色；单 owner 批次仅调用一次', async () => {
+    const seenPrompts: string[] = [];
+    let callCount = 0;
+    const deps: EntityGenDeps = {
+      clientFactory: () => ({
+        chat: async (messages) => {
+          callCount += 1;
+          const prompt = messages.map((m) => m.content).join('\n');
+          seenPrompts.push(prompt);
+          if (prompt.includes('火球术')) {
+            return {
+              output:
+                '<entity_result><skills><skill name="火球术" type="active">火</skill></skills></entity_result>',
+              rawResponse: '',
+              tokensUsed: 10,
+              cacheHit: false,
+              duration: 5,
+            };
+          }
+          return {
+            output:
+              '<entity_result><inventory><item name="治疗药水" quantity="1" type="消耗品">回血</item></inventory></entity_result>',
+            rawResponse: '',
+            tokensUsed: 10,
+            cacheHit: false,
+            duration: 5,
+          };
+        },
+      }),
+    };
+
+    const multiRes = await runEntityGenChain(
+      {
+        saveId: 'save-multi-owner',
+        markers: [
+          makeMarker({ attributes: { entityType: 'skill', owner: '理查德' }, bodyText: '火球术' }),
+          makeMarker({ attributes: { entityType: 'item', owner: '艾琳' }, bodyText: '治疗药水' }),
+        ],
+        context: makeContext({
+          characters: [{ name: '理查德', type: 'player', skills: [], inventory: [] } as never],
+        }),
+        endpoint: makeEndpoint(),
+      },
+      deps,
+    );
+
+    expect(callCount).toBe(2);
+    expect(seenPrompts[0]).toContain('type="skill"');
+    expect(seenPrompts[0]).not.toContain('治疗药水');
+    expect(seenPrompts[1]).toContain('type="item"');
+    expect(seenPrompts[1]).not.toContain('火球术');
+    expect(multiRes.patches).toHaveLength(2);
+    expect(multiRes.patches[0]).toMatchObject({ op: 'add_skill', target: 'characters.理查德' });
+    expect(multiRes.patches[1]).toMatchObject({ op: 'add_item', target: 'characters.艾琳' });
+
+    // 单 owner 批次（含省略 owner 回落到玩家同名）零额外请求
+    callCount = 0;
+    const singleRes = await runEntityGenChain(
+      {
+        saveId: 'save-single-owner',
+        markers: [
+          makeMarker({ attributes: { entityType: 'skill', owner: '理查德' }, bodyText: '火球术' }),
+          makeMarker({ attributes: { entityType: 'item' }, bodyText: '蓝药' }),
+        ],
+        context: makeContext({
+          characters: [{ name: '理查德', type: 'player', skills: [], inventory: [] } as never],
+        }),
+        endpoint: makeEndpoint(),
+      },
+      deps,
+    );
+    expect(callCount).toBe(1);
+    expect(singleRes.patches.every((p) => p.target === 'characters.理查德')).toBe(true);
   });
 });
 

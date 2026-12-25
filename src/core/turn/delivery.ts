@@ -182,6 +182,21 @@ function bagCount(owner: Row, item: string): number {
   return count;
 }
 
+/** 读取任意有限正数库存数量（供允许小数数量的赠礼隔离与核销使用，避免小数被整数校验吞掉）。 */
+function bagAmount(owner: Row, item: string): number {
+  const bag = owner.背包;
+  if (bag === undefined) return 0;
+  if (!isRecord(bag)) throw new Error('无法核对交付背包，请检查角色数据');
+  const value = entry(bag, item);
+  if (value === undefined) return 0;
+  if (!isRecord(value)) throw new Error('交付物品数据结构无效');
+  const count = value.数量;
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) {
+    throw new Error('交付物品数量无效');
+  }
+  return count;
+}
+
 function bagSnapshot(owner: Row, item: string): Row | undefined {
   const value = entry(owner.背包, item);
   return isRecord(value) ? signature(value) : undefined;
@@ -191,7 +206,11 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function parseChineseSection(section: string, allowLeadingZero: boolean): number | undefined {
+function parseChineseSection(
+  section: string,
+  allowLeadingZero: boolean,
+  implicitUnitAfterWan = false,
+): number | undefined {
   if (!section) return undefined;
   let total = 0;
   let currentDigit: number | null = null;
@@ -248,6 +267,8 @@ function parseChineseSection(section: string, allowLeadingZero: boolean): number
   if (currentDigit !== null) {
     if (lastUnit >= 100 && lastUnit <= 1000 && !hadZeroBeforeDigit) {
       total += currentDigit * (lastUnit / 10);
+    } else if (implicitUnitAfterWan && total === 0 && !hadZeroBeforeDigit) {
+      total += currentDigit * 1000;
     } else {
       total += currentDigit;
     }
@@ -273,7 +294,7 @@ function parseQuantity(raw: string): number | undefined {
   const high = parseChineseSection(parts[0], false);
   if (high === undefined || high <= 0) return undefined;
   if (!parts[1]) return high * 10000;
-  const low = parseChineseSection(parts[1], true);
+  const low = parseChineseSection(parts[1], true, true);
   if (low === undefined) return undefined;
   const result = high * 10000 + low;
   return Number.isSafeInteger(result) && result > 0 ? result : undefined;
@@ -1439,12 +1460,12 @@ function computeGiftExcludedSupply(
   let recBefore: number;
   let recAfter: number;
   try {
-    heroBefore = bagCount(beforeHero, gift.item);
-    heroAfter = bagCount(afterHero, gift.item);
+    heroBefore = bagAmount(beforeHero, gift.item);
+    heroAfter = bagAmount(afterHero, gift.item);
     const rawBeforeRec = entry(before.关系列表, gift.recipient);
     const rawAfterRec = entry(after.关系列表, gift.recipient);
-    recBefore = isRecord(rawBeforeRec) ? bagCount(rawBeforeRec, gift.item) : 0;
-    recAfter = isRecord(rawAfterRec) ? bagCount(rawAfterRec, gift.item) : 0;
+    recBefore = isRecord(rawBeforeRec) ? bagAmount(rawBeforeRec, gift.item) : 0;
+    recAfter = isRecord(rawAfterRec) ? bagAmount(rawAfterRec, gift.item) : 0;
   } catch {
     return 0;
   }
@@ -1658,8 +1679,30 @@ function verifyItemObligations(
         throw new Error(`任务${names}交付不能同时改变同名装备或其他人物持有的同名物品`);
       }
       if (!byRecipient.has(actor) && !unchanged(a, b, '背包')) {
+        const excludedForActor = excludedSupply?.byRecipient.get(actor) ?? 0;
+        const allowExcluded =
+          excludedForActor > 0 &&
+          (() => {
+            try {
+              const recBefore = bagAmount(a, item);
+              const recAfter = bagAmount(b, item);
+              if (inventory !== undefined) {
+                const recFlow = inventory.find((f) => f.owner === actor && f.item === item);
+                const expectedRecAfter = recFlow ? recFlow.after : recBefore;
+                return (
+                  Math.abs(recAfter - expectedRecAfter) <= 1e-9 &&
+                  (recFlow?.debited ?? 0) === 0 &&
+                  Math.abs((recFlow?.credited ?? 0) - excludedForActor) <= 1e-9
+                );
+              }
+              return Math.abs(recAfter - recBefore - excludedForActor) <= 1e-9;
+            } catch {
+              return false;
+            }
+          })();
         const allowExtra =
-          allowedExtraRecipients.has(actor) && !allExact && availableHeroDebited > totalRequired;
+          allowExcluded ||
+          (allowedExtraRecipients.has(actor) && !allExact && availableHeroDebited > totalRequired);
         if (!allowExtra) {
           throw new Error(`任务${names}交付不能同时改变同名装备或其他人物持有的同名物品`);
         }

@@ -158,4 +158,29 @@ describe('stripKnownChildBlocks', () => {
   it('自闭合的 <buffs/> / <buff/> 也剥掉', () => {
     expect(stripKnownChildBlocks('一把剑<buffs/><buff />').trim()).toBe('一把剑');
   });
+
+  it('P2-35: 自闭合 <effect/> / <script/> 不吞后续正文，成对剥离校验同名闭标签', () => {
+    const s =
+      '<effect name="a"/>保留正文<effect name="b">词条</effect>尾部<script/>补充<script>run()</script>';
+    expect(stripKnownChildBlocks(s).trim()).toBe('保留正文尾部补充');
+  });
+});
+
+describe('P2-35: tagInner / tagBlock / tagAttr 标签与属性边界', () => {
+  it('tagInner / tagBlock 不误匹配前缀标签，也不被前置自闭合标签截胡', () => {
+    const xml = '<item_extra>干扰</item_extra><item /><item name="x">真实</item>';
+    expect(tagInner(xml, 'item')).toBe('真实');
+    expect(tagBlock(xml, 'item')).toBe('<item name="x">真实</item>');
+    expect(tagInner('<item_extra>干扰</item_extra>', 'item')).toBeNull();
+    expect(tagBlock('<item_extra>干扰</item_extra>', 'item')).toBeNull();
+  });
+
+  it('tagAttr 校验标签名边界与属性名边界（不误匹配前缀标签与后缀属性）', () => {
+    const xml = '<char_info name="干扰"/><char full_name="全名" data-name="数据" name="真名" />';
+    expect(tagAttr(xml, 'char', 'name')).toBe('真名');
+    expect(tagAttr('<char full_name="全名" data-name="数据" />', 'char', 'name')).toBeNull();
+    expect(tagAttr('<kingdom name="星界神国" description="无垠星海" />', 'kingdom', 'name')).toBe(
+      '星界神国',
+    );
+  });
 });

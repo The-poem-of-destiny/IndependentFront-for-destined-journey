@@ -315,4 +315,50 @@ describe('A2 内核侧：值类型在静态校验拒掉', () => {
     expect(after.hp).toBe(4200);
     expect(after.statusEffects.find((s) => s.name === '中毒')!.remainingTime).toBe(30);
   });
+
+  it('P1-18: commitDirectTurn 的 checkItemStock 拦截负数与 NaN 数量的 remove_item，绝不反向增物', async () => {
+    await fixture();
+    await expect(
+      createStateManager(saveId).commitDirectTurn({
+        patches: [
+          { op: 'remove_item', target: 'characters.旅人', value: { name: '药草', quantity: -3 } },
+        ],
+        messages: source(),
+        turnKey: 'u',
+        combat: null,
+        isCurrent: () => true,
+      }),
+    ).rejects.toThrow('大于 0 的有限数值');
+    await expect(
+      createStateManager(saveId).commitDirectTurn({
+        patches: [
+          {
+            op: 'remove_item',
+            target: 'characters.旅人',
+            value: { name: '药草', quantity: Number.NaN },
+          },
+        ],
+        messages: source(),
+        turnKey: 'u',
+        combat: null,
+        isCurrent: () => true,
+      }),
+    ).rejects.toThrow('大于 0 的有限数值');
+    expect((await readPlayer()).inventory.find((i) => i.name === '药草')?.quantity).toBe(2);
+  });
+
+  it('P2-26: commitChatState 与 commitDomainCommand 的 set_variable profile.fp 直写 profile.fp', async () => {
+    await fixture();
+    const sm = createStateManager(saveId);
+    const res = await sm.commitChatState([{ op: 'set_variable', target: 'profile.fp', value: 15 }]);
+    expect(res.errors).toEqual([]);
+    let profile = await getProfile(saveId);
+    expect(profile.fp).toBe(15);
+    expect((profile.variables as Record<string, any>)?.sys?.profile).toBeUndefined();
+
+    await sm.commitDomainCommand([{ op: 'set_variable', target: 'profile.fp', value: 8 }]);
+    profile = await getProfile(saveId);
+    expect(profile.fp).toBe(8);
+    expect((profile.variables as Record<string, any>)?.sys?.profile).toBeUndefined();
+  });
 });

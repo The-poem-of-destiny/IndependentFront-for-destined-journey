@@ -172,32 +172,13 @@ function loadDrafts(id: string) {
   markDraftsClean();
 }
 
-function safeDefaultsForDirectCached(layer: AgentDefaultsLayer): AgentDefaultsLayer {
-  if (!isProtectedContentInstalled()) return layer;
-  const out: AgentDefaultsLayer = {};
-  for (const [id, entry] of Object.entries(layer)) {
-    if (!entry || typeof entry !== 'object') {
-      out[id] = entry;
-      continue;
-    }
-    const {
-      systemPrompt: _sp,
-      template: _tpl,
-      tailPrompt: _tp,
-      ...rest
-    } = entry as Record<string, unknown>;
-    out[id] = rest as Partial<import('../../../stores/agent-settings').AgentSettingsEntry>;
-  }
-  return out;
-}
-
 // immediate 必须留着 —— 理由见文件头
 watch(() => props.agentId, loadDrafts, { immediate: true });
 watch(
   () => [props.agentId, defaultsLayer.value, s.apiPool],
   () => {
     if (isDirectSettingsProfile(props.agentId) && Object.keys(defaultsLayer.value).length)
-      initializeCachedDirectSettings(s, safeDefaultsForDirectCached(defaultsLayer.value));
+      initializeCachedDirectSettings(s, defaultsLayer.value);
   },
   { immediate: true, deep: true },
 );
@@ -222,23 +203,29 @@ function saveAgentSettings() {
   //    让默认层接管。这样「保存提示词」不会把展示中的默认值固化成覆写，pack 后续
   //    版本仍能透过覆写层够到这个 agent。
   if (!isPresetAgent.value) {
-    const resolved = getAgentSettings(s, props.agentId, defaultsLayer.value);
+    // 必须对比纯默认层（空袋子），不能把当前用户覆写当默认基线，
+    // 否则单改一项会误把另一项已有覆写删掉，改回默认文本也会反被固化进覆写层。
+    const defaultCfg = getAgentSettings({}, props.agentId, defaultsLayer.value);
     const promptPatch: { systemPrompt: string | undefined } = {
       systemPrompt:
-        agentPromptDraft.value === resolved.systemPrompt ? undefined : agentPromptDraft.value,
+        agentPromptDraft.value === defaultCfg.systemPrompt ? undefined : agentPromptDraft.value,
     };
     const templatePatch: { template: string | undefined } = {
       template:
-        agentTemplateDraft.value === resolved.template ? undefined : agentTemplateDraft.value,
+        agentTemplateDraft.value === defaultCfg.template ? undefined : agentTemplateDraft.value,
     };
-    // 🔴 两个字段都与默认相等时不调用 patch —— 否则 `patchAgentSettings` 的 ensure 会
-    //    在覆写层留下一个空壳条目 `{ char_gen: {} }`（用户没改任何东西却冒出脏数据）。
-    //    空壳无害（getAgentSettings 的 peek 返回 {} → 全走默认层；AgentUpdateCenter 的
-    //    空对象键被过滤不列出），但违背 D44 修正 4「保存只写 diff」的意图。
+    // 🔴 两个字段都与默认相等且覆写层原本也没有这两键时不调用 patch —— 避免在覆写层
+    //    留下 `{ char_gen: {} }` 空壳；若覆写层原本有键，则仍需删键并在空壳时清理条目。
+    const existingEntry = s.agents?.[props.agentId];
+    const hadOverride =
+      Boolean(existingEntry && typeof existingEntry === 'object') &&
+      ('systemPrompt' in existingEntry || 'template' in existingEntry);
     const hasChange =
       promptPatch.systemPrompt !== undefined || templatePatch.template !== undefined;
-    if (hasChange) {
+    if (hasChange || hadOverride) {
       patchAgentSettings(s, props.agentId, { ...promptPatch, ...templatePatch });
+      const entry = s.agents?.[props.agentId];
+      if (entry && Object.keys(entry).length === 0) delete s.agents[props.agentId];
     }
   }
   s.agentDirty[props.agentId] = true;
@@ -333,7 +320,7 @@ function restoreAgentDefaults() {
     delete s.directCacheRebuildTurns;
     delete s.directCacheGrowthLimit;
     s.directCachedInitialized = false;
-    initializeCachedDirectSettings(s, safeDefaultsForDirectCached(defaultsLayer.value));
+    initializeCachedDirectSettings(s, defaultsLayer.value);
   }
   loadDrafts(id);
   s.agentPromptEdited = false;

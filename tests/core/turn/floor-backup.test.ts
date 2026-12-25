@@ -202,4 +202,27 @@ describe('楼层树独立备份', () => {
     expect(await target.list()).toHaveLength(1);
     expect((await source.read('原档'))?.head).toEqual(active);
   });
+
+  it('受保护楼层备份应剔除官方预设地图标记，仅保留玩家自建 marker-* 标记', async () => {
+    const protectedData = {
+      ...data('受保护楼'),
+      runtime: {
+        presetSnapshot: { protected: true, scope: 'official-pack', patch: {} },
+      },
+    };
+    await source.start('受保护档', protectedData);
+    const protectedHead = (await source.read('受保护档'))!.head;
+    await source.annotate('受保护档', protectedHead, (notes) => {
+      notes.mapMarkers = [
+        { id: 'official_capital', name: '官方预设主城', position: { nx: 0.2, ny: 0.3 } },
+        { id: 'marker-1700000000000-abcdef', name: '玩家营地', position: { nx: 0.5, ny: 0.6 } },
+      ];
+    });
+
+    const exported = await exportFloorBackup(source, '受保护档');
+    const parsed = JSON.parse(exported);
+    expect(parsed.payload.notes.mapMarkers).toEqual([
+      { id: 'marker-1700000000000-abcdef', name: '玩家营地', position: { nx: 0.5, ny: 0.6 } },
+    ]);
+  });
 });

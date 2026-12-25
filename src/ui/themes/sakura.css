@@ -7,6 +7,7 @@
  * remains quiet enough for long Chinese narrative copy.
  */
 [data-theme='sakura'] {
+  color-scheme: dark;
   --theme-window-bg: #0a080d;
   --theme-window-border: #604556;
   --theme-content-bg: #0b0910;

@@ -1,5 +1,6 @@
 /* ===== Aurora Frostglass — boreal observation window ===== */
 [data-theme='misty-lilac'] {
+  color-scheme: light;
   --theme-window-bg: #dce7f3;
   --theme-window-border: #a8bcd3;
   --theme-content-bg: rgba(224, 235, 247, 0.68);
@@ -52,6 +53,15 @@
   --theme-currency-gold: #a77d2e;
   --theme-currency-silver: #7f8297;
   --theme-currency-copper: #ad684a;
+
+  --theme-tag-present-bg: rgba(63, 140, 105, 0.12);
+  --theme-tag-present-text: #2a6a4d;
+  --theme-tag-contract-bg: rgba(204, 95, 151, 0.12);
+  --theme-tag-contract-text: #9b3f70;
+
+  --theme-ascension-element: rgba(82, 104, 189, 0.1);
+  --theme-ascension-power: rgba(180, 120, 45, 0.1);
+  --theme-ascension-law: rgba(121, 86, 197, 0.1);
 
   --theme-shadow-sm: 0 2px 5px rgba(43, 62, 96, 0.09);
   --theme-shadow-md: 0 5px 13px rgba(43, 62, 96, 0.13);

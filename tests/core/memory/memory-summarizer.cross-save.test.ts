@@ -18,8 +18,11 @@ import {
   getMemories,
   getAllMemoryIds,
   saveMemory,
+  saveSaveSlot,
+  deleteSaveSlot,
 } from '../../../src/core/persistence/database';
-import { generateMemoryId } from '../../../src/core/memory/memory-summarizer';
+import { generateMemoryId, summarizeAndSave } from '../../../src/core/memory/memory-summarizer';
+import { applyCompression } from '../../../src/core/memory/memory-store';
 
 function makeMemory(overrides: Partial<MemoryRecord> = {}): MemoryRecord {
   return {
@@ -91,5 +94,65 @@ describe('generateMemoryId — 跨存档编号唯一性', () => {
   it('空库时从 MEM000001 起（编号语义未变）', async () => {
     expect(await getAllMemoryIds()).toEqual([]);
     expect(await generateMemoryId()).toBe('MEM000001');
+  });
+});
+
+describe('真实 Dexie 事务与并发删档守卫（P1-22 & P2-24）', () => {
+  it('applyCompression 在写摘要失败时整事务回滚，旧记忆不丢失', async () => {
+    const old1 = makeMemory({ id: 'MEM000001', saveId: 'save_a' });
+    const old2 = makeMemory({ id: 'MEM000002', saveId: 'save_a' });
+    await saveMemory(old1);
+    await saveMemory(old2);
+
+    const db = getDatabase();
+    const origPut = db.memories.put.bind(db.memories);
+    db.memories.put = (() => {
+      throw new Error('simulated quota exceeded');
+    }) as typeof db.memories.put;
+    try {
+      await expect(
+        applyCompression(
+          'save_a',
+          [old1, old2],
+          makeMemory({ id: 'MEM000003', saveId: 'save_a', content: '摘要'.repeat(60) }),
+        ),
+      ).rejects.toThrow('simulated quota exceeded');
+    } finally {
+      db.memories.put = origPut;
+    }
+
+    const remaining = await getMemories('save_a');
+    expect(remaining.map((m) => m.id).sort()).toEqual(['MEM000001', 'MEM000002']);
+  });
+
+  it('summarizeAndSave 在目标存档已被删除时放弃落库，不复活孤儿记忆', async () => {
+    await saveSaveSlot({
+      id: 'save_doomed',
+      name: '待删存档',
+      slot: 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      activeSnapshotId: null,
+      metadata: {
+        characterName: '主角',
+        userName: '玩家',
+        gameStartTime: '元年0488年-01月-01日-星期日-08:00',
+        totalTurns: 1,
+      },
+    });
+    await deleteSaveSlot('save_doomed');
+
+    const saved = await summarizeAndSave({
+      saveId: 'save_doomed',
+      agentRawOutput: JSON.stringify({
+        content: '这是一段足够长的记忆摘要内容，用于验证删档后不会写入孤儿记录。'.repeat(5),
+        hiddenLine: '暗线',
+        keywords: ['测试'],
+        importance: 5,
+      }),
+    });
+
+    expect(saved).toBeNull();
+    expect(await getMemories('save_doomed')).toEqual([]);
   });
 });

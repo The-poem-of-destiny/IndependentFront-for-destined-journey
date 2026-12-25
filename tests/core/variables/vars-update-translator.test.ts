@@ -332,3 +332,76 @@ describe('CTX-01: 已有物品正整数增量映射与防双入库校验', () =>
     expect(patches[1].metadata?.deliveryId).toBe('deliv-1');
   });
 });
+
+describe('P2-30: 畸形分节与畸形条目守卫（单节/单条跳过，不抛 TypeError 连坐整批）', () => {
+  it('buildDispatcherPatches 遇非数组分节或非对象/缺 path 条目跳过，同批合法条目照常产出', () => {
+    const { patches } = buildDispatcherPatches({
+      replace: 'not-array' as any,
+      insert: [null, 123, { value: '缺path' }, { path: '事件', value: '有效' }],
+    });
+    expect(patches).toEqual([
+      {
+        op: 'insert_variable',
+        target: 'variables.事件',
+        value: '有效',
+        metadata: { source: 'request_dispatcher', operation: 'insert', index: undefined },
+      },
+    ]);
+  });
+
+  it('buildVarsUpdatePatchesWithIssues 遇非数组/非对象/缺必填字段条目不抛错且不产 characters.undefined', () => {
+    const { patches, issues } = buildVarsUpdatePatchesWithIssues({
+      characters: {
+        replace: [null, 'bad', { name: '林远' }, { name: '林远', path: 'hp', value: 66 }],
+        delta: 'not-array' as any,
+        add: [null, { name: '林远', path: 'inventory', value: 'not-obj' }],
+        remove: [null, { name: '林远', path: 'skills' }],
+      },
+      items: {
+        add: [null, { target: '银叶草' }],
+        consume: [null, { target: '药水' }, { owner: '林远' }, { owner: '林远', target: '药水' }],
+        equip: [
+          { target: '长剑', slot: '武器' },
+          { owner: '林远', target: '长剑', slot: '武器' },
+        ],
+        unequip: 'bad' as any,
+        transfer: [
+          { from: '林远', target: '药水' },
+          { from: '林远', to: '艾拉', target: '药水' },
+        ],
+        modify: [
+          { target: '长剑', changes: { description: '缺owner' } },
+          { owner: '林远', target: '长剑', changes: 'not-object' as any },
+        ],
+      },
+      affections: {
+        set: 'bad' as any,
+        delta: [null, { amount: 5 }, { name: '艾拉', amount: 5 }],
+      },
+    });
+
+    expect(patches.some((p) => p.target.includes('undefined'))).toBe(false);
+    expect(patches.map((p) => [p.op, p.target])).toEqual([
+      ['set_hp', 'characters.林远'],
+      ['add_item', 'characters.林远'],
+      ['remove_item', 'characters.林远'],
+      ['equip_item', 'characters.林远'],
+      ['transfer_item', 'characters.林远'],
+      ['update_item', 'characters.林远'],
+      ['delta_affection', 'affections.艾拉'],
+    ]);
+    expect(issues.map((i) => i.code)).toEqual(['forbidden_items_add']);
+  });
+
+  it('buildQuestPatches 遇非对象/非数组/缺 name 条目安全跳过', () => {
+    expect(buildQuestPatches('bad' as any)).toEqual([]);
+    const patches = buildQuestPatches({
+      upsert: [null, 'x', { status: '进行中' }, { name: '有效任务', status: '进行中' }],
+      remove: [null, {}, { name: '旧任务' }],
+    });
+    expect(patches.map((p) => [p.op, p.target])).toEqual([
+      ['update_quest', 'quests.有效任务'],
+      ['remove_quest', 'quests.旧任务'],
+    ]);
+  });
+});

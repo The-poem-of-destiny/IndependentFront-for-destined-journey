@@ -33,6 +33,7 @@ import {
   saveCharacters,
   deleteCharacter,
   saveMemory,
+  getMemories,
   deleteMemoriesAfter,
   pruneOrphanStoryContextRecords,
   deleteSnapshotsAfter,
@@ -56,6 +57,7 @@ import { getVar, setVar, applyPathOps } from '../variables/var-resolver';
 // 补丁的纯变换（审查报告 R5b 角色域 / R5c 档案域）：唯一实现在 patch-reducer，翻译层工作状态与
 // 建补丁预演共用；本文件只「读 → 变换 → 写」，I/O 与副作用（地图钩子、saveId、账目落款）留在这里
 import {
+  isFatePointPatch,
   readTransferItemRequest,
   reduceAddCharacter,
   reduceAddNews,
@@ -655,13 +657,17 @@ export class StateManager {
     const events: GameEvent[] = [];
     for (const patch of patches) {
       if (options.checkItemStock && (patch.op === 'remove_item' || patch.op === 'transfer_item')) {
+        this.validatePatch(patch);
         const character = await this.resolveCharTarget(patch.target);
-        const value = patch.value as { name: string; quantity?: number };
+        const value = patch.value as { name: string; quantity?: unknown };
+        const qty = value.quantity === undefined ? 1 : value.quantity;
+        if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0) {
+          throw new Error(`${patch.op} 的 quantity 必须是大于 0 的有限数值`);
+        }
         const item = character.inventory.find((row) => row.name === value.name);
-        if (!item || (value.quantity !== undefined && item.quantity < value.quantity))
-          throw new Error(`物品「${value.name}」数量不足`);
+        if (!item || item.quantity < qty) throw new Error(`物品「${value.name}」数量不足`);
       }
-      if (patch.op === 'delta_variable' && patch.target === 'profile.fp') {
+      if (isFatePointPatch(patch)) {
         events.push(
           await this.applyFatePointPatch(patch, options.fpReason, options.clampFpSpend === true),
         );
@@ -1267,7 +1273,7 @@ export class StateManager {
                       );
                     }
                   }
-                  if (patch.op === 'delta_variable' && patch.target === 'profile.fp') {
+                  if (isFatePointPatch(patch)) {
                     events.push(await this.applyFatePointPatch(patch, '插件命令', false));
                     continue;
                   }
@@ -1424,7 +1430,7 @@ export class StateManager {
             //    `applyVariablePatch` 当成 `variables.profile.fp` 写进伪路径 —— AI 的
             //    `fp.delta` 看起来「提交成功」，真源却纹丝不动（与 commitDomainCommand 同口径）。
             //    AI 来源扣超余额时钳到 0（A9），不抛错丢条。
-            if (patch.op === 'delta_variable' && patch.target === 'profile.fp') {
+            if (isFatePointPatch(patch)) {
               const event = await this.applyFatePointPatch(patch, '行动结算', true);
               results.push({ patch, success: true, event });
               this.events.push(event);
@@ -2406,6 +2412,7 @@ export class StateManager {
       //    IndexedDB 每次读出来的都是新反序列化的对象，与库里、与别处**天然无共享**；
       //    落库那一步 Dexie 的 put 自己还会再结构化克隆一次。于是这四次克隆是纯开销 ——
       //    而它克隆的正是整档对话历史，每回合一次。
+      const snapshotProfile = stripSnapshotMemoryCutoffFlag(profile);
       const snapshot: Snapshot = {
         id: crypto.randomUUID(),
         saveId: this.saveId,
@@ -2417,7 +2424,7 @@ export class StateManager {
           .characterChronicle.where('saveId')
           .equals(this.saveId)
           .toArray(),
-        saveProfile: profile,
+        saveProfile: snapshotProfile,
         plotEvents,
         messages,
       };
@@ -2477,6 +2484,24 @@ export class StateManager {
       const profile = await getProfile(this.saveId);
       const plotEvents = await getPlotEvents(this.saveId);
       const messages = await getMessages(this.saveId);
+      const memories = (await getMemories(this.saveId)) ?? [];
+      const maxMemoryTs = memories.reduce(
+        (max, m) =>
+          typeof m?.realTimestamp === 'number' &&
+          Number.isFinite(m.realTimestamp) &&
+          m.realTimestamp > max
+            ? m.realTimestamp
+            : max,
+        0,
+      );
+      const memoryCutoffAt = Math.max(meta.createdAt, Date.now(), maxMemoryTs);
+      const snapshotProfile: SaveProfile = {
+        ...profile,
+        worldFlags: {
+          ...(profile.worldFlags ?? {}),
+          [SNAPSHOT_MEMORY_CUTOFF_FLAG]: memoryCutoffAt,
+        },
+      };
       await saveSnapshot({
         id: meta.id,
         saveId: this.saveId,
@@ -2488,7 +2513,7 @@ export class StateManager {
           .characterChronicle.where('saveId')
           .equals(this.saveId)
           .toArray(),
-        saveProfile: profile,
+        saveProfile: snapshotProfile,
         plotEvents,
         messages,
       });
@@ -2580,8 +2605,23 @@ export class StateManager {
             if (snapshot.characterChronicle?.length)
               await db.characterChronicle.bulkPut(structuredClone(snapshot.characterChronicle));
 
-            // ③ saveProfile 覆写（变量/任务/时间/好感随行回滚）
-            await updateProfile(structuredClone(snapshot.saveProfile));
+            // ③ saveProfile 覆写（变量/任务/时间/好感随行回滚；剥离内部记忆截断水位键，不污染活表）
+            const restoredProfile = structuredClone(snapshot.saveProfile);
+            const rawCutoff = restoredProfile.worldFlags?.[SNAPSHOT_MEMORY_CUTOFF_FLAG];
+            const memoryCutoffAt =
+              typeof rawCutoff === 'number' && Number.isFinite(rawCutoff)
+                ? Math.max(snapshot.createdAt, rawCutoff)
+                : snapshot.createdAt;
+            if (
+              restoredProfile.worldFlags &&
+              Object.prototype.hasOwnProperty.call(
+                restoredProfile.worldFlags,
+                SNAPSHOT_MEMORY_CUTOFF_FLAG,
+              )
+            ) {
+              delete restoredProfile.worldFlags[SNAPSHOT_MEMORY_CUTOFF_FLAG];
+            }
+            await updateProfile(restoredProfile);
 
             // ③.b plotEvents 覆写：全删 → 写入快照副本（旧快照无 plotEvents → 写空数组=清空）
             const currentEvents = await getPlotEvents(this.saveId);
@@ -2599,8 +2639,8 @@ export class StateManager {
               await deleteMessagesAfterTurn(this.saveId, snapshot.turn);
             }
 
-            // ④.b 清理"未来"记忆（realTimestamp > 快照创建时间；记忆 append-only 安全）
-            await deleteMemoriesAfter(this.saveId, snapshot.createdAt);
+            // ④.b 清理"未来"记忆（realTimestamp > 记忆截断水位；amend 后不误删当回合补写记忆）
+            await deleteMemoriesAfter(this.saveId, memoryCutoffAt);
 
             // ④.c 🆕 清理"未来"快照（createdAt > 恢复点）：被抛弃的分支（如同轮重发
             //     产生的第二张快照）此前从不清理，恢复后 append 新快照会让同一 turn
@@ -3103,14 +3143,16 @@ export class StateManager {
     }
 
     try {
-      const profile = await getProfile(this.saveId);
-      const ctx = await this.buildRandomEventContext(profile);
-      const armed = armRandomEventForced(def, getRandomEventFlags(profile), ctx, {
-        currentDay: this.gameDayOf(profile),
-        saveSeed: this.saveId,
+      await withSaveWriteLock(this.saveId, async () => {
+        const profile = await getProfile(this.saveId);
+        const ctx = await this.buildRandomEventContext(profile);
+        const armed = armRandomEventForced(def, getRandomEventFlags(profile), ctx, {
+          currentDay: this.gameDayOf(profile),
+          saveSeed: this.saveId,
+        });
+        // `null` = 池里已经有一条一模一样的（同日同名同简报）→ 已经armed，无需再写库
+        if (armed !== null) await updateRandomEventFlags(profile, armed);
       });
-      // `null` = 池里已经有一条一模一样的（同日同名同简报）→ 已经armed，无需再写库
-      if (armed !== null) await updateRandomEventFlags(profile, armed);
       return { ok: true };
     } catch (err) {
       console.warn('[StateManager] 随机事件调试入池失败（不影响正文与已落库状态）:', err);
@@ -3250,7 +3292,8 @@ export class StateManager {
 
           const day = Math.floor(toEpochMinutes(profile.gameTime) / MINUTES_PER_GAME_DAY);
           let total = 0;
-          const seen = new Set<string>();
+          // P1-16：预装入所有已 applied 的借据 ID，防止同 ID 重复条在二次结算时重入造成双重入账
+          const seen = new Set<string>(bag.pending.filter((p) => p.applied).map((p) => p.id));
           for (const entry of notApplied) {
             if (seen.has(entry.id)) {
               console.warn(`[StateManager] 重复收益借据 ${entry.id} 已跳过（只入账首条）`);
@@ -3298,6 +3341,25 @@ export function createStateManager(
 // ═══════════════════════════════════════════════════════════
 // 🗺 地图策略（纯函数；上面三条钩子的全部判定都在这里）
 // ═══════════════════════════════════════════════════════════
+
+/**
+ * 快照内记录的记忆截断水位键（P1-17）：只落在快照副本的 `saveProfile.worldFlags`，
+ * `amendCurrentTurnSnapshot` 更新水位而保留旧 `createdAt` 排序；`restoreSnapshot` 读取后从
+ * 活表剥离，`createSnapshot` 同样剥离防污染。
+ */
+export const SNAPSHOT_MEMORY_CUTOFF_FLAG = '__snapshotMemoryCutoffAt';
+
+function stripSnapshotMemoryCutoffFlag(profile: SaveProfile): SaveProfile {
+  if (
+    !profile?.worldFlags ||
+    !Object.prototype.hasOwnProperty.call(profile.worldFlags, SNAPSHOT_MEMORY_CUTOFF_FLAG)
+  ) {
+    return profile;
+  }
+  const worldFlags = { ...profile.worldFlags };
+  delete worldFlags[SNAPSHOT_MEMORY_CUTOFF_FLAG];
+  return { ...profile, worldFlags };
+}
 
 /** 一游戏日 = 1440 分钟（`time-system` 的同一个常量，那边没导出） */
 const MINUTES_PER_GAME_DAY = 1440;

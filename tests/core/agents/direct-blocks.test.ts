@@ -391,6 +391,20 @@ describe('外壳缺失时救回：反例（仍拒收）', () => {
     expect(() => parseDirectOutput(raw, POOL)).toThrow(ENVELOPE_ERROR);
   });
 
+  it('P3-11: 有开标签但闭标签缺 >（行尾截断或后接结构块）不视作完整块，不把 </maintext 漏入正文', () => {
+    const eofTruncated = `<maintext>铁匠抬头看了你一眼。</maintext`;
+    expect(locateDirectBlocks(eofTruncated).envelopeOk).toBe(false);
+    expect(() => parseDirectOutput(eofTruncated, POOL)).toThrow(ENVELOPE_ERROR);
+
+    const brokenClose = `<maintext>铁匠抬头看了你一眼。</maintext\n${STRUCT}`;
+    expect(locateDirectBlocks(brokenClose).envelopeOk).toBe(false);
+    expect(() => parseDirectOutput(brokenClose, POOL)).toThrow(ENVELOPE_ERROR);
+
+    const brokenUpdates = `${BODY}${CHARS}<direct_updates>${JSON.stringify(UPDATES)}</direct_updates`;
+    expect(locateDirectBlocks(brokenUpdates).updatesInner).toBeNull();
+    expect(() => parseDirectOutput(brokenUpdates, POOL)).toThrow(DIRECT_UPDATES_ERROR);
+  });
+
   it('思考块之前还有文字（前言或正文中段夹一个思考块）', () => {
     expect(() => parseDirectOutput(`第一段。<think>x</think>第二段。\n${STRUCT}`, POOL)).toThrow(
       ENVELOPE_ERROR,

@@ -100,6 +100,8 @@ function pick(item: { text: string; tag: string }) {
   --line: var(--theme-card-border);
   --accent: var(--theme-primary);
   --highlight: var(--theme-primary-bg);
+  --option-bg: var(--theme-card-bg);
+  --option-ink: var(--theme-text-primary);
   margin-block: var(--theme-spacing-xs);
   border: 1px solid var(--line);
   border-radius: var(--theme-radius-md, 8px);
@@ -112,6 +114,8 @@ function pick(item: { text: string; tag: string }) {
   --accent: #a4daca;
   --line: #475665;
   --highlight: #243e43;
+  --option-bg: #182128;
+  --option-ink: #e4e9ec;
   background: #182128;
   color-scheme: dark;
 }
@@ -120,6 +124,8 @@ function pick(item: { text: string; tag: string }) {
   --accent: #275548;
   --line: #d7d3c5;
   --highlight: #eaf3e9;
+  --option-bg: #fffef9;
+  --option-ink: #39382e;
   background: #fffef9;
   color-scheme: light;
 }
@@ -138,10 +144,14 @@ header {
 select {
   font: inherit;
   color: inherit;
-  background: transparent;
+  background: var(--option-bg);
   border: 1px solid var(--line);
   padding: var(--theme-spacing-xs);
   border-radius: 4px;
+}
+select option {
+  background: var(--option-bg);
+  color: var(--option-ink);
 }
 button {
   background: transparent;

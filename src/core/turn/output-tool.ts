@@ -52,7 +52,11 @@ class ArgumentReader {
   private opened = false;
   private deferred = false;
   private closed = false;
-  private endsObject = false;
+  private jsonStarted = false;
+  private jsonComplete = false;
+  private jsonDepth = 0;
+  private jsonInString = false;
+  private jsonEscaped = false;
   private delivered = '';
   private name = '';
   private readonly head: RegExp;
@@ -65,7 +69,36 @@ class ArgumentReader {
   }
 
   get complete() {
-    return this.closed && this.endsObject;
+    return this.jsonComplete;
+  }
+
+  private scanJson(chunk: string) {
+    for (let i = 0; i < chunk.length; i++) {
+      const c = chunk[i];
+      if (this.jsonComplete) {
+        if (!/\s/u.test(c)) {
+          this.jsonComplete = false;
+          this.jsonDepth = -1;
+          return;
+        }
+        continue;
+      }
+      if (this.jsonInString) {
+        if (this.jsonEscaped) this.jsonEscaped = false;
+        else if (c === '\\') this.jsonEscaped = true;
+        else if (c === '"') this.jsonInString = false;
+        continue;
+      }
+      if (c === '"') {
+        this.jsonInString = true;
+      } else if (c === '{') {
+        this.jsonStarted = true;
+        this.jsonDepth++;
+      } else if (c === '}') {
+        this.jsonDepth--;
+        if (this.jsonStarted && this.jsonDepth === 0) this.jsonComplete = true;
+      }
+    }
   }
 
   push(fn: JsonObject) {
@@ -76,7 +109,7 @@ class ArgumentReader {
     const chunk = args == null ? '' : typeof args === 'string' ? args : JSON.stringify(args);
     if (chunk) {
       this.source.push(chunk);
-      if (chunk.trim()) this.endsObject = chunk.trimEnd().endsWith('}');
+      this.scanJson(chunk);
     }
     if (this.closed || this.deferred) return;
     // 原始分片只在最终验证时合并。解码窗口仅保留未齐的字段头、转义或代理对。
@@ -92,7 +125,7 @@ class ArgumentReader {
         // 允许渠道添加其他字段；无法按预期顺序流式解码时，等对象完整再交付。
         if (input.length > 512) this.deferred = true;
         else this.pending = input;
-        if (this.endsObject) {
+        if (this.jsonComplete) {
           let value: unknown;
           try {
             value = JSON.parse(input)?.[this.tool.field];
@@ -188,8 +221,26 @@ export class OutputDocument {
     this.held = '';
     if (!this.started && this.spec.bodyStarts?.length) {
       const window = this.suffix + chunk;
-      this.started = this.spec.bodyStarts.some((mark) => window.includes(mark));
-      if (!this.started && this.until) {
+      let startIndex = -1;
+      for (const mark of this.spec.bodyStarts) {
+        const idx = window.indexOf(mark);
+        if (idx >= 0 && (startIndex < 0 || idx < startIndex)) startIndex = idx;
+      }
+      if (startIndex >= 0) {
+        this.started = true;
+        // 非流式或整段分片中，正文起始标记前紧邻的提前结束标签同步剥离。
+        if (this.until) {
+          const offsetInChunk = startIndex - this.suffix.length;
+          if (offsetInChunk > 0) {
+            const before = chunk.slice(0, offsetInChunk);
+            const trimmedBefore = before.trimEnd();
+            if (trimmedBefore.endsWith(this.until)) {
+              const stripped = trimmedBefore.slice(0, -this.until.length);
+              chunk = stripped + chunk.slice(offsetInChunk);
+            }
+          }
+        }
+      } else if (this.until) {
         let pos = chunk.lastIndexOf(this.until[0]);
         if (pos >= 0 && this.until.startsWith(chunk.slice(pos).trimEnd())) {
           while (pos && /\s/u.test(chunk[pos - 1])) pos--;
@@ -224,7 +275,15 @@ export class OutputDocument {
       const fn = asObject(call.function, 'function');
       const index = call.index ?? (stream ? 0 : position);
       if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) invalid();
-      if (this.openai && (index !== this.index || (this.openai.complete && fn.name)))
+      const rawArgs = fn.arguments;
+      const hasArgs =
+        rawArgs != null && (typeof rawArgs === 'string' ? rawArgs.trim().length > 0 : true);
+      const hasDifferentName =
+        typeof fn.name === 'string' && !!fn.name && fn.name !== this.spec.name;
+      if (
+        this.openai &&
+        (index !== this.index || (this.openai.complete && (hasArgs || hasDifferentName)))
+      )
         throw new OutputToolError('收到多次工具调用，已保留草稿');
       this.index = index;
       this.openai ??= new ArgumentReader(this.spec, this.beginCall());
@@ -255,6 +314,8 @@ export class OutputDocument {
         write(stringValue);
       }
       this.partial = call.willContinue === true ? write : undefined;
+    } else if (this.partial && call.args === undefined && call.willContinue === false) {
+      this.partial = undefined;
     } else {
       const value = asObject(call.args, 'args')[this.spec.field];
       if (this.partial || typeof value !== 'string') invalid();

@@ -13,11 +13,10 @@
 import { onBeforeUnmount, ref, watch } from 'vue';
 import type { ChatMessage } from '@engine/types/types';
 import { useGameStore } from '../../stores/game-store';
-import { useFloorUI } from '../../lib/floor-ui';
 import { createItemFlight, isItemGainMessage } from '../../lib/fx-item-flight';
+import { onFloorItemFlight } from '../../lib/fx-item-flight-bus';
 
 const game = useGameStore();
-const floor = useFloorUI();
 const overlay = ref<HTMLElement | null>(null);
 const flight = createItemFlight({ getOverlay: () => overlay.value });
 
@@ -47,37 +46,14 @@ watch(
   { flush: 'post' },
 );
 
-let lastFloorSaveId = floor?.saveId ?? '';
-let seenFloorIds = new Set<string>((floor?.view?.history ?? []).map((entry) => entry.id));
+const offFloorFlight = onFloorItemFlight(() => {
+  flight.request();
+});
 
-watch(
-  () =>
-    [floor?.saveId ?? '', floor?.view?.history ?? [], floor?.view?.history.length ?? 0] as const,
-  ([saveId, history]) => {
-    if (!saveId || saveId !== lastFloorSaveId) {
-      lastFloorSaveId = saveId;
-      seenFloorIds = new Set(history.map((entry) => entry.id));
-      return;
-    }
-    // 分支切换/回退时历史长度缩短或前缀断开，仅重新记账不起飞
-    if (history.length <= seenFloorIds.size) {
-      seenFloorIds = new Set(history.map((entry) => entry.id));
-      return;
-    }
-    let gained = false;
-    for (const entry of history) {
-      if (seenFloorIds.has(entry.id)) continue;
-      seenFloorIds.add(entry.id);
-      if (entry.presentation?.notices?.some((notice) => notice.type === 'item_gen')) {
-        gained = true;
-      }
-    }
-    if (gained) flight.request();
-  },
-  { flush: 'post' },
-);
-
-onBeforeUnmount(() => flight.dispose());
+onBeforeUnmount(() => {
+  offFloorFlight();
+  flight.dispose();
+});
 </script>
 
 <template>

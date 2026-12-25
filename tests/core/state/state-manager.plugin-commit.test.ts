@@ -8,7 +8,10 @@ import {
   saveCharacter,
   saveSaveSlot,
 } from '../../../src/core/persistence/database';
-import { createStateManager } from '../../../src/core/state/state-manager';
+import {
+  createStateManager,
+  SNAPSHOT_MEMORY_CUTOFF_FLAG,
+} from '../../../src/core/state/state-manager';
 import { withGlobalWriteLock, withSaveWriteLock } from '../../../src/core/state/state-write-queue';
 import { getProfile, updateProfile } from '../../../src/core/state/save-profile';
 import { translatePluginCommands } from '../../../src/core/plugins/plugin-commands';
@@ -453,6 +456,42 @@ describe('StateManager.commitPluginCommand', () => {
       expect(await getMemories(SAVE)).toEqual([]);
       expect((await player()).hp).toBe(80);
       expect(manager.getEvents()).toEqual([]);
+    });
+
+    it('P1-17: amendCurrentTurnSnapshot 后回档保留当回合插件 memory.add，同时继续清理后续未来记忆且不污染活表', async () => {
+      const manager = createStateManager(SAVE);
+      const snap = await manager.createSnapshot('turn', 1);
+
+      // 模拟拍完 turn 快照后，插件在更晚时间点写入 memory.add 并触发 amendCurrentTurnSnapshot
+      const pluginMemTs = snap.createdAt + 5_000;
+      await saveMemory({
+        ...existingMemory('MEM000010', SAVE),
+        realTimestamp: pluginMemTs,
+        content: '插件补写的当回合记忆',
+      });
+      await manager.amendCurrentTurnSnapshot();
+
+      // 活表不应出现内部水位键
+      const liveBeforeRestore = await getProfile(SAVE);
+      expect(liveBeforeRestore.worldFlags).not.toHaveProperty(SNAPSHOT_MEMORY_CUTOFF_FLAG);
+
+      // 在 amend 之后再出现一条更晚的未来记忆
+      const futureMemTs = Math.max(Date.now(), pluginMemTs) + 60_000;
+      await saveMemory({
+        ...existingMemory('MEM000011', SAVE),
+        realTimestamp: futureMemTs,
+        content: '未来回合记忆',
+      });
+
+      const restoreRes = await manager.restoreSnapshot(snap.id);
+      expect(restoreRes.success).toBe(true);
+
+      const remaining = await getMemories(SAVE);
+      expect(remaining.map((m) => m.id)).toEqual(['MEM000010']);
+      expect(remaining[0].content).toBe('插件补写的当回合记忆');
+
+      const liveAfterRestore = await getProfile(SAVE);
+      expect(liveAfterRestore.worldFlags).not.toHaveProperty(SNAPSHOT_MEMORY_CUTOFF_FLAG);
     });
   });
 });

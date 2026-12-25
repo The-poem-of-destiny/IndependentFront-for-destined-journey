@@ -13,6 +13,7 @@ import {
   setVar,
   delVar,
   deltaVar,
+  moveVar,
   insertVar,
   applyPathOps,
   getUserVars,
@@ -162,6 +163,15 @@ describe('getVar', () => {
     const v = makeVars({ sys: { quest: { side: null } } });
     expect(getVar(v, 'sys.quest.side.deep')).toBeUndefined();
   });
+
+  it('P2-27: does not leak Object.prototype / Array.prototype properties', () => {
+    const v = makeVars();
+    expect(getVar(v, 'user.toString')).toBeUndefined();
+    expect(getVar(v, 'user.stats.valueOf')).toBeUndefined();
+    expect(getVar(v, 'user.stats.hasOwnProperty')).toBeUndefined();
+    expect(getVar(v, 'user.inventory.map')).toBeUndefined();
+    expect(getVar(v, 'toString')).toBeUndefined();
+  });
 });
 
 // ========== setVar ==========
@@ -211,6 +221,24 @@ describe('setVar', () => {
     const result = setVar(vars, 'sys.a.b.c.d', 42);
     expect(result.sys.a.b.c.d).toBe(42);
   });
+
+  it('P2-27: safely replaces primitive/array namespace or intermediate layers with plain objects', () => {
+    const primNs = setVar({ sys: 'raw' }, 'sys.a.b', 1);
+    expect(primNs.sys).toEqual({ a: { b: 1 } });
+
+    const arrNs = setVar({ sys: [1, 2] }, 'sys.key', 'v');
+    expect(Array.isArray(arrNs.sys)).toBe(false);
+    expect(arrNs.sys).toEqual({ key: 'v' });
+
+    const arrMid = setVar({ user: { list: ['a', 'b'] } }, 'user.list.named', 'x');
+    expect(Array.isArray(arrMid.user.list)).toBe(false);
+    expect(arrMid.user.list).toEqual({ named: 'x' });
+
+    // Dangerous key rejected without mutating
+    const orig = makeVars();
+    expect(setVar(orig, 'sys.__proto__.polluted', true)).toBe(orig);
+    expect(({} as any).polluted).toBeUndefined();
+  });
 });
 
 // ========== delVar ==========
@@ -254,6 +282,31 @@ describe('delVar', () => {
     const vars = makeVars();
     const result = delVar(vars, 'user.hp.nested'); // hp is number, not object
     expect(result.user.hp).toBe(100); // unchanged
+  });
+
+  it('P2-27: splices array index instead of leaving sparse null hole', () => {
+    const vars = makeVars({ user: { list: ['a', 'b', 'c'] } });
+    const result = delVar(vars, 'user.list.1');
+    expect(result.user.list).toEqual(['a', 'c']);
+    expect(JSON.parse(JSON.stringify(result)).user.list).toEqual(['a', 'c']);
+    // Out-of-bounds or non-index key does not corrupt array
+    expect(delVar(vars, 'user.list.9').user.list).toEqual(['a', 'b', 'c']);
+    expect(delVar(vars, 'user.list.foo').user.list).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('moveVar', () => {
+  it('P2-27: validates toPath before deleting source so invalid/dangerous target preserves source', () => {
+    const vars = makeVars();
+    expect(moveVar(vars, 'user.hp', '')).toBe(vars);
+    expect(moveVar(vars, 'user.hp', '   ')).toBe(vars);
+    expect(moveVar(vars, 'user.hp', 'sys.__proto__.hp')).toBe(vars);
+    expect(moveVar(vars, 'user.hp', 'user.constructor.hp')).toBe(vars);
+    expect(vars.user.hp).toBe(100);
+
+    const moved = moveVar(vars, 'user.hp', 'sys.savedHp');
+    expect(moved.user.hp).toBeUndefined();
+    expect(moved.sys.savedHp).toBe(100);
   });
 });
 

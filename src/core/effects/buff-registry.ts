@@ -107,9 +107,11 @@ export function applyBuff(existing: StatusEffect[], newEffect: StatusEffect): Bu
   const current = existing[foundIndex];
 
   // 刷新 remainingTime（取 max，对齐"同源叠加刷新时间"）
-  // 永久 buff（remainingTime=null）保持永久：刷新不应把它降格为有限 buff
+  // 永久 buff（remainingTime=null）保持永久；有限 buff 叠加永久 buff 时升级为永久
   let refreshedTime = current.remainingTime;
-  if (current.remainingTime !== null && newEffect.remainingTime !== null) {
+  if (newEffect.remainingTime === null) {
+    refreshedTime = null;
+  } else if (current.remainingTime !== null) {
     refreshedTime = Math.max(current.remainingTime, newEffect.remainingTime);
   }
 
@@ -134,9 +136,8 @@ export function applyBuff(existing: StatusEffect[], newEffect: StatusEffect): Bu
   // F07：时长被拉长（刷新到更大的窗口）时 carryMinutes 归零 —— 余量属于旧窗口，新起点不应继承；
   // 保留现有时长则保留其已累积余量。extended 里把 refreshedTime 一并收窄为 number。
   const extended =
-    refreshedTime != null &&
     current.remainingTime !== null &&
-    refreshedTime > current.remainingTime;
+    (refreshedTime === null || refreshedTime > current.remainingTime);
   const merged: StatusEffect = {
     ...current,
     stacks: newStacks,
@@ -160,13 +161,12 @@ export function applyBuff(existing: StatusEffect[], newEffect: StatusEffect): Bu
  * 返回 { remaining, removed }（新数组，不改原数组）。
  */
 export function removeBuff(existing: StatusEffect[], buffIdOrName: string): BuffRemoveResult {
-  const containsDot = buffIdOrName.includes('.');
   const removed: StatusEffect[] = [];
   const remaining: StatusEffect[] = [];
 
   for (const e of existing) {
     const id = buffIdOf(e);
-    const hit = containsDot ? id === buffIdOrName : e.name === buffIdOrName;
+    const hit = id === buffIdOrName || e.name === buffIdOrName;
     if (hit) removed.push(e);
     else remaining.push(e);
   }

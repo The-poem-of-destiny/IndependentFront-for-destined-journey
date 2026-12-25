@@ -146,6 +146,7 @@ import {
 import { uidPartition } from '@engine/content/worldbook-uid';
 import {
   getDatabase,
+  clearMapBlobs,
   migrateLegacyContentPacks,
   purgeProtectedPackPlaintext,
   exportAllData,
@@ -429,6 +430,18 @@ export function getContentRegistry(): ContentRegistry {
  * 🔴 **仍然永不抛**：`coerceMapPack` 对任意坏输入都返回合法包（整份认不出 → 空包），
  * `installMapPack` 自己也不校验。坏地图包的代价是「棋子没在图上」，不是启动失败。
  */
+/** 内容注册表响应式修订号：每次 `setContentRegistry` 递增，供地图等面板响应锁包/换包 */
+const registryRevision = ref(0);
+export const contentRegistryRevision = computed(() => registryRevision.value);
+
+async function clearMapBlobsSafe(): Promise<void> {
+  try {
+    await clearMapBlobs();
+  } catch {
+    /* DB 未初始化或测试桩未挂载时忽略 */
+  }
+}
+
 export function setContentRegistry(next: ContentRegistry): void {
   // 🔴 注册表本体也是装进引擎缝的（`content-registry-runtime`），本函数是它**唯一**的
   //    生产灌注点 —— 与下面两面同一条纪律，只是它装的是原值而不是 coerce 后的派生值。
@@ -438,6 +451,7 @@ export function setContentRegistry(next: ContentRegistry): void {
   //    「当前装着哪一份事件包」那一个模块级事实，不是本注册表。漏掉这一行的症状同样不是
   //    报错，而是**沿着上一份事件包掷骰**（换包后旧事件继续入池、新事件永不出现）。
   installRandomEventPack(coerceRandomEventPack(next.randomEvents));
+  registryRevision.value++;
 }
 
 /**
@@ -712,6 +726,7 @@ function scrubWizardDraftProtectedFields(): void {
 
 async function purgeSessionProtectedArtifacts(isDisposed?: () => boolean): Promise<void> {
   scrubWizardDraftProtectedFields();
+  await clearMapBlobsSafe();
   try {
     const { clearWorkshopCache } = await import('../lib/workshop-client');
     clearWorkshopCache();
@@ -970,6 +985,7 @@ export const useContentStore = defineStore('content', () => {
     setActivePackRecord(row);
     invalidateAllDirectContexts();
     clearEjsBackendCache();
+    void clearMapBlobsSafe();
     seedPlaceholderRegistry();
     void syncBrandingRuntime();
     leaseState.value = reason;
@@ -1590,7 +1606,8 @@ export const useContentStore = defineStore('content', () => {
       notes,
     } satisfies ContentPackRecord);
 
-    // h. 缓存 + 内容态
+    // h. 缓存 + 内容态（清理上一版地图字节缓存，防止新旧图源串图）
+    await clearMapBlobsSafe();
     await finalizePackState(pack);
     await settings.normalizePresetSelections();
 
@@ -1833,6 +1850,7 @@ export const useContentStore = defineStore('content', () => {
           db.presets,
           db.beautifierRules,
           db.saves,
+          db.mapBlobs,
           db.promptSessions,
           db.debugTurns,
           db.combatSandboxes,
@@ -1848,6 +1866,7 @@ export const useContentStore = defineStore('content', () => {
           if (ownedBeautifierRuleIds.length > 0) {
             await db.beautifierRules.bulkDelete(ownedBeautifierRuleIds);
           }
+          await db.mapBlobs.clear();
           await db.promptSessions.clear();
           await db.debugTurns.clear();
           await db.combatSandboxes.clear();
@@ -2344,6 +2363,7 @@ export const useContentStore = defineStore('content', () => {
 
         // contentPacks.delete（**最后**）
         await getDatabase().contentPacks.delete(installedPack.packId);
+        await clearMapBlobsSafe();
 
         // 缓存 + 内容态回 placeholder
         setActivePackRecord(null);

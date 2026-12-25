@@ -103,10 +103,13 @@ export function calcFinalDC(
   toolBonus: number = 0,
   productionBonus?: CraftProductionBonus,
 ): number {
-  const baseDC = CRAFT_DC_BASE[targetQuality];
+  const baseDC = CRAFT_DC_BASE[targetQuality] ?? CRAFT_DC_BASE['普通'];
 
   // 材料 DC 修正总和
-  const materialDC = materials.reduce((sum, m) => sum + m.dcModifier, 0);
+  const materialDC = materials.reduce(
+    (sum, m) => sum + (Number.isFinite(m.dcModifier) ? m.dcModifier : 0),
+    0,
+  );
 
   // 品质产能 DC 减免
   let dcReduction = toolBonus;
@@ -150,8 +153,11 @@ export function calcCraftCheck(params: {
   const productionBonus = getProductionBonus(targetQuality);
 
   // DC 计算
-  const baseDC = CRAFT_DC_BASE[targetQuality];
-  const materialDCModifier = materials.reduce((sum, m) => sum + m.dcModifier, 0);
+  const baseDC = CRAFT_DC_BASE[targetQuality] ?? CRAFT_DC_BASE['普通'];
+  const materialDCModifier = materials.reduce(
+    (sum, m) => sum + (Number.isFinite(m.dcModifier) ? m.dcModifier : 0),
+    0,
+  );
   const [dcMin, dcMax] = productionBonus.dcReduction;
   // S2c（2026-08-01 制造反向链路）：toolBonus 不再同时减 DC。
   //   世界书《生产制作协议》「检定加值: 属性+技能+道具+身份」与
