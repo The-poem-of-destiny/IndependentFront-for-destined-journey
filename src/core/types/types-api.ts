@@ -13,6 +13,7 @@ export interface JsonObject {
 }
 
 export type ApiSourceKind = 'llm' | 'embedding' | 'reranker';
+export const DEFAULT_LLM_TIMEOUT_MS = 10 * 60_000;
 export type LlmProtocol = 'openai-chat' | 'gemini' | 'anthropic-messages';
 export type DirectCachePolicy = 'prefix' | 'anthropic' | 'openai';
 export type RetrievalProtocol = 'openai-embeddings' | 'openai-rerank';

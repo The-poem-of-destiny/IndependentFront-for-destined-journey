@@ -20,6 +20,16 @@ function source(overrides: Record<string, unknown> = {}) {
 }
 
 describe('parseApiSource', () => {
+  it('对话源缺省超时为十分钟，检索源仍为一分钟', () => {
+    expect(parseApiSource(source({ timeoutMs: undefined })).timeoutMs).toBe(600_000);
+    const embedding = source({
+      kind: 'embedding',
+      protocol: 'openai-embeddings',
+      timeoutMs: undefined,
+    });
+    expect(parseApiSource(embedding).timeoutMs).toBe(60_000);
+  });
+
   it('normalizes a valid source without guessing its protocol', () => {
     expect(parseApiSource(source())).toMatchObject({
       kind: 'llm',

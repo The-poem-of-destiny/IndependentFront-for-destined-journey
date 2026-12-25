@@ -38,7 +38,11 @@ import { scanEventTriggers, scanPlayAudioMarkers } from '@engine/story/marker-pr
 // Q-05：从模型输出抢救 JSON 的唯一入口（裸 / 围栏 / <json> / 前后夹带解说四种形态）
 import { extractJsonPayload } from '@engine/utils/model-json';
 import type { OrchestratorOptions, OrchestratorEvents } from '@engine/agents/agent-orchestrator';
-import { DEFAULT_AGENT_PIPELINE, STORY_CONTEXT_V2_PIPELINE } from '@engine/types/types';
+import {
+  DEFAULT_AGENT_PIPELINE,
+  DEFAULT_LLM_TIMEOUT_MS,
+  STORY_CONTEXT_V2_PIPELINE,
+} from '@engine/types/types';
 import type {
   AgentContext,
   AgentConfig,
@@ -2024,7 +2028,7 @@ export class GamePipeline {
         ...(agentId === 'direct_main'
           ? { historyLayers: agentCfg.historyLayers, historySlice: agentCfg.historySlice }
           : {}),
-        timeout: 120000,
+        timeout: endpoint?.timeoutMs ?? endpoint?.timeout ?? DEFAULT_LLM_TIMEOUT_MS,
         userId: `fp|${this.saveId}|${agentId}`,
         promptTemplate: {
           fixedSystem: agentCfg.systemPrompt,
@@ -2464,7 +2468,7 @@ export class GamePipeline {
     const turnSignal = this.abortController?.signal;
     return (agentId: string, endpoint: ApiEndpoint, _saveId: string) => {
       // 🔴 2026-08-02: item_gen 批量生成后单次调用耗时暴涨（9 个请求一次生成 ≈ 240s+），
-      // API 池默认 timeout 60s 会掐断。item_gen 独立链（不走 orchestrator 的 config.timeout）
+      // 旧版 API 池默认 timeout 60s 会掐断。item_gen 独立链（不走 orchestrator 的 config.timeout）
       // 在 client 构造时单独放大超时，避免"思考完没来得及输出"就超时。
       // 🆕 2026-08-16: 重试次数从 chainData 的 AgentConfig 解析（设置页旋钮），
       // 缺省 1 次。⚠️ item_gen 超时 300s × 3 次重试最坏约 15 分钟 —— 超时罕见，

@@ -90,6 +90,16 @@ async function setup(retrieval = false) {
 }
 
 describe('原卡对话连接', () => {
+  it('编辑已有连接后再新建，对话请求超时恢复为十分钟', async () => {
+    const { wrapper, click } = await setup();
+    await click('编辑');
+    await click('取消');
+    await click('添加 API');
+    await click('高级设置');
+    const timeout = wrapper.findAll('label').find((el) => el.text().includes('请求超时'));
+    expect(timeout!.get<HTMLInputElement>('input').element.value).toBe('600000');
+  });
+
   it('记忆设置复用连接编辑器，只允许添加检索源', async () => {
     const { wrapper, click } = await setup(true);
     expect(wrapper.text()).toContain('向量源');

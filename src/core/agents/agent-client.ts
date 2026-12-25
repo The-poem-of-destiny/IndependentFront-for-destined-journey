@@ -13,7 +13,12 @@
 import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
 import type { AgentProviderRound, ApiEndpoint, AgentResult, ToolDefinition } from '../types/types';
 import { scheduleApiRequest } from '../api/api-rpm-limiter';
-import type { LlmMessage, JsonObject, NativeLlmContent } from '../types/types-api';
+import {
+  DEFAULT_LLM_TIMEOUT_MS,
+  type LlmMessage,
+  type JsonObject,
+  type NativeLlmContent,
+} from '../types/types-api';
 import { buildLlmRequest, createLlmStreamAccumulator, parseLlmResponse } from '../api/llm-adapter';
 import { buildLlmTransportHeaders, postLlmRequest } from '../api/transport';
 import { directCacheUsage } from '../api/prompt-caching';
@@ -342,7 +347,8 @@ export class AgentClient {
     this.endpoint = structuredClone(options.endpoint);
     this.agentId = options.agentId;
     this.saveId = options.saveId;
-    this.timeout = options.timeout ?? 60000;
+    this.timeout =
+      options.timeout ?? this.endpoint.timeoutMs ?? this.endpoint.timeout ?? DEFAULT_LLM_TIMEOUT_MS;
     this.maxRetries = options.maxRetries ?? 1;
     this.protectedContent = !!options.protectedContent;
     // 引擎日志精确脱敏：密钥与自定义请求头的值一律登记（日志器只做精确替换，不做启发式）

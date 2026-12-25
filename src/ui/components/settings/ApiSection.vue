@@ -32,7 +32,7 @@ import { AgentClient } from '@engine/agents/agent-client';
 import { requestEmbedding } from '@engine/api/embedding';
 import { requestRerank } from '@engine/api/reranker';
 import { fetchLlmModels } from '@engine/api/transport';
-import { parseApiSource } from '@engine/api/source-config';
+import { defaultApiTimeoutMs, parseApiSource } from '@engine/api/source-config';
 import { normalizeHeaderOverrides } from '@engine/api/header-overrides';
 import { isTransportModeUiVisible } from '@engine/api/bff-base';
 import { formatDirectTransportHint } from '@engine/api/direct-transport';
@@ -78,7 +78,7 @@ const apiForm = reactive({
   model: '',
   kind: 'llm' as ApiSourceKind,
   protocol: 'openai-chat' as LlmProtocol | 'openai-embeddings' | 'openai-rerank',
-  timeoutMs: '60000',
+  timeoutMs: String(defaultApiTimeoutMs('llm')),
   bodyOverrides: '{}',
   bodyOmitPaths: '',
   /** 🆕 源级默认采样参数（「参数跟随模型」，仅 LLM）；空串 = 不设该键。
@@ -129,7 +129,10 @@ const showTransportMode = computed(() => isTransportModeUiVisible());
 
 watch(
   () => apiForm.kind,
-  (kind) => {
+  (kind, previous) => {
+    if (!editingApiId.value && apiForm.timeoutMs === String(defaultApiTimeoutMs(previous))) {
+      apiForm.timeoutMs = String(defaultApiTimeoutMs(kind));
+    }
     if (kind === 'embedding') apiForm.protocol = 'openai-embeddings';
     else if (kind === 'reranker') apiForm.protocol = 'openai-rerank';
     else if (apiForm.protocol === 'openai-embeddings' || apiForm.protocol === 'openai-rerank') {
@@ -344,7 +347,7 @@ function draftEndpointForModelList(): ApiEndpoint {
     apiKey: (apiForm._realKey || apiForm.apiKey).trim(),
     defaultModel: apiForm.model.trim(),
     models: [],
-    timeout: Number(apiForm.timeoutMs) || 60_000,
+    timeout: Number(apiForm.timeoutMs) || defaultApiTimeoutMs('llm'),
     kind: 'llm',
     protocol: apiForm.protocol as LlmProtocol,
     headerOverrides: parseHeaderOverridesLenient(),
@@ -481,7 +484,7 @@ function openAddApi() {
   apiForm.model = '';
   apiForm.kind = props.retrieval ? 'embedding' : 'llm';
   apiForm.protocol = props.retrieval ? 'openai-embeddings' : 'openai-chat';
-  apiForm.timeoutMs = '60000';
+  apiForm.timeoutMs = String(defaultApiTimeoutMs(apiForm.kind));
   apiForm.bodyOverrides = '{}';
   apiForm.bodyOmitPaths = '';
   // S-10：新建源不预填采样参数（留空 = 不设置，Agent 走内容包默认）
@@ -519,7 +522,9 @@ async function openEditApi(ep: ApiEntry) {
   apiForm.model = hydrated.model;
   apiForm.kind = source?.kind ?? hydrated.kind ?? 'llm';
   apiForm.protocol = source?.protocol ?? hydrated.protocol ?? 'openai-chat';
-  apiForm.timeoutMs = String(source?.timeoutMs ?? hydrated.timeoutMs ?? 60_000);
+  apiForm.timeoutMs = String(
+    source?.timeoutMs ?? hydrated.timeoutMs ?? defaultApiTimeoutMs(apiForm.kind),
+  );
   apiForm.bodyOverrides = JSON.stringify(
     source?.bodyOverrides ?? hydrated.bodyOverrides ?? {},
     null,
