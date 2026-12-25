@@ -959,8 +959,11 @@ describe('playtest client', () => {
     );
 
     const stored = await listAllPlaytest({ ownerKey: 'user:123', cohort: 'floor-beta' });
-    const turns = stored.events.filter((e) => e.kind === 'turn_end');
-    expect(turns).toHaveLength(6);
+    // 同一毫秒写入的事件按随机主键排序，按回合号核对完成和超时记录。
+    const turns = stored.events
+      .filter((e) => e.kind === 'turn_end')
+      .sort((a, b) => a.turn - b.turn);
+    expect(turns.map((event) => event.turn)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(turns[0]).toMatchObject({
       kind: 'turn_end',
       turn: 1,
