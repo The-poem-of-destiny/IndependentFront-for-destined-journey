@@ -31,6 +31,7 @@ if (process.argv.includes('--verify')) {
   const bundle = await build({
     ...config,
     build: {
+      target: 'esnext',
       write: false,
       rollupOptions: {
         input: resolve('scripts/turn-lab/main.mjs'),
@@ -56,13 +57,19 @@ if (process.argv.includes('--verify')) {
       res.writeHead(404).end();
       return;
     }
+    const contentType =
+      path === '/'
+        ? 'text/html; charset=utf-8'
+        : path.endsWith('.css')
+          ? 'text/css; charset=utf-8'
+          : path.endsWith('.wasm')
+            ? 'application/wasm'
+            : 'text/javascript; charset=utf-8';
     res.writeHead(200, {
-      'Content-Type':
-        (path === '/' ? 'text/html' : path.endsWith('.css') ? 'text/css' : 'text/javascript') +
-        '; charset=utf-8',
+      'Content-Type': contentType,
       'Cache-Control': 'no-store',
       'Content-Security-Policy':
-        "default-src 'none'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     });
     res.end(assets.get(path));
   });

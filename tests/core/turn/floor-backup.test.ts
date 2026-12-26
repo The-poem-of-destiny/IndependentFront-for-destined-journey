@@ -1,3 +1,5 @@
+import { installRuntimePack } from '@engine/content/pack-runtime';
+import type { ContentPack } from '@engine/types/types-content';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as queue from '../../../src/core/state/state-write-queue';
@@ -53,6 +55,99 @@ describe('楼层树独立备份', () => {
     source.close();
     await Dexie.delete(name);
     await Dexie.delete(name + '-target');
+  });
+
+  it('开着授权包乙时，个人包甲的提示、预设、地图和本地变量在存储、导出、恢复与核验后保持完整', async () => {
+    const personal = data('甲开场');
+    personal.contentId = '甲';
+    personal.runtime = {
+      ...personal.runtime,
+      template: { macros: { 玩家: '偏好' }, locals: { 线索: '我的线索' } },
+      prompts: [{ id: '个人事件', content: '玩家提示' }],
+      presetSnapshot: {
+        patch: {
+          id: '我导入的预设',
+          entries: [{ id: '自建', change: { content: '玩家改写' } }],
+          values: {},
+        },
+      },
+    };
+    const marker = { id: 'old-personal', name: '自建营地', position: { nx: 0.2, ny: 0.3 } };
+    installRuntimePack({ packId: '乙', worldBooks: [] } as unknown as ContentPack, true);
+    try {
+      await source.start('个人档', personal);
+      const original = (await source.read('个人档'))!;
+      expect(original.floor.data.runtime).toEqual(personal.runtime);
+      await source.annotate('个人档', original.head, (notes) => {
+        notes.mapMarkers = [marker];
+      });
+      const plan = await source.prepareRemoval('个人档');
+      const restored = await target.restore(plan.backup);
+      const read = await target.read(restored);
+      expect(read?.floor.data.runtime).toEqual(personal.runtime);
+      expect(read?.notes?.mapMarkers).toEqual([marker]);
+      const commit = await plan.verify(plan.backup);
+      await commit(source);
+      expect(await source.read('个人档')).toBeUndefined();
+    } finally {
+      installRuntimePack(undefined, false);
+    }
+  });
+
+  it('旧授权档仅叙事楼标记受保护时，导出也清理开场和本地楼，不随当前包变化', async () => {
+    const old = data('旧楼');
+    old.runtime.request = { messages: [{ role: 'user', content: '前行不该发送' }] };
+    old.runtime.template = {
+      macros: { 提示: '旧宏' },
+      locals: { 密文: '旧资料', char_info: { name: '玩家' } },
+    };
+    old.runtime.prompts = [{ id: '上轮', content: '旧提示' }];
+    await source.start('旧档', old);
+    const protectedStory = data('叙事');
+    protectedStory.runtime = { presetSnapshot: { protected: true } };
+    await source.commit('旧档', { headId: '0', revision: 0 }, '0', '故事', protectedStory);
+    await source.commit('旧档', { headId: '故事', revision: 1 }, '故事', '本地', {
+      ...old,
+      runtime: { ...old.runtime, kind: 'local' },
+    });
+    const plan = await source.prepareRemoval('旧档');
+    for (const word of ['旧宏', '旧资料', '旧提示', '前行不该发送'])
+      expect(plan.backup).not.toContain(word);
+    const restored = await target.restore(plan.backup);
+    const read = (await target.read(restored))!;
+    for (const floor of read.floors.filter((f) => f.data.text === '旧楼')) {
+      expect(floor.data.runtime).toMatchObject({
+        protectedContent: true,
+        template: { macros: {}, locals: { char_info: { name: '玩家' } } },
+        request: { messages: [] },
+        prompts: [{ id: '上轮' }],
+      });
+    }
+    const commit = await plan.verify(plan.backup);
+    await commit(source);
+    expect(await source.read('旧档')).toBeUndefined();
+  });
+
+  it('受保护档用脱敏的文件核验，用原始快照检查并发编辑', async () => {
+    const saved = data('开场');
+    saved.runtime = { presetSnapshot: { protected: true } };
+    await source.start('保护档', saved);
+    const annotate = async (name: string) => {
+      const { head } = (await source.read('保护档'))!;
+      await source.annotate('保护档', head, (notes) => {
+        notes.mapMarkers = [{ id: 'official_capital', name, position: { nx: 0.2, ny: 0.3 } }];
+      });
+    };
+    await annotate('原始官方标记');
+    const stale = await source.prepareRemoval('保护档');
+    expect(stale.backup).not.toContain('原始官方标记');
+    const staleCommit = await stale.verify(stale.backup);
+    await annotate('已修改的官方标记');
+    await expect(staleCommit(source)).rejects.toThrow();
+    const current = await source.prepareRemoval('保护档');
+    const commit = await current.verify(current.backup);
+    await commit(source);
+    expect(await source.read('保护档')).toBeUndefined();
   });
 
   it('映射整棵树到隔离档，刷新后完整恢复消息、请求和父链，重复导入不重置新进度', async () => {
@@ -201,5 +296,28 @@ describe('楼层树独立备份', () => {
     }
     expect(await target.list()).toHaveLength(1);
     expect((await source.read('原档'))?.head).toEqual(active);
+  });
+
+  it('受保护楼层备份应剔除官方预设地图标记，仅保留玩家自建 marker-* 标记', async () => {
+    const protectedData = {
+      ...data('受保护楼'),
+      runtime: {
+        presetSnapshot: { protected: true, scope: 'official-pack', patch: {} },
+      },
+    };
+    await source.start('受保护档', protectedData);
+    const protectedHead = (await source.read('受保护档'))!.head;
+    await source.annotate('受保护档', protectedHead, (notes) => {
+      notes.mapMarkers = [
+        { id: 'official_capital', name: '官方预设主城', position: { nx: 0.2, ny: 0.3 } },
+        { id: 'marker-1700000000000-abcdef', name: '玩家营地', position: { nx: 0.5, ny: 0.6 } },
+      ];
+    });
+
+    const exported = await exportFloorBackup(source, '受保护档');
+    const parsed = JSON.parse(exported);
+    expect(parsed.payload.notes.mapMarkers).toEqual([
+      { id: 'marker-1700000000000-abcdef', name: '玩家营地', position: { nx: 0.5, ny: 0.6 } },
+    ]);
   });
 });

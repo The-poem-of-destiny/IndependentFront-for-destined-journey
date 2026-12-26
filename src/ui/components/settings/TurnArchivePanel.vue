@@ -4,6 +4,7 @@ import { FloorStore } from '@engine/turn/floor-store';
 import { exportTurnArchive, previewTurnArchive, type ArchivePreview } from '@engine/turn/archive';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { turnNarrativeText } from '@ui/lib/turn-narrative';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '@ui/lib/web-preview-lock';
 import TurnArchiveReader from '../game/TurnArchiveReader.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
@@ -18,6 +19,10 @@ const directory = shallowRef<Awaited<ReturnType<FloorStore['list']>>>([]);
 const readerId = ref('');
 
 function browse() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   return run('正在读取原卡存档目录', async () => {
     const store = new FloorStore();
     try {
@@ -84,10 +89,30 @@ function download() {
   });
 }
 
+function openInspect() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  input.value?.click();
+}
+
+function openReader(saveId: string) {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  readerId.value = saveId;
+}
+
 function inspect(event: Event) {
   const picker = event.target as HTMLInputElement;
   const file = picker.files?.[0];
   picker.value = '';
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   if (!file) return;
   return run('正在校验文件，尚未写入', async () => {
     preview.value = undefined;
@@ -109,6 +134,10 @@ function inspect(event: Event) {
 }
 
 function confirm() {
+  if (isWebPreviewLocked()) {
+    notifyWebPreviewClosed();
+    return;
+  }
   const batch = preview.value;
   if (!batch) return;
   return run('正在逐档恢复', async () => {
@@ -150,7 +179,7 @@ function cancel() {
       <AppButton size="sm" variant="secondary" :disabled="working" @click="download"
         >导出全部原卡存档</AppButton
       >
-      <AppButton size="sm" variant="secondary" :disabled="working" @click="input?.click()"
+      <AppButton size="sm" variant="secondary" :disabled="working" @click="openInspect"
         >预检单档或批量备份</AppButton
       >
       <input
@@ -181,7 +210,7 @@ function cancel() {
           size="sm"
           variant="secondary"
           :disabled="working || !item.contentId"
-          @click="readerId = item.saveId"
+          @click="openReader(item.saveId)"
           >只读查阅</AppButton
         >
       </div>

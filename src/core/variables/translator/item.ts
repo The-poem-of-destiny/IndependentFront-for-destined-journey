@@ -386,36 +386,41 @@ function itemMove(
       target: srcTarget,
       value: { name: item.name, quantity: item.quantity },
     });
-    if (dict === fromDict || (dict === '背包' && !item.equippedSlot)) {
-      group.push({
-        op: 'add_item',
-        target: dstTarget,
-        value: {
-          ...copy,
-          ...extra,
-          name: dstName,
-          equippedSlot: dict === '背包' ? null : copy.equippedSlot,
-        },
-      });
-    } else if (dict === '背包') {
+    if (dict === '背包') {
       group.push({
         op: 'add_item',
         target: dstTarget,
         value: { ...copy, ...extra, name: dstName, equippedSlot: null },
       });
+    } else if (dict === fromDict && !slotOwn && copy.equippedSlot) {
+      group.push({
+        op: 'add_item',
+        target: dstTarget,
+        value: { ...copy, ...extra, name: dstName, equippedSlot: copy.equippedSlot },
+      });
+    } else if (dict === fromDict && slotOwn?.kind === 'unequip') {
+      throw new Drop('穿戴的位置不能为空');
     } else {
       if (item.quantity > 1)
         throw new Drop(`堆叠物品不能穿戴：「${item.name}」数量 ${item.quantity}`);
-      const slot = slotFor(h, ctx, dstChar.name, item.name, slotOwn);
-      displacementNote(ctx, dstChar, item.name, slot);
-      group.push(
-        {
+      const slot = slotFor(h, ctx, dstChar.name, dstName, slotOwn);
+      if (dict === fromDict && slot === copy.equippedSlot) {
+        group.push({
           op: 'add_item',
           target: dstTarget,
-          value: { ...copy, ...extra, name: dstName, equippedSlot: null },
-        },
-        { op: 'equip_item', target: dstTarget, value: { name: dstName, slot } },
-      );
+          value: { ...copy, ...extra, name: dstName, equippedSlot: copy.equippedSlot },
+        });
+      } else {
+        displacementNote(ctx, dstChar, item.name, slot);
+        group.push(
+          {
+            op: 'add_item',
+            target: dstTarget,
+            value: { ...copy, ...extra, name: dstName, equippedSlot: null },
+          },
+          { op: 'equip_item', target: dstTarget, value: { name: dstName, slot } },
+        );
+      }
     }
     h.commit(group);
     return;

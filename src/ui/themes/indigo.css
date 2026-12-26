@@ -1,5 +1,6 @@
 /* ===== Qinghua Porcelain (青花瓷) ===== */
 [data-theme='indigo'] {
+  color-scheme: light;
   --theme-window-bg: #f1efeb;
   --theme-window-border: #d3d0ca;
   --theme-content-bg: #f7f5f1;
@@ -53,6 +54,15 @@
   --theme-currency-silver: #747a84;
   --theme-currency-copper: #956752;
   --theme-fate-gold: #b8862d;
+
+  --theme-tag-present-bg: rgba(78, 119, 105, 0.12);
+  --theme-tag-present-text: #355d50;
+  --theme-tag-contract-bg: rgba(111, 93, 131, 0.12);
+  --theme-tag-contract-text: #594a6b;
+
+  --theme-ascension-element: rgba(36, 91, 152, 0.1);
+  --theme-ascension-power: rgba(159, 116, 44, 0.1);
+  --theme-ascension-law: rgba(114, 90, 149, 0.1);
 
   --theme-structural-surface: rgba(246, 244, 240, 0.9);
   --theme-control-surface: rgba(250, 248, 244, 0.94);

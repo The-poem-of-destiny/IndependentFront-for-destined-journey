@@ -98,23 +98,28 @@ export function floorWorkshopProjectIds(
     .map((o) => o.projectId);
 }
 
-/** 一个项目展开成的存档 token（D12: 勾一个项目 = 写入其**全部**条目） */
+/** 一个项目展开成的存档 token（纯正则项目以 `workshop:<projectId>` 占位，常规项目展开为全部条目 UID） */
 export function workshopTokensFor(option: WorkshopEnableOption): string[] {
-  return [...option.entryUids];
+  if (option.entryUids.length > 0) return [...option.entryUids];
+  return option.hasRules === true ? [workshopBookId(option.projectId)] : [];
 }
 
 /**
  * 该项目在这份 token 里算不算「已启用」。
  *
- * 要求**全部**条目在场: 项目是一个作品（D12），少一条就不是用户勾的那个东西，
- * 显示成半启用只会让人以为自己勾过。没有条目的项目恒为 false —— 它没有可启用之物。
+ * - 支持项目级书引用 `workshop:<projectId>`（用于纯正则项目及项目级绑定）
+ * - 否则要求**全部**条目在场: 项目是一个作品（D12），少一条就不是用户勾的那个东西，
+ *   显示成半启用只会让人以为自己勾过。无条目且无规则的项目恒为 false。
  */
 export function isWorkshopProjectEnabled(
   option: WorkshopEnableOption,
   tokens: readonly string[],
 ): boolean {
-  if (option.entryUids.length === 0) return false;
   const present = new Set(tokens);
+  if (present.has(workshopBookId(option.projectId))) {
+    return option.entryUids.length > 0 || option.hasRules === true;
+  }
+  if (option.entryUids.length === 0) return false;
   return option.entryUids.every((uid) => present.has(uid));
 }
 
@@ -127,9 +132,35 @@ export function selectedWorkshopProjectIds(
 }
 
 /**
+ * 工坊项目更新后同步非楼层存档的 `enabledWorldBookEntries`：
+ * 仅当该存档更新前已完整启用本项目（含全部旧条目 UID 或 `workshop:<projectId>`）时，
+ * 将本项目的 token 同步为新版条目 UID（或纯正则项目的 `workshop:<projectId>`）；未启用时返回原数组。
+ */
+export function syncNonFloorWorkshopTokens(
+  tokens: readonly string[],
+  projectId: string,
+  previousEntryUids: readonly string[],
+  nextEntryUids: readonly string[],
+  hasNextRules: boolean,
+): string[] {
+  const bookToken = workshopBookId(projectId);
+  const present = new Set(tokens);
+  const hadBookRef = present.has(bookToken);
+  const hadAllPrevious =
+    previousEntryUids.length > 0 && previousEntryUids.every((uid) => present.has(uid));
+  if (!hadBookRef && !hadAllPrevious) return [...tokens];
+
+  const prefix = `workshop.${projectId.toLowerCase()}:`;
+  const kept = tokens.filter((t) => t !== bookToken && !t.startsWith(prefix));
+  const replacement =
+    nextEntryUids.length > 0 ? [...nextEntryUids] : hasNextRules ? [bookToken] : [];
+  return [...kept, ...replacement];
+}
+
+/**
  * 把一份「勾了哪些项目」写回 token 数组。
  *
- * 先清掉 creative_workshop 分区的 UID，再按勾选重铺。
+ * 先清掉 creative_workshop 分区的 UID 与 `workshop:` 项目引用，再按勾选重铺。
  * - 取消勾选 → 该项目的串一条不剩（否则半残留会让下次回读显示成还勾着）。
  * - 已卸载项目留下的陈旧串一并清掉 —— 它指向的条目已经不存在，留着只会让
  *   「面板显示没勾任何项目、实际却过滤着整个分区」这种鬼状态永久化。
@@ -144,7 +175,9 @@ export function applyWorkshopSelection(
 ): string[] {
   const enabled =
     enabledProjectIds instanceof Set ? enabledProjectIds : new Set(enabledProjectIds as string[]);
-  const kept = tokens.filter((t) => uidPartition(t) !== WORKSHOP_PARTITION);
+  const kept = tokens.filter(
+    (t) => uidPartition(t) !== WORKSHOP_PARTITION && !t.startsWith('workshop:'),
+  );
   const added: string[] = [];
   const seen = new Set<string>();
   for (const option of options) {

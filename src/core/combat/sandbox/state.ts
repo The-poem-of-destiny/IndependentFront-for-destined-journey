@@ -122,11 +122,14 @@ export function toSaveStatus(fx: CombatStatusEffect): StatusEffect {
   // 而终局结算是原子批，一条坏状态会让整场结算丢失
   const time: unknown = fx.remainingTime;
   const remainingTime = typeof time === 'number' && Number.isFinite(time) ? time : null;
+  const rawStacks: unknown = fx.stacks;
+  const stacks =
+    typeof rawStacks === 'number' && Number.isFinite(rawStacks) && rawStacks > 0 ? rawStacks : 1;
   return {
     name: fx.name,
     description: fx.description ?? '',
     category: fx.category ?? '特殊',
-    stacks: fx.stacks ?? 1,
+    stacks,
     maxStacks: fx.maxStacks,
     stackable: fx.stackable,
     remainingTime,
@@ -291,16 +294,38 @@ const NUMERIC_FIELDS = new Set([
 const BOOLEAN_FIELDS = new Set(['alive', 'canAct']);
 /** 可写顶层字符串字段 */
 const STRING_FIELDS = new Set(['facing', 'morale', 'race']);
+/** 禁止原型链污染键名 */
+const DANGEROUS_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** 合法五维子键 */
+const ATTRIBUTE_KEYS = new Set<keyof CombatUnitAttributes>(['str', 'dex', 'con', 'int', 'spi']);
+/** 合法行动槽子键 */
+const SLOT_KEYS = new Set<keyof CombatUnitSlots>(['attack', 'action']);
+/** 合法集群子键 */
+const CLUSTER_KEYS = new Set<keyof CombatCluster>(['alive', 'total']);
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'boolean' || value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
 
 function readField(unit: CombatUnit, field: string): unknown {
   const dot = field.indexOf('.');
   if (dot > 0) {
     const head = field.slice(0, dot);
     const rest = field.slice(dot + 1);
+    if (!rest || DANGEROUS_FIELD_KEYS.has(rest)) return undefined;
     if (head === 'extras') return unit.extras?.[rest];
-    if (head === 'attributes') return unit.attributes[rest as keyof CombatUnitAttributes];
-    if (head === 'slots') return unit.slots[rest as keyof CombatUnitSlots];
-    if (head === 'cluster') return unit.cluster?.[rest as keyof CombatCluster];
+    if (head === 'attributes' && ATTRIBUTE_KEYS.has(rest as keyof CombatUnitAttributes)) {
+      return unit.attributes[rest as keyof CombatUnitAttributes];
+    }
+    if (head === 'slots' && SLOT_KEYS.has(rest as keyof CombatUnitSlots)) {
+      return unit.slots[rest as keyof CombatUnitSlots];
+    }
+    if (head === 'cluster' && CLUSTER_KEYS.has(rest as keyof CombatCluster)) {
+      return unit.cluster?.[rest as keyof CombatCluster];
+    }
     return undefined;
   }
   return (unit as unknown as Record<string, unknown>)[field];
@@ -311,27 +336,39 @@ function writeField(unit: CombatUnit, field: string, value: unknown): boolean {
   if (dot > 0) {
     const head = field.slice(0, dot);
     const rest = field.slice(dot + 1);
+    if (!rest || DANGEROUS_FIELD_KEYS.has(rest)) return false;
     if (head === 'extras') {
       unit.extras = { ...(unit.extras ?? {}), [rest]: value };
       return true;
     }
     if (head === 'attributes') {
-      unit.attributes[rest as keyof CombatUnitAttributes] = Number(value);
+      if (!ATTRIBUTE_KEYS.has(rest as keyof CombatUnitAttributes)) return false;
+      const num = parseFiniteNumber(value);
+      if (num === null) return false;
+      unit.attributes[rest as keyof CombatUnitAttributes] = num;
       return true;
     }
     if (head === 'slots') {
-      unit.slots[rest as keyof CombatUnitSlots] = Number(value);
+      if (!SLOT_KEYS.has(rest as keyof CombatUnitSlots)) return false;
+      const num = parseFiniteNumber(value);
+      if (num === null) return false;
+      unit.slots[rest as keyof CombatUnitSlots] = num;
       return true;
     }
     if (head === 'cluster') {
-      unit.cluster = { alive: 0, total: 0, ...(unit.cluster ?? {}), [rest]: Number(value) };
+      if (!CLUSTER_KEYS.has(rest as keyof CombatCluster)) return false;
+      const num = parseFiniteNumber(value);
+      if (num === null) return false;
+      unit.cluster = { alive: 0, total: 0, ...(unit.cluster ?? {}), [rest]: num };
       return true;
     }
     return false;
   }
 
   if (NUMERIC_FIELDS.has(field)) {
-    (unit as unknown as Record<string, number>)[field] = Number(value);
+    const num = parseFiniteNumber(value);
+    if (num === null) return false;
+    (unit as unknown as Record<string, number>)[field] = num;
     return true;
   }
   if (BOOLEAN_FIELDS.has(field)) {
@@ -350,6 +387,7 @@ function removeField(unit: CombatUnit, field: string): boolean {
   if (dot > 0) {
     const head = field.slice(0, dot);
     const rest = field.slice(dot + 1);
+    if (!rest || DANGEROUS_FIELD_KEYS.has(rest)) return false;
     if (head === 'extras' && unit.extras) {
       delete unit.extras[rest];
       return true;
@@ -424,12 +462,22 @@ export function applyOps(
           console.warn(`[combat-sandbox] 未知字段（set）: ${op.field}`);
         }
         break;
-      case 'inc':
-        writeField(unit, op.field, Number(readField(unit, op.field) ?? 0) + op.value);
+      case 'inc': {
+        const delta = parseFiniteNumber(op.value);
+        const base = parseFiniteNumber(readField(unit, op.field) ?? 0);
+        if (delta === null || base === null || !writeField(unit, op.field, base + delta)) {
+          console.warn(`[combat-sandbox] 非法数值或未知字段（inc）: ${op.field}`);
+        }
         break;
-      case 'dec':
-        writeField(unit, op.field, Number(readField(unit, op.field) ?? 0) - op.value);
+      }
+      case 'dec': {
+        const delta = parseFiniteNumber(op.value);
+        const base = parseFiniteNumber(readField(unit, op.field) ?? 0);
+        if (delta === null || base === null || !writeField(unit, op.field, base - delta)) {
+          console.warn(`[combat-sandbox] 非法数值或未知字段（dec）: ${op.field}`);
+        }
         break;
+      }
       case 'remove':
         if (!removeField(unit, op.field)) {
           console.warn(`[combat-sandbox] 无法移除字段: ${op.field}`);

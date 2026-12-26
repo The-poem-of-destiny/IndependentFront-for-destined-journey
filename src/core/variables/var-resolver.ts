@@ -73,6 +73,12 @@ export function parseVarPath(path: string): { namespace: string; parts: string[]
   return { namespace: VAR_NAMESPACES.SYS, parts };
 }
 
+const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+function isPlainRecord(value: unknown): value is Record<string, any> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 // ========== 变量读写 ==========
 
 /** 安全获取嵌套值 */
@@ -80,6 +86,7 @@ export function getVar(variables: Record<string, any>, path: string): any {
   const parsed = parseVarPath(path);
   if (!parsed) return undefined;
 
+  if (!Object.prototype.hasOwnProperty.call(variables, parsed.namespace)) return undefined;
   const ns = variables[parsed.namespace];
   if (ns === undefined || ns === null) return undefined;
 
@@ -87,6 +94,7 @@ export function getVar(variables: Record<string, any>, path: string): any {
   for (const part of parsed.parts) {
     if (value === undefined || value === null) return undefined;
     if (typeof value !== 'object') return undefined;
+    if (!Object.prototype.hasOwnProperty.call(value, part)) return undefined;
     value = value[part];
   }
   return value;
@@ -99,15 +107,16 @@ export function setVar(
   value: any,
 ): Record<string, any> {
   const parsed = parseVarPath(path);
-  if (!parsed) return variables;
+  if (
+    !parsed ||
+    DANGEROUS_PATH_SEGMENTS.has(parsed.namespace) ||
+    parsed.parts.some((p) => DANGEROUS_PATH_SEGMENTS.has(p))
+  ) {
+    return variables;
+  }
 
   // 深拷贝
   const result = JSON.parse(JSON.stringify(variables));
-
-  // 确保命名空间存在
-  if (!result[parsed.namespace]) {
-    result[parsed.namespace] = {};
-  }
 
   if (parsed.parts.length === 0) {
     // 设置整个命名空间
@@ -115,10 +124,23 @@ export function setVar(
     return result;
   }
 
-  let current = result[parsed.namespace];
+  // 确保命名空间为纯对象（遇到原始值 / null / 数组时安全替换，不抛 TypeError 也不挂命名属性到数组）
+  if (
+    !Object.prototype.hasOwnProperty.call(result, parsed.namespace) ||
+    !isPlainRecord(result[parsed.namespace])
+  ) {
+    result[parsed.namespace] = {};
+  }
+
+  let current: any = result[parsed.namespace];
   for (let i = 0; i < parsed.parts.length - 1; i++) {
     const part = parsed.parts[i];
-    if (typeof current[part] !== 'object' || current[part] === null) {
+    const nextPart = parsed.parts[i + 1];
+    const existing = Object.prototype.hasOwnProperty.call(current, part)
+      ? current[part]
+      : undefined;
+    const keepArray = Array.isArray(existing) && ARRAY_INDEX_RE.test(nextPart);
+    if (!keepArray && !isPlainRecord(existing)) {
       current[part] = {};
     }
     current = current[part];
@@ -135,22 +157,49 @@ export function delVar(variables: Record<string, any>, path: string): Record<str
 
   const result = JSON.parse(JSON.stringify(variables));
 
-  if (!result[parsed.namespace]) return result;
+  if (
+    !Object.prototype.hasOwnProperty.call(result, parsed.namespace) ||
+    !result[parsed.namespace]
+  ) {
+    return result;
+  }
 
   if (parsed.parts.length === 0) {
     delete result[parsed.namespace];
     return result;
   }
 
-  let current = result[parsed.namespace];
-  for (let i = 0; i < parsed.parts.length - 1; i++) {
-    if (typeof current[parsed.parts[i]] !== 'object' || current[parsed.parts[i]] === null) {
-      return result;
-    }
-    current = current[parsed.parts[i]];
+  if (typeof result[parsed.namespace] !== 'object' || result[parsed.namespace] === null) {
+    return result;
   }
 
-  delete current[parsed.parts[parsed.parts.length - 1]];
+  let current = result[parsed.namespace];
+  for (let i = 0; i < parsed.parts.length - 1; i++) {
+    const part = parsed.parts[i];
+    if (
+      !Object.prototype.hasOwnProperty.call(current, part) ||
+      typeof current[part] !== 'object' ||
+      current[part] === null
+    ) {
+      return result;
+    }
+    current = current[part];
+  }
+
+  const leaf = parsed.parts[parsed.parts.length - 1];
+  if (Array.isArray(current)) {
+    if (ARRAY_INDEX_RE.test(leaf)) {
+      const idx = Number(leaf);
+      if (idx >= 0 && idx < current.length) {
+        current.splice(idx, 1);
+      }
+    }
+    return result;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(current, leaf)) {
+    delete current[leaf];
+  }
   return result;
 }
 
@@ -171,9 +220,44 @@ export function moveVar(
   fromPath: string,
   toPath: string,
 ): Record<string, any> {
+  const fromParsed = parseVarPath(fromPath);
+  const toParsed = parseVarPath(toPath);
+  if (!fromParsed || !toParsed) return variables;
+  const from = [fromParsed.namespace, ...fromParsed.parts];
+  const to = [toParsed.namespace, ...toParsed.parts];
+  if (from.includes('') || to.includes('')) return variables;
+  // 不能把值搬到自身或自己的子路径，也不能把数组的 length 当成可搬走的元素。
+  if (from.every((key, index) => key === to[index])) return variables;
   const value = getVar(variables, fromPath);
-  let result = delVar(variables, fromPath);
-  result = setVar(result, toPath, value);
+  if (value === undefined) return variables;
+  if (
+    from[from.length - 1] === 'length' &&
+    Array.isArray(getVar(variables, from.slice(0, -1).join('.')))
+  )
+    return variables;
+
+  // move 等价于先删除、再插入。目标下标按删除后的数组解释，验证失败时丢弃副本。
+  const result = delVar(variables, fromPath);
+  let parent = result;
+  for (const part of to.slice(0, -1)) {
+    if (Array.isArray(parent)) {
+      const index = Number(part);
+      if (!ARRAY_INDEX_RE.test(part) || index >= parent.length) return variables;
+      parent = parent[index];
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(parent, part)) parent[part] = {};
+      parent = parent[part];
+    }
+    if (!isPlainRecord(parent) && !Array.isArray(parent)) return variables;
+  }
+
+  const key = to[to.length - 1];
+  if (Array.isArray(parent)) {
+    if (key !== '-' && (!ARRAY_INDEX_RE.test(key) || Number(key) > parent.length)) return variables;
+    parent.splice(key === '-' ? parent.length : Number(key), 0, value);
+  } else {
+    parent[key] = value;
+  }
   return result;
 }
 

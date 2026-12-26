@@ -1001,6 +1001,19 @@ describe('isPendingStillValid —— 保洁与渲染共用的同一份判据', (
     expect(isPendingStillValid(entry, def, CTX, { currentDay: 6, offerTtlDays: 5 })).toBe(true);
     expect(isPendingStillValid(entry, def, CTX, { currentDay: 7, offerTtlDays: 5 })).toBe(false);
   });
+
+  it('调试强制入池（forced 且无 placeKey）即使 available 为假也保持有效，不被保洁误删', () => {
+    const gated = mtth('DebugGated', 30, {
+      available: { var: { path: 'sys.never_set', exists: true } },
+    });
+    const armed = armRandomEventForced(gated, {}, CTX, { currentDay: 3, saveSeed: SEED });
+    expect(armed).not.toBeNull();
+    expect(armed!.pending).toHaveLength(1);
+    expect(
+      isPendingStillValid(armed!.pending![0], gated, CTX, { currentDay: 3, offerTtlDays: 5 }),
+    ).toBe(true);
+    expect(prune([gated], armed!, 3)).toBeNull();
+  });
 });
 
 // ═══════════════════════════════════════════════════════════

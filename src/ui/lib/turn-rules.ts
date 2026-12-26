@@ -84,7 +84,10 @@ function isolate(quickJS: QuickJSWASMModule, source: string, pack: Pack) {
 }
 
 subscribePackRuntime(() => {
-  if (active && !current(active.pack)) {
+  if (
+    active &&
+    (!current(active.pack) || active.rules.protectedContent !== isProtectedContentInstalled())
+  ) {
     active.release();
     active = undefined;
   }
@@ -120,6 +123,7 @@ export async function loadReferenceRules(): Promise<ReplayRules> {
   const sandbox = isolate(quickJS, module, pack);
   const rules: ReplayRules = {
     ...data,
+    protectedContent: isProtectedContentInstalled(),
     creationEntries: creationEntries(pack.worldBooks),
     normalize: (stat) => sandbox.run('normalize', [stat]),
     apply: (stat, previous, { date, messageId, prompts }, seed, local = false) =>

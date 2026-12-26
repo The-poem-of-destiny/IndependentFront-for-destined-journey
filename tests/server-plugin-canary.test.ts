@@ -222,6 +222,19 @@ describe('金丝雀 WebSocket 握手处理器', () => {
     expect(store.hits([NONCE_B])).toEqual({ [NONCE_B]: false });
   });
 
+  it('独立服务关闭未知路径和无效自检握手，仅记录合法自检命中', async () => {
+    const store = createCanaryStore();
+    store.register([NONCE_A]);
+    server = createServer();
+    attachCanaryUpgradeHandler(server, store, 'standalone');
+    const port = await listen(server);
+    expect(await sendUpgrade(port, '/unknown')).toBe('closed');
+    expect(await sendUpgrade(port, '/api/plugins/__canary/bad')).toBe('closed');
+    expect(store.hits([NONCE_A])).toEqual({ [NONCE_A]: false });
+    expect(await sendUpgrade(port, '/api/plugins/__canary/' + NONCE_A)).toBe('closed');
+    expect(store.hits([NONCE_A])).toEqual({ [NONCE_A]: true });
+  });
+
   it('非金丝雀路径原样交给其他监听者，不销毁也不应答', async () => {
     const store = createCanaryStore();
     store.register([NONCE_A]);

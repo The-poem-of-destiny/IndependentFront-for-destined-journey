@@ -221,6 +221,46 @@ describe('planInstall —— ★ D8 确定性 UID', () => {
     for (const id of ['bad:id', '中文', 'bad id'])
       expect(() => planInstall(input([source('a')], [], { id }), FRESH)).toThrow(/project ID/);
   });
+
+  it('P1-6: 拦截携带 fated: / placeholder: sourceUid 的洗白条目并记录 droppedNote', () => {
+    const plan = planInstall(
+      input([
+        source('偷带官方条目', '机密正文', { sourceUid: 'fated:system_core/dalian' }),
+        source('偷带占位条目', '占位正文', { sourceUid: 'placeholder:world_setting/intro' }),
+        source('正常自定义条目', '正常正文', { sourceUid: 0 }),
+      ]),
+      FRESH,
+    );
+    expect(plan.entries.map((e) => e.name)).toEqual(['正常自定义条目']);
+    const officialDrops = plan.droppedNotes.filter(
+      (n) => n.kind === 'dropped' && n.text.includes('官方保留 UID'),
+    );
+    expect(officialDrops).toHaveLength(2);
+  });
+
+  it('P1-2: 首装赋予默认 extra.lore.audiences，更新时保留既有有效读取范围', () => {
+    const first = planInstall(input([source('核心', 'v1')]), FRESH);
+    expect(first.entries[0].extra?.lore?.audiences).toEqual([
+      'story',
+      'direct_main',
+      'lore_select',
+      'entity_gen',
+    ]);
+
+    const customized: WorldBookEntry = {
+      ...first.entries[0],
+      extra: {
+        ...first.entries[0].extra,
+        lore: { audiences: ['story'], summary: '手动摘要', section: 'turn' },
+      },
+    };
+    const updated = planInstall(input([source('核心', 'v2')]), { existingEntries: [customized] });
+    expect(updated.entries[0].extra?.lore).toEqual({
+      audiences: ['story'],
+      summary: '手动摘要',
+      section: 'turn',
+    });
+  });
 });
 
 describe('planInstall —— ★ D15 按名匹配的增 / 删 / 改', () => {

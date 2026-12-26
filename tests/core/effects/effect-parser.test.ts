@@ -208,6 +208,14 @@ describe('parseEffectDeclaration', () => {
     expect(result).toHaveLength(1);
     expect(result[0].key).toBe('hpRegen');
   });
+
+  it('支持中文全角冒号（：）分隔的效果声明', () => {
+    const result = parseEffectDeclaration('攻击力：+35，防御力：+15%，移速：-2');
+    expect(result).toHaveLength(3);
+    expect(result[0]).toMatchObject({ key: 'atk', value: 35, isPercentage: false });
+    expect(result[1]).toMatchObject({ key: 'def', value: 15, isPercentage: true });
+    expect(result[2]).toMatchObject({ key: 'moveSpeed', value: -2, isSubtractive: true });
+  });
 });
 
 // ========== normalizeEffectKey ==========

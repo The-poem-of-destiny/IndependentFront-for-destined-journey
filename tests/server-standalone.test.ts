@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Hono } from 'hono';
 import { OPAQUE_ORIGIN_ERROR } from '../server/app';
+import { createCanaryStore } from '../server/plugin-canary';
+import { buildWebApp } from '../server/web-app';
 import {
   buildStandaloneApp,
   ENGINE_VERSION_HEADER,
@@ -269,5 +271,49 @@ describe('probeExistingInstance', () => {
         'foreign',
       );
     }
+  });
+});
+
+describe('便携版与公网后端：插件金丝雀路由与共享 CanaryStore', () => {
+  it('standalone 允许沙盒 Origin: null 访问金丝雀路径并记入共享 CanaryStore，但仍拦截普通 /api/*', async () => {
+    const canaryStore = createCanaryStore();
+    const nonce = 'canary_nonce_12345678';
+    expect(canaryStore.register([nonce])).toBe(true);
+
+    const standalone = buildStandaloneApp({
+      webRoot,
+      engineVersion: ENGINE_VERSION,
+      canaryStore,
+    });
+
+    const blocked = await standalone.request(`${STANDALONE_ORIGIN}/api/status`, {
+      headers: { Origin: 'null' },
+    });
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toEqual({ error: OPAQUE_ORIGIN_ERROR });
+
+    const allowed = await standalone.request(`${STANDALONE_ORIGIN}/api/plugins/__canary/${nonce}`, {
+      headers: { Origin: 'null' },
+    });
+    expect(allowed.status).toBe(204);
+    expect(canaryStore.hits([nonce])).toEqual({ [nonce]: true });
+  });
+
+  it('web-app 支持注入共享 CanaryStore，与 WebSocket upgrade 处理器共用命中记录', async () => {
+    const canaryStore = createCanaryStore();
+    const nonce = 'web_canary_nonce_987654';
+    expect(canaryStore.register([nonce])).toBe(true);
+
+    const webApp = buildWebApp({
+      engineVersion: ENGINE_VERSION,
+      publicDeployMode: true,
+      canaryStore,
+    });
+
+    const res = await webApp.request(`https://play.example.com/api/plugins/__canary/${nonce}`, {
+      headers: { Origin: 'null' },
+    });
+    expect(res.status).toBe(204);
+    expect(canaryStore.hits([nonce])).toEqual({ [nonce]: true });
   });
 });

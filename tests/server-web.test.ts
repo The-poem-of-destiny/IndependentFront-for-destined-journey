@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWebApp, buildWebAppFromConfig, parseWebServerConfig } from '../server/web-app';
 import { PUBLIC_PROXY_DISABLED_ERROR } from '../server/app';
+import { createCanaryStore } from '../server/plugin-canary';
 import {
   createRemoteProxyAuth,
   createSessionSecretProxyAuth,
@@ -61,6 +62,28 @@ describe('parseWebServerConfig', () => {
     expect(config.proxyEnabled).toBe(false);
     expect(config.corsAllowedOrigins).toEqual([]);
     expect(config.proxyAuthMode).toBe('none');
+  });
+
+  it('关闭代理转发时，自检仍使用独立 Web 服务的 TRUST_PROXY 和真实连接信息', async () => {
+    const first = 'registerFirstNonce';
+    const second = 'registerOtherNonce';
+    for (const enabled of [false, true]) {
+      const app = buildWebAppFromConfig(
+        parseWebServerConfig({ TRUST_PROXY: String(enabled) }),
+        'test',
+        {
+          canaryStore: createCanaryStore({ maxNoncesPerBucket: 1 }),
+        },
+      );
+      const send = (nonce: string, ip: string) =>
+        app.request(
+          '/api/plugins/__selfcheck/register?n=' + nonce,
+          { headers: { 'Sec-Fetch-Site': 'same-origin', 'X-Real-IP': ip } },
+          { incoming: { socket: { remoteAddress: '192.0.2.1' } } },
+        );
+      expect((await send(first, '203.0.113.1')).status).toBe(200);
+      expect((await send(second, '203.0.113.2')).status).toBe(enabled ? 200 : 400);
+    }
   });
 
   it('公网模式禁止 CORS_ALLOWED_ORIGINS=*，开启转发但缺鉴权时 fail-fast', () => {
@@ -404,5 +427,74 @@ describe('公网显式开启兜底转发态（鉴权 + 限流）', () => {
     const third = limiter.acquire('user:1');
     expect(third.allowed).toBe(true);
     if (third.allowed) third.release();
+  });
+
+  it('P2-7: 未启用 trustProxy 时忽略伪造 X-Forwarded-For；启用 trustProxy 时取可信右侧跳；活跃桶饱和时 fail-closed 不驱逐合法桶', async () => {
+    const { buildHonoApp } = await import('../server/app');
+
+    // 1) 默认 trustProxy=false：轮换伪造 X-Forwarded-For 仍命中同一桶，第 3 次被 429 拦截
+    const untrusted = buildHonoApp({
+      publicDeployMode: true,
+      proxyEnabled: true,
+      proxyRateLimiter: new ProxyRateLimiter({ maxRequestsPerMinute: 2, maxConcurrent: 4 }),
+    });
+    for (const fakeIp of ['198.51.100.1', '198.51.100.2']) {
+      const res = await untrusted.request('/api/models', {
+        headers: {
+          'X-Forwarded-For': fakeIp,
+          'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+        },
+      });
+      expect(res.status).toBe(403);
+      await res.text();
+    }
+    const blocked = await untrusted.request('/api/models', {
+      headers: {
+        'X-Forwarded-For': '198.51.100.3',
+        'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+      },
+    });
+    expect(blocked.status).toBe(429);
+
+    // 2) 显式 trustProxy=true（1 跳反代）：客户端在左侧伪造不同 IP 但右侧真实反代 IP 相同，仍归入同一限流桶
+    const trusted = buildHonoApp({
+      publicDeployMode: true,
+      proxyEnabled: true,
+      trustProxy: true,
+      proxyRateLimiter: new ProxyRateLimiter({ maxRequestsPerMinute: 2, maxConcurrent: 4 }),
+    });
+    for (const spoofedPrefix of ['1.1.1.1', '2.2.2.2']) {
+      const res = await trusted.request('/api/models', {
+        headers: {
+          'X-Forwarded-For': `${spoofedPrefix}, 203.0.113.10`,
+          'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+        },
+      });
+      expect(res.status).toBe(403);
+      await res.text();
+    }
+    const sameClientBlocked = await trusted.request('/api/models', {
+      headers: {
+        'X-Forwarded-For': '3.3.3.3, 203.0.113.10',
+        'X-Target-Base-URL': 'http://127.0.0.1:11434/v1',
+      },
+    });
+    expect(sameClientBlocked.status).toBe(429);
+
+    // 3) ProxyRateLimiter 活跃桶饱和时对未知新主体 fail-closed，且不驱逐已有活跃桶计数
+    const smallLimiter = new ProxyRateLimiter({
+      maxRequestsPerMinute: 1,
+      maxConcurrent: 2,
+      maxBuckets: 2,
+    });
+    const u1 = smallLimiter.acquire('ip:a');
+    expect(u1.allowed).toBe(true);
+    if (u1.allowed) u1.release();
+    const u2 = smallLimiter.acquire('ip:b');
+    expect(u2.allowed).toBe(true);
+    if (u2.allowed) u2.release();
+    // 桶已满：新主体 c 被拒，且 a 的计数未被驱逐（仍处于限流状态）
+    expect(smallLimiter.acquire('ip:c')).toMatchObject({ allowed: false, reason: 'rate_limit' });
+    expect(smallLimiter.acquire('ip:a')).toMatchObject({ allowed: false, reason: 'rate_limit' });
   });
 });

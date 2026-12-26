@@ -16,12 +16,14 @@
  *    设置对象序列化进 localStorage，写回去等于把刚搬出来的容量又塞回配额里。
  */
 import { defineStore } from 'pinia';
-import { ref, watch, onScopeDispose } from 'vue';
+import { computed, ref, watch, onScopeDispose } from 'vue';
 import {
   getActivePackPayload,
   getPackRuntimeRevision,
+  isProtectedContentInstalled,
   subscribePackRuntime,
 } from '@engine/content/pack-runtime';
+import { isWorkshopBeautifierRuleId } from '@engine/content/pack-policy-runtime';
 import { getDatabase } from '@engine/persistence/database';
 import { loadPresetRules, mergeRules, normalizeRuleRuntime } from '@engine/story/beautifier';
 import { getPackRules } from '@engine/content/content-source';
@@ -47,13 +49,25 @@ function toRow(rule: BeautifierRule): BeautifierRule {
 }
 
 export const useBeautifierStore = defineStore('beautifier', () => {
-  /** 用户自定义规则 —— Dexie 的响应式投影 */
-  const userRules = ref<BeautifierRule[]>([]);
+  /** 用户自定义规则（含已装工坊规则）—— Dexie 的响应式投影 */
+  const diskUserRules = ref<BeautifierRule[]>([]);
+  const protectedLocked = ref(isProtectedContentInstalled() && !getActivePackPayload());
+  /** 对外暴露的用户规则列表：受保护包处于锁包态时隐藏工坊安装规则（workshop-rule:*；保留可写 computed 兼容测试直写） */
+  const userRules = computed<BeautifierRule[]>({
+    get: () =>
+      protectedLocked.value
+        ? diskUserRules.value.filter((r) => !isWorkshopBeautifierRuleId(r.id))
+        : diskUserRules.value,
+    set: (next) => {
+      diskUserRules.value = next;
+    },
+  });
   /** 内置预设规则 —— 纯内存派生缓存，**不持久化** */
   const presetRules = ref<BeautifierRule[]>([]);
   let rulesPayload = getActivePackPayload();
   onScopeDispose(
     subscribePackRuntime(() => {
+      protectedLocked.value = isProtectedContentInstalled() && !getActivePackPayload();
       const next = getActivePackPayload();
       if (next !== rulesPayload) {
         rulesPayload = next;
@@ -120,7 +134,7 @@ export const useBeautifierStore = defineStore('beautifier', () => {
   /** 从 Dexie 读全表填 ref */
   async function hydrate(): Promise<void> {
     try {
-      userRules.value = await getDatabase().beautifierRules.toArray();
+      diskUserRules.value = await getDatabase().beautifierRules.toArray();
     } catch {
       // IndexedDB 不可用 → 留空数组，美化退化为「只有预设规则」，不阻断渲染
     }
@@ -183,10 +197,15 @@ export const useBeautifierStore = defineStore('beautifier', () => {
           packRules !== undefined
             ? (packRules as BeautifierRule[]).map((r) => normalizeRuleRuntime(r as any))
             : (fallback ?? []);
-        // 以下只在采纳轮执行。覆盖列表语义迁移：认得出出厂默认值才能做，所以挂在预设加载之后。
-        // 内部有标志位，重复调用是空转。
+        // 以下只在采纳轮执行。覆盖列表语义迁移：受保护包处于未解锁锁包态时只拿到占位规则，
+        // 不可提前置位迁移并误删真实内容包的内置覆盖；仅在无受保护包或已真实解锁时执行。
         const settingsStore = useSettingsStore();
-        if (pruneLegacyBuiltinOverrides(settingsStore.settings, preset)) settingsStore.saveNow();
+        if (
+          (!isProtectedContentInstalled() || !!getActivePackPayload()) &&
+          pruneLegacyBuiltinOverrides(settingsStore.settings, preset)
+        ) {
+          settingsStore.saveNow();
+        }
         const merged = mergeRules(
           preset,
           userRules.value,
@@ -216,9 +235,9 @@ export const useBeautifierStore = defineStore('beautifier', () => {
   async function upsertRule(rule: BeautifierRule): Promise<void> {
     const row = toRow(rule);
     await getDatabase().beautifierRules.put(row);
-    const idx = userRules.value.findIndex((r) => r.id === row.id);
-    if (idx >= 0) userRules.value[idx] = row;
-    else userRules.value.push(row);
+    const idx = diskUserRules.value.findIndex((r) => r.id === row.id);
+    if (idx >= 0) diskUserRules.value[idx] = row;
+    else diskUserRules.value.push(row);
   }
 
   /** 批量新增或覆盖（导入 / 工坊安装用） */
@@ -228,9 +247,9 @@ export const useBeautifierStore = defineStore('beautifier', () => {
     await getDatabase().beautifierRules.bulkPut(rows);
     afterCommit(() => {
       for (const row of rows) {
-        const idx = userRules.value.findIndex((r) => r.id === row.id);
-        if (idx >= 0) userRules.value[idx] = row;
-        else userRules.value.push(row);
+        const idx = diskUserRules.value.findIndex((r) => r.id === row.id);
+        if (idx >= 0) diskUserRules.value[idx] = row;
+        else diskUserRules.value.push(row);
       }
     });
   }
@@ -238,24 +257,28 @@ export const useBeautifierStore = defineStore('beautifier', () => {
   async function deleteRule(id: string): Promise<void> {
     await getDatabase().beautifierRules.delete(id);
     afterCommit(() => {
-      userRules.value = userRules.value.filter((r) => r.id !== id);
+      diskUserRules.value = diskUserRules.value.filter((r) => r.id !== id);
     });
   }
 
-  /** 整表替换（设置页导入一个「裸数组」格式的规则文件时用） */
+  /** 整表替换用户规则（保留已安装的创意工坊规则，避免破坏三表一致性） */
   async function replaceAllRules(list: BeautifierRule[]): Promise<void> {
     const rows = list.map(toRow);
     const db = getDatabase();
+    let preservedWorkshop: BeautifierRule[] = [];
     await db.transaction('rw', db.beautifierRules, async () => {
+      const existing = await db.beautifierRules.toArray();
+      preservedWorkshop = existing.filter((r) => isWorkshopBeautifierRuleId(r.id));
       await db.beautifierRules.clear();
-      if (rows.length > 0) await db.beautifierRules.bulkPut(rows);
+      const next = [...preservedWorkshop, ...rows];
+      if (next.length > 0) await db.beautifierRules.bulkPut(next);
     });
-    userRules.value = rows;
+    diskUserRules.value = [...preservedWorkshop, ...rows];
   }
 
   /** 翻转单条用户规则的启用位（设置页开关） */
   async function toggleRule(id: string): Promise<void> {
-    const rule = userRules.value.find((r) => r.id === id);
+    const rule = diskUserRules.value.find((r) => r.id === id);
     if (!rule) return;
     await upsertRule({ ...rule, enabled: !rule.enabled });
   }

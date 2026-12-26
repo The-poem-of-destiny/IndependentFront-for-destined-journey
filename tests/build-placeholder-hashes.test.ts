@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import {
   BEAUTIFIER_FILE,
   DEFAULT_INPUT_DIR,
+  EXPECTED_SECTION_FILES,
   PLACEHOLDER_VERSION,
   PRESET_FILE,
   buildPlaceholderManifest,
@@ -249,10 +250,18 @@ describe('buildPlaceholderManifest', () => {
     expect(skipped.some((s) => s.startsWith('content/catalog.json'))).toBe(true);
   });
 
-  it('bySection 按目录扫：清单外的新占位件也自动进清单', () => {
+  it('bySection 按目录扫：清单外的新占位件也自动进清单，且 EXPECTED_SECTION_FILES 覆盖新增五份占位件', () => {
+    for (const expected of [
+      'defaults/audio-manifest.json',
+      'content/characters.json',
+      'content/map-pack.json',
+      'content/random-events.json',
+      'content/remote-assets.json',
+    ]) {
+      expect(EXPECTED_SECTION_FILES).toContain(expected);
+    }
     const fs = memoryFs({
       '/in/worldbooks/a.json': bookJson,
-      // EXPECTED_SECTION_FILES 里没有这两个 —— 目录扫描照样收
       '/in/defaults/audio-manifest.json': '[]',
       '/in/content/某个将来才有的件.json': JSON.stringify({ a: 1 }),
     });

@@ -23,6 +23,20 @@ function bagOf(floor: Scope, notes: Row, id: string) {
 function queueOf(notes: Row) {
   return Array.isArray(notes.pluginNotes) ? notes.pluginNotes.map(row) : [];
 }
+function archiveOf(notes: Row) {
+  return Array.isArray(notes.pluginNotesArchive) ? notes.pluginNotesArchive.map(row) : [];
+}
+function isConsumedOnBranch(entry: Row, allowed: ReadonlySet<string>) {
+  return (
+    Array.isArray(entry.consumedBy) &&
+    entry.consumedBy.some((cid) => typeof cid === 'string' && allowed.has(cid))
+  );
+}
+function activeBranchNotes(notes: Row, allowed: ReadonlySet<string>) {
+  const active = queueOf(notes);
+  const restored = archiveOf(notes).filter((entry) => !isConsumedOnBranch(entry, allowed));
+  return [...active, ...restored];
+}
 
 /** 不信任备份里的插件名和权限，只从本机已确认的安装记录取。 */
 export function floorPluginInputs(
@@ -38,27 +52,29 @@ export function floorPluginInputs(
       ? [{ pluginName: manifest.name, text }]
       : [];
   });
-  const notes = queueOf(floor.notes).flatMap(({ id, pluginId, floorId, text }) => {
-    if (
-      typeof id !== 'string' ||
-      !id ||
-      typeof floorId !== 'string' ||
-      !allowed.has(floorId) ||
-      ids.has(id) ||
-      ids.size >= PLUGIN_LIMITS.noteQueue
-    )
-      return [];
-    const record = records.find(({ id }) => id === pluginId);
-    if (
-      !record?.manifest.capabilities.ai.includes('note') ||
-      typeof text !== 'string' ||
-      !text.trim()
-    )
-      return [];
-    ids.add(id);
-    selected.push({ id, pluginId: record.id, text });
-    return [{ pluginName: record.manifest.name, text }];
-  });
+  const notes = activeBranchNotes(floor.notes, allowed).flatMap(
+    ({ id, pluginId, floorId, text }) => {
+      if (
+        typeof id !== 'string' ||
+        !id ||
+        typeof floorId !== 'string' ||
+        !allowed.has(floorId) ||
+        ids.has(id) ||
+        ids.size >= PLUGIN_LIMITS.noteQueue
+      )
+        return [];
+      const record = records.find(({ id }) => id === pluginId);
+      if (
+        !record?.manifest.capabilities.ai.includes('note') ||
+        typeof text !== 'string' ||
+        !text.trim()
+      )
+        return [];
+      ids.add(id);
+      selected.push({ id, pluginId: record.id, text });
+      return [{ pluginName: record.manifest.name, text }];
+    },
+  );
   return { notes, contexts, selected };
 }
 
@@ -94,7 +110,20 @@ export function floorPluginStorage(
     if (new TextEncoder().encode(JSON.stringify(bag)).byteLength > PLUGIN_LIMITS.saveBagBytes)
       return { ok: false, code: 'QUOTA', message: '插件存档空间不足' };
     const data = row(notes.pluginData);
-    notes.pluginData = { ...data, [id]: { ...row(data[id]), [floor.floorId]: bag } };
+    const versions = { ...row(data[id]) };
+    // 若当前楼层已有子楼层（回退至公共祖先楼），先把旧快照下沉给尚未独立落快照的直系子楼，
+    // 防止在祖先楼上无 commit 写入 KV/context 污染其他历史分支。
+    const children = (floor.view?.floors ?? []).filter((entry) => entry.parentId === floor.floorId);
+    if (children.length) {
+      const prev = bagOf(floor, notes, id);
+      for (const child of children) {
+        if (!Object.prototype.hasOwnProperty.call(versions, child.id)) {
+          versions[child.id] = JSON.parse(JSON.stringify(prev));
+        }
+      }
+    }
+    versions[floor.floorId] = bag;
+    notes.pluginData = { ...data, [id]: versions };
     return { ok: true };
   }
   return {
@@ -126,8 +155,9 @@ export function floorPluginStorage(
         const ids = new Set(branch(floor));
         if (
           text.length > PLUGIN_LIMITS.noteChars ||
-          queue.filter((entry) => typeof entry.floorId === 'string' && ids.has(entry.floorId))
-            .length >= PLUGIN_LIMITS.noteQueue
+          activeBranchNotes(notes, ids).filter(
+            (entry) => typeof entry.floorId === 'string' && ids.has(entry.floorId),
+          ).length >= PLUGIN_LIMITS.noteQueue
         )
           return { ok: false, code: 'QUOTA', message: '告知过长或待告知队列已满' };
         const item = {

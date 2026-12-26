@@ -1,10 +1,35 @@
 import { shallowRef } from 'vue';
 import { resolveBffUrl } from '@engine/api/bff-base';
-import type { DiscordAuthSession, PackKeyLease } from '@engine/types/types-pack-auth';
+import type {
+  DiscordAuthSession,
+  PackKeyLease,
+  EncryptedPackEnvelope,
+} from '@engine/types/types-pack-auth';
+import {
+  cacheOfflineLease,
+  LEASE_POINTER,
+  readOfflineLease,
+  revokePackKeyLease,
+  sealPackKeyLease,
+} from './pack-crypto';
 
 const SESSION_KEY = 'poem_discord_auth_v1';
-const LEASE_KEY = 'poem_discord_pack_lease_v1';
+/** 仅用于清理历史遗留的持久化明文租约键，绝不再向 localStorage 写入密钥材料。 */
+const LEGACY_LEASE_KEY = 'poem_discord_pack_lease_v1';
 const CLOCK_KEY = 'poem_pack_clock_guard_v1';
+
+function scrubLegacyLeaseStorage(): void {
+  try {
+    localStorage.removeItem(LEGACY_LEASE_KEY);
+  } catch {
+    /* 清理遗留键失败不影响内存隔离 */
+  }
+}
+
+function isHtmlContentType(headers?: Pick<Headers, 'get'>): boolean {
+  const ct = headers?.get('content-type')?.toLowerCase() ?? '';
+  return ct.includes('text/html') || ct.includes('application/xhtml+xml');
+}
 function stored(key: string): unknown {
   try {
     return JSON.parse(localStorage.getItem(key) || 'null');
@@ -64,9 +89,8 @@ export const discordSession = shallowRef<DiscordAuthSession | null>(
 );
 export const discordKeyLease = shallowRef<PackKeyLease | null>(null);
 export const discordAuthRevision = shallowRef(0);
-const initialLease = stored(LEASE_KEY);
-if (initialLease && typeof initialLease === 'object')
-  discordKeyLease.value = initialLease as PackKeyLease;
+// 启动时立即清除任何历史版本遗留在 localStorage 中的裸租约键
+scrubLegacyLeaseStorage();
 
 const initialClock = stored(CLOCK_KEY) as { clockOffset?: number; maxObservedTime?: number } | null;
 let clockOffset = Number.isFinite(initialClock?.clockOffset) ? initialClock!.clockOffset! : 0;
@@ -134,6 +158,14 @@ export function saveDiscordSession(
       /* Logout must still clear memory. */
     }
   }
+  if (
+    previous &&
+    (previous.user.id !== session?.user.id ||
+      previous.serverUrl !== session?.serverUrl ||
+      !session.access.eligible)
+  ) {
+    void savePackKeyLease(null);
+  }
   discordSession.value = session;
   if (
     forceRevision ||
@@ -143,40 +175,69 @@ export function saveDiscordSession(
   )
     discordAuthRevision.value++;
 }
-export function savePackKeyLease(lease: PackKeyLease | null): void {
-  if (lease) localStorage.setItem(LEASE_KEY, JSON.stringify(lease));
-  else {
-    try {
-      localStorage.removeItem(LEASE_KEY);
-    } catch {
-      /* Clear in-memory keys regardless. */
-    }
+export function savePackKeyLease(lease: PackKeyLease | null): Promise<void> {
+  const previous = discordKeyLease.value;
+  if (previous && previous !== lease) {
+    revokePackKeyLease(previous);
   }
-  discordKeyLease.value = lease;
+  scrubLegacyLeaseStorage();
+  discordKeyLease.value = lease ? sealPackKeyLease(lease) : null;
+  return cacheOfflineLease(discordKeyLease.value, discordSession.value);
+}
+
+/** 仅在同一登录上下文中恢复，异步读库期间切换账号、撤销或续期均使旧结果失效。 */
+export async function restorePackKeyLease(envelope: EncryptedPackEnvelope): Promise<void> {
+  if (discordKeyLease.value) return;
+  const revision = discordAuthRevision.value;
+  const lease = await readOfflineLease(envelope, discordSession.value, effectivePackNow());
+  if (lease && revision === discordAuthRevision.value && !discordKeyLease.value)
+    discordKeyLease.value = lease;
 }
 export function clearDiscordSession(): void {
   cancelLogin?.();
-  savePackKeyLease(null);
+  if (!discordSession.value) void savePackKeyLease(null);
   saveDiscordSession(null, true);
 }
 export function initializeDiscordAuthClient(): void {
   if (storageListening || typeof window === 'undefined') return;
   storageListening = true;
+  scrubLegacyLeaseStorage();
   window.addEventListener('storage', (event) => {
     if (event.key === SESSION_KEY || event.key === null) {
       const previous = discordSession.value;
       const next = parseSession(stored(SESSION_KEY));
       discordSession.value = next;
-      discordKeyLease.value = stored(LEASE_KEY) as PackKeyLease | null;
-      if (
+      const changed =
         previous?.user.id !== next?.user.id ||
         previous?.access.eligible !== next?.access.eligible ||
-        previous?.serverUrl !== next?.serverUrl
-      )
-        discordAuthRevision.value++;
-    } else if (event.key === LEASE_KEY)
-      discordKeyLease.value = stored(LEASE_KEY) as PackKeyLease | null;
-    else if (event.key === CLOCK_KEY) {
+        previous?.serverUrl !== next?.serverUrl;
+      if (!next || changed) {
+        // 来源页已替换或撤销共享缓存，其他标签页只释放自身的旧句柄。
+        revokePackKeyLease(discordKeyLease.value);
+        discordKeyLease.value = null;
+      }
+      if (changed) discordAuthRevision.value++;
+    } else if (event.key === LEASE_POINTER) {
+      if (!event.newValue) {
+        revokePackKeyLease(discordKeyLease.value);
+        discordKeyLease.value = null;
+      } else {
+        const revision = discordAuthRevision.value;
+        const previous = discordKeyLease.value;
+        void readOfflineLease(undefined, discordSession.value, effectivePackNow()).then((lease) => {
+          if (
+            !lease ||
+            revision !== discordAuthRevision.value ||
+            previous !== discordKeyLease.value
+          )
+            return;
+          revokePackKeyLease(previous);
+          discordKeyLease.value = lease;
+        });
+      }
+    } else if (event.key === LEGACY_LEASE_KEY) {
+      scrubLegacyLeaseStorage();
+    } else if (event.key === CLOCK_KEY) {
       const clock = stored(CLOCK_KEY) as { maxObservedTime?: number } | null;
       if (Number.isFinite(clock?.maxObservedTime))
         maxObservedTime = Math.max(maxObservedTime, clock!.maxObservedTime!);
@@ -192,10 +253,24 @@ async function resolvePackServerUrl(fetchImpl: PackClientFetch = fetch): Promise
     cache: 'no-store',
     signal: AbortSignal.timeout(10000),
   });
-  const body = record(await response.json());
+  if (isHtmlContentType(response.headers)) {
+    throw new Error(
+      '内容中心服配置接口返回了 HTML 页面，请检查反代路由或 VITE_BFF_BASE_URL / VITE_PACK_SERVER_URL 配置',
+    );
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = record(await response.json());
+  } catch {
+    throw new Error(
+      '内容中心服配置接口返回了无效 JSON，请检查反代路由或 VITE_BFF_BASE_URL / VITE_PACK_SERVER_URL 配置',
+    );
+  }
   if (!response.ok || typeof body.serverUrl !== 'string' || !body.serverUrl)
     throw new Error(
-      '尚未配置内容中心服，请设置 POEM_PACK_SERVER_URL（静态部署使用 VITE_PACK_SERVER_URL）',
+      typeof body.error === 'string' && body.error
+        ? body.error
+        : '尚未配置内容中心服，请设置 POEM_PACK_SERVER_URL（静态部署使用 VITE_PACK_SERVER_URL）',
     );
   return serverOrigin(body.serverUrl);
 }
@@ -250,14 +325,25 @@ export function authenticatedPackRequest(
     const url = direct
       ? `${session.serverUrl}/api/v1/${remotePath}`
       : resolveBffUrl(playtest ? `/api/${path}` : `/api/content-pack/${path}`);
+    const method =
+      body === undefined && ['latest', 'blob', 'playtest/config'].includes(path) ? 'GET' : 'POST';
     const response = await fetchImpl(url, {
-      method:
-        body === undefined && ['latest', 'blob', 'playtest/config'].includes(path) ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' },
+      method,
+      headers:
+        method === 'POST'
+          ? { Authorization: `Bearer ${session.token}`, 'Content-Type': 'application/json' }
+          : { Authorization: `Bearer ${session.token}` },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store',
       signal: AbortSignal.timeout(30000),
     });
+    if (response.ok && isHtmlContentType(response.headers)) {
+      throw new PackApiError(
+        502,
+        'INVALID_RESPONSE',
+        '内容中心服接口返回了 HTML 页面，请检查反代路由或 VITE_PACK_SERVER_URL 配置',
+      );
+    }
     let result: Record<string, unknown>;
     try {
       result = record(await response.json());
@@ -268,6 +354,13 @@ export function authenticatedPackRequest(
       }
       if (response.status === 413) {
         throw new PackApiError(413, 'REQUEST_TOO_LARGE', '请求体超过大小限制');
+      }
+      if (isHtmlContentType(response.headers)) {
+        throw new PackApiError(
+          502,
+          'INVALID_RESPONSE',
+          '内容中心服接口返回了 HTML 页面，请检查反代路由或 VITE_PACK_SERVER_URL 配置',
+        );
       }
       throw new PackApiError(502, 'INVALID_RESPONSE', '内容中心服返回无效响应');
     }
@@ -297,7 +390,6 @@ export function authenticatedPackRequest(
         response.status === 403 &&
         ['NOT_IN_GUILD', 'MISSING_REQUIRED_ROLE', 'USER_BLOCKED'].includes(code)
       ) {
-        savePackKeyLease(null);
         saveDiscordSession({
           ...currentSession,
           access: {
@@ -372,7 +464,7 @@ export function loginDiscord(): Promise<void> {
   // Open synchronously in the click handler, before any asynchronous configuration lookup.
   const popup = window.open('about:blank', '_blank', 'popup,width=520,height=760');
   if (!popup) return Promise.reject(new Error('登录弹窗被拦截，请允许此站点打开弹窗'));
-  clearDiscordSession();
+  // 在新会话校验通过前保留现有登录。关闭弹窗或配置错误不能触发工坊清理。
   const attemptId = crypto.randomUUID();
   const revision = discordAuthRevision.value;
   loginTask = (async () => {

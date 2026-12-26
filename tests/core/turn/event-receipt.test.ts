@@ -58,7 +58,7 @@ it('编年史的引文不算事件回执，重复回执只结算一次', () => {
 });
 
 it('事件日期沿用楼层公历，跳过不存在的日期', () => {
-  const day = (value: string) => floorEventDay(floorTime(value + '-星期日-8:00')!);
+  const day = (value: string) => floorEventDay(floorTime(value + '-星期日-8:00'));
   expect(day('488年-2月-29日')).toBe(59);
   expect(day('488年-3月-1日')).toBe(60);
   expect(day('489年-2月-29日')).toBeUndefined();

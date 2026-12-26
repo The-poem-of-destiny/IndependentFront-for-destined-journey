@@ -500,44 +500,69 @@ function requireUnit(state: CombatState, name: unknown): string {
   return key;
 }
 
+function finiteArg(value: unknown, fallback: number, label: string): number {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === 'boolean' || (typeof value === 'string' && value.trim() === '')) {
+    throw new Error(`${label} 必须是有限数值`);
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    throw new Error(`${label} 必须是有限数值，收到 "${String(value)}"`);
+  }
+  return num;
+}
+
 function calcDamageArgs(args: Record<string, any>): ToolResult {
   const damageType = (args.damageType ?? '物理') as DamageType;
   if (!DAMAGE_TYPES.includes(damageType)) {
     throw new Error(`calc_damage: 未知伤害类型 "${String(args.damageType)}"`);
   }
   const breakdown = runDamagePipeline({
-    relevantAttribute: Number(args.relevantAttribute ?? 0),
-    attackerTier: Number(args.attackerTier ?? 1),
-    skillPower: Number(args.skillPower ?? 0),
-    weaponAtk: Number(args.weaponAtk ?? 0),
-    multiHitCount: Number(args.multiHitCount ?? 1),
-    defenderDefense: Number(args.defenderDefense ?? 0),
-    penetrationRate: Number(args.penetrationRate ?? 0),
+    relevantAttribute: finiteArg(args.relevantAttribute, 0, 'calc_damage.relevantAttribute'),
+    attackerTier: finiteArg(args.attackerTier, 1, 'calc_damage.attackerTier'),
+    skillPower: finiteArg(args.skillPower, 0, 'calc_damage.skillPower'),
+    weaponAtk: finiteArg(args.weaponAtk, 0, 'calc_damage.weaponAtk'),
+    multiHitCount: finiteArg(args.multiHitCount, 1, 'calc_damage.multiHitCount'),
+    defenderDefense: finiteArg(args.defenderDefense, 0, 'calc_damage.defenderDefense'),
+    penetrationRate: finiteArg(args.penetrationRate, 0, 'calc_damage.penetrationRate'),
     damageType,
     defenderAttributes: {
-      str: Number(args.defenderAttributes?.str ?? 0),
-      dex: Number(args.defenderAttributes?.dex ?? 0),
-      con: Number(args.defenderAttributes?.con ?? 0),
-      int: Number(args.defenderAttributes?.int ?? 0),
-      spi: Number(args.defenderAttributes?.spi ?? 0),
+      str: finiteArg(args.defenderAttributes?.str, 0, 'calc_damage.defenderAttributes.str'),
+      dex: finiteArg(args.defenderAttributes?.dex, 0, 'calc_damage.defenderAttributes.dex'),
+      con: finiteArg(args.defenderAttributes?.con, 0, 'calc_damage.defenderAttributes.con'),
+      int: finiteArg(args.defenderAttributes?.int, 0, 'calc_damage.defenderAttributes.int'),
+      spi: finiteArg(args.defenderAttributes?.spi, 0, 'calc_damage.defenderAttributes.spi'),
     },
-    ratingCoefficient: Number(args.ratingCoefficient ?? 1),
-    intentionCoefficient: Number(args.intentionCoefficient ?? 1),
-    drRate: Number(args.drRate ?? 0),
+    ratingCoefficient: finiteArg(args.ratingCoefficient, 1, 'calc_damage.ratingCoefficient'),
+    intentionCoefficient: finiteArg(
+      args.intentionCoefficient,
+      1,
+      'calc_damage.intentionCoefficient',
+    ),
+    drRate: finiteArg(args.drRate, 0, 'calc_damage.drRate'),
     isClusterTarget: Boolean(args.isClusterTarget),
-    currentHp: Number(args.currentHp ?? 0),
-    fixedDamageBonus: Number(args.fixedDamageBonus ?? 0),
+    currentHp: finiteArg(args.currentHp, 0, 'calc_damage.currentHp'),
+    fixedDamageBonus: finiteArg(args.fixedDamageBonus, 0, 'calc_damage.fixedDamageBonus'),
   });
   return { ...breakdown } as ToolResult;
 }
 
 function calcInitiativeArgs(args: Record<string, any>): ToolResult {
+  const speedModifiers = Array.isArray(args.speedModifiers)
+    ? args.speedModifiers.map((v, i) => finiteArg(v, 0, `calc_initiative.speedModifiers[${i}]`))
+    : [];
   const participant: CombatParticipant = {
     characterId: args.name ? String(args.name) : '',
     name: args.name ? String(args.name) : '',
-    tier: Number(args.tier ?? 1),
-    level: Number(args.level ?? 1),
-    attributes: { str: 0, dex: Number(args.dex ?? 0), con: 0, int: 0, spi: 0 },
+    tier: finiteArg(args.tier, 1, 'calc_initiative.tier'),
+    level: finiteArg(args.level, 1, 'calc_initiative.level'),
+    attributes: {
+      str: 0,
+      dex: finiteArg(args.dex, 0, 'calc_initiative.dex'),
+      con: 0,
+      int: 0,
+      spi: 0,
+    },
     hp: 0,
     maxHp: 0,
     mp: 0,
@@ -549,8 +574,12 @@ function calcInitiativeArgs(args: Record<string, any>): ToolResult {
     penetration: 0,
     hitBonus: 0,
     dodgeBonus: 0,
-    speedModifiers: Array.isArray(args.speedModifiers) ? args.speedModifiers.map(Number) : [],
-    fixedInitiativeBonus: Number(args.fixedInitiativeBonus ?? 0),
+    speedModifiers,
+    fixedInitiativeBonus: finiteArg(
+      args.fixedInitiativeBonus,
+      0,
+      'calc_initiative.fixedInitiativeBonus',
+    ),
     attacksRemaining: 0,
     actionsRemaining: 0,
     statusEffects: [],
@@ -558,7 +587,8 @@ function calcInitiativeArgs(args: Record<string, any>): ToolResult {
     side: 'ally',
     canAct: args.canAct !== false,
   };
-  const d20Roll = args.d20 !== undefined ? Number(args.d20) : rollDie(20);
+  const d20Roll =
+    args.d20 !== undefined ? finiteArg(args.d20, 1, 'calc_initiative.d20') : rollDie(20);
   return { ...rollInitiative(participant, d20Roll) } as ToolResult;
 }
 

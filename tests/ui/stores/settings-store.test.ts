@@ -9,6 +9,7 @@ import {
   serializeSettingsForLocalStorage,
   useSettingsStore,
 } from '../../../src/ui/stores/settings-store';
+import { configureBffRuntime, resetBffRuntimeConfig } from '@engine/api/bff-base';
 import { getApiEndpoints, getApiRpmPolicies, getDatabase } from '@engine/persistence/database';
 import {
   credentialIdFor,
@@ -93,6 +94,33 @@ describe('settings-store', () => {
       expect(body.agents.prose_rewrite.systemPrompt).toBe('x');
       expect(store.projectAgentDefaults.agents.story.model).toBe('');
     } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('saveAgentProjectDefaults 使用跨子域 BFF 地址并拒绝 200 text/html SPA 兜底响应', async () => {
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response('<!doctype html><html><body>SPA</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    configureBffRuntime({ baseUrl: 'https://bff.example.test' });
+    try {
+      const ok = await store.saveAgentProjectDefaults({
+        version: 1,
+        agents: { story: { model: 'x', systemPrompt: 'changed' } as never },
+      });
+      expect(ok).toBe(false);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        'https://bff.example.test/api/defaults/agent-config',
+      );
+      expect(store.projectAgentDefaults.agents.story?.systemPrompt).not.toBe('changed');
+    } finally {
+      resetBffRuntimeConfig();
       globalThis.fetch = originalFetch;
     }
   });

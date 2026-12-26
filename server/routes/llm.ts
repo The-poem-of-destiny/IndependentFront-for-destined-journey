@@ -5,7 +5,7 @@ import { forward } from './proxy';
 const app = new Hono();
 
 const PROTOCOLS = new Set(['openai-chat', 'gemini', 'anthropic-messages']);
-const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/u;
+const MODEL_ID = /^[A-Za-z0-9](?:[A-Za-z0-9._:/@-]{0,198}[A-Za-z0-9._@-])?$/u;
 const PAGE_TOKEN = /^[^\u0000-\u001F\u007F]{1,500}$/u;
 
 function readProtocol(raw: string): string | null {
@@ -14,7 +14,9 @@ function readProtocol(raw: string): string | null {
 
 function geminiModel(c: Context): string | Response {
   const raw = (c.req.header('X-Model-ID') ?? '').trim().replace(/^models\//u, '');
-  if (!MODEL_ID.test(raw)) return c.json({ error: 'invalid or missing X-Model-ID' }, 400);
+  if (!MODEL_ID.test(raw) || raw.includes('..') || raw.includes('//')) {
+    return c.json({ error: 'invalid or missing X-Model-ID' }, 400);
+  }
   return raw;
 }
 

@@ -97,9 +97,11 @@ describe('beautifier iframe document', () => {
     expect(policy).toContain("default-src 'none'");
     expect(policy).not.toContain('unsafe-eval');
     expect(policy).not.toContain("script-src 'unsafe-inline'");
-    // 卡片自己的样式/图片/字体照旧，视觉不降级。
-    expect(policy).toContain("style-src http: https: data: blob: 'unsafe-inline'");
-    expect(policy).toContain('img-src http: https: data: blob:');
+    // 模型帧 / 楼层帧（scripts: 'block'）仅允许 data: / blob:，禁止通过图片/样式/字体/媒体静默外联。
+    expect(policy).toContain("style-src data: blob: 'unsafe-inline'");
+    expect(policy).toContain('img-src data: blob:');
+    expect(policy).not.toContain('http:');
+    expect(policy).not.toContain('https:');
 
     // 宿主引导脚本带 nonce，才是唯一被放行的那一个。
     expect(document).toContain('<script nonce="nonce-under-test">');
@@ -306,20 +308,28 @@ function remoteSources(policy: string): string[] {
 }
 
 describe('美化帧加固档', () => {
-  it('不加固时两档文档与改动前逐字节一致', () => {
-    // 哈希取自加固档落地前的实现输出（2026-11-15），非加固路径任何字节变化都会让它变红。
+  it('不加固时 allow 档文档与改动前逐字节一致，block 档仅允许本地 data/blob 资源', () => {
+    // 哈希取自加固档落地前的实现输出（2026-11-15），非加固 allow 路径任何字节变化都会让它变红。
     expect(sha256(buildBeautifierFrameDocument({ ...FIXED_OPTIONS, scripts: 'allow' }))).toBe(
       'b1bfddee0d5891af3b42cc721cb783a74de5d272edf435c4a8a328ecc620f40b',
     );
-    expect(sha256(buildBeautifierFrameDocument({ ...FIXED_OPTIONS, scripts: 'block' }))).toBe(
-      '655d8778269983d13afbc9504c18854aa891311e71c499f72bb40f7f919012c7',
-    );
+    const blockDoc = buildBeautifierFrameDocument({ ...FIXED_OPTIONS, scripts: 'block' });
+    expect(remoteSources(cspOf(blockDoc))).toEqual([
+      'data:',
+      'blob:',
+      'data:',
+      'blob:',
+      'data:',
+      'blob:',
+      'data:',
+      'blob:',
+    ]);
     expect(
       buildBeautifierFrameDocument({ ...FIXED_OPTIONS, scripts: 'block', hardened: false }),
-    ).toBe(buildBeautifierFrameDocument({ ...FIXED_OPTIONS, scripts: 'block' }));
+    ).toBe(blockDoc);
   });
 
-  it('不加固时策略串与改动前一致', () => {
+  it('不加固时策略串与契约一致（block 档禁用远程协议）', () => {
     expect(BEAUTIFIER_FRAME_CSP).toBe(
       "default-src http: https: data: blob:; base-uri 'none'; object-src 'none'; " +
         "frame-src 'none'; child-src 'none'; form-action 'none'; manifest-src 'none'; " +
@@ -332,8 +342,8 @@ describe('美化帧加固档', () => {
     expect(buildBeautifierFrameCsp('block', 'n1')).toBe(
       "default-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; " +
         "child-src 'none'; form-action 'none'; manifest-src 'none'; " +
-        "style-src http: https: data: blob: 'unsafe-inline'; img-src http: https: data: blob:; " +
-        'font-src http: https: data: blob:; media-src http: https: data: blob:; ' +
+        "style-src data: blob: 'unsafe-inline'; img-src data: blob:; " +
+        'font-src data: blob:; media-src data: blob:; ' +
         "connect-src 'none'; worker-src 'none'; script-src 'nonce-n1'; script-src-attr 'none'",
     );
   });
@@ -343,12 +353,14 @@ describe('美化帧加固档', () => {
     const sources = remoteSources(policy);
     expect(sources).not.toContain('http:');
     expect(sources).not.toContain('ws:');
-    expect(sources).toContain('https:');
-    expect(policy).toContain('img-src https: data: blob:');
     if (scripts === 'allow') {
+      expect(sources).toContain('https:');
+      expect(policy).toContain('img-src https: data: blob:');
       expect(policy).toContain('connect-src https: wss: data: blob:');
       expect(policy).toContain("script-src https: data: blob: 'unsafe-inline' 'unsafe-eval'");
     } else {
+      expect(sources).not.toContain('https:');
+      expect(policy).toContain('img-src data: blob:');
       expect(policy).toContain("connect-src 'none'");
       expect(policy).toContain("script-src 'nonce-n1'");
     }

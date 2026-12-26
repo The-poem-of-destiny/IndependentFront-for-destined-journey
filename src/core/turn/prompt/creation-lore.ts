@@ -1,4 +1,4 @@
-import { filterNsfwText, isNsfwEntry, nsfwEnabled } from '../../content/nsfw-filter';
+import { applyNsfwMode, filterNsfwText, isNsfwEntry, nsfwEnabled } from '../../content/nsfw-filter';
 import { uidPartition } from '../../content/worldbook-uid';
 import type { WorldBookEntry } from '../../types/types';
 import { row } from '../actions/shared';
@@ -85,7 +85,7 @@ export function creationLore(
     if (override?.text !== undefined) {
       // 空占位保留原生二级关键词、黏性和递归触发，不把本地文本交给宏或模板。
       if (!override.text || !plainText) continue;
-      plainText.set(id, override.text);
+      plainText.set(id, applyNsfwMode(override.text, explicit));
     }
 
     const source = filterNsfwText(e.content).replace(/\r\n?/g, '\n');

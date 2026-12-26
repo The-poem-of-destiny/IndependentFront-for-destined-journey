@@ -74,12 +74,31 @@ import {
   isProtectedContentInstalled,
   overlayRows,
 } from '../content/pack-runtime';
+import { getContentRegistry as getInstalledContentRegistry } from '../content/content-registry-runtime';
 import {
   isOfficialOrProtectedPresetRow,
   isOfficialOrProtectedWorldBookRow,
+  isReservedOfficialBeautifierRuleId,
   isStrictPackVerificationEnabled,
+  isWorkshopBeautifierRuleId,
+  isWorkshopWorldBookRow,
+  sanitizeCreatePresetData,
   sanitizeSaveFixedLore,
 } from '../content/pack-policy-runtime';
+import {
+  sanitizeCharacterStateDefinition,
+  sanitizeSaveCharacterDefinitions,
+} from '../character/character-definitions';
+import {
+  invalidateAllDirectContexts,
+  invalidateDirectContext,
+} from '../prompts/direct-context-session';
+import {
+  hasUnredactedProtectedNotesPatch,
+  stripProtectedPatchPlaintext,
+  type PresetPatch,
+} from '../turn/preset-config';
+import { isProtectedTurnRuntime, scrubProtectedRuntime } from '../turn/protected-runtime';
 import type { ImageApiConnection } from '../types/types-api';
 import type { PluginFileRecord, PluginKvRecord, PluginRecord } from '../types/types-plugin';
 import { hashWorldBook } from '../content/content-source';
@@ -142,10 +161,381 @@ export interface ContentPackRecord {
   /** ID-only ownership metadata permits scrubbing old backups even while locked; no content text. */
   ownedBookIds?: string[];
   ownedPresetIds?: string[];
+  ownedBeautifierRuleIds?: string[];
+  /** 只保留旧包的运行版本标识，跨库清理中断时仍可按所属内容重试。 */
+  legacyContentIds?: string[];
   /** = `payload.sectionHashes`（D40 升级 diff 展示与快速比对用；逐书基线从 payload 现算） */
   sectionHashes?: Readonly<Record<string, string>>;
   /** 安装处置记录（WorkshopNote[]，由执行器在安装时产出） */
   notes?: unknown[];
+}
+
+const TURN_FLOORS_DB_NAME = 'pod-if-turn-floors';
+const TURN_PREFERENCES_DB_NAME = 'pod-if-turn-preferences';
+const USER_CUSTOM_MARKER_ID_RE = /^marker-\d+-[0-9a-f]+$/i;
+const deletedSaveIds = new Set<string>();
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function shouldStripProtectedPersistence(): boolean {
+  return isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+}
+
+function collectOfficialMarkerIds(): Set<string> {
+  const ids = new Set<string>();
+  const activeMarkers = getActivePackPayload()?.mapMarkers;
+  if (Array.isArray(activeMarkers)) {
+    for (const m of activeMarkers) {
+      if (isPlainRecord(m) && typeof m.id === 'string' && m.id) ids.add(m.id);
+    }
+  }
+  const regMarkers = getInstalledContentRegistry().markers;
+  if (Array.isArray(regMarkers)) {
+    for (const m of regMarkers) {
+      if (isPlainRecord(m) && typeof m.id === 'string' && m.id) ids.add(m.id);
+    }
+  }
+  return ids;
+}
+
+function sanitizeSaveProfileRow(profile: SaveProfile): SaveProfile {
+  if (!profile || !isPlainRecord(profile.worldFlags)) return profile;
+  const rawMarkers = profile.worldFlags.mapMarkers;
+  if (!Array.isArray(rawMarkers)) return profile;
+  const officialIds = collectOfficialMarkerIds();
+  const kept: unknown[] = [];
+  let changed = false;
+  for (const entry of rawMarkers) {
+    if (
+      !isPlainRecord(entry) ||
+      typeof entry.id !== 'string' ||
+      officialIds.has(entry.id) ||
+      !USER_CUSTOM_MARKER_ID_RE.test(entry.id)
+    ) {
+      changed = true;
+      continue;
+    }
+    kept.push(entry);
+  }
+  if (!changed) return profile;
+  return {
+    ...profile,
+    worldFlags: {
+      ...profile.worldFlags,
+      mapMarkers: kept,
+    },
+  };
+}
+
+function sanitizeSaveRow(save: SaveSlot): SaveSlot {
+  return sanitizeSaveCharacterDefinitions(sanitizeSaveFixedLore(save));
+}
+
+function sanitizeSnapshotPayloadRow(payload: SnapshotPayload): SnapshotPayload {
+  if (!Array.isArray(payload.characters) || payload.characters.length === 0) return payload;
+  let changed = false;
+  const characters = payload.characters.map((c) => {
+    const cleaned = sanitizeCharacterStateDefinition(c);
+    if (cleaned !== c) changed = true;
+    return cleaned;
+  });
+  return changed ? { ...payload, characters } : payload;
+}
+
+function sanitizeSceneImageRowForExport(row: SceneImageRecord): SceneImageRecord {
+  if (!row.positive && !row.negative) return row;
+  return { ...row, positive: '', negative: '' };
+}
+
+function sanitizeCreatePresetRecord(record: CreatePresetRecord): CreatePresetRecord {
+  if (!record?.data) return record;
+  return {
+    ...record,
+    data: sanitizeCreatePresetData(record.data),
+  };
+}
+
+function openTurnFloorsDb(): Dexie {
+  const db = new Dexie(TURN_FLOORS_DB_NAME);
+  db.version(1).stores({ heads: 'saveId', floors: '[saveId+id], saveId' });
+  db.version(2).stores({
+    snapshots: '[saveId+id], saveId',
+    requests: '[saveId+id], saveId',
+    drafts: '',
+  });
+  db.version(3).stores({ journals: '[saveId+id], saveId' });
+  return db;
+}
+
+function openTurnPreferencesDb(): Dexie {
+  const db = new Dexie(TURN_PREFERENCES_DB_NAME);
+  db.version(1).stores({
+    preferences: '[scope+key],scope',
+    profiles: '[scope+key],scope',
+    imports: '[scope+id],scope',
+  });
+  return db;
+}
+
+async function listTurnFloorSaveIds(): Promise<Set<string>> {
+  if (!(await Dexie.exists(TURN_FLOORS_DB_NAME))) return new Set();
+  const floorDb = openTurnFloorsDb();
+  try {
+    const keys = (await floorDb.table('heads').toCollection().primaryKeys()) as string[];
+    return new Set(keys);
+  } finally {
+    floorDb.close();
+  }
+}
+
+function scrubStoredTurnRequest(req: unknown): { value: unknown; changed: boolean } {
+  if (!isPlainRecord(req)) return { value: req, changed: false };
+  const hasMessages = !Array.isArray(req.messages) || req.messages.length > 0;
+  const hasTool = req.outputTool !== undefined;
+  const hasStop = req.stop !== undefined;
+  if (!hasMessages && !hasTool && !hasStop) return { value: req, changed: false };
+  const next: Record<string, unknown> = { ...req, messages: [] };
+  delete next.outputTool;
+  delete next.stop;
+  return { value: next, changed: true };
+}
+
+function scrubTurnRuntimePlaintext(
+  runtime: unknown,
+  force: boolean,
+  personalIds: ReadonlySet<string>,
+): { value: unknown; changed: boolean } {
+  if (!isPlainRecord(runtime)) return { value: runtime, changed: false };
+  const snap = runtime.presetSnapshot;
+  const isProtected = force || isProtectedTurnRuntime(runtime);
+  if (!isProtected) return { value: runtime, changed: false };
+
+  let next = scrubProtectedRuntime(runtime);
+  let changed = next !== runtime;
+  const clone = () => {
+    if (next === runtime) next = { ...runtime };
+  };
+
+  if (runtime.request !== undefined) {
+    const req = scrubStoredTurnRequest(runtime.request);
+    if (req.changed) {
+      clone();
+      next.request = req.value;
+      changed = true;
+    }
+  }
+  if (
+    isPlainRecord(snap) &&
+    snap.personalPreset !== true &&
+    isPlainRecord(snap.patch) &&
+    typeof snap.patch.id === 'string' &&
+    personalIds.has(snap.patch.id)
+  ) {
+    clone();
+    next.presetSnapshot = { ...snap, personalPreset: true };
+    changed = true;
+  } else if (
+    isPlainRecord(snap) &&
+    snap.personalPreset !== true &&
+    hasUnredactedProtectedNotesPatch(snap.patch)
+  ) {
+    clone();
+    next.presetSnapshot = {
+      ...snap,
+      patch: stripProtectedPatchPlaintext(snap.patch as PresetPatch),
+    };
+    changed = true;
+  }
+  return { value: next, changed };
+}
+
+async function scrubTurnPreferencesPlaintext(options: {
+  scrubScopes?: readonly string[];
+  clearAll?: boolean;
+}): Promise<void> {
+  if (!(await Dexie.exists(TURN_PREFERENCES_DB_NAME))) return;
+  const prefDb = openTurnPreferencesDb();
+  try {
+    const preferences = prefDb.table<{ scope: string; key: string; patch: PresetPatch }>(
+      'preferences',
+    );
+    const profiles = prefDb.table<{ scope: string; key: string; patch: PresetPatch }>('profiles');
+    const imports = prefDb.table('imports');
+    await prefDb.transaction('rw', [preferences, profiles, imports], async () => {
+      if (options.clearAll) {
+        await preferences.clear();
+        await profiles.clear();
+        await imports.clear();
+        return;
+      }
+      for (const scope of new Set(options.scrubScopes ?? [])) {
+        if (!scope) continue;
+        const personalIds = new Set(
+          (await imports.where('scope').equals(scope).toArray()).map((row) => row.id),
+        );
+        for (const table of [preferences, profiles] as const) {
+          const rows = await table.where('scope').equals(scope).toArray();
+          for (const row of rows) {
+            if (!personalIds.has(row.patch?.id) && hasUnredactedProtectedNotesPatch(row.patch)) {
+              await table.put({
+                ...row,
+                patch: stripProtectedPatchPlaintext(row.patch),
+              });
+            }
+          }
+        }
+      }
+    });
+  } finally {
+    prefDb.close();
+  }
+}
+
+async function scrubTurnFloorsPlaintext(legacyScopes: readonly string[] = []): Promise<void> {
+  if (!(await Dexie.exists(TURN_FLOORS_DB_NAME))) return;
+  // 早期个人 ST 预设没有来源标记。local- 后缀为导入内容指纹，只认导入库中真实存在的记录。
+  const personalIds = new Set<string>();
+  if (await Dexie.exists(TURN_PREFERENCES_DB_NAME)) {
+    const prefs = openTurnPreferencesDb();
+    try {
+      for (const [, id] of await prefs
+        .table<unknown, [string, string]>('imports')
+        .toCollection()
+        .primaryKeys()) {
+        if (typeof id === 'string' && id.startsWith('local-')) personalIds.add(id);
+      }
+    } finally {
+      prefs.close();
+    }
+  }
+  const floorDb = openTurnFloorsDb();
+  try {
+    const floors = floorDb.table('floors');
+    const snapshots = floorDb.table('snapshots');
+    const requests = floorDb.table('requests');
+    const drafts = floorDb.table('drafts');
+    await floorDb.transaction('rw', [floors, snapshots, requests, drafts], async () => {
+      // 仅为旧包自有楼层补处理无保护标志的快照，不将全库草稿视为缓存。
+      const floorRows = (await floors.toArray()) as Array<Record<string, unknown>>;
+      const protectedSaves = new Set(
+        floorRows
+          .filter(
+            (row) =>
+              isPlainRecord(row.data) &&
+              typeof row.data.contentId === 'string' &&
+              legacyScopes.includes(row.data.contentId),
+          )
+          .map((row) => row.saveId),
+      );
+      const snapshotRows = (await snapshots.toArray()) as Array<{
+        saveId: string;
+        id: string;
+        runtime?: unknown;
+        requestId?: string;
+      }>;
+      // 旧版开场与动作楼没有单独的来源标签，由同档受保护楼确认归属。
+      for (const row of snapshotRows) {
+        if (isPlainRecord(row.runtime) && isProtectedTurnRuntime(row.runtime))
+          protectedSaves.add(row.saveId);
+      }
+      for (const row of floorRows) {
+        if (
+          isPlainRecord(row.data) &&
+          isPlainRecord(row.data.runtime) &&
+          isProtectedTurnRuntime(row.data.runtime)
+        )
+          protectedSaves.add(row.saveId);
+      }
+      for (const row of snapshotRows) {
+        const res = scrubTurnRuntimePlaintext(
+          row.runtime,
+          protectedSaves.has(row.saveId),
+          personalIds,
+        );
+        if (res.changed) {
+          await snapshots.put({ ...row, runtime: res.value });
+        }
+      }
+
+      for (const row of floorRows) {
+        if ('kind' in row || !isPlainRecord(row.data)) continue;
+        const res = scrubTurnRuntimePlaintext(
+          row.data.runtime,
+          protectedSaves.has(row.saveId),
+          personalIds,
+        );
+        if (res.changed) {
+          await floors.put({ ...row, data: { ...row.data, runtime: res.value } });
+        }
+      }
+
+      const requestRows = (await requests.toArray()) as Array<{
+        saveId: string;
+        id: string;
+        request: unknown;
+      }>;
+      for (const row of requestRows) {
+        if (!protectedSaves.has(row.saveId)) continue;
+        const scrubbed = scrubStoredTurnRequest(row.request);
+        if (scrubbed.changed) {
+          await requests.put({ ...row, request: scrubbed.value });
+        }
+      }
+
+      const draftKeys = await drafts.toCollection().primaryKeys();
+      for (const key of draftKeys) {
+        const draft = (await drafts.get(key)) as Record<string, unknown> | undefined;
+        if (!isPlainRecord(draft)) continue;
+        let draftChanged = false;
+        let nextDraft: Record<string, unknown> = draft;
+        if (draft.runtime !== undefined) {
+          const res = scrubTurnRuntimePlaintext(
+            draft.runtime,
+            protectedSaves.has(key),
+            personalIds,
+          );
+          if (res.changed) {
+            nextDraft = { ...nextDraft, runtime: res.value };
+            draftChanged = true;
+          }
+        }
+        if (isPlainRecord(draft.data) && draft.data.runtime !== undefined) {
+          const res = scrubTurnRuntimePlaintext(
+            draft.data.runtime,
+            protectedSaves.has(key),
+            personalIds,
+          );
+          if (res.changed) {
+            nextDraft = { ...nextDraft, data: { ...draft.data, runtime: res.value } };
+            draftChanged = true;
+          }
+        }
+        if (draftChanged) {
+          await drafts.put(nextDraft, key);
+        }
+      }
+    });
+  } finally {
+    floorDb.close();
+  }
+}
+
+function legacyContentIds(row: ContentPackRecord): string[] {
+  const ids = new Set([row.packId]);
+  const sample = row.payload?.turnPresets?.runtime?.sample;
+  if (sample) {
+    try {
+      const data = JSON.parse(sample);
+      if (typeof data?.contentId === 'string' && data.contentId) ids.add(data.contentId);
+      if (Array.isArray(data?.compatibleIds))
+        for (const id of data.compatibleIds) if (typeof id === 'string' && id) ids.add(id);
+    } catch {
+      // 无法辨认的旧版运行资料仍锁包，不能据此清空其他内容的草稿。
+    }
+  }
+  return [...ids];
 }
 
 let legacyPackMigration: Promise<void> | null = null;
@@ -154,6 +544,8 @@ let legacyPackMigration: Promise<void> | null = null;
 export function migrateLegacyContentPacks(): Promise<void> {
   if (legacyPackMigration) return legacyPackMigration;
   const db = getDatabase();
+  const lockedScopes: string[] = [];
+  const lockedContentIds: string[] = [];
   legacyPackMigration = db
     .transaction(
       'rw',
@@ -161,6 +553,7 @@ export function migrateLegacyContentPacks(): Promise<void> {
         db.contentPacks,
         db.worldBooks,
         db.presets,
+        db.beautifierRules,
         db.promptSessions,
         db.debugTurns,
         db.combatSandboxes,
@@ -179,20 +572,31 @@ export function migrateLegacyContentPacks(): Promise<void> {
           const ownedPresetIds = [
             ...new Set([...(row.payload?.presets ?? []).map((preset) => preset.id), ...embedded]),
           ];
+          const ownedBeautifierRuleIds = [
+            ...new Set((row.payload?.beautifierRules?.rules ?? []).map((rule) => rule.id)),
+          ];
           for (const id of ownedBookIds) {
             const book = await db.worldBooks.get(id);
             if (book && book.builtIn !== false && book.partition !== 'creative_workshop')
               await db.worldBooks.delete(id);
           }
           await db.presets.bulkDelete(ownedPresetIds);
+          if (ownedBeautifierRuleIds.length > 0) {
+            await db.beautifierRules.bulkDelete(ownedBeautifierRuleIds);
+          }
+          const contentIds = legacyContentIds(row);
+          lockedContentIds.push(...contentIds);
           await db.contentPacks.put({
+            legacyContentIds: contentIds,
             packId: row.packId,
             packVersion: row.packVersion,
             installedAt: row.installedAt,
             source: 'legacy-locked',
             ownedBookIds,
             ownedPresetIds,
+            ownedBeautifierRuleIds,
           });
+          lockedScopes.push(row.packId);
           await db.promptSessions.clear();
           await db.debugTurns.clear();
           await db.combatSandboxes.clear();
@@ -200,6 +604,13 @@ export function migrateLegacyContentPacks(): Promise<void> {
         }
       },
     )
+    .then(async () => {
+      if (lockedScopes.length > 0) {
+        invalidateAllDirectContexts();
+        await scrubTurnPreferencesPlaintext({ scrubScopes: [...lockedScopes, 'local-overlay'] });
+        await scrubTurnFloorsPlaintext(lockedContentIds);
+      }
+    })
     .finally(() => {
       legacyPackMigration = null;
     });
@@ -209,22 +620,37 @@ export function migrateLegacyContentPacks(): Promise<void> {
 /** Remove pack-owned plaintext resurrected by old full backups, including when no lease is available. */
 export async function purgeProtectedPackPlaintext(): Promise<void> {
   const db = getDatabase();
+  const legacyScopes: string[] = [];
+  const legacyIds: string[] = [];
+  const protectedScopes: string[] = [];
+  let protectedPack = false;
   await db.transaction(
     'rw',
     [
       db.contentPacks,
       db.worldBooks,
       db.presets,
+      db.beautifierRules,
+      db.saves,
+      db.saveProfiles,
+      db.characters,
+      db.snapshotPayloads,
+      db.createPresets,
+      db.mapBlobs,
       db.promptSessions,
       db.debugTurns,
       db.combatSandboxes,
     ],
     async () => {
       const records = await db.contentPacks.toArray();
-      let protectedPack = false;
+      const strictMode = isStrictPackVerificationEnabled();
       for (const row of records) {
         if (!row.encryptedEnvelope && row.source !== 'legacy-locked') continue;
         protectedPack = true;
+        if (row.source === 'legacy-locked') {
+          legacyScopes.push(row.packId);
+          legacyIds.push(...(row.legacyContentIds ?? [row.packId]));
+        } else protectedScopes.push(row.packId);
         const runtime = getActivePackPayload(row.packId);
         for (const id of row.ownedBookIds ?? runtime?.worldBooks?.map((book) => book.id) ?? []) {
           const book = await db.worldBooks.get(id);
@@ -234,17 +660,84 @@ export async function purgeProtectedPackPlaintext(): Promise<void> {
         await db.presets.bulkDelete(
           row.ownedPresetIds ?? runtime?.presets?.map((preset) => preset.id) ?? [],
         );
+        const ruleIds =
+          row.ownedBeautifierRuleIds ??
+          runtime?.beautifierRules?.rules?.map((rule) => rule.id) ??
+          [];
+        if (ruleIds.length > 0) await db.beautifierRules.bulkDelete(ruleIds);
+      }
+      if (protectedPack || strictMode) {
+        const allBooks = await db.worldBooks.toArray();
+        const illegalBookIds = allBooks
+          .filter((book) => isOfficialOrProtectedWorldBookRow(book))
+          .map((book) => book.id);
+        if (illegalBookIds.length > 0) await db.worldBooks.bulkDelete(illegalBookIds);
+
+        const allRules = await db.beautifierRules.toArray();
+        const reservedRuleIds = allRules
+          .filter((rule) => rule.isBuiltin || isReservedOfficialBeautifierRuleId(rule.id))
+          .map((rule) => rule.id);
+        if (reservedRuleIds.length > 0) await db.beautifierRules.bulkDelete(reservedRuleIds);
+
+        const allSaves = await db.saves.toArray();
+        const dirtySaves: SaveSlot[] = [];
+        for (const save of allSaves) {
+          const cleaned = sanitizeSaveRow(save);
+          if (cleaned !== save) dirtySaves.push(cleaned);
+        }
+        if (dirtySaves.length > 0) await db.saves.bulkPut(dirtySaves);
+
+        const allCharacters = await db.characters.toArray();
+        const dirtyCharacters: CharacterState[] = [];
+        for (const character of allCharacters) {
+          const cleaned = sanitizeCharacterStateDefinition(character);
+          if (cleaned !== character) dirtyCharacters.push(cleaned);
+        }
+        if (dirtyCharacters.length > 0) await db.characters.bulkPut(dirtyCharacters);
+
+        const allPayloads = await db.snapshotPayloads.toArray();
+        const dirtyPayloads: SnapshotPayload[] = [];
+        for (const payload of allPayloads) {
+          const cleaned = sanitizeSnapshotPayloadRow(payload);
+          if (cleaned !== payload) dirtyPayloads.push(cleaned);
+        }
+        if (dirtyPayloads.length > 0) await db.snapshotPayloads.bulkPut(dirtyPayloads);
+
+        const allCreatePresets = await db.createPresets.toArray();
+        const dirtyCreatePresets: CreatePresetRecord[] = [];
+        for (const preset of allCreatePresets) {
+          const cleaned = sanitizeCreatePresetRecord(preset);
+          if (JSON.stringify(cleaned) !== JSON.stringify(preset)) {
+            dirtyCreatePresets.push(cleaned);
+          }
+        }
+        if (dirtyCreatePresets.length > 0) await db.createPresets.bulkPut(dirtyCreatePresets);
+
+        const allSaveProfiles = await db.saveProfiles.toArray();
+        const dirtySaveProfiles: SaveProfile[] = [];
+        for (const profile of allSaveProfiles) {
+          const cleaned = sanitizeSaveProfileRow(profile);
+          if (cleaned !== profile) dirtySaveProfiles.push(cleaned);
+        }
+        if (dirtySaveProfiles.length > 0) await db.saveProfiles.bulkPut(dirtySaveProfiles);
+
+        await db.mapBlobs.clear();
       }
       if (protectedPack) {
         await db.promptSessions.clear();
         await db.debugTurns.clear();
         await db.combatSandboxes.clear();
-        // v34 engineLogs 刻意不清：本函数每次启动都会跑，清了会让受保护内容包下的日志
-        // 一刷新就丢。主人已裁定「开关打开即落盘」（明文风险写在开发者设置的开关说明里），
-        // 日志只由用户手动清空、删档级联与 100 层淘汰回收。
+        // 用户主动启用的诊断日志按原保留策略处理，受保护导出另行脱敏。
       }
     },
   );
+  if (protectedPack || isStrictPackVerificationEnabled()) {
+    invalidateAllDirectContexts();
+    await scrubTurnPreferencesPlaintext({
+      scrubScopes: [...legacyScopes, ...protectedScopes],
+    });
+    await scrubTurnFloorsPlaintext(legacyIds);
+  }
 }
 
 /** 地图字节缓存行（v21）：`url` 主键，同一图源天然去重 */
@@ -981,10 +1474,18 @@ export async function initializeDatabase(): Promise<void> {
   //    `表名: null`，会永久抹掉老用户的行），只是停止读写。
 }
 
+export async function clearMapBlobs(): Promise<void> {
+  await getDatabase().mapBlobs.clear();
+}
+
 export async function clearAllData(): Promise<void> {
+  invalidateAllDirectContexts();
+  deletedSaveIds.clear();
   const db = getDatabase();
   await db.delete();
   dbInstance = null;
+  await scrubTurnPreferencesPlaintext({ clearAll: true });
+  await scrubTurnFloorsPlaintext();
 }
 
 // ========== Full Backup (v4) ==========
@@ -1128,16 +1629,38 @@ export async function exportAllData(): Promise<FullBackup> {
     db.storyArchiveRetries.toArray(),
     db.pluginKv.toArray(),
   ]);
-  const filterOfficialBlocks = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+  const filterOfficialBlocks = shouldStripProtectedPersistence();
   const exportedPresets = filterOfficialBlocks
     ? presets.filter((preset) => !isOfficialOrProtectedPresetRow(preset))
     : presets;
   const exportedWorldBooks = filterOfficialBlocks
-    ? worldBooks.filter((book) => !isOfficialOrProtectedWorldBookRow(book))
+    ? worldBooks.filter(
+        (book) => !isOfficialOrProtectedWorldBookRow(book) && !isWorkshopWorldBookRow(book),
+      )
     : worldBooks;
-  const exportedSaves = isStrictPackVerificationEnabled()
-    ? saves.map(sanitizeSaveFixedLore)
-    : saves;
+  const exportedWorkshopProjects = filterOfficialBlocks ? [] : workshopProjects;
+  const exportedBeautifierRules = beautifierRules.filter(
+    (rule) =>
+      !rule.isBuiltin &&
+      !isReservedOfficialBeautifierRuleId(rule.id) &&
+      !(filterOfficialBlocks && isWorkshopBeautifierRuleId(rule.id)),
+  );
+  const exportedSaves = filterOfficialBlocks ? saves.map(sanitizeSaveRow) : saves;
+  const exportedCharacters = filterOfficialBlocks
+    ? characters.map(sanitizeCharacterStateDefinition)
+    : characters;
+  const exportedSnapshotPayloads = filterOfficialBlocks
+    ? snapshotPayloads.map(sanitizeSnapshotPayloadRow)
+    : snapshotPayloads;
+  const exportedSceneImages = filterOfficialBlocks
+    ? sceneImages.map(sanitizeSceneImageRowForExport)
+    : sceneImages;
+  const exportedCreatePresets = filterOfficialBlocks
+    ? createPresets.map(sanitizeCreatePresetRecord)
+    : createPresets;
+  const exportedSaveProfiles = filterOfficialBlocks
+    ? saveProfiles.map(sanitizeSaveProfileRow)
+    : saveProfiles;
 
   return {
     version: DB_VERSION,
@@ -1148,21 +1671,21 @@ export async function exportAllData(): Promise<FullBackup> {
     presets: exportedPresets,
     memories,
     plotEvents,
-    characters,
+    characters: exportedCharacters,
     snapshots,
-    snapshotPayloads,
+    snapshotPayloads: exportedSnapshotPayloads,
     saves: exportedSaves,
     apiRateLimitPolicies,
     plotOutlines,
-    saveProfiles,
-    createPresets,
+    saveProfiles: exportedSaveProfiles,
+    createPresets: exportedCreatePresets,
     createCustomItems,
     messages,
     worldBooks: exportedWorldBooks,
-    workshopProjects,
-    beautifierRules,
+    workshopProjects: exportedWorkshopProjects,
+    beautifierRules: exportedBeautifierRules,
     regexStorage,
-    sceneImages,
+    sceneImages: exportedSceneImages,
     imagePresets,
     characterAppearances,
     storyTurnSummaries,
@@ -1252,48 +1775,109 @@ export async function importAllData(backup: FullBackup): Promise<ReconcileResult
   validateBackupOrThrow(backup);
 
   // Phase 3 双块隔离防火墙：严格模式下全库导入仅允许还原玩家自定义块数据，
-  // 剔除任何夹带的 builtIn: true、官方保留书/预设 ID、fated: 官方 UID 与未授权受保护 fixedLore 明文，
+  // 剔除任何夹带的 builtIn: true、官方保留书/预设/美化规则 ID、fated: 官方 UID 与未授权受保护明文，
   // 堵死借全库备份绕过 Discord 登录与加密包校验直接向 IndexedDB 灌入官方内容的通道。
-  const strictMode = isStrictPackVerificationEnabled();
-  const effectiveBackup: FullBackup = strictMode
-    ? {
-        ...backup,
-        ...(Array.isArray(backup.presets)
-          ? { presets: backup.presets.filter((p) => !isOfficialOrProtectedPresetRow(p)) }
-          : {}),
-        ...(Array.isArray(backup.worldBooks)
-          ? {
-              worldBooks: backup.worldBooks
-                .filter((b) => !isOfficialOrProtectedWorldBookRow(b))
-                .map((b) => ({ ...b, builtIn: false })),
-            }
-          : {}),
-        ...(Array.isArray(backup.saves) ? { saves: backup.saves.map(sanitizeSaveFixedLore) } : {}),
-      }
-    : backup;
+  const stripProtected = shouldStripProtectedPersistence();
+  const effectiveBackup: FullBackup = {
+    ...backup,
+    ...(Array.isArray(backup.beautifierRules)
+      ? {
+          beautifierRules: backup.beautifierRules
+            .filter(
+              (r) =>
+                !r.isBuiltin &&
+                !isReservedOfficialBeautifierRuleId(r.id) &&
+                !(stripProtected && isWorkshopBeautifierRuleId(r.id)),
+            )
+            .map((r) => ({ ...r, isBuiltin: false })),
+        }
+      : {}),
+    ...(stripProtected && Array.isArray(backup.presets)
+      ? { presets: backup.presets.filter((p) => !isOfficialOrProtectedPresetRow(p)) }
+      : {}),
+    ...(stripProtected && Array.isArray(backup.worldBooks)
+      ? {
+          worldBooks: backup.worldBooks
+            .filter((b) => !isOfficialOrProtectedWorldBookRow(b) && !isWorkshopWorldBookRow(b))
+            .map((b) => ({ ...b, builtIn: false })),
+        }
+      : {}),
+    ...(stripProtected ? { workshopProjects: undefined } : {}),
+    ...(stripProtected && Array.isArray(backup.saves)
+      ? { saves: backup.saves.map(sanitizeSaveRow) }
+      : {}),
+    ...(stripProtected && Array.isArray(backup.characters)
+      ? { characters: backup.characters.map(sanitizeCharacterStateDefinition) }
+      : {}),
+    ...(stripProtected && Array.isArray(backup.snapshotPayloads)
+      ? { snapshotPayloads: backup.snapshotPayloads.map(sanitizeSnapshotPayloadRow) }
+      : {}),
+    ...(stripProtected && Array.isArray(backup.createPresets)
+      ? { createPresets: backup.createPresets.map(sanitizeCreatePresetRecord) }
+      : {}),
+    ...(stripProtected && Array.isArray(backup.saveProfiles)
+      ? { saveProfiles: backup.saveProfiles.map(sanitizeSaveProfileRow) }
+      : {}),
+  };
 
   const db = getDatabase();
-  // 🔒 P0-04: 预备份 —— 6 个独立事务跨段不原子，后段失败时前段已永久替换。
-  // 导入前先快照当前数据，任一段抛错时用它回滚到导入前状态（review P0-04 要求的「可恢复备份」）。
-  const previousData = await exportAllData();
-
-  try {
-    await doImportAllData(db, effectiveBackup);
-  } catch (err) {
-    // 失败回滚：把预备份重新导入（doImportAllData 不验证/不再预备份，避免递归）
-    try {
-      await doImportAllData(db, previousData);
-    } catch (rollbackErr) {
-      console.error('[importAllData] 回滚失败；预备份（内存）仍可手动恢复:', rollbackErr);
-    }
-    throw err;
-  }
-
-  // 🔴 2026-11-20：导入**成功之后**才清每存档运行时缓存（见 clearSaveRuntimeCaches）。
-  //    放在 doImportAllData 外面是刻意的：导入失败 → 回滚到 previousData 时，这些缓存
-  //    本来就与回滚后的（= 导入前的）存档一致，原样保留即可；previousData 也不含它们，
-  //    在内核里清了反而回滚不回来（会白丢一场进行中的战斗）。
-  await clearSaveRuntimeCaches(db);
+  const floorSaveIds = await listTurnFloorSaveIds();
+  // 子事务共享外层 IndexedDB 事务。任意一张表失败都回滚到原始数据，
+  // 无需把已脱敏的对外导出当作内部快照，也避免覆盖同时发生的写入。
+  await db.transaction(
+    'rw',
+    [
+      db.lorebooks,
+      db.presets,
+      db.memories,
+      db.plotEvents,
+      db.characters,
+      db.snapshots,
+      db.snapshotPayloads,
+      db.saves,
+      db.apiRateLimitPolicies,
+      db.plotOutlines,
+      db.saveProfiles,
+      db.createPresets,
+      db.createCustomItems,
+      db.messages,
+      db.worldBooks,
+      db.workshopProjects,
+      db.beautifierRules,
+      db.regexStorage,
+      db.sceneImages,
+      db.imagePresets,
+      db.characterChronicle,
+      db.saveCalendars,
+      db.pluginKv,
+      db.characterAppearances,
+      db.storyTurnSummaries,
+      db.storyArchives,
+      db.storyArchiveRetries,
+      db.combatSandboxes,
+      db.promptSessions,
+      db.debugTurns,
+    ],
+    async () => {
+      // 授权包备份不携带工坊。恢复自建内容时保留本机已安装项目的书和规则。
+      if (stripProtected) {
+        if (effectiveBackup.worldBooks)
+          effectiveBackup.worldBooks.push(
+            ...(await db.worldBooks.filter(isWorkshopWorldBookRow).toArray()),
+          );
+        if (effectiveBackup.beautifierRules)
+          effectiveBackup.beautifierRules.push(
+            ...(await db.beautifierRules
+              .filter((rule) => isWorkshopBeautifierRuleId(rule.id))
+              .toArray()),
+          );
+      }
+      await doImportAllData(db, effectiveBackup, floorSaveIds);
+      await clearSaveRuntimeCaches(db);
+    },
+  );
+  invalidateAllDirectContexts();
+  for (const save of effectiveBackup.saves ?? []) deletedSaveIds.delete(save.id);
 
   // 内容-引擎分离波 1 / D18 / §5.7：恢复完成后跑对账。
   // contentPacks 不进备份，所以恢复可能让 pack 拥有的 worldBooks/presets 行与 payload
@@ -1325,12 +1909,12 @@ async function clearSaveRuntimeCaches(db: ReturnType<typeof getDatabase>): Promi
   });
 }
 
-/** 纯导入内核（无验证、无预备份）— importAllData 与失败回滚共用 */
+/** 在导入事务内分组替换备份覆盖的表。 */
 async function doImportAllData(
   db: ReturnType<typeof getDatabase>,
   backup: FullBackup,
+  floorSaveIds: ReadonlySet<string> = new Set(),
 ): Promise<void> {
-  // Split into multiple transactions — 单事务覆盖 13 张表在 Dexie 上有性能/锁问题
   // `settings` 是生产死表，但历史行可能仍含 API Key。SEC-01 起它与 apiEndpoints 一样
   // 视为设备本地敏感数据：普通备份不导出，导入旧包时也不读取或覆盖。
   await db.transaction('rw', db.lorebooks, async () => {
@@ -1381,7 +1965,9 @@ async function doImportAllData(
       if (metas.length > 0) await db.snapshots.bulkPut(metas);
       if (payloads.length > 0) await db.snapshotPayloads.bulkPut(payloads);
     }
-    if (Array.isArray(backup.saves)) await db.saves.bulkPut(backup.saves);
+    if (Array.isArray(backup.saves)) {
+      await db.saves.bulkPut(backup.saves);
+    }
   });
 
   // v23：旧备份对 RPM 策略无话可说，字段缺席时整表保留。
@@ -1487,8 +2073,21 @@ async function doImportAllData(
   //    就不该有权删它。恢复旧备份后本地已有的图片字节必须原样活着。
   await db.transaction('rw', db.sceneImages, db.imagePresets, async () => {
     if (backup.sceneImages !== undefined) {
-      await db.sceneImages.clear();
-      if (Array.isArray(backup.sceneImages)) await db.sceneImages.bulkPut(backup.sceneImages);
+      if (floorSaveIds.size === 0) {
+        await db.sceneImages.clear();
+        if (Array.isArray(backup.sceneImages)) await db.sceneImages.bulkPut(backup.sceneImages);
+      } else {
+        // 豁免 pod-if-turn-floors 现存原卡存档的插画记录，避免整库恢复误删原卡媒体索引并泄漏孤儿 Blob。
+        const existing = await db.sceneImages.toArray();
+        const nonFloorIds = existing
+          .filter((row) => !floorSaveIds.has(row.saveId))
+          .map((row) => row.id);
+        if (nonFloorIds.length > 0) await db.sceneImages.bulkDelete(nonFloorIds);
+        if (Array.isArray(backup.sceneImages)) {
+          const nonFloorRows = backup.sceneImages.filter((row) => !floorSaveIds.has(row.saveId));
+          if (nonFloorRows.length > 0) await db.sceneImages.bulkPut(nonFloorRows);
+        }
+      }
     }
     if (backup.imagePresets !== undefined) {
       await db.imagePresets.clear();
@@ -1527,9 +2126,23 @@ async function doImportAllData(
   });
   await db.transaction('rw', db.characterAppearances, async () => {
     if (backup.characterAppearances !== undefined) {
-      await db.characterAppearances.clear();
-      if (Array.isArray(backup.characterAppearances)) {
-        await db.characterAppearances.bulkPut(backup.characterAppearances);
+      if (floorSaveIds.size === 0) {
+        await db.characterAppearances.clear();
+        if (Array.isArray(backup.characterAppearances)) {
+          await db.characterAppearances.bulkPut(backup.characterAppearances);
+        }
+      } else {
+        const existing = await db.characterAppearances.toArray();
+        const nonFloorKeys = existing
+          .filter((row) => !floorSaveIds.has(row.saveId))
+          .map((row) => row.key);
+        if (nonFloorKeys.length > 0) await db.characterAppearances.bulkDelete(nonFloorKeys);
+        if (Array.isArray(backup.characterAppearances)) {
+          const nonFloorRows = backup.characterAppearances.filter(
+            (row) => !floorSaveIds.has(row.saveId),
+          );
+          if (nonFloorRows.length > 0) await db.characterAppearances.bulkPut(nonFloorRows);
+        }
       }
     }
   });
@@ -1790,9 +2403,20 @@ export async function getMemoriesByIds(ids: string[]): Promise<MemoryRecord[]> {
     .then((arr) => arr.filter(Boolean) as MemoryRecord[]);
 }
 
-export async function saveMemory(memory: MemoryRecord): Promise<string> {
-  await getDatabase().memories.put(memory);
-  return memory.id;
+export async function saveMemory(
+  memory: MemoryRecord,
+  options?: { requireSaveExists?: boolean },
+): Promise<string> {
+  const db = getDatabase();
+  return db.transaction('rw', [db.saves, db.memories], async () => {
+    if (options?.requireSaveExists || deletedSaveIds.has(memory.saveId)) {
+      const exists = await db.saves.get(memory.saveId);
+      if (!exists) return '';
+      deletedSaveIds.delete(memory.saveId);
+    }
+    await db.memories.put(memory);
+    return memory.id;
+  });
 }
 
 export async function deleteMemory(id: string): Promise<void> {
@@ -2291,12 +2915,18 @@ export async function getCharactersByType(
 }
 
 export async function saveCharacter(character: CharacterState): Promise<string> {
-  await getDatabase().characters.put(character);
-  return character.id;
+  const row = shouldStripProtectedPersistence()
+    ? sanitizeCharacterStateDefinition(character)
+    : character;
+  await getDatabase().characters.put(row);
+  return row.id;
 }
 
 export async function saveCharacters(characters: CharacterState[]): Promise<void> {
-  await getDatabase().characters.bulkPut(characters);
+  const rows = shouldStripProtectedPersistence()
+    ? characters.map(sanitizeCharacterStateDefinition)
+    : characters;
+  await getDatabase().characters.bulkPut(rows);
 }
 
 /**
@@ -2499,9 +3129,11 @@ export async function getLatestTurnSnapshotMeta(saveId: string): Promise<Snapsho
 export async function saveSnapshot(snapshot: Snapshot): Promise<string> {
   const db = getDatabase();
   const { meta, payload } = splitSnapshot(snapshot);
+  const persistedPayload =
+    payload && shouldStripProtectedPersistence() ? sanitizeSnapshotPayloadRow(payload) : payload;
   await db.transaction('rw', db.snapshots, db.snapshotPayloads, async () => {
     await db.snapshots.put(meta);
-    if (payload) await db.snapshotPayloads.put(payload);
+    if (persistedPayload) await db.snapshotPayloads.put(persistedPayload);
   });
   return snapshot.id;
 }
@@ -2633,11 +3265,15 @@ export async function getSaveBySlot(slot: number): Promise<SaveSlot | undefined>
 
 export async function saveSaveSlot(saveSlot: SaveSlot): Promise<string> {
   saveSlot.updatedAt = Date.now();
-  await getDatabase().saves.put(saveSlot);
-  return saveSlot.id;
+  const row = shouldStripProtectedPersistence() ? sanitizeSaveRow(saveSlot) : saveSlot;
+  deletedSaveIds.delete(row.id);
+  await getDatabase().saves.put(row);
+  return row.id;
 }
 
 export async function deleteSaveSlot(id: string): Promise<void> {
+  invalidateDirectContext(id);
+  deletedSaveIds.add(id);
   const db = getDatabase();
   // 级联删除关联数据 — M6 Task 4: Dexie 事务包裹（M1 终审 Minor 遗留），
   // 任一步失败整体回滚，杜绝半删存档（如部分表已删但 saves/characters 残留）。
@@ -2841,7 +3477,8 @@ export async function getSaveProfile(saveId: string): Promise<SaveProfile | unde
 
 export async function saveSaveProfile(profile: SaveProfile): Promise<void> {
   profile.updatedAt = Date.now();
-  await getDatabase().saveProfiles.put(profile);
+  const row = shouldStripProtectedPersistence() ? sanitizeSaveProfileRow(profile) : profile;
+  await getDatabase().saveProfiles.put(row);
 }
 
 export async function deleteSaveProfile(saveId: string): Promise<void> {
@@ -2890,7 +3527,8 @@ export async function getCreatePreset(id: string): Promise<CreatePresetRecord | 
 }
 
 export async function saveCreatePreset(preset: CreatePresetRecord): Promise<string> {
-  return getDatabase().createPresets.put(preset);
+  const row = shouldStripProtectedPersistence() ? sanitizeCreatePresetRecord(preset) : preset;
+  return getDatabase().createPresets.put(row);
 }
 
 export async function deleteCreatePreset(id: string): Promise<void> {

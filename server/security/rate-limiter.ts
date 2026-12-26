@@ -13,6 +13,8 @@ export interface ProxyRateLimitOptions {
   maxConcurrent?: number;
   /** 窗口时长（ms，默认 60_000） */
   windowMs?: number;
+  /** 活跃主体桶上限（默认 10_000），饱和时对未登记主体 fail-closed 防止驱逐正常用户计数 */
+  maxBuckets?: number;
   now?: () => number;
 }
 
@@ -29,6 +31,7 @@ export class ProxyRateLimiter {
   private readonly maxRpm: number;
   private readonly maxConcurrent: number;
   private readonly windowMs: number;
+  private readonly maxBuckets: number;
   private readonly now: () => number;
   private readonly timestamps = new Map<string, number[]>();
   private readonly inflight = new Map<string, number>();
@@ -37,6 +40,7 @@ export class ProxyRateLimiter {
     this.maxRpm = Math.max(1, options.maxRequestsPerMinute ?? DEFAULT_MAX_RPM);
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
     this.windowMs = Math.max(1_000, options.windowMs ?? DEFAULT_WINDOW_MS);
+    this.maxBuckets = Math.max(1, Math.floor(options.maxBuckets ?? MAX_BUCKETS));
     this.now = options.now ?? Date.now;
   }
 
@@ -67,11 +71,15 @@ export class ProxyRateLimiter {
       };
     }
 
-    if (!list && this.timestamps.size >= MAX_BUCKETS) {
+    if (!list && this.timestamps.size >= this.maxBuckets) {
       this.prune(cutoff);
-      if (this.timestamps.size >= MAX_BUCKETS) {
-        const firstKey = this.timestamps.keys().next().value;
-        if (firstKey !== undefined) this.timestamps.delete(firstKey);
+      if (this.timestamps.size >= this.maxBuckets) {
+        // 所有活跃桶均在当前窗口内未过期：对未知新主体 fail-closed，避免伪造主体洪水驱逐合法用户的限流计数
+        return {
+          allowed: false,
+          reason: 'rate_limit',
+          retryAfterSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)),
+        };
       }
     }
 

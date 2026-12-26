@@ -609,9 +609,15 @@ export function planPackUninstall(
     }
   }
 
+  const ownedRuleIds = new Set<string>();
+  for (const rule of installedPack.beautifierRules?.rules ?? []) {
+    if (rule?.id) ownedRuleIds.add(rule.id);
+  }
+
   return {
     packId: installedPack.packId,
     ownedBookIds: [...ownedIds],
+    ownedBeautifierRuleIds: [...ownedRuleIds],
     confirmations,
   };
 }
@@ -621,6 +627,8 @@ export interface PackUninstallPlan {
   packId: string;
   /** pack 拥有的世界书 id 集（执行器删这些 id → upsert 占位书） */
   ownedBookIds: string[];
+  /** pack 拥有的美化规则 id 集（供锁包态/清理链路识别受保护规则） */
+  ownedBeautifierRuleIds?: string[];
   /** 用户编辑过的 pack 拥有书确认清单（hash ≠ 基线） */
   confirmations: PackUninstallConfirmation[];
 }

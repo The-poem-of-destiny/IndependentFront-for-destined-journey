@@ -183,6 +183,24 @@ export function resolveSettlement(
   checkResult: CraftCheckResult,
 ): CraftSettleResult {
   const { materials, targetQuality, stage, crafterTier, crafterLevel } = request;
+
+  // 准备阶段未通过时制作已终止：不损耗材料、不扣资源、无经验与 FP
+  if (!prepResult.canProceed) {
+    return {
+      stage: 'settlement',
+      breakdown: {
+        materialLoss: { lossRate: 0, lostMaterials: [] },
+        outputQuality: targetQuality,
+        qualityDowngraded: false,
+        productDCModifier: 0,
+        expReward: { baseExp: 0, tierSuppressed: false, actualExp: 0 },
+        fpReward: 0,
+        resourceCost: { hp: 0, mp: 0, sp: 0 },
+        resourceSufficient: prepResult.resourceCheck.sufficient,
+      },
+    };
+  }
+
   const breakdown = checkResult.breakdown;
   const rating = breakdown.rating;
 
@@ -306,62 +324,64 @@ export function resolveCraft(request: CraftActionRequest): CraftActionResult {
 
   // Assemble
   const rating = checkResult.breakdown.rating;
-  const success = rating === '成功' || rating === '精益求精';
+  const success = prepResult.canProceed && (rating === '成功' || rating === '精益求精');
 
   const outputQuality = settleResult.breakdown.outputQuality;
 
-  // Build patches
+  // Build patches（准备阶段未通过时制作终止，不产生任何材料或资源消耗补丁）
   const patches: StatePatch[] = [];
 
-  // 🔒 P1-07: 材料消耗走结算结果（lostMaterials），不再无条件删全量。
-  //   成功: 消耗全量（材料变成产物）
-  //   大失败: lostMaterials lossRate=1.0 → 同样全量（全损）
-  //   失败: 只扣 lostMaterials（lossRate 50%，或受 failureProtection 保护更低），剩余返还玩家
-  //   此前无论成败都删 request.materials 全量，导致失败制作亏双倍材料（结算算 50%，实际扣 100%）。
-  //   失败保护 failureProtection 形同虚设 —— 现在让结算成为材料消耗的唯一来源。
-  const matLoss = settleResult.breakdown.materialLoss;
-  const lossByItem = new Map(matLoss.lostMaterials.map((l) => [l.itemName, l.quantity]));
-  for (const mat of request.materials) {
-    const consumeQty = success ? mat.quantity : (lossByItem.get(mat.itemName) ?? 0);
-    if (consumeQty <= 0) continue; // 该材料无损（如失败时受保护），不扣
-    patches.push({
-      op: 'remove_item',
-      target: `characters.${request.characterId}`,
-      value: { name: mat.itemName, quantity: consumeQty },
-    });
-  }
+  if (prepResult.canProceed) {
+    // 🔒 P1-07: 材料消耗走结算结果（lostMaterials），不再无条件删全量。
+    //   成功: 消耗全量（材料变成产物）
+    //   大失败: lostMaterials lossRate=1.0 → 同样全量（全损）
+    //   失败: 只扣 lostMaterials（lossRate 50%，或受 failureProtection 保护更低），剩余返还玩家
+    //   此前无论成败都删 request.materials 全量，导致失败制作亏双倍材料（结算算 50%，实际扣 100%）。
+    //   失败保护 failureProtection 形同虚设 —— 现在让结算成为材料消耗的唯一来源。
+    const matLoss = settleResult.breakdown.materialLoss;
+    const lossByItem = new Map(matLoss.lostMaterials.map((l) => [l.itemName, l.quantity]));
+    for (const mat of request.materials) {
+      const consumeQty = success ? mat.quantity : (lossByItem.get(mat.itemName) ?? 0);
+      if (consumeQty <= 0) continue; // 该材料无损（如失败时受保护），不扣
+      patches.push({
+        op: 'remove_item',
+        target: `characters.${request.characterId}`,
+        value: { name: mat.itemName, quantity: consumeQty },
+      });
+    }
 
-  if (settleResult.breakdown.resourceCost) {
-    patches.push({
-      op: 'delta_hp',
-      target: `characters.${request.characterId}`,
-      amount: -settleResult.breakdown.resourceCost.hp,
-    });
-    patches.push({
-      op: 'delta_mp',
-      target: `characters.${request.characterId}`,
-      amount: -settleResult.breakdown.resourceCost.mp,
-    });
-    patches.push({
-      op: 'delta_sp',
-      target: `characters.${request.characterId}`,
-      amount: -settleResult.breakdown.resourceCost.sp,
-    });
-  }
-  if (settleResult.breakdown.expReward.actualExp > 0) {
-    patches.push({
-      op: 'update_character',
-      target: `characters.${request.characterId}`,
-      value: { totalExp: settleResult.breakdown.expReward.actualExp },
-      metadata: { delta: true, source: 'craft_gen' },
-    });
-  }
-  if (settleResult.breakdown.fpReward > 0) {
-    patches.push({
-      op: 'delta_variable',
-      target: 'profile.fp',
-      amount: settleResult.breakdown.fpReward,
-    });
+    if (settleResult.breakdown.resourceCost) {
+      patches.push({
+        op: 'delta_hp',
+        target: `characters.${request.characterId}`,
+        amount: -settleResult.breakdown.resourceCost.hp,
+      });
+      patches.push({
+        op: 'delta_mp',
+        target: `characters.${request.characterId}`,
+        amount: -settleResult.breakdown.resourceCost.mp,
+      });
+      patches.push({
+        op: 'delta_sp',
+        target: `characters.${request.characterId}`,
+        amount: -settleResult.breakdown.resourceCost.sp,
+      });
+    }
+    if (settleResult.breakdown.expReward.actualExp > 0) {
+      patches.push({
+        op: 'update_character',
+        target: `characters.${request.characterId}`,
+        value: { totalExp: settleResult.breakdown.expReward.actualExp },
+        metadata: { delta: true, source: 'craft_gen' },
+      });
+    }
+    if (settleResult.breakdown.fpReward > 0) {
+      patches.push({
+        op: 'delta_variable',
+        target: 'profile.fp',
+        amount: settleResult.breakdown.fpReward,
+      });
+    }
   }
 
   // 投影（craft-projection.ts）—— 两者都是这四个结果对象的纯函数，不参与任何计算

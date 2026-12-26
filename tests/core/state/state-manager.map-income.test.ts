@@ -283,6 +283,28 @@ describe('F08 可恢复收益（持久借据 + 幂等重放）', () => {
     expect(dupes[0]?.amount).toBe(40);
     expect(dupes[1]?.applied).toBe(false); // 第二条跳过不标记
     expect((await readBag()).pending.find((p) => p.building === 'Drain')?.applied).toBe(false);
+
+    // P1-16 回归：再次结算绝不能把未标记的重复 id 第二条重入导致双重入账
+    const second = await sm.settlePendingMapIncome();
+    expect(second).toEqual({ credited: 0, failed: 2, rolledBack: false });
+    expect(await readMoney()).toBe(140);
+  });
+
+  it('P1-16 回归：已 applied 的同 id 借据存在时，后续未 applied 重复条永不二次入账', async () => {
+    await seedBag([
+      makeEntry({ id: 'Charlie::Tavern::slot::0..30', amount: 50, applied: true }),
+      makeEntry({ id: 'Charlie::Tavern::slot::0..30', amount: 50, applied: false }),
+      makeEntry({ id: 'Charlie::Bakery::slot::0..30', building: 'Bakery', amount: 25 }),
+    ]);
+
+    const sm = createStateManager(SAVE_ID);
+    const first = await sm.settlePendingMapIncome();
+    expect(first).toEqual({ credited: 1, failed: 1, rolledBack: false });
+    expect(await readMoney()).toBe(125); // 100 + 25（重复 Tavern 不入账）
+
+    const second = await sm.settlePendingMapIncome();
+    expect(second).toEqual({ credited: 0, failed: 1, rolledBack: false });
+    expect(await readMoney()).toBe(125);
   });
 
   it('主建筑产业同样走借据（main 事件入账 + applied 标记）', async () => {

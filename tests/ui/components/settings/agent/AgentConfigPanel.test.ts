@@ -352,6 +352,29 @@ describe('AgentConfigPanel —— 分叉与动作栏', () => {
     expect(mockSettings.agents.entity_gen).toBeUndefined();
     expect(mockSettings.agentDirty.entity_gen).toBe(true);
   });
+
+  it('P1-12：只改 template 时不误删已有的 systemPrompt 覆写，改回默认值时删键清覆写', async () => {
+    mockStore.projectAgentDefaults = {
+      agents: { entity_gen: { systemPrompt: '项目默认提示词', template: '项目默认模板' } },
+    };
+    mockSettings.agents.entity_gen = { systemPrompt: '用户自定义提示词' };
+    const w = mountPanel('entity_gen');
+    const card = w.findComponent(AgentPromptCard);
+
+    // 仅修改 template 后保存：原有的 systemPrompt 覆写必须保留
+    await card.vm.$emit('update:template', '用户自定义模板');
+    await click(w, 'save-prompt');
+    expect(mockSettings.agents.entity_gen).toEqual({
+      systemPrompt: '用户自定义提示词',
+      template: '用户自定义模板',
+    });
+
+    // 再把两项都改回项目默认文案后保存：必须删键而非将默认值固化进覆写层
+    await card.vm.$emit('update:prompt', '项目默认提示词');
+    await card.vm.$emit('update:template', '项目默认模板');
+    await click(w, 'save-prompt');
+    expect('entity_gen' in mockSettings.agents).toBe(false);
+  });
 });
 
 describe('AgentSection —— 分区壳', () => {

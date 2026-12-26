@@ -4,7 +4,7 @@
  * 🔴 六类验收（订单 §7.1「新增公开仓」）：
  *   1. 装（含冲突确认路径）—— 空库 + pack → 全部 added；编辑过 → conflicted → 确认后覆盖
  *   2. 升 —— upgradePack 产 added/updated/removed diff
- *   3. 卸（快照回滚路径）—— 卸载后 pack 书被占位书替换；编辑过的书需确认
+ *   3. 卸（事务回滚路径）—— 卸载后 pack 书被占位书替换；编辑过的书需确认
  *   4. 占位建档 → 装包 → 存档存活（D43 回归，验收 #14c）—— 占位命名空间 UID → 装包 → enabledWorldBookEntries 按名配对重写
  *   5. 装包后 boot 时序断言 —— loadProjectDefaults 返回 pack agentDefaults（D44 默认层）
  *   6. D42 重播种 —— 动过的书不被覆盖
@@ -348,7 +348,7 @@ describe('content-store 执行器 —— 2. 升级 diff', () => {
   });
 });
 
-describe('content-store 执行器 —— 3. 卸载（快照回滚）', () => {
+describe('content-store 执行器 —— 3. 卸载（事务回滚）', () => {
   beforeEach(async () => {
     setActivePinia(createPinia());
     await cleanDb();
@@ -399,10 +399,7 @@ describe('content-store 执行器 —— 3. 卸载（快照回滚）', () => {
     expect(second.ok).toBe(true);
   });
 
-  // 🔴 COR-07（2026-08-09 审查）：装/卸互斥。两条路径失败时都走 rollbackTo(snapshot)
-  // → importAllData 的**整库还原**，所以并发跑一次就可能把另一次已提交的操作连同存档
-  // 一起退回去。而两个 UI 入口（DataSection / ContentStatusBanner）各有各的本地 busy
-  // ref，互相看不见 —— store 这道锁是唯一拦得住的地方。
+  // 装卸入口共享互斥，避免两个调用用过时计划先后写入。
   it('🔴 装包进行中再发一次装包 → busy（互斥在第一个 await 之前就已置位）', async () => {
     const c = useContentStore();
     const first = c.installPack(makePack()); // 刻意不 await
@@ -663,8 +660,7 @@ describe('content-store 执行器 —— 6. D42 重播种', () => {
   });
 });
 
-// 📌 2026-11-27（L2）：装 / 升 / 卸失败时整库还原，会把别的标签页正在玩的存档一起退回去 ——
-// 所以写入前试探 Web Locks，被别的标签页占着就零写入拒绝；回滚前再试探一次，命中仍还原但在错误里提醒。
+// 写入前试探存档锁，事务失败后复查并提醒其他页面刷新。
 describe('content-store 执行器 —— 7. 装 / 升 / 卸前试探存档标签页锁（L2）', () => {
   /** 假 navigator.locks：`held` 里是别的标签页占着的锁名，本标签页申请的锁也记在同一集合 */
   function installFakeLocks(external: string[] = []): Set<string> {
@@ -761,7 +757,7 @@ describe('content-store 执行器 —— 7. 装 / 升 / 卸前试探存档标签
     expect((await c.installPack(makePack())).status).toBe('installed');
   });
 
-  it('写入失败回滚时复查到别的标签页持锁：仍整库还原，错误文案追加刷新提醒', async () => {
+  it('写入失败回滚时复查到别的标签页持锁：仅撤销本次写入，错误文案追加刷新提醒', async () => {
     const held = installFakeLocks();
     const db = getDatabase();
     // contentPacks.put 是安装序列最后一步；它失败的同时模拟别的标签页刚进档
@@ -774,7 +770,7 @@ describe('content-store 执行器 —— 7. 装 / 升 / 卸前试探存档标签
     const err = await c.installPack(makePack()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).toBe(`写入失败（${PACK_ROLLBACK_SAVES_RESTORED_NOTICE}）`);
-    // 仍整库还原：占位书回来了，没有包行
+    // 仅撤销本次写入：占位书回来了，没有包行
     const sc = await db.worldBooks.get('system_core');
     expect(sc?.entries.map((e) => e.uid)).toEqual([
       'placeholder:system_core/core_a',

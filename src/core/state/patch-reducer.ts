@@ -64,7 +64,14 @@ import {
   type StatusEffect,
 } from '../types/types';
 import type { GameTime } from '../time/time-system';
-import { delVar, getVar, insertVar, setVar } from '../variables/var-resolver';
+import {
+  delVar,
+  getVar,
+  insertVar,
+  moveVar,
+  parseVarPath,
+  setVar,
+} from '../variables/var-resolver';
 import { resolveCharacterByName } from './patch-rules';
 
 // ========== 对外类型 ==========
@@ -634,6 +641,9 @@ function writeResource(
   raw: number,
   notes: ReduceNote[],
 ): void {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    throw new Error(`${key} 必须是有限数值`);
+  }
   const max = resourceCeiling(char, key);
   const next = Math.max(0, Math.min(raw, max));
   if (next !== raw) notes.push({ level: 'fix', text: `${key} ${raw} 越界，已钳到 ${next}` });
@@ -804,6 +814,24 @@ function reduceRemoveStatusEffect(char: CharacterState, patch: StatePatch): void
 
 // ========== 物品 ==========
 
+/** 穿戴不变量（P2-25）：堆叠物品禁穿；同槽已有穿戴者自动卸回背包（equippedSlot=null）。 */
+function enforceEquipSlotInvariant(
+  char: CharacterState,
+  itemName: string,
+  quantity: number,
+  slot: string,
+  self?: InventoryItem,
+): void {
+  if (quantity > 1) {
+    throw new Error(`堆叠物品不可直接穿戴: ${itemName}（数量 ${quantity}），请先拆分为单件`);
+  }
+  for (const other of char.inventory) {
+    if (other !== self && other.equippedSlot === slot) {
+      other.equippedSlot = null;
+    }
+  }
+}
+
 /**
  * add_item — M2 按名寻址 + 同名合并 (#5)
  *
@@ -823,6 +851,11 @@ function reduceAddItem(char: CharacterState, patch: StatePatch): void {
     existing.quantity += quantity;
     return;
   }
+  const normalizedSlot =
+    value.equippedSlot != null ? normalizeSlot(value.equippedSlot) : value.equippedSlot;
+  if (normalizedSlot) {
+    enforceEquipSlotInvariant(char, value.name, quantity, normalizedSlot);
+  }
   // 新物品: 不写 id（铁律1，id @deprecated），枚举字段归一
   char.inventory.push({
     name: value.name,
@@ -830,8 +863,7 @@ function reduceAddItem(char: CharacterState, patch: StatePatch): void {
     description: value.description,
     type: value.type !== undefined ? normalizeItemType(value.type) : undefined,
     rarity: value.rarity !== undefined ? normalizeRarity(value.rarity) : undefined,
-    equippedSlot:
-      value.equippedSlot != null ? normalizeSlot(value.equippedSlot) : value.equippedSlot,
+    equippedSlot: normalizedSlot,
     stats: value.stats,
     durability: value.durability,
     maxDurability: value.maxDurability,
@@ -842,12 +874,15 @@ function reduceAddItem(char: CharacterState, patch: StatePatch): void {
   });
 }
 
-/** remove_item — 扣减到 0 时删除条目；找不到 / 库存不足 → throw（P1-07：不静默扣成负数）。 */
+/** remove_item — 扣减到 0 时删除条目；找不到 / 库存不足 / 非法数量 → throw（P1-07 / P1-18）。 */
 function reduceRemoveItem(char: CharacterState, patch: StatePatch): void {
-  const value = patch.value as { name?: string; quantity?: number };
+  const value = patch.value as { name?: string; quantity?: unknown };
   const name = value?.name;
-  const qty = value?.quantity ?? 1;
+  const qty = value?.quantity === undefined ? 1 : value.quantity;
   if (!name) throw new Error('remove_item 需要 value.name');
+  if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0) {
+    throw new Error('remove_item 的 quantity 必须是大于 0 的有限数值');
+  }
 
   const idx = char.inventory.findIndex((i) => i.name === name);
   if (idx < 0) throw new Error(`物品不存在: ${name}`);
@@ -881,6 +916,9 @@ function reduceUpdateItem(char: CharacterState, patch: StatePatch): void {
   if (changes.type !== undefined) changes.type = normalizeItemType(changes.type);
   if (changes.rarity !== undefined) changes.rarity = normalizeRarity(changes.rarity);
   if (changes.equippedSlot != null) changes.equippedSlot = normalizeSlot(changes.equippedSlot);
+  if (changes.equippedSlot) {
+    enforceEquipSlotInvariant(char, item.name, item.quantity, changes.equippedSlot, item);
+  }
   Object.assign(item, changes);
 }
 
@@ -899,17 +937,7 @@ function reduceEquipItem(char: CharacterState, patch: StatePatch): void {
   const item = findByName(char.inventory, value.name);
   if (!item) throw new Error(`物品不存在: ${value.name}`);
 
-  // 堆叠穿戴互斥: 堆叠物品穿上后 quantity 语义会撕裂（穿 1 件还是 5 件？）
-  if (item.quantity > 1) {
-    throw new Error(`堆叠物品不可直接穿戴: ${value.name}（数量 ${item.quantity}），请先拆分为单件`);
-  }
-
-  // 同槽顶替: 仅清旧穿戴者的 equippedSlot，物品留在背包字段无损（杀 #10 有损穿脱）
-  for (const other of char.inventory) {
-    if (other !== item && other.equippedSlot === slot) {
-      other.equippedSlot = null;
-    }
-  }
+  enforceEquipSlotInvariant(char, value.name, item.quantity, slot, item);
   item.equippedSlot = slot;
 }
 
@@ -1138,11 +1166,21 @@ export function isCharacterPatchOp(op: StatePatchOp): op is CharacterPatchOp {
 type CharacterReducer = (char: CharacterState, patch: StatePatch, notes: ReduceNote[]) => void;
 
 const setResource = (key: ResourceKey): CharacterReducer => {
-  return (char, patch, notes) => writeResource(char, key, patch.value as number, notes);
+  return (char, patch, notes) => {
+    if (typeof patch.value !== 'number' || !Number.isFinite(patch.value)) {
+      throw new Error(`${patch.op} 的 value 必须是有限数值`);
+    }
+    writeResource(char, key, patch.value, notes);
+  };
 };
 
 const deltaResource = (key: ResourceKey): CharacterReducer => {
-  return (char, patch, notes) => writeResource(char, key, char[key] + (patch.amount ?? 0), notes);
+  return (char, patch, notes) => {
+    if (typeof patch.amount !== 'number' || !Number.isFinite(patch.amount)) {
+      throw new Error(`${patch.op} 的 amount 必须是有限数值`);
+    }
+    writeResource(char, key, char[key] + patch.amount, notes);
+  };
 };
 
 /** `Record<CharacterPatchOp, …>`：漏接一个角色 op 是编译错误。 */
@@ -1301,8 +1339,13 @@ export function reduceVariablePatch(
     case 'move_variable': {
       const toPath = patch.metadata?.toPath as string;
       if (!toPath) throw new Error('move_variable 需要 metadata.toPath');
-      const value = getVar(vars, path);
-      profile.variables = setVar(delVar(vars, path), toPath, value);
+      if (!parseVarPath(toPath)) {
+        throw new Error(`move_variable 目标路径非法: ${toPath}`);
+      }
+      if (!parseVarPath(path)) {
+        throw new Error(`move_variable 源路径非法: ${path}`);
+      }
+      profile.variables = moveVar(vars, path, toPath);
       break;
     }
     case 'insert_variable':
@@ -1316,15 +1359,42 @@ export function reduceVariablePatch(
 
 // ---------- 命运点 ----------
 
+/** 是否为命中 `SaveProfile.fp` 真源的命运点补丁（`delta_variable` 或 `set_variable`）。 */
+export function isFatePointPatch(patch: StatePatch): boolean {
+  return (
+    (patch.op === 'delta_variable' || patch.op === 'set_variable') && patch.target === 'profile.fp'
+  );
+}
+
 /**
- * 命运点补丁（`delta_variable profile.fp`），真源 `SaveProfile.fp`。
- * 增：直接加；减：`clampSpend` 时扣到 0 为止，否则余额不足抛错。增减为 0 时不动、不记账。
+ * 命运点补丁（`delta_variable` / `set_variable` `profile.fp`），真源 `SaveProfile.fp`。
+ * - `set_variable`：校验有限数字并直写 `profile.fp`，差额非 0 且给落款时记账；
+ * - `delta_variable`：增直接加；减在 `clampSpend` 时扣到 0 为止，否则余额不足抛错。增减为 0 时不动、不记账。
  */
 export function reduceFatePointPatch(
   profile: Pick<ReducibleProfile, 'fp' | 'fpHistory'>,
   patch: StatePatch,
   options: FatePointOptions,
 ): ReduceResult {
+  if (patch.op === 'set_variable') {
+    if (typeof patch.value !== 'number' || !Number.isFinite(patch.value)) {
+      throw new Error(`profile.fp 的值必须是有限数字，实际为 ${JSON.stringify(patch.value)}`);
+    }
+    const before = Number.isFinite(profile.fp) ? profile.fp : 0;
+    const change = patch.value - before;
+    profile.fp = patch.value;
+    if (change !== 0 && options.ledger) {
+      (profile.fpHistory ??= []).push({
+        id: options.ledger.id,
+        timestamp: options.ledger.timestamp,
+        amount: change,
+        reason: options.ledger.reason,
+        balance: profile.fp,
+        source: 'other',
+      });
+    }
+    return { notes: [] };
+  }
   const amount = patch.amount!;
   if (!Number.isFinite(amount)) throw new Error('FP change must be finite');
   let change = amount;
@@ -1533,7 +1603,7 @@ export function reduceStatePatch(
   if (isCharacterPatchOp(patch.op)) {
     return reduceCharacterPatch(resolveCharacterTarget(state.characters, patch.target), patch);
   }
-  if (patch.op === 'delta_variable' && patch.target === 'profile.fp') {
+  if (isFatePointPatch(patch)) {
     return reduceFatePointPatch(state.profile, patch, ctx.fatePoints);
   }
   if (VARIABLE_OPS.has(patch.op)) return reduceVariablePatch(state.profile, patch);

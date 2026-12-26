@@ -72,6 +72,7 @@ import {
   type StoryRecallSegment,
 } from '../memory/story-recall';
 import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
+import { isProtectedContentInstalled } from '../content/pack-runtime';
 import { estimateTokensFromChars } from '../utils/token-estimate';
 import { applyRerank, requestRerank } from '../api/reranker';
 import { coerceTransportMode } from '../api/source-config';
@@ -98,6 +99,25 @@ import {
   type PromptSessionHandle,
 } from '../prompts/prompt-session-assembler';
 import { buildStoryContextV2Messages } from '../prompts/story-context-v2';
+
+/** v2 `memory_recall` 仅输出编号 JSON，配置了上下文窗口时的默认输出封顶（tokens） */
+const STORY_RECALL_MAX_OUTPUT_TOKENS = 2048;
+
+function createAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason;
+  const err = new Error(
+    typeof signal?.reason === 'string' ? signal.reason : 'The operation was aborted.',
+  );
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (error instanceof DOMException && error.name === 'AbortError') return true;
+  if (error instanceof Error && error.name === 'AbortError') return true;
+  return false;
+}
 
 // ========== Types ==========
 
@@ -458,6 +478,7 @@ export class AgentOrchestrator {
           saveId: this.saveId,
           timeout: config.timeout || endpoint.timeout,
           maxRetries: 0,
+          protectedContent: isProtectedContentInstalled(),
         }),
       );
       this.directCache = cache?.ticket;
@@ -913,6 +934,7 @@ export class AgentOrchestrator {
               saveId: this.saveId,
               timeout: selector.timeout || selectorEndpoint.timeout,
               maxRetries: selector.maxRetries ?? 0,
+              protectedContent: isProtectedContentInstalled(),
             });
             const wireMessages = selectionMessages.map((m) =>
               m.role === 'system'
@@ -1111,6 +1133,7 @@ export class AgentOrchestrator {
       // 🆕 2026-08-16: 重试次数可配置（AgentConfig.maxRetries，设置页 Agent 分区旋钮）。
       // 缺省回退旧布尔语义（retryOnFail=true → 1 次）。外部取消永不重试（AgentClient 内短路）。
       maxRetries: config.maxRetries ?? (config.retryOnFail ? 1 : 0),
+      protectedContent: isProtectedContentInstalled(),
     });
 
     const request: ChatRequest = {
@@ -1317,6 +1340,7 @@ export class AgentOrchestrator {
       // 🆕 2026-08-16: 重试次数可配置（AgentConfig.maxRetries，设置页 Agent 分区旋钮）。
       // 缺省回退旧布尔语义（retryOnFail=true → 1 次）。外部取消永不重试（AgentClient 内短路）。
       maxRetries: config.maxRetries ?? (config.retryOnFail ? 1 : 0),
+      protectedContent: isProtectedContentInstalled(),
     });
 
     const toolContext: ToolExecutionContext = {
@@ -1387,6 +1411,9 @@ export class AgentOrchestrator {
     let recallDiagnostics: RecallDiagnostics | undefined;
 
     try {
+      if (config.abortSignal?.aborted) {
+        throw createAbortError(config.abortSignal);
+      }
       const recalled = await recallMemories(
         this.saveId,
         query,
@@ -1400,6 +1427,9 @@ export class AgentOrchestrator {
           recallDiagnostics = diagnostics;
         },
       );
+      if (config.abortSignal?.aborted) {
+        throw createAbortError(config.abortSignal);
+      }
 
       const { selected, rerankFallback } = await this.rerankRecalled(
         recalled,
@@ -1481,19 +1511,25 @@ export class AgentOrchestrator {
     topK: number,
     signal?: AbortSignal,
   ): Promise<{ selected: T[]; rerankFallback?: string }> {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
     const selected = recalled.slice(0, topK);
     const reranker = this.memoryRetrieval?.rerankerEndpoint;
     if (!reranker || recalled.length === 0) return { selected };
     try {
       const documents: string[] = [];
+      const docIndices: number[] = [];
       let remainingCharacters = 100_000;
-      for (const item of recalled) {
+      for (let i = 0; i < recalled.length; i++) {
         if (remainingCharacters <= 0) break;
-        const document = documentOf(item).slice(0, remainingCharacters);
-        if (!document) break;
+        const document = documentOf(recalled[i]).slice(0, remainingCharacters);
+        if (!document) continue;
         documents.push(document);
+        docIndices.push(i);
         remainingCharacters -= document.length;
       }
+      if (documents.length === 0) return { selected };
       const scores = await requestRerank(
         {
           id: reranker.id,
@@ -1516,8 +1552,16 @@ export class AgentOrchestrator {
         topK,
         signal,
       );
-      return { selected: applyRerank(recalled, scores, topK) };
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
+      const mappedScores = scores.map((score) => ({
+        ...score,
+        index: docIndices[score.index],
+      }));
+      return { selected: applyRerank(recalled, mappedScores, topK) };
     } catch (error) {
+      if (isAbortError(error, signal)) throw error;
       return { selected, rerankFallback: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -1562,6 +1606,12 @@ export class AgentOrchestrator {
       duration: Date.now() - startTime,
     });
 
+    if (config.abortSignal?.aborted) {
+      const error = createAbortError(config.abortSignal).message;
+      report({ status: 'failed', error });
+      return emptyResult();
+    }
+
     if (candidates.length === 0) {
       report({ status: 'empty' });
       return emptyResult();
@@ -1594,6 +1644,11 @@ export class AgentOrchestrator {
         notices.push(`${outcome.error}；已按当前问题相关性补取 ${picked.length} 条记忆（最多3条）`);
         result = outcome.result ?? {};
       } else {
+        if (config.abortSignal?.aborted) {
+          const error = createAbortError(config.abortSignal).message;
+          report({ status: 'failed', error, ...(filter ? { filter } : {}) });
+          return emptyResult(outcome.result);
+        }
         picked = outcome.picked;
         result = outcome.result;
       }
@@ -1650,13 +1705,27 @@ export class AgentOrchestrator {
       endpoint.protocol === 'gemini' || endpoint.protocol === 'anthropic-messages'
         ? endpoint.protocol
         : 'openai-chat';
+    const requestedMaxTokens = config.maxTokens ?? endpoint.defaultParameters?.maxTokens;
+    // memory_recall 仅输出编号 JSON；配置了上下文窗口时对输出上限做合理封顶并同步收紧外发 maxTokens，
+    // 防止全局默认 maxTokens=65536 使 ≤64K 窗口模型永久跳过 LLM 召回，同时守住
+    // 「估算输入 + 实际发往模型的 maxTokens <= windowTokens」的窗口闸门契约。
+    const effectiveMaxTokens =
+      windowTokens !== undefined && typeof requestedMaxTokens === 'number'
+        ? requestedMaxTokens >= windowTokens
+          ? Math.min(
+              requestedMaxTokens,
+              STORY_RECALL_MAX_OUTPUT_TOKENS,
+              Math.max(1, Math.floor(windowTokens * 0.25)),
+            )
+          : Math.min(requestedMaxTokens, STORY_RECALL_MAX_OUTPUT_TOKENS)
+        : requestedMaxTokens;
     // 按实际发出请求的输出上限预留，避免本地预留小于请求体 max_tokens 导致超窗
     const actualOutputTokens =
       buildLlmRequest({
         protocol,
         model: config.model || endpoint.defaultModel,
         messages: [],
-        maxTokens: config.maxTokens ?? endpoint.defaultParameters?.maxTokens,
+        maxTokens: effectiveMaxTokens,
         stream: false,
         userId: 'budget',
         bodyOverrides: endpoint.bodyOverrides,
@@ -1753,6 +1822,7 @@ export class AgentOrchestrator {
       saveId: this.saveId,
       timeout: config.timeout || endpoint.timeout,
       maxRetries: config.maxRetries ?? (config.retryOnFail ? 1 : 0),
+      protectedContent: isProtectedContentInstalled(),
     });
     const retryPromptMessage = {
       role: 'user' as const,
@@ -1780,7 +1850,7 @@ export class AgentOrchestrator {
           messages: requestMessages,
           model: config.model || endpoint.defaultModel,
           temperature: config.temperature,
-          maxTokens: config.maxTokens,
+          maxTokens: effectiveMaxTokens,
           topP: config.topP,
           frequencyPenalty: config.frequencyPenalty,
           presencePenalty: config.presencePenalty,
@@ -1910,6 +1980,9 @@ export class AgentOrchestrator {
     notices: string[],
   ): Promise<{ picked: StoryRecallCandidate[]; result: Partial<AgentResult> }> {
     const requestMessages: AgentResult['requestMessages'] = [{ role: 'user', content: query }];
+    if (config.abortSignal?.aborted) {
+      throw createAbortError(config.abortSignal);
+    }
     const endpoint = this.memoryRetrieval?.embeddingEndpoint;
     if (!endpoint) {
       notices.push('Embedding 召回绑定源无效，已按时间先后兜底');
@@ -1938,6 +2011,9 @@ export class AgentOrchestrator {
         diagnostics = d;
       },
     );
+    if (config.abortSignal?.aborted) {
+      throw createAbortError(config.abortSignal);
+    }
     if (diagnostics?.queryError) {
       notices.push(`查询向量生成失败，已按时间先后兜底：${diagnostics.queryError}`);
     } else if (diagnostics) {
@@ -1951,6 +2027,9 @@ export class AgentOrchestrator {
       topK,
       config.abortSignal,
     );
+    if (config.abortSignal?.aborted) {
+      throw createAbortError(config.abortSignal);
+    }
     if (rerankFallback) notices.push(`重排失败，沿用向量排序：${rerankFallback}`);
     const output = {
       memories: selected.map((r) => ({

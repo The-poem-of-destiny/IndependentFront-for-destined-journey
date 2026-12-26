@@ -182,4 +182,17 @@ describe('正文分节（<beat/>）', () => {
     expect(staged.content).toBe(done.content);
     expect(staged.breaks).toEqual(done.stage?.breaks);
   });
+
+  it('P1-19：正文中漏写自闭合斜杠的 <event_trigger> 不吞掉后续正文', () => {
+    const raw = '<maintext><event_trigger name="异变">夜色骤暗，钟声敲响。</maintext>';
+    expect(projectStoryOutput(raw).content).toBe('夜色骤暗，钟声敲响。');
+  });
+
+  it('P3-12：闭合后在控制区行内出现 <maintext> 字样时，流式分节投影不被错切', () => {
+    const raw =
+      '<maintext>正式故事正文。</maintext>\n<direct_updates>{"note":"提及 <maintext> 字样"}</direct_updates>';
+    const staged = projectStreamingStoryStaged(raw);
+    expect(staged.closed).toBe(true);
+    expect(staged.content).toBe('正式故事正文。');
+  });
 });

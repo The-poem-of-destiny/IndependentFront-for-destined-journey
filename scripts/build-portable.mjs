@@ -221,7 +221,7 @@ export function stripIgnoredPublicFiles(webDir, gitOutput) {
   return removed;
 }
 
-/** 便携版绝不能烧进前端产物的公网网页部署环境变量 */
+/** 便携版绝不能烧进前端产物的公网网页部署环境变量（允许保留官方验签公钥 VITE_OFFICIAL_PACK_SIGNING_PUBKEY） */
 const FORBIDDEN_PORTABLE_VITE_ENVS = [
   'VITE_PACK_SERVER_URL',
   'VITE_BFF_BASE_URL',
@@ -229,8 +229,26 @@ const FORBIDDEN_PORTABLE_VITE_ENVS = [
   'VITE_ENABLE_PROXY_FALLBACK',
   'VITE_WEB_PREVIEW_LOCK',
   'VITE_STRICT_PACK_VERIFICATION',
-  'VITE_OFFICIAL_PACK_SIGNING_PUBKEY',
 ];
+
+/** 仅在显式开启（非 false / 0）时视为禁止的布尔类公网部署环境变量 */
+const FORBIDDEN_PORTABLE_BOOLEAN_ENVS = new Set([
+  'VITE_WEB_DEPLOY',
+  'VITE_ENABLE_PROXY_FALLBACK',
+  'VITE_WEB_PREVIEW_LOCK',
+  'VITE_STRICT_PACK_VERIFICATION',
+]);
+
+function isForbiddenPortableEnvValue(key, rawValue) {
+  if (typeof rawValue !== 'string') return false;
+  const trimmed = rawValue.trim();
+  if (trimmed === '') return false;
+  if (FORBIDDEN_PORTABLE_BOOLEAN_ENVS.has(key)) {
+    const lowered = trimmed.toLowerCase();
+    return lowered !== 'false' && lowered !== '0';
+  }
+  return true;
+}
 
 /**
  * 用 Vite 自己的 `loadEnv` 找出各 mode 下会被注入前端的 `VITE_PACK_SERVER_URL`。
@@ -258,14 +276,16 @@ export async function findPackServerEnv(root, modes) {
  * @param {string[]} modes
  * @returns {Promise<Array<{ mode: string; key: string; value: string }>>}
  */
-async function findForbiddenPortableEnv(root, modes) {
+export async function findForbiddenPortableEnv(root, modes) {
   const { loadEnv } = await import('vite');
   const found = [];
   for (const mode of modes) {
     const env = loadEnv(mode, root, 'VITE_');
     for (const key of FORBIDDEN_PORTABLE_VITE_ENVS) {
       const value = env[key];
-      if (typeof value === 'string' && value.trim() !== '') found.push({ mode, key, value });
+      if (isForbiddenPortableEnvValue(key, value)) {
+        found.push({ mode, key, value: value.trim() });
+      }
     }
   }
   return found;
@@ -591,9 +611,9 @@ async function main() {
   for (const dir of [appDir, runtimeDir, licensesDir]) mkdirSync(dir, { recursive: true });
 
   // 开发期 overlay 与公网网页构建变量都不许漏进便携发行包
-  const shellLeakValues = FORBIDDEN_PORTABLE_VITE_ENVS.map((key) => process.env[key]).filter(
-    (v) => typeof v === 'string' && v.trim() !== '',
-  );
+  const shellLeakEntries = ['VITE_PACK_SERVER_URL', 'VITE_BFF_BASE_URL']
+    .map((key) => ({ key, value: (process.env[key] ?? '').trim() }))
+    .filter((entry) => entry.value !== '');
   delete process.env.POEM_CONTENT_DIR;
   for (const key of FORBIDDEN_PORTABLE_VITE_ENVS) delete process.env[key];
 
@@ -606,21 +626,29 @@ async function main() {
     );
   }
   // 其他 mode（.env.development 等）与 shell 里的值本不该进 production 产物；构建后再扫一遍产物兜底
-  const leakNeedles = [
+  const leakEntries = [
     ...(await findForbiddenPortableEnv(REPO, ['development']))
       .filter((h) => h.key === 'VITE_PACK_SERVER_URL' || h.key === 'VITE_BFF_BASE_URL')
-      .map((h) => h.value),
-    ...shellLeakValues.filter((v) => v !== 'true' && v !== 'false'),
+      .map((h) => ({ key: h.key, value: h.value })),
+    ...shellLeakEntries,
   ];
 
   log('构建前端…');
   await buildWeb(join(appDir, 'web'));
-  if (leakNeedles.length > 0) {
-    const leaked = filesContaining(listFiles(join(appDir, 'web')), leakNeedles);
-    if (leaked.length > 0) {
-      fail(
-        `前端产物里出现了 VITE_PACK_SERVER_URL 的值：${leaked.map((f) => relative(REPO, f)).join(', ')}`,
-      );
+  if (leakEntries.length > 0) {
+    const webFiles = listFiles(join(appDir, 'web'));
+    const leakedDetails = leakEntries
+      .map((entry) => ({
+        key: entry.key,
+        files: filesContaining(webFiles, [entry.value]),
+      }))
+      .filter((entry) => entry.files.length > 0);
+    if (leakedDetails.length > 0) {
+      const keys = [...new Set(leakedDetails.map((d) => d.key))].join(', ');
+      const files = [...new Set(leakedDetails.flatMap((d) => d.files))]
+        .map((f) => relative(REPO, f))
+        .join(', ');
+      fail(`前端产物里出现了禁止注入的公网变量 (${keys}) 的值：${files}`);
     }
   }
   log('打包服务端…');

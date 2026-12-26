@@ -338,7 +338,8 @@ export function evaluateNextPlotWindow(
     const parsedEnd = parseMonthTime(win.end);
     // 窗口缺一边/格式坏 → 该事件不参与（保守跳过，不当坏数据）
     if (!parsedStart || !parsedEnd || compareMonthTime(parsedEnd, parsedStart) < 0) continue;
-    const [startEpoch, endEpoch] = monthWindowEpochRange(parsedStart);
+    const [startEpoch] = monthWindowEpochRange(parsedStart);
+    const [, endEpoch] = monthWindowEpochRange(parsedEnd);
     if (nowEpoch >= startEpoch && nowEpoch < endEpoch) {
       // 已处于某 pending 事件窗口 —— 空白期判据；记下窗口起点（供 gate 的 windowAt）
       if (currentWindowStart === null) currentWindowStart = win.start;
@@ -757,7 +758,12 @@ export function buildPlotThreadSnapshot(
 
   const terminal = Object.values(flags.nodes)
     .filter((n) => n.status === 'resolved' || n.status === 'dissolved')
-    .sort((a, b) => a.seededAt - b.seededAt || a.name.localeCompare(b.name))
+    .sort(
+      (a, b) =>
+        (a.resolvedAt ?? a.seededAt) - (b.resolvedAt ?? b.seededAt) ||
+        a.seededAt - b.seededAt ||
+        a.name.localeCompare(b.name),
+    )
     .slice(-PLOT_THREAD_RESOLVED_HISTORY_LIMIT);
   for (const node of terminal) includeNode(node.name);
 

@@ -1,5 +1,6 @@
 // @vitest-environment node
 // 单档、批量备份与前端插画下载共用两套隔离数据库。
+import { installRuntimePack } from '@engine/content/pack-runtime';
 import Dexie from 'dexie';
 import { unzipSync } from 'fflate';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -88,6 +89,21 @@ beforeEach(async () => {
   await saveSceneImage(image('别档图', '别档'), img);
   await saveCharacterAppearance(outfit('别档'));
 });
+it('切换授权包不改变其他本地档的图片描述，原授权档未解锁时仍须脱敏', async () => {
+  installRuntimePack(undefined, true);
+  try {
+    const personal = await exportFloorBackup(store, '旅行');
+    expect(JSON.parse(personal).payload.media.sceneImages[0].positive).toBe('雨夜街道');
+  } finally {
+    installRuntimePack(undefined, false);
+  }
+  const next = data('保护楼');
+  next.runtime.protectedContent = true;
+  await store.commit('旅行', { headId: '乙', revision: 2 }, '乙', '丙', next);
+  const protectedBackup = await exportFloorBackup(store, '旅行');
+  expect(JSON.parse(protectedBackup).payload.media.sceneImages[0].positive).toBe('');
+});
+
 afterEach(async () => {
   vi.restoreAllMocks();
   store.close();
@@ -236,7 +252,7 @@ it('恢复时提交目标指针失败只回退本次新增的媒体，再次导�
   await expect(importFloorBackup(store, backup)).resolves.toBe(saveId);
 });
 
-it('模型告知、玩家通知与插画引用同一条新楼层，恢复不授予插件运行权限', async () => {
+it('模型告知、玩家通知与插画引用同一条新楼层，恢复保留勾选插件列表供重新确认', async () => {
   await store.annotate('旅行', { headId: '乙', revision: 2 }, (notes) => {
     notes.pluginNotes = [{ floorId: '甲', text: '模型告知' }];
     notes.pluginNotices = [{ floorId: '甲', text: '玩家通知' }];
@@ -246,6 +262,7 @@ it('模型告知、玩家通知与插画引用同一条新楼层，恢复不授�
   const { messageId } = (await getSceneImages(saveId))[0];
   expect((await store.read(saveId))?.notes).toEqual({
     name: '访客',
+    enabledPluginIds: ['示例'],
     pluginNotes: [{ floorId: messageId, text: '模型告知' }],
     pluginNotices: [{ floorId: messageId, text: '玩家通知' }],
   });

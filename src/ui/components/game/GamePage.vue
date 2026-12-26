@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, proxyRefs, ref, watch } from 'vue';
-import { useTurnControls } from '../../lib/use-turn-controls';
+import { rememberPlaytestLastSession, useTurnControls } from '../../lib/use-turn-controls';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { row } from '@engine/turn/actions/shared';
 import TurnDialogs from './TurnDialogs.vue';
@@ -32,7 +32,6 @@ import CombatPanel from './combat/CombatPanel.vue';
 import GameMenu from './GameMenu.vue';
 import PlaytestFeedbackModal from './PlaytestFeedbackModal.vue';
 import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
-import { recordPlayerAction } from '../../lib/playtest-client';
 import type { PlaytestExcerpt, PlaytestReportCategory } from '@engine/types/types-playtest';
 import FxGameLayer from '../fx/FxGameLayer.vue';
 import { useFxEnabled } from '../../lib/fx-gate';
@@ -122,13 +121,11 @@ function openFeedbackForMessage(payload: {
 }
 
 function handleRegenerate() {
-  recordPlayerAction('regenerate', currentSaveId());
   void turn.regenerate();
 }
 
 function handleStop() {
   turn.cancel();
-  recordPlayerAction('cancel_generation', currentSaveId());
 }
 const turnTitle = computed(() => {
   const location = turn.ready ? row(turn.active?.data.stat.世界).地点 : undefined;
@@ -140,6 +137,19 @@ const turnTitle = computed(() => {
     index: turn.ready && turn.view ? turn.view.history.length - 1 : 0,
   };
 });
+
+watch(
+  [currentSaveId, () => turnTitle.value.index, () => game.messages.length],
+  ([saveId, floorTurn]) => {
+    if (!saveId) return;
+    const legacyTurn = [...game.messages].reverse().find((m) => m.role === 'assistant')?.turn;
+    rememberPlaytestLastSession({
+      saveId,
+      turn: turn.active ? floorTurn : legacyTurn,
+    });
+  },
+  { immediate: true },
+);
 
 function editReply() {
   if (!turn.active || turn.blocked || turn.hasChildren) return;

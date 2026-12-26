@@ -21,9 +21,15 @@ type Bag = Record<string, unknown>;
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key);
 
 /** 每个对象、数组都是可展开的节点，不依赖预置字段表，根节点也能新增字段。 */
-export function floorEditorTree(stat: Bag): EditorNode[] {
+export function floorEditorTree(stat: Bag, meta?: Bag): EditorNode[] {
   checkFloorValues(stat);
-  function node(value: object, path: string, label: string, parentArray: boolean): EditorNode {
+  function node(
+    value: object,
+    path: string,
+    label: string,
+    parentArray: boolean,
+    readonly = false,
+  ): EditorNode {
     const fields: EditorField[] = [];
     const children: EditorNode[] = [];
     const array = Array.isArray(value);
@@ -31,7 +37,7 @@ export function floorEditorTree(stat: Bag): EditorNode[] {
       const child = path + '/' + encodePointerSegment(key);
       const name = array ? '[' + key + ']' : key || '（空键）';
       if (entry !== null && typeof entry === 'object') {
-        children.push(node(entry, child, name, array));
+        children.push(node(entry, child, name, array, readonly));
       } else {
         fields.push({
           path: child,
@@ -48,8 +54,8 @@ export function floorEditorTree(stat: Bag): EditorNode[] {
                   : String(entry).includes('\n') || String(entry).length > 50
                     ? 'textarea'
                     : 'text',
-          readonly: false,
-          removable: true,
+          readonly,
+          removable: !readonly,
         });
       }
     }
@@ -59,13 +65,31 @@ export function floorEditorTree(stat: Bag): EditorNode[] {
       fields,
       children,
       kind: 'group',
-      canAdd: true,
-      canRename: !!path && !parentArray,
-      canRemove: !!path,
+      canAdd: !readonly,
+      canRename: !readonly && !!path && !parentArray,
+      canRemove: !readonly && !!path,
       container: value,
     };
   }
-  return [node(stat, '', '全部变量', false)];
+  const roots = [node(stat, '', '全部变量', false)];
+  if (meta && typeof meta === 'object') {
+    const pluginSummary: Bag = {};
+    for (const [key, label] of [
+      ['pluginVariables', '插件变量'],
+      ['pluginNews', '插件新闻'],
+      ['mapFacts', '插件地块事实'],
+      ['pluginFields', '插件扩展字段'],
+    ] as const) {
+      const val = meta[key];
+      if (val && typeof val === 'object' && Object.keys(val as object).length > 0) {
+        pluginSummary[label] = val;
+      }
+    }
+    if (Object.keys(pluginSummary).length > 0) {
+      roots.push(node(pluginSummary, '/__plugin_meta__', '插件状态（只读）', false, true));
+    }
+  }
+  return roots;
 }
 
 export function fieldKey(path: string) {

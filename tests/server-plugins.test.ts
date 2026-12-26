@@ -208,6 +208,62 @@ describe('金丝雀与自检登记', () => {
     return ((await res.json()) as { hits: Record<string, boolean> }).hits;
   };
 
+  it.each([
+    {
+      trustProxy: false,
+      first: '203.0.113.1',
+      second: '203.0.113.2',
+      peer: '192.0.2.2',
+      third: '203.0.113.2',
+    },
+    {
+      trustProxy: true,
+      first: '192.0.2.1, 203.0.113.1',
+      second: '192.0.2.2, 203.0.113.1',
+      peer: '192.0.2.1',
+      third: '192.0.2.2, 203.0.113.2',
+    },
+    {
+      trustProxy: 2,
+      first: '203.0.113.1, 192.0.2.2',
+      second: '203.0.113.1, 192.0.2.3',
+      peer: '192.0.2.1',
+      third: '203.0.113.2, 192.0.2.3',
+    },
+    {
+      trustProxy: 2,
+      first: '203.0.113.1',
+      second: '203.0.113.2',
+      peer: '192.0.2.2',
+      third: '203.0.113.2',
+    },
+  ])(
+    '自检登记按可信代理跳数共享和隔离配额（$trustProxy，首个请求 $first）',
+    async ({ trustProxy, first, second, peer, third }) => {
+      const bff = buildHonoApp({
+        publicDeployMode: true,
+        trustProxy,
+        canaryStore: createCanaryStore({ maxNoncesPerBucket: 1 }),
+      });
+      const send = (nonce: string, xff: string, ip = '192.0.2.1') =>
+        bff.request(
+          '/api/plugins/__selfcheck/register?n=' + nonce,
+          {
+            headers: {
+              ...SAME_ORIGIN,
+              'X-Forwarded-For': xff,
+              'X-Real-IP': xff,
+              'CF-Connecting-IP': xff,
+            },
+          },
+          { incoming: { socket: { remoteAddress: ip } } },
+        );
+      expect((await send(NONCE_A, first)).status).toBe(200);
+      expect((await send(NONCE_B, second)).status).toBe(400);
+      expect((await send(NONCE_B, third, peer)).status).toBe(200);
+    },
+  );
+
   it('登记 → 命中 → 查询往返', async () => {
     const reg = await register(`${NONCE_A},${NONCE_B}`);
     expect(reg.status).toBe(200);

@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { row } from '@engine/turn/actions/shared';
 import type { TurnControls } from '@ui/lib/use-turn-controls';
+import { recordPlayerAction } from '@ui/lib/playtest-client';
 import { isWebPreviewLocked } from '@ui/lib/web-preview-lock';
 import AppButton from '../shared/AppButton.vue';
 
@@ -40,7 +41,7 @@ const {
 } = props.session;
 const qualityNote = computed(() => {
   const runtime = draft.value?.runtime ?? active.value?.data.runtime;
-  if (runtime?.kind === 'local' || runtime?.correction) return '';
+  if (runtime?.kind === 'local') return '';
   const report = row(runtime?.report);
   if (typeof report.notice === 'string') return report.notice;
   const q = row(report.quality);
@@ -53,6 +54,11 @@ const qualityNote = computed(() => {
         : '回复略短';
   return label + ' · 有效正文 ' + q.visible + ' 字，要求至少 ' + q.minimum + ' 字';
 });
+function retryGenerate() {
+  if (busy.value || stale.value || draft.value?.data) return;
+  recordPlayerAction('regenerate', active.value?.saveId);
+  void generate('next', true);
+}
 </script>
 
 <template>
@@ -91,11 +97,7 @@ const qualityNote = computed(() => {
             partialDraft ? '手动补全' : '检查并修正'
           }}</AppButton>
           <AppButton v-else size="sm" :disabled="busy" @click="editor = true">查看草稿</AppButton>
-          <AppButton
-            v-if="!stale && !draft.data"
-            size="sm"
-            :disabled="busy"
-            @click="generate('next', true)"
+          <AppButton v-if="!stale && !draft.data" size="sm" :disabled="busy" @click="retryGenerate"
             >重新生成</AppButton
           >
           <AppButton size="sm" variant="ghost" :disabled="busy" @click="confirming = true"

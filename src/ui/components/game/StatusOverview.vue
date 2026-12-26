@@ -15,7 +15,7 @@ import { useTweenedNumber } from '../../composables/useTweenedNumber';
 import { normalizeItemType } from '@engine/content/field-enums';
 import { skillCostLabel } from '../../lib/item-view';
 import { statusChipDuration, statusDurationLabel } from '../../lib/status-view';
-import { getTierConfig } from '@engine/character/tier-constants';
+import { getTierConfig, TIER_CONFIGS } from '@engine/character/tier-constants';
 import { getRequiredXpForLevel } from '@engine/character/exp-table';
 import type { AllocatableAttr } from '@engine/character/attribute-allocation';
 import ResourceBar from '../shared/ResourceBar.vue';
@@ -195,7 +195,13 @@ const ATTR_LABELS: Record<string, string> = {
 // 🔴 查不到层级配置（越界层级 / 脏数据）时**不禁用**：上限未知就拦死，等于把玩家
 //    已经到手的点数扣在手里，且引擎那侧对同一情况也是放行的。
 const freeAttrPoints = computed(() => player.value?.freeAttrPoints ?? 0);
-const attributeCap = computed(() => getTierConfig(legacy.value?.tier ?? 0)?.attributeCap);
+const floorTierNumber = computed(() => {
+  const leaf = hero.value?.tierName?.split('/').pop()?.trim() ?? '';
+  return TIER_CONFIGS.find((entry) => entry.name === leaf)?.tier ?? 0;
+});
+const attributeCap = computed(
+  () => getTierConfig(hero.value ? floorTierNumber.value : (legacy.value?.tier ?? 0))?.attributeCap,
+);
 
 /**
  * 🆕 经验条上限 = 当前等级对应的累计门槛（经验系统改造 v1，2026-08-24）。

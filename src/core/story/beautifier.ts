@@ -10,8 +10,9 @@
  * - 编译失败静默跳过，不阻断管道
  */
 
-import type { BeautifierRule } from '../types/types';
+import type { BeautifierRule, WorldBook } from '../types/types';
 import { reportContentFetch } from '../content/content-source';
+import { isReservedOfficialBeautifierRuleId } from '../content/pack-policy-runtime';
 import { uidPartition } from '../content/worldbook-uid';
 
 // ========== Helpers ==========
@@ -189,17 +190,39 @@ export function resetPresetRulesCache(): void {
  *
  * @param enabledEntries 存档启用的全局 UID 列表
  */
-export function collectActiveSignalsFromEntries(enabledEntries: string[]): {
+export function collectActiveSignalsFromEntries(
+  enabledEntries: string[],
+  books?: readonly Pick<WorldBook, 'id' | 'builtIn' | 'partition' | 'entries'>[],
+): {
   activeWorldBookIds: Set<string>;
   activeEntryUids: Set<string>;
 } {
   const activeWorldBookIds = new Set<string>();
   const activeEntryUids = new Set<string>();
   for (const uid of enabledEntries) {
+    if (typeof uid !== 'string' || !uid) continue;
+    if (uid.startsWith('workshop:')) {
+      activeWorldBookIds.add(uid);
+      continue;
+    }
     const partition = uidPartition(uid);
     if (!partition) continue;
     activeEntryUids.add(uid);
     activeWorldBookIds.add(partition);
+  }
+  if (books?.length) {
+    for (const book of books) {
+      if (!book?.id) continue;
+      if (book.entries.some((entry) => activeEntryUids.has(entry.uid))) {
+        activeWorldBookIds.add(book.id);
+      } else if (
+        book.builtIn !== true &&
+        book.partition !== 'creative_workshop' &&
+        book.entries.some((entry) => entry.enabled)
+      ) {
+        activeWorldBookIds.add(book.id);
+      }
+    }
   }
   return { activeWorldBookIds, activeEntryUids };
 }
@@ -326,12 +349,15 @@ export function mergeRules(
   // - 用户规则自身重复 ID：后到覆盖（确定性，不产生重复 ID）
   const effective = merged.map((preset) => ({ ...preset }));
   const userByLast = new Map<string, BeautifierRule>();
-  for (const r of userRules) userByLast.set(r.id, r);
+  for (const r of userRules) {
+    if (isReservedOfficialBeautifierRuleId(r.id)) continue;
+    userByLast.set(r.id, { ...r, isBuiltin: false });
+  }
 
   const presetIdSet = new Set(effective.map((r) => r.id));
   const overriddenIds = new Set<string>();
   for (const preset of effective) {
-    if (preset.locked) continue;
+    if (preset.locked || isReservedOfficialBeautifierRuleId(preset.id)) continue;
     const override = userByLast.get(preset.id);
     if (override) {
       Object.assign(preset, override);
@@ -339,7 +365,7 @@ export function mergeRules(
     }
   }
   for (const id of overriddenIds) userByLast.delete(id);
-  // locked 预设命中：用户规则不可替换也不追加（受保护，避免重复 ID）
+  // locked / 官方保留预设命中：用户规则不可替换也不追加（受保护，避免重复 ID）
   for (const id of presetIdSet) userByLast.delete(id);
   // 未命中（且非重复占位）的独有用户规则按用户顺序追加
   for (const r of userRules) {

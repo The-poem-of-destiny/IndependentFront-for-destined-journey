@@ -28,6 +28,8 @@
 // 级别与条目
 // ═══════════════════════════════════════════════════════════
 
+import { shouldRedactProtectedDebugExports } from '../content/pack-policy-runtime';
+
 export type EngineLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
 /** 级别从低到高；设置页的下拉选项按此顺序列出 */
@@ -389,6 +391,142 @@ function findScope(saveId: string | undefined): ActiveScope | undefined {
 // 记录
 // ═══════════════════════════════════════════════════════════
 
+/** 受保护严格模式下需要脱敏的敏感提示词/请求体日志类别 */
+const PROTECTED_PROMPT_LOG_CATEGORIES: ReadonlySet<string> = new Set([
+  'llm.request',
+  'prompt.messages',
+  'prompt.preset',
+  'prompt.placeholder',
+  'prompt.story_v2',
+  'prompt.direct_frame',
+  'session.direct_cache',
+  'session.baseline',
+  'session.delta',
+]);
+
+/** 严格模式脱敏时允许保留的纯元数据标量字段（白名单，防止新增字段漏脱敏） */
+const PROTECTED_LOG_SAFE_META_KEYS: ReadonlySet<string> = new Set([
+  'protocol',
+  'baseUrl',
+  'endpointName',
+  'model',
+  'agentId',
+  'stream',
+  'headerNames',
+  'mode',
+  'kind',
+  'reason',
+  'status',
+  'phase',
+  'step',
+  'count',
+  'total',
+  'durationMs',
+  'estimatedTokens',
+  'tokens',
+  'turn',
+  'turnId',
+  'saveId',
+  'hit',
+  'cacheHit',
+  'rebuilt',
+  'presetId',
+  'presetName',
+]);
+
+const REDACTED_EJS_SOURCE = '[REDACTED_PROTECTED_EJS_SOURCE]';
+const REDACTED_LORE = '[REDACTED_PROTECTED_LORE]';
+const REDACTED_PROMPT = '[REDACTED_PROTECTED_PROMPT]';
+
+function isProtectedPromptCategory(category: string): boolean {
+  return (
+    category === 'lore.ejs' ||
+    PROTECTED_PROMPT_LOG_CATEGORIES.has(category) ||
+    category.startsWith('prompt.') ||
+    category.startsWith('session.') ||
+    category.startsWith('lore.')
+  );
+}
+
+/**
+ * 严格模式受保护内容包下的日志载荷脱敏（写入侧与导出侧共用）。
+ * 对 `lore.ejs` 保留结构化脱敏标记，对 `llm.request` 及 `prompt.*` / `session.*` / `lore.*`
+ * 仅保留白名单轻量元数据，其余提示词与请求体一律替换为 `[REDACTED_PROTECTED_PROMPT]`。
+ */
+function redactProtectedEngineLogPayload(category: string, value: unknown): unknown {
+  if (!isProtectedPromptCategory(category) || value === undefined || value === null) return value;
+  if (category === 'lore.ejs') {
+    if (typeof value !== 'object' || Array.isArray(value)) return REDACTED_LORE;
+    const obj = value as Record<string, unknown>;
+    return {
+      ...obj,
+      ...(Array.isArray(obj.results)
+        ? {
+            results: (obj.results as Array<Record<string, unknown>>).map((r) =>
+              r && typeof r === 'object'
+                ? {
+                    ...r,
+                    source: REDACTED_EJS_SOURCE,
+                    rendered: REDACTED_LORE,
+                  }
+                : REDACTED_LORE,
+            ),
+          }
+        : {}),
+      ...(typeof obj.staticText === 'string' ? { staticText: REDACTED_LORE } : {}),
+      ...(typeof obj.dynamicText === 'string' ? { dynamicText: REDACTED_LORE } : {}),
+    };
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) return REDACTED_PROMPT;
+  const obj = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'placeholders' && Array.isArray(v)) {
+      out[k] = v.map((item) =>
+        item && typeof item === 'object'
+          ? {
+              ...(typeof (item as Record<string, unknown>).name === 'string'
+                ? { name: (item as Record<string, unknown>).name }
+                : {}),
+              ...(typeof (item as Record<string, unknown>).key === 'string'
+                ? { key: (item as Record<string, unknown>).key }
+                : {}),
+              value: REDACTED_PROMPT,
+            }
+          : REDACTED_PROMPT,
+      );
+      continue;
+    }
+    if (
+      PROTECTED_LOG_SAFE_META_KEYS.has(k) &&
+      (v === null ||
+        typeof v === 'number' ||
+        typeof v === 'boolean' ||
+        typeof v === 'string' ||
+        (k === 'headerNames' && Array.isArray(v) && v.every((h) => typeof h === 'string')))
+    ) {
+      out[k] = v;
+    } else {
+      out[k] = REDACTED_PROMPT;
+    }
+  }
+  return out;
+}
+
+/** 导出侧对单条已落盘日志执行受保护内容包二次脱敏（兼容历史存量明文条目，解析失败不回退原文）。 */
+export function redactProtectedEngineLogEntry(entry: EngineLogEntry): EngineLogEntry {
+  if (!isProtectedPromptCategory(entry.cat) || !entry.payload) return entry;
+  try {
+    const parsed: unknown = JSON.parse(entry.payload);
+    const redacted = redactProtectedEngineLogPayload(entry.cat, parsed);
+    const payload = JSON.stringify(redacted);
+    return { ...entry, payload, size: payload.length };
+  } catch {
+    const fallback = JSON.stringify({ redacted: REDACTED_PROMPT, category: entry.cat });
+    return { ...entry, payload: fallback, size: fallback.length };
+  }
+}
+
 function record(
   level: EngineLogLevel,
   category: string,
@@ -398,6 +536,7 @@ function record(
 ): void {
   reentry++;
   try {
+    const cat = String(category);
     let value: unknown;
     if (typeof payload === 'function') {
       try {
@@ -408,6 +547,9 @@ function record(
     } else {
       value = payload;
     }
+    if (shouldRedactProtectedDebugExports()) {
+      value = redactProtectedEngineLogPayload(cat, value);
+    }
     const payloadText = redact(serializePayload(value), true);
     const msgText = redact(truncateString(typeof msg === 'string' ? msg : String(msg)), false);
     const scope = findScope(ctx?.saveId);
@@ -415,7 +557,7 @@ function record(
     const entry: EngineLogEntry = {
       ts: Date.now(),
       level,
-      cat: String(category),
+      cat,
       saveId,
       layer: NO_TURN_LAYER,
       msg: msgText,

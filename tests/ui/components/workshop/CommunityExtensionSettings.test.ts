@@ -4,9 +4,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import CommunityExtensionSettings from '../../../../src/ui/components/workshop/CommunityExtensionSettings.vue';
+import { TURN_LIST } from '../../../../src/ui/lib/turn-route';
 
 const h = vi.hoisted(() => ({
-  ui: { turnSaveId: null as string | null },
+  ui: {
+    turnSaveId: null as string | null,
+    currentView: 'extensions' as string,
+    viewHistory: undefined as string[] | undefined,
+  },
   beautifier: { userRules: [] as any[] },
   plugins: {
     activeFloorId: null as string | null,
@@ -38,6 +43,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.plugins.activeFloorId = null;
   h.ui.turnSaveId = null;
+  h.ui.currentView = 'extensions';
+  h.ui.viewHistory = undefined;
   h.beautifier.userRules = [];
   h.plugins.floorSaves = [
     {
@@ -161,5 +168,50 @@ describe('CommunityExtensionSettings', () => {
     expect(note).toContain('不运行项目脚本');
     expect(note).not.toContain('可见性');
     expect(note).not.toContain('Agent');
+  });
+
+  it('P1-9: 展示本机未安装的已启用扩展提示，切换其他扩展时保留未安装引用（含工坊命定核心）', async () => {
+    const missingCore = { uid: 'workshop:missing-core', name: '未装命定核心', keys: [], order: 0 };
+    h.plugins.floorSaves[0].workshopEntries = [missingCore];
+    const wrapper = mount(CommunityExtensionSettings);
+    await flushPromises();
+
+    const notice = wrapper.get('[data-test="missing-workshop-notice"]').text();
+    expect(notice).toContain('未装命定核心');
+    expect(notice).toContain('missing-core');
+
+    await wrapper.get('input[type="checkbox"]').setValue(true);
+    await flushPromises();
+
+    expect(h.plugins.setWorkshopEntries).toHaveBeenCalledWith('save-1', [
+      missingCore,
+      {
+        uid: 'workshop:p1',
+        name: '社区扩展一',
+        keys: [],
+        order: 0,
+      },
+    ]);
+  });
+
+  it('P1-3: turnSaveId 为 TURN_LIST 或来自创角页时忽略伪/旧档 ID 并正确回退', async () => {
+    h.plugins.floorSaves.push({ saveId: 'save-2', name: '旅途二', workshopEntries: [] });
+    h.plugins.activeFloorId = 'save-1';
+    h.ui.turnSaveId = TURN_LIST;
+
+    const fromList = mount(CommunityExtensionSettings);
+    await flushPromises();
+    expect(fromList.get('select').element.value).toBe('save-1');
+    fromList.unmount();
+
+    h.plugins.activeFloorId = null;
+    h.ui.turnSaveId = 'save-1';
+    h.ui.viewHistory = ['turn', 'create'];
+    h.ui.currentView = 'extensions';
+    const fromCreate = mount(CommunityExtensionSettings);
+    await flushPromises();
+    // 来自创角向导，忽略暂存的上一局 save-1，回退到最近存档 save-2
+    expect(fromCreate.get('select').element.value).toBe('save-2');
+    fromCreate.unmount();
   });
 });

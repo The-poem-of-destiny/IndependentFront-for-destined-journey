@@ -16,6 +16,8 @@ export interface ReplayRules {
   contentId: string;
   compatibleIds?: string[];
   presetFromPack?: boolean;
+  /** 当前规则来自授权包，开场和本地操作也需标记来源。 */
+  protectedContent?: boolean;
   plan: { version: string };
   normalize: (state: State) => State;
   apply: (
@@ -59,6 +61,9 @@ function build(
     stat,
     runtime: {
       ...after.runtime,
+      ...(rules.protectedContent || parent?.runtime.protectedContent
+        ? { protectedContent: true }
+        : {}),
       ...(parent?.runtime.meta ? { meta: structuredClone(parent.runtime.meta) } : {}),
       ...(parent?.runtime.generationMode ? { generationMode: parent.runtime.generationMode } : {}),
       kind: parent ? 'story' : 'opening',

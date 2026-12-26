@@ -334,6 +334,8 @@ export function isPendingStillValid(
   args: { currentDay: number; offerTtlDays: number },
 ): boolean {
   if (def === undefined) return false;
+  // 调试按钮强制入池的条目（forced 且无 placeKey）刻意绕过 available 门槛，不能被保洁/渲染立即清掉
+  if (entry.forced === true && entry.placeKey === undefined) return true;
   if (def.available !== undefined && !evaluateEventCondition(def.available, ctx)) return false;
   if (entry.forced === true) return true;
 

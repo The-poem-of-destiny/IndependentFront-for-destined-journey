@@ -142,6 +142,24 @@ describe('LLM protocol adapters', () => {
     expect(JSON.stringify(continuation.body)).toContain('tool_result');
   });
 
+  it('maps topK and reasoningEffort for Claude Messages (minimal -> low)', () => {
+    const high = buildLlmRequest({
+      ...base,
+      protocol: 'anthropic-messages',
+      topK: 40,
+      reasoningEffort: 'high',
+    });
+    expect(high.body.top_k).toBe(40);
+    expect(high.body.output_config).toEqual({ effort: 'high' });
+
+    const minimal = buildLlmRequest({
+      ...base,
+      protocol: 'anthropic-messages',
+      reasoningEffort: 'minimal',
+    });
+    expect(minimal.body.output_config).toEqual({ effort: 'low' });
+  });
+
   it('decodes provider-native streaming terminal and in-stream errors', () => {
     const openai = createLlmStreamAccumulator('openai-chat');
     openai.accept({

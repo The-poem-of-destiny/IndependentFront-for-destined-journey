@@ -1,5 +1,5 @@
 import { ATTR_EN_TO_CN } from '../content/start-catalog';
-import type { EquipSlot } from '../content/field-enums';
+import { normalizeSlot, type EquipSlot } from '../content/field-enums';
 import { TIER_CONFIGS } from '../character/tier-constants';
 import { applyPatches } from '../turn/patch';
 import type { EditDraft } from '../turn/actions';
@@ -62,7 +62,7 @@ function assign(target: Row, source: Row, mapping: Record<string, string>, delta
     target[output] = delta ? Number(target[output] ?? 0) + Number(value) : value;
   }
 }
-function characterChanges(target: Row, source: Row, delta = false) {
+function characterChanges(target: Row, source: Row, delta = false, creating = false) {
   assign(target, source, fields, delta);
   if (source.attributes)
     assign(section(target, '属性'), row(source.attributes), ATTR_EN_TO_CN, delta);
@@ -81,7 +81,16 @@ function characterChanges(target: Row, source: Row, delta = false) {
     assign(value, source, { [field]: '当前' }, delta);
     if (typeof source[maxKey] === 'number') {
       const cap = section(value, '上限');
-      cap.额外 = Number(source[maxKey]) + (delta ? Number(cap.额外 ?? 0) : -Number(cap._基础 ?? 0));
+      if (creating) {
+        // 新建角色时默认上限归属 _基础，仅显式 bonus 进额外，避免原卡 rules.apply 重算 _基础后叠加翻倍。
+        const bonusKey = maxKey + 'Bonus';
+        const bonus = typeof source[bonusKey] === 'number' ? Number(source[bonusKey]) : 0;
+        cap._基础 = Number(source[maxKey]) - bonus;
+        cap.额外 = bonus;
+      } else {
+        cap.额外 =
+          Number(source[maxKey]) + (delta ? Number(cap.额外 ?? 0) : -Number(cap._基础 ?? 0));
+      }
     }
   }
 }
@@ -89,6 +98,13 @@ function characterChanges(target: Row, source: Row, delta = false) {
 function grant(bag: Row, name: string, data: Row, count: number) {
   const current = name in bag ? lookup(bag, name) : undefined;
   bag[name] = { ...data, ...current, 数量: integer((current ? integer(current.数量) : 0) + count) };
+}
+
+/** 先在副本中跑完穿脱计划，所有操作成功后才允许替换角色。 */
+function withEquipmentPlan(actor: Row, plan: ReturnType<typeof equipPlan>): Row {
+  const result = applyPatches({ 主角: actor }, plan.operations, (state) => state);
+  if (result.warnings.length) throw new Error('装备操作未完成');
+  return row(result.stat.主角);
 }
 
 /** 仅接收 translatePluginCommands 已声明、逐字段校验过的语义命令。拒绝把自定义变量路径解释成楼层路径。 */
@@ -136,7 +152,7 @@ export function applyFloorPluginPatch(
       const people = section(stat, '关系列表');
       if (isPlayer(name) || key(name) in people) throw new Error('角色已存在');
       const next: Row = {};
-      characterChanges(next, data);
+      characterChanges(next, data, false, true);
       updatePluginActor(meta, actor, data);
       people[name] = next;
       return;
@@ -155,8 +171,22 @@ export function applyFloorPluginPatch(
       return;
     }
     case 'update_character': {
-      characterChanges(person(name), data, metadata?.delta === true);
-      updatePluginActor(meta, actor, data, metadata?.delta === true);
+      const targetRow = person(name);
+      const existingPluginFields = row(row(meta.pluginFields)[actor]);
+      const pluginInput: Row = {};
+      for (const [k, v] of Object.entries(data)) {
+        const statKey = fields[k];
+        const statOwned =
+          statKey !== undefined &&
+          Object.prototype.hasOwnProperty.call(targetRow, statKey) &&
+          targetRow[statKey] !== undefined &&
+          !Object.prototype.hasOwnProperty.call(existingPluginFields, k);
+        if (!statOwned) pluginInput[k] = v;
+      }
+      characterChanges(targetRow, data, metadata?.delta === true);
+      if (Object.keys(pluginInput).length) {
+        updatePluginActor(meta, actor, pluginInput, metadata?.delta === true);
+      }
       if (
         isPlayer(name) &&
         creation &&
@@ -292,7 +322,16 @@ export function applyFloorPluginPatch(
       if (changes.type) next.类型 = changes.type === 'active' ? '主动' : '被动';
       if (changes.cost) {
         const cost = row(changes.cost);
-        next.消耗 = resources[String(cost.type).toLowerCase()] + ' ' + String(cost.amount);
+        const rawType = typeof cost.type === 'string' ? cost.type.trim() : '';
+        const mapped = resources[rawType.toLowerCase()];
+        const amount = cost.amount !== undefined && cost.amount !== null ? String(cost.amount) : '';
+        if (mapped) {
+          next.消耗 = amount ? `${mapped} ${amount}` : mapped;
+        } else if (!rawType || rawType.toLowerCase() === 'none' || rawType === '无') {
+          next.消耗 = '无';
+        } else {
+          next.消耗 = amount ? `${rawType} ${amount}` : rawType;
+        }
       }
       return;
     }
@@ -300,28 +339,51 @@ export function applyFloorPluginPatch(
     case 'update_item':
     case 'remove_item':
     case 'transfer_item': {
-      const bag = section(person(name), '背包');
+      const actorRow = person(name);
+      const bag = section(actorRow, '背包');
       const id = key(data.name);
       if (op === 'add_item') {
-        const next = {};
+        // 缺省初始化 效果: {}，确保紧接 equip_item 走 equipPlan 时不因缺少效果对象而报错。
+        const next: Row = { 效果: {} };
         assign(next, data, itemFields);
+        if (!next.效果 || typeof next.效果 !== 'object' || Array.isArray(next.效果)) next.效果 = {};
         grant(bag, id, next, integer(data.quantity));
         updatePluginEntry(meta, actor, 'inventory', id, data);
         return;
       }
-      const item = lookup(bag, id);
+      const equipped = row(actorRow.装备);
+      const hasInBag = Object.prototype.hasOwnProperty.call(bag, id);
+      const hasInEquipped = !equipped._隐藏 && Object.prototype.hasOwnProperty.call(equipped, id);
       if (op === 'update_item') {
-        assign(item, row(data.changes), itemFields);
-        updatePluginEntry(meta, actor, 'inventory', id, row(data.changes));
+        const changes = row(data.changes);
+        const worn = !hasInBag && hasInEquipped;
+        const item = lookup(worn ? equipped : bag, id);
+        if (worn && ['effects', 'type', 'tags'].some((field) => field in changes)) {
+          // 先按旧属性撤销加成，再在原槽位应用新加成。非法词条、类型或位置不能留下半次更新。
+          const slot = normalizeSlot(String(item.位置 ?? ''));
+          if (!slot) throw new Error('装备位置无效');
+          const next = withEquipmentPlan(actorRow, unequipPlan(actorRow, id));
+          assign(lookup(next.背包, id), changes, itemFields);
+          Object.assign(actorRow, withEquipmentPlan(next, equipPlan(next, id, slot)));
+        } else {
+          assign(item, changes, itemFields);
+        }
+        updatePluginEntry(meta, actor, 'inventory', id, changes);
         return;
       }
+      if (!hasInBag && hasInEquipped) {
+        // 已穿戴物品先走 unequipPlan 卸回背包并扣回装备上限修正，再继续移除或转交。
+        Object.assign(actorRow, withEquipmentPlan(actorRow, unequipPlan(actorRow, id)));
+      }
+      const liveBag = section(actorRow, '背包');
+      const item = lookup(liveBag, id);
       const count = integer(data.quantity);
       const left = integer(item.数量) - count;
       if (left < 0) throw new Error('库存不足');
       if (op === 'transfer_item') {
         const recipient = key(data.to);
         const to = section(person(recipient), '背包');
-        if (to === bag) throw new Error('转交目标无效');
+        if (to === liveBag) throw new Error('转交目标无效');
         grant(to, id, item, count);
         updatePluginEntry(
           meta,
@@ -332,7 +394,7 @@ export function applyFloorPluginPatch(
         );
       }
       if (left === 0) {
-        delete bag[id];
+        delete liveBag[id];
         updatePluginEntry(meta, actor, 'inventory', id);
       } else item.数量 = left;
       return;
@@ -346,9 +408,7 @@ export function applyFloorPluginPatch(
         op === 'equip_item'
           ? equipPlan(actor, key(id), data.slot as EquipSlot)
           : unequipPlan(actor, key(id));
-      const result = applyPatches({ 主角: actor }, plan.operations, (state) => state);
-      if (result.warnings.length) throw new Error('装备操作未完成');
-      Object.assign(actor, row(result.stat.主角));
+      Object.assign(actor, withEquipmentPlan(actor, plan));
       return;
     }
     default:

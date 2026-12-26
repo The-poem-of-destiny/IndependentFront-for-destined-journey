@@ -84,6 +84,7 @@ export function createStartingFloor(
     creation: creationProfile(rules, data),
     runtime: {
       ...after.runtime,
+      ...(rules.protectedContent ? { protectedContent: true } : {}),
       ...(endpointId ? { endpointId } : {}),
       generationMode,
       kind: 'opening',

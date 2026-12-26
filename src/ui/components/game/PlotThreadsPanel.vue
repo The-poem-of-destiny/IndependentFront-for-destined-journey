@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { getPlotThreadFlags } from '@engine/state/save-profile';
-import { fromEpochMinutes, formatGameTime } from '@engine/time/time-system';
+import {
+  fromEpochMinutes,
+  fromGregorianEpochMinutes,
+  formatGameTime,
+} from '@engine/time/time-system';
 import { useGameStore } from '../../stores/game-store';
 import { buildThreadDisplayView, threadStatusLabel } from './plot-thread-view';
 
@@ -61,7 +65,10 @@ const gameTime = computed(() => (floor.value ? floor.value.time : game.saveProfi
 
 function nodeTimeLabel(seededAt: number): string {
   if (!gameTime.value) return '';
-  return formatGameTime(fromEpochMinutes(seededAt, gameTime.value.era));
+  const gt = floor.value
+    ? fromGregorianEpochMinutes(seededAt, gameTime.value.era)
+    : fromEpochMinutes(seededAt, gameTime.value.era);
+  return formatGameTime(gt);
 }
 
 function jumpToNode(name: string) {

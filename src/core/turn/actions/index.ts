@@ -119,10 +119,10 @@ function verify(stat: Row, operations: Plan['operations']) {
     for (const part of change.path.slice(1).split('/')) {
       actual = row(actual)[part.replace(/~1/g, '/').replace(/~0/g, '~')];
     }
-    // 从装备退回背包时，原卡会补入 _隐藏:false 默认值。
+    // 穿戴或从装备退回背包时，原卡可能补入 _隐藏:false 默认值。
     if (
       change.op === 'insert' &&
-      change.path.startsWith('/主角/背包/') &&
+      (change.path.startsWith('/主角/背包/') || change.path.startsWith('/主角/装备/')) &&
       row(actual)._隐藏 === false
     ) {
       const copy = { ...row(actual) };
@@ -156,16 +156,19 @@ export function applyLocalAction(
     seed,
     true,
   );
-  verify(current.stat, operations);
+  const stat = { ...current.stat };
+  delete stat.$internal;
+  verify(stat, operations);
   const runtime: Row = {
     ...nextFloorRuntime(parent.runtime),
     ...current.runtime,
+    ...(rules.protectedContent ? { protectedContent: true } : {}),
     messageId: parent.runtime.messageId,
     kind: 'local',
     localAction: parsed.data.kind,
     conversions: result.conversions ?? [],
-    automation: changesBetween(result.stat, current.stat),
-    changes: changesBetween(parent.stat, current.stat),
+    automation: changesBetween(result.stat, stat),
+    changes: changesBetween(parent.stat, stat),
     seed,
     localActions: [
       ...pending(parent),
@@ -180,7 +183,7 @@ export function applyLocalAction(
   };
   clearReply(runtime);
   return {
-    stat: current.stat,
+    stat,
     runtime,
     text,
     operations,
@@ -204,6 +207,7 @@ function clearReply(runtime: Row) {
     'originalRaw',
     'choices',
     'report',
+    'refreshedReport',
   ])
     delete runtime[field];
 }
@@ -241,6 +245,7 @@ export function applyFloorEdit(
   const runtime: Row = {
     ...nextFloorRuntime(parent.runtime),
     ...next.runtime,
+    ...(rules.protectedContent ? { protectedContent: true } : {}),
     kind: 'local',
     localAction: 'edit',
     meta,

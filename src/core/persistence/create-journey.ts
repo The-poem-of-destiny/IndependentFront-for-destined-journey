@@ -20,6 +20,8 @@ import {
   attachCharacterDefinition,
   characterLoreEntryUids,
   matchCharacterDefinition,
+  sanitizeCharacterStateDefinition,
+  sanitizeSaveCharacterDefinitions,
 } from '../character/character-definitions';
 import { authorChronicle } from '../character/character-chronicle';
 import { ensureCharacterAge } from '../character/character-age';
@@ -71,11 +73,11 @@ export async function createJourney(input: {
             },
           )
         : undefined;
-      const persistedFixedLore =
-        isStrictPackVerificationEnabled() && isProtectedContentInstalled()
-          ? (stripProtectedFixedLore(computedFixedLore) ?? {})
-          : computedFixedLore;
-      const save: SaveSlot = input.save.metadata.storyContextV2
+      const stripProtected = isStrictPackVerificationEnabled() || isProtectedContentInstalled();
+      const persistedFixedLore = stripProtected
+        ? (stripProtectedFixedLore(computedFixedLore) ?? {})
+        : computedFixedLore;
+      const rawSave: SaveSlot = input.save.metadata.storyContextV2
         ? {
             ...input.save,
             metadata: {
@@ -84,14 +86,18 @@ export async function createJourney(input: {
             },
           }
         : input.save;
+      const save = stripProtected ? sanitizeSaveCharacterDefinitions(rawSave) : rawSave;
       const definition = matchCharacterDefinition(
-        input.save.metadata.characterDefinitions ?? [],
+        save.metadata.characterDefinitions ?? [],
         input.character.name,
       );
       // 浅拷贝：下面要补 ageAnchor，不能改到调用方传进来的那份输入
-      const character = definition
+      const attachedCharacter = definition
         ? attachCharacterDefinition(input.character, definition)
         : { ...input.character };
+      const character = stripProtected
+        ? sanitizeCharacterStateDefinition(attachedCharacter)
+        : attachedCharacter;
       // 建号年龄（customFields.age）在开局时刻换算成年龄锚点，此后年龄随游戏时间推导
       ensureCharacterAge(character, profile.gameTime);
       await saveCharacter(character);

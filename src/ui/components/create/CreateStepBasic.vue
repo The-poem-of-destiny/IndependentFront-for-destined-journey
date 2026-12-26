@@ -120,7 +120,11 @@ const birthdayDay = computed<number>({
         <FormSelect
           v-model="store.startLocation"
           label="起始地点"
-          :options="store.flatLocationOptions"
+          :options="
+            store.flatLocationOptions.length > 0
+              ? store.flatLocationOptions
+              : [{ label: '自定义', value: '自定义' }]
+          "
           placeholder="选择起始地点"
         />
         <FormInput

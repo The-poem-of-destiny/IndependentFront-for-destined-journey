@@ -15,6 +15,7 @@ import { credentialIdFor } from '@engine/api/api-rpm-limiter';
 import { maskApiKey } from './api-key-migration';
 import { detach } from './db-write';
 import { useSettingsStore, type ApiEntry } from './settings-store';
+import { useUIStore } from './ui-store';
 
 export function sourceForStorage(source: ApiSource): ApiEndpoint {
   const parsed = parseApiSource(source);
@@ -66,6 +67,8 @@ export interface ApiSourceBindings {
   agentIds: string[];
   /** 记忆检索绑定 */
   retrieval: Array<'embedding' | 'reranker'>;
+  /** 原卡对话 / 创角当前选中的连接绑定（仅在传入 uiBindings 时检测） */
+  turnEndpoints?: Array<'turn' | 'creation'>;
 }
 
 type BindingBag = {
@@ -75,7 +78,16 @@ type BindingBag = {
   embeddingEndpointId?: unknown;
 };
 
-export function findApiSourceBindings(settings: BindingBag, sourceId: string): ApiSourceBindings {
+type UiEndpointBindingBag = {
+  turnEndpointId?: unknown;
+  creationEndpointId?: unknown;
+};
+
+export function findApiSourceBindings(
+  settings: BindingBag,
+  sourceId: string,
+  uiBindings?: UiEndpointBindingBag,
+): ApiSourceBindings {
   const agents =
     settings.agents && typeof settings.agents === 'object'
       ? (settings.agents as Record<string, unknown>)
@@ -93,15 +105,23 @@ export function findApiSourceBindings(settings: BindingBag, sourceId: string): A
     retrieval.push('embedding');
   }
   if (settings.rerankerSourceId === sourceId) retrieval.push('reranker');
-  return { agentIds, retrieval };
+  if (!uiBindings) return { agentIds, retrieval };
+  const turnEndpoints: Array<'turn' | 'creation'> = [];
+  if (uiBindings.turnEndpointId === sourceId) turnEndpoints.push('turn');
+  if (uiBindings.creationEndpointId === sourceId) turnEndpoints.push('creation');
+  return { agentIds, retrieval, turnEndpoints };
 }
 
 /**
  * 删除源之后清掉指向它的用户绑定（S-09）：Agent 的 `model` 覆写删键 → 回到「跟随默认」；
- * 检索绑定置空。🔴 不清的话这些 Agent 会变成失效绑定（F10 fail-closed），下一回合直接失败。
+ * 检索绑定与原卡/创角当前选中连接置空。🔴 不清的话这些 Agent 会变成失效绑定（F10 fail-closed），下一回合直接失败。
  */
-export function clearApiSourceBindings(settings: BindingBag, sourceId: string): void {
-  const { agentIds, retrieval } = findApiSourceBindings(settings, sourceId);
+export function clearApiSourceBindings(
+  settings: BindingBag,
+  sourceId: string,
+  uiBindings?: UiEndpointBindingBag,
+): void {
+  const { agentIds, retrieval } = findApiSourceBindings(settings, sourceId, uiBindings);
   const agents = (settings.agents ?? {}) as Record<string, Record<string, unknown>>;
   for (const agentId of agentIds) {
     const entry = agents[agentId];
@@ -114,6 +134,10 @@ export function clearApiSourceBindings(settings: BindingBag, sourceId: string): 
     if (settings.embeddingEndpointId === sourceId) settings.embeddingEndpointId = null;
   }
   if (retrieval.includes('reranker')) settings.rerankerSourceId = '';
+  if (uiBindings) {
+    if (uiBindings.turnEndpointId === sourceId) uiBindings.turnEndpointId = '';
+    if (uiBindings.creationEndpointId === sourceId) uiBindings.creationEndpointId = '';
+  }
 }
 
 export const useApiSourceStore = defineStore('api-sources', () => {
@@ -177,43 +201,56 @@ export const useApiSourceStore = defineStore('api-sources', () => {
     }
   }
 
+  async function loadFromDb(): Promise<void> {
+    try {
+      await useSettingsStore().initApiSecrets();
+      const [storedSources, storedImageConnections] = await Promise.all([
+        getApiEndpoints(),
+        getImageApiConnections(),
+      ]);
+      // 🔴 逐行解析、坏行跳过：一条旧格式行（缺 kind/protocol）不能让整批加载抛错，
+      //    否则所有先 `await initialize()` 的入口（保存 / 删除）全被连坐锁死。
+      //    坏行不重写不删除，只记 id，等用户显式清理。
+      const valid: ApiSource[] = [];
+      const invalid: string[] = [];
+      for (const raw of storedSources) {
+        try {
+          valid.push(parseApiSource(raw));
+        } catch (cause) {
+          const id = (raw as { id?: unknown })?.id;
+          if (typeof id === 'string' && id) invalid.push(id);
+          console.warn('[api-sources] 跳过无法识别的旧配置行:', cause);
+        }
+      }
+      sources.value = valid;
+      invalidSourceIds.value = invalid;
+      imageConnections.value = storedImageConnections.map((connection) => detach(connection));
+      publishProjection();
+      error.value = null;
+      initialized.value = true;
+    } catch (cause) {
+      error.value = String(cause);
+      throw cause;
+    }
+  }
+
   async function initialize(): Promise<void> {
     if (initialized.value) return;
     if (initPromise) return initPromise;
-    initPromise = (async () => {
-      try {
-        await useSettingsStore().initApiSecrets();
-        const [storedSources, storedImageConnections] = await Promise.all([
-          getApiEndpoints(),
-          getImageApiConnections(),
-        ]);
-        // 🔴 逐行解析、坏行跳过：一条旧格式行（缺 kind/protocol）不能让整批加载抛错，
-        //    否则所有先 `await initialize()` 的入口（保存 / 删除）全被连坐锁死。
-        //    坏行不重写不删除，只记 id，等用户显式清理。
-        const valid: ApiSource[] = [];
-        const invalid: string[] = [];
-        for (const raw of storedSources) {
-          try {
-            valid.push(parseApiSource(raw));
-          } catch (cause) {
-            const id = (raw as { id?: unknown })?.id;
-            if (typeof id === 'string' && id) invalid.push(id);
-            console.warn('[api-sources] 跳过无法识别的旧配置行:', cause);
-          }
-        }
-        sources.value = valid;
-        invalidSourceIds.value = invalid;
-        imageConnections.value = storedImageConnections.map((connection) => detach(connection));
-        publishProjection();
-        error.value = null;
-        initialized.value = true;
-      } catch (cause) {
-        error.value = String(cause);
-        throw cause;
-      } finally {
-        initPromise = null;
-      }
-    })();
+    initPromise = loadFromDb().finally(() => {
+      initPromise = null;
+    });
+    return initPromise;
+  }
+
+  /** 从 Dexie 重新加载全部 API 源与图像连接并同步投影（备份导入/恢复后调用）。 */
+  async function reload(): Promise<void> {
+    if (initPromise) {
+      await initPromise.catch(() => undefined);
+    }
+    initPromise = loadFromDb().finally(() => {
+      initPromise = null;
+    });
     return initPromise;
   }
 
@@ -247,8 +284,8 @@ export const useApiSourceStore = defineStore('api-sources', () => {
     const previous = sources.value.find((source) => source.id === id);
     await deleteApiEndpoint(id);
     sources.value = sources.value.filter((source) => source.id !== id);
-    // S-09：指向它的用户绑定一并清掉（Agent 回到跟随默认），否则下一回合 fail-closed
-    clearApiSourceBindings(useSettingsStore().settings, id);
+    // S-09：指向它的用户绑定（含原卡/创角当前连接）一并清掉，否则下一回合 fail-closed
+    clearApiSourceBindings(useSettingsStore().settings, id, useUIStore());
     if (previous) {
       const previousId = await credentialId(previous);
       if (!(await credentialStillReferenced(previousId))) {
@@ -300,6 +337,7 @@ export const useApiSourceStore = defineStore('api-sources', () => {
     initialized,
     error,
     initialize,
+    reload,
     purgeInvalidSources,
     saveSource,
     removeSource,

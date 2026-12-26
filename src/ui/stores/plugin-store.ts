@@ -215,7 +215,11 @@ function createBrowserSelfCheckDeps(
           credentials: 'same-origin',
           cache: 'no-store',
         });
-        return res.ok;
+        if (!res.ok) return false;
+        const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+        if (contentType.includes('text/html')) return false;
+        const body = (await res.json()) as { ok?: unknown };
+        return body !== null && typeof body === 'object' && body.ok === true;
       } catch {
         return false;
       }
@@ -227,6 +231,8 @@ function createBrowserSelfCheckDeps(
           cache: 'no-store',
         });
         if (!res.ok) return {};
+        const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+        if (contentType.includes('text/html')) return {};
         const body = (await res.json()) as { hits?: unknown };
         return body.hits && typeof body.hits === 'object'
           ? (body.hits as Record<string, boolean>)

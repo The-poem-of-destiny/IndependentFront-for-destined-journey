@@ -21,6 +21,136 @@ function named(source: unknown, name: string) {
   return Object.prototype.hasOwnProperty.call(map, name) ? map[name] : undefined;
 }
 
+const BUILDER_MARKER_RE = /<%#\s*char-info-ejs-builder:(start|end)(?::v\d+)?\s*%>/g;
+const PROFILE_DECL_RE = /\b(?:const|let|var)\s+profile\s*=\s*/g;
+
+function readBalancedObject(src: string, start: number): string | undefined {
+  if (src[start] !== '{') return undefined;
+  let depth = 0;
+  let quote: string | undefined;
+  let escaped = false;
+  for (let i = start; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote !== undefined) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  return undefined;
+}
+
+function findBuilderRanges(content: string): Array<[number, number, number, number]> {
+  const ranges: Array<[number, number, number, number]> = [];
+  const re = new RegExp(BUILDER_MARKER_RE.source, 'g');
+  let openStart = -1;
+  let innerStart = -1;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(content)) !== null) {
+    if (match[1] === 'start') {
+      openStart = match.index;
+      innerStart = match.index + match[0].length;
+    } else if (openStart >= 0) {
+      ranges.push([openStart, innerStart, match.index, match.index + match[0].length]);
+      openStart = -1;
+      innerStart = -1;
+    }
+  }
+  return ranges;
+}
+
+/** 剥离工坊角色条目中的 `char-info-ejs-builder` 脚本块，避免 JS 源码直喂模型。 */
+export function stripBuilderBlocks(content: string): string {
+  if (!content.includes('char-info-ejs-builder:')) return content;
+  const ranges = findBuilderRanges(content);
+  if (!ranges.length) return content;
+  let out = '';
+  let cursor = 0;
+  for (const [start, , , end] of ranges) {
+    out += content.slice(cursor, start);
+    cursor = end;
+  }
+  out += content.slice(cursor);
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function sanitizeBuilderUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : undefined;
+}
+
+/** 仅静态解析工坊 `char-info-ejs-builder` 的白名单视觉字段，不执行脚本。 */
+export function extractBuilderProfiles(content: string): Record<string, Record<string, unknown>> {
+  if (!content.includes('char-info-ejs-builder:')) return {};
+  const result: Record<string, Record<string, unknown>> = {};
+  for (const [, innerStart, innerEnd] of findBuilderRanges(content)) {
+    const block = content.slice(innerStart, innerEnd);
+    const re = new RegExp(PROFILE_DECL_RE.source, 'g');
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(block)) !== null) {
+      const json = readBalancedObject(block, match.index + match[0].length);
+      if (!json) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch {
+        continue;
+      }
+      const raw = row(parsed);
+      const name = typeof raw.characterName === 'string' ? raw.characterName.trim() : '';
+      if (!name || !safeKey(name)) continue;
+      const raceColor = color(raw.custom_racecolor ?? raw.raceColor);
+      const tierColor = color(raw.custom_tiercolor ?? raw.tierColor);
+      const quote = raw.登场台词 ?? raw.entranceQuote;
+      const entranceQuote = typeof quote === 'string' ? quote.trim() : '';
+      const coverUrl = sanitizeBuilderUrl(raw.cover_url ?? raw.avatarUrl);
+      const directUrl = sanitizeBuilderUrl(raw.url);
+      const gallery = Array.isArray(raw.gallery)
+        ? raw.gallery.flatMap<unknown>((item) => {
+            if (typeof item === 'string') {
+              const url = sanitizeBuilderUrl(item);
+              return url ? [url] : [];
+            }
+            const entry = row(item);
+            if (entry.viewer_visible === false || entry.viewerVisible === false) {
+              return [{ viewer_visible: false }];
+            }
+            const sources = Array.isArray(entry.sources)
+              ? entry.sources
+                  .map(sanitizeBuilderUrl)
+                  .filter((url): url is string => url !== undefined)
+              : [];
+            const url = sanitizeBuilderUrl(entry.url);
+            if (sources.length) return [{ sources }];
+            if (url) return [{ url }];
+            return [];
+          })
+        : undefined;
+      const entry: Record<string, unknown> = {
+        ...(raceColor ? { custom_racecolor: raceColor } : {}),
+        ...(tierColor ? { custom_tiercolor: tierColor } : {}),
+        ...(entranceQuote ? { 登场台词: entranceQuote } : {}),
+        ...(directUrl ? { url: directUrl } : {}),
+        ...(coverUrl ? { cover_url: coverUrl } : {}),
+        ...(gallery && gallery.length ? { gallery } : {}),
+      };
+      if (Object.keys(entry).length) result[name] = entry;
+    }
+  }
+  return result;
+}
+
 export function lookupVisualProfile(profiles: Profiles | undefined, name: string) {
   return profiles && Object.prototype.hasOwnProperty.call(profiles, name)
     ? profiles[name]

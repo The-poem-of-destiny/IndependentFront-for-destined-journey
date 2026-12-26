@@ -5,9 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FloorStore } from '@engine/turn/floor-store';
 import TurnSaveRemoval from '@ui/components/game/TurnSaveRemoval.vue';
 import { forgetFloorPlugins } from '@ui/lib/floor-plugin-saves';
+import { clearTurnSavePreference } from '@ui/lib/turn-presets';
 import { floorImageZip } from '@ui/lib/floor-image-zip';
 vi.mock('@ui/lib/floor-image-zip', () => ({ floorImageZip: vi.fn() }));
 vi.mock('@ui/lib/floor-plugin-saves', () => ({ forgetFloorPlugins: vi.fn() }));
+vi.mock('@ui/lib/turn-presets', () => ({ clearTurnSavePreference: vi.fn() }));
 
 const saveId = 'card-1000-甲';
 const backup = '{"备份":"合成存档"}';
@@ -100,6 +102,7 @@ it('非当前档只读预检，下载后需读回正确的文件并另行确认�
   await click('确认删除');
   expect(remove).toHaveBeenCalledOnce();
   expect(forgetFloorPlugins).toHaveBeenCalledWith(saveId);
+  expect(clearTurnSavePreference).toHaveBeenCalledWith(saveId);
   expect(page.emitted('removed')).toHaveLength(1);
   expect(page.find('section').exists()).toBe(false);
 });

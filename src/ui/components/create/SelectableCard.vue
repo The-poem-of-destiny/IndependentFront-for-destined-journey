@@ -6,6 +6,9 @@ import { computed } from 'vue';
 // Q-11: 英文码 → 中文名 / 主题令牌都走唯一入口（此前本文件自带一张英文键颜色表 +
 // 两处 `as QualityLevel` 强转；强转是因为 RARITY_TO_QUALITY 的值类型是裸 string）
 import { qualityLabelFromRarity, qualityVarFromRarity } from '../../lib/quality-colors';
+import { useNsfwText } from '../../composables/useNsfwText';
+
+const nsfwText = useNsfwText();
 
 const props = defineProps<{
   item: CatalogItem;
@@ -50,30 +53,30 @@ const qualityColor = computed(() => qualityVarFromRarity(props.item.rarity));
       <!-- 头部: 色点 + 名称 + 稀有度 + 类型 -->
       <div class="card-header">
         <span class="quality-dot" :style="{ color: qualityColor }" />
-        <span class="item-name" :style="{ color: qualityColor }">{{ item.name }}</span>
+        <span class="item-name" :style="{ color: qualityColor }">{{ nsfwText(item.name) }}</span>
         <QualityBadge :quality="qualityLabel" size="sm" />
-        <span class="item-type">{{ item.type }}</span>
+        <span class="item-type">{{ nsfwText(item.type) }}</span>
       </div>
 
       <!-- Tag 标签 (最多 5 个) -->
       <div v-if="item.tag.length" class="card-tags">
-        <span v-for="t in item.tag.slice(0, 5)" :key="t" class="tag">{{ t }}</span>
+        <span v-for="t in item.tag.slice(0, 5)" :key="t" class="tag">{{ nsfwText(t) }}</span>
       </div>
 
       <!-- Effect 效果键值对 -->
       <div v-if="Object.keys(item.effect).length" class="card-effects">
         <span v-for="(v, k) in item.effect" :key="k" class="effect-line">
-          <strong>{{ k }}:</strong> {{ v }}
+          <strong>{{ nsfwText(String(k)) }}:</strong> {{ nsfwText(String(v)) }}
         </span>
       </div>
 
       <!-- Consume 消耗 (MP/SP) — 原版有此字段，当前缺失 -->
       <div v-if="item.consume" class="card-consume">
-        {{ item.consume }}
+        {{ nsfwText(item.consume) }}
       </div>
 
       <!-- 描述 (截断) -->
-      <div v-if="item.description" class="card-desc">{{ item.description }}</div>
+      <div v-if="item.description" class="card-desc">{{ nsfwText(item.description) }}</div>
 
       <!-- 转生点数消耗 -->
       <div class="card-cost">

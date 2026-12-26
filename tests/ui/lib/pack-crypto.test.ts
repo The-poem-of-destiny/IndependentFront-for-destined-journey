@@ -2,6 +2,8 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   decryptContentPackAtRuntime,
+  revokePackKeyLease,
+  sealPackKeyLease,
   validateEncryptedEnvelope,
 } from '../../../src/ui/lib/pack-crypto';
 import {
@@ -66,5 +68,24 @@ describe('protected pack WebCrypto wire contract', () => {
     const { envelope } = encryptPrivatePack();
     envelope.ciphertextB64 = 'AAAA'.repeat(300000);
     expect(() => validateEncryptedEnvelope(envelope)).not.toThrow();
+  });
+  it('seals lease key into non-extractable memory vault, decrypts via unwrapKey, and fails closed after revoke', async () => {
+    const pack = makePrivatePack();
+    const download = encryptPrivatePack(pack);
+    const sealed = sealPackKeyLease(download.keyLease);
+    expect(sealed.distributedKeyB64).toBe('');
+    expect(Object.isFrozen(sealed)).toBe(true);
+    expect(
+      await decryptContentPackAtRuntime(
+        download.envelope,
+        sealed,
+        makeDiscordSession(),
+        Date.now(),
+      ),
+    ).toEqual(pack);
+    revokePackKeyLease(sealed);
+    await expect(
+      decryptContentPackAtRuntime(download.envelope, sealed, makeDiscordSession(), Date.now()),
+    ).rejects.toThrow(/解密或完整性校验失败/);
   });
 });

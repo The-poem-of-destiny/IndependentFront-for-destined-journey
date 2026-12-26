@@ -54,6 +54,9 @@ async function revalidate() {
       {{ content.leaseMessage }}<br />
       绑定账号：{{ content.boundUserId ?? '旧包未绑定' }} · 有效期至：{{ expiry }}
     </p>
+    <p v-if="discordSession && content.protectedPack">
+      退出或切换到其他账号会移除本机已安装的工坊项目。
+    </p>
     <div class="discord-actions">
       <AppButton size="sm" :disabled="busy" @click="act(loginDiscord)">{{
         discordSession ? '切换 Discord 账号' : '登录 Discord'
@@ -106,6 +109,6 @@ async function revalidate() {
   margin-bottom: 0.6rem;
 }
 .access-error {
-  color: var(--theme-danger, #c44);
+  color: var(--theme-error);
 }
 </style>

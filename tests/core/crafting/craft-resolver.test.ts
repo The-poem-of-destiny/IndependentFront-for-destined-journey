@@ -315,6 +315,23 @@ describe('resolveCraft', () => {
     const result = resolveCraft(req);
     expect(result.success).toBe(true);
   });
+
+  it('准备阶段不通过（资源不足/无许可）时制作终止：零损耗、零补丁且面板不误报制作成功', () => {
+    const req = makeRequest({
+      currentResources: { hp: 0, mp: 0, sp: 0 },
+      resourceCosts: { hp: 10, mp: 10, sp: 10 },
+      d20Rolls: [20],
+    });
+    const result = resolveCraft(req);
+    expect(result.prepResult.canProceed).toBe(false);
+    expect(result.success).toBe(false);
+    expect(result.settleResult.breakdown.materialLoss.lossRate).toBe(0);
+    expect(result.settleResult.breakdown.materialLoss.lostMaterials).toEqual([]);
+    expect(result.settleResult.breakdown.resourceCost).toEqual({ hp: 0, mp: 0, sp: 0 });
+    expect(result.patches).toEqual([]);
+    expect(result.panelLines.some((line) => line.includes('[制作终止]'))).toBe(true);
+    expect(result.panelLines.some((line) => line.includes('[制作成功]'))).toBe(false);
+  });
 });
 
 // ========== $craft API ==========

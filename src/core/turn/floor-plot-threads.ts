@@ -7,7 +7,7 @@ import {
   type PlotThreadFlags,
   type PlotThreadNode,
 } from '../plot/plot-threads';
-import { toEpochMinutes } from '../time/time-system';
+import { fromEpochMinutes, toGregorianEpochMinutes } from '../time/time-system';
 import { row, safeKey, type Row } from './actions/shared';
 import { LOCAL_COMBAT_ENABLED } from './actions/combat';
 import { floorPlot, floorTime } from './floor-context';
@@ -40,16 +40,27 @@ function validTitle(value: unknown): value is string {
   );
 }
 
+type FloorThreadFlags = PlotThreadFlags & { calendar: 'gregorian' };
+
 /** 只读已形成的事件线。未识别的扩展字段留在原卡数据中。 */
-export function floorThreads(meta: Row, stat: Row): PlotThreadFlags {
+export function floorThreads(meta: Row, stat: Row): FloorThreadFlags {
   const source = row(meta.plotThreads ?? stat.plotThreads);
   const nodes: Record<string, PlotThreadNode> = {};
   for (const [key, value] of Object.entries(row(source.nodes))) {
     if (!validTitle(key)) continue;
     const result = node.safeParse(value);
-    if (result.success && result.data.name === key) nodes[key] = result.data;
+    if (!result.success || result.data.name !== key) continue;
+    const entry = result.data;
+    if (source.calendar !== 'gregorian') {
+      // 旧楼按每月 30 天编码，必须先解出原年月日，不能直接套用公历纪元。
+      entry.seededAt = toGregorianEpochMinutes(fromEpochMinutes(entry.seededAt));
+      if (entry.resolvedAt !== undefined)
+        entry.resolvedAt = toGregorianEpochMinutes(fromEpochMinutes(entry.resolvedAt));
+    }
+    nodes[key] = entry;
   }
   return {
+    calendar: 'gregorian',
     nodes,
     ...(typeof source.lastAdvancedTurn === 'number'
       ? { lastAdvancedTurn: source.lastAdvancedTurn }
@@ -72,7 +83,7 @@ const time = (stat: Row) => {
 export function advanceFloorThreads(
   parent: TurnView,
   data: FloorData,
-): PlotThreadFlags | undefined {
+): FloorThreadFlags | undefined {
   const creation = parent.history[0]?.data.creation;
   const base = parent.floor.data;
   const meta = row(base.runtime.meta);
@@ -115,7 +126,7 @@ export function advanceFloorThreads(
     (active !== last.标题 || event.阶段 !== last.阶段 || last.开启 !== true || !flags.nodes[active])
   )
     next.add(active);
-  const when = toEpochMinutes(nextTime);
+  const when = toGregorianEpochMinutes(nextTime);
   const declarations = gate.allowed
     ? [...next].map((name) => {
         const anchor = plot.events.find((e) => e.title === name);
@@ -140,6 +151,7 @@ export function advanceFloorThreads(
   if (!advanced.accepted.length && !settled.settled.length && !revealed.revealed.length) return;
   const lastAdvancedTurn = advanced.accepted.length ? turnNo : flags.lastAdvancedTurn;
   return {
+    calendar: 'gregorian',
     nodes: revealed.flags.nodes,
     lastCommittedTurn: turnNo,
     ...(lastAdvancedTurn !== undefined ? { lastAdvancedTurn } : {}),

@@ -13,6 +13,7 @@ import {
   setVar,
   delVar,
   deltaVar,
+  moveVar,
   insertVar,
   applyPathOps,
   getUserVars,
@@ -162,6 +163,15 @@ describe('getVar', () => {
     const v = makeVars({ sys: { quest: { side: null } } });
     expect(getVar(v, 'sys.quest.side.deep')).toBeUndefined();
   });
+
+  it('P2-27: does not leak Object.prototype / Array.prototype properties', () => {
+    const v = makeVars();
+    expect(getVar(v, 'user.toString')).toBeUndefined();
+    expect(getVar(v, 'user.stats.valueOf')).toBeUndefined();
+    expect(getVar(v, 'user.stats.hasOwnProperty')).toBeUndefined();
+    expect(getVar(v, 'user.inventory.map')).toBeUndefined();
+    expect(getVar(v, 'toString')).toBeUndefined();
+  });
 });
 
 // ========== setVar ==========
@@ -211,6 +221,24 @@ describe('setVar', () => {
     const result = setVar(vars, 'sys.a.b.c.d', 42);
     expect(result.sys.a.b.c.d).toBe(42);
   });
+
+  it('P2-27: safely replaces primitive/array namespace or intermediate layers with plain objects', () => {
+    const primNs = setVar({ sys: 'raw' }, 'sys.a.b', 1);
+    expect(primNs.sys).toEqual({ a: { b: 1 } });
+
+    const arrNs = setVar({ sys: [1, 2] }, 'sys.key', 'v');
+    expect(Array.isArray(arrNs.sys)).toBe(false);
+    expect(arrNs.sys).toEqual({ key: 'v' });
+
+    const arrMid = setVar({ user: { list: ['a', 'b'] } }, 'user.list.named', 'x');
+    expect(Array.isArray(arrMid.user.list)).toBe(false);
+    expect(arrMid.user.list).toEqual({ named: 'x' });
+
+    // Dangerous key rejected without mutating
+    const orig = makeVars();
+    expect(setVar(orig, 'sys.__proto__.polluted', true)).toBe(orig);
+    expect(({} as any).polluted).toBeUndefined();
+  });
 });
 
 // ========== delVar ==========
@@ -254,6 +282,58 @@ describe('delVar', () => {
     const vars = makeVars();
     const result = delVar(vars, 'user.hp.nested'); // hp is number, not object
     expect(result.user.hp).toBe(100); // unchanged
+  });
+
+  it('P2-27: splices array index instead of leaving sparse null hole', () => {
+    const vars = makeVars({ user: { list: ['a', 'b', 'c'] } });
+    const result = delVar(vars, 'user.list.1');
+    expect(result.user.list).toEqual(['a', 'c']);
+    expect(JSON.parse(JSON.stringify(result)).user.list).toEqual(['a', 'c']);
+    // Out-of-bounds or non-index key does not corrupt array
+    expect(delVar(vars, 'user.list.9').user.list).toEqual(['a', 'b', 'c']);
+    expect(delVar(vars, 'user.list.foo').user.list).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('moveVar', () => {
+  it('同数组移动保留其他元素，目标下标按移除后的数组解释', () => {
+    const vars = { sys: { list: ['A', 'B', 'C', 'D'] } };
+    expect(moveVar(vars, 'sys.list.0', 'sys.list.-').sys.list).toEqual(['B', 'C', 'D', 'A']);
+    expect(moveVar(vars, 'sys.list.0', 'sys.list.2').sys.list).toEqual(['B', 'C', 'A', 'D']);
+    expect(moveVar(vars, 'sys.list.3', 'sys.list.0').sys.list).toEqual(['D', 'A', 'B', 'C']);
+    expect(vars.sys.list).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('缺失来源、错误目标或循环路径不能删除源值或覆盖整个容器', () => {
+    const vars = { sys: { list: ['A', 'B'], obj: { x: 1 } } };
+    for (const to of [
+      'list.3',
+      'list.named',
+      'list.1.y',
+      'list.-.x',
+      'list.0.x',
+      'list.0',
+      'obj.x.y',
+    ]) {
+      expect(moveVar(vars, 'list.0', to)).toBe(vars);
+    }
+    expect(moveVar(vars, 'list.9', 'obj.x')).toBe(vars);
+    expect(moveVar(vars, 'list.length', 'obj.x')).toBe(vars);
+    expect(moveVar(vars, 'obj', 'obj.sub')).toBe(vars);
+    expect(moveVar(vars, 'obj.x', 'list.1')).toEqual({ sys: { list: ['A', 1, 'B'], obj: {} } });
+  });
+
+  it('P2-27: validates toPath before deleting source so invalid/dangerous target preserves source', () => {
+    const vars = makeVars();
+    expect(moveVar(vars, 'user.hp', '')).toBe(vars);
+    expect(moveVar(vars, 'user.hp', '   ')).toBe(vars);
+    expect(moveVar(vars, 'user.hp', 'sys.__proto__.hp')).toBe(vars);
+    expect(moveVar(vars, 'user.hp', 'user.constructor.hp')).toBe(vars);
+    expect(vars.user.hp).toBe(100);
+
+    const moved = moveVar(vars, 'user.hp', 'sys.savedHp');
+    expect(moved.user.hp).toBeUndefined();
+    expect(moved.sys.savedHp).toBe(100);
   });
 });
 

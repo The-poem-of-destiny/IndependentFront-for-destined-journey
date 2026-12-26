@@ -107,6 +107,7 @@ import BeautifierSection from '../../../../src/ui/components/settings/Beautifier
 import { useBeautifierStore } from '../../../../src/ui/stores/beautifier-store';
 import { loadPresetRules } from '@engine/story/beautifier';
 import { useUIStore } from '@ui/stores/ui-store';
+import { TURN_LIST } from '@ui/lib/turn-route';
 
 const readCreation = vi.hoisted(() => vi.fn());
 vi.mock('@engine/turn/floor-store', () => ({
@@ -149,7 +150,8 @@ describe('BeautifierSection 预设规则加载', () => {
     }));
     try {
       for (const id of ['first', 'second']) {
-        ui.turnSaveId = id;
+        ui.navigate('turn', id);
+        ui.openSettings('beautifier');
         const wrapper = mount(BeautifierSection);
         await flushPromises();
         await vi.waitFor(() => expect(wrapper.find('.loading-placeholder').exists()).toBe(false));
@@ -163,6 +165,26 @@ describe('BeautifierSection 预设规则加载', () => {
     } finally {
       delete preset.autoEnable;
     }
+  });
+
+  it('P1-3: 存档库（TURN_LIST）与创角向导进入输出美化时不会误查伪 ID 或上一局原卡档', async () => {
+    const ui = useUIStore();
+    readCreation.mockClear();
+
+    ui.navigate('turn', TURN_LIST);
+    ui.openSettings('beautifier');
+    const fromList = mount(BeautifierSection);
+    await flushPromises();
+    expect(readCreation).not.toHaveBeenCalled();
+    fromList.unmount();
+
+    ui.navigate('turn', 'first');
+    ui.navigate('create');
+    ui.openSettings('beautifier');
+    const fromCreate = mount(BeautifierSection);
+    await flushPromises();
+    expect(readCreation).not.toHaveBeenCalled();
+    fromCreate.unmount();
   });
 
   it('设置页展示与 store 同源，展开后所有预设只展示一次', async () => {

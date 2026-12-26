@@ -45,6 +45,7 @@ import {
   getRuntimePackBooks,
   getRuntimePackPresets,
   installRuntimePack,
+  isProtectedContentInstalled,
   setRuntimePackBooks,
   setRuntimePackPresets,
   overlayRows,
@@ -64,6 +65,7 @@ import {
   effectivePackNow,
   initializeDiscordAuthClient,
   savePackKeyLease,
+  restorePackKeyLease,
   PackApiError,
 } from '../lib/discord-auth-client';
 import {
@@ -78,6 +80,15 @@ import {
   extractEncryptedEnvelopeCandidate,
   isStrictPackVerificationEnabled,
 } from '../lib/pack-policy';
+import {
+  isWorkshopBeautifierRuleId,
+  isWorkshopWorldBookRow,
+  sanitizeCreatePresetData,
+  sanitizeProtectedBackground,
+  sanitizeProtectedCatalogItem,
+} from '@engine/content/pack-policy-runtime';
+import { invalidateAllDirectContexts } from '@engine/prompts/direct-context-session';
+import { clearEjsBackendCache } from '@engine/ejs/ejs-backend';
 import {
   createPackLeaseScheduler,
   isPackAccessDenied,
@@ -136,12 +147,10 @@ import {
 import { uidPartition } from '@engine/content/worldbook-uid';
 import {
   getDatabase,
+  clearMapBlobs,
   migrateLegacyContentPacks,
   purgeProtectedPackPlaintext,
-  exportAllData,
-  importAllData,
   savePresets,
-  deletePreset,
   deletePresets,
 } from '@engine/persistence/database';
 import type { ContentPackRecord } from '@engine/persistence/database';
@@ -312,6 +321,7 @@ export function setActivePackRecord(
   installRuntimePack(protectedPack ? decrypted : record?.payload, protectedPack, {
     bookIds: record?.ownedBookIds,
     presetIds: record?.ownedPresetIds,
+    beautifierRuleIds: record?.ownedBeautifierRuleIds,
   });
   // 同步 pack 美化规则 provider（D20：pack 规则走 provider 内存层）。
   // 传 null = 占位态，beautifier-store 回落占位文件。
@@ -418,6 +428,18 @@ export function getContentRegistry(): ContentRegistry {
  * 🔴 **仍然永不抛**：`coerceMapPack` 对任意坏输入都返回合法包（整份认不出 → 空包），
  * `installMapPack` 自己也不校验。坏地图包的代价是「棋子没在图上」，不是启动失败。
  */
+/** 内容注册表响应式修订号：每次 `setContentRegistry` 递增，供地图等面板响应锁包/换包 */
+const registryRevision = ref(0);
+export const contentRegistryRevision = computed(() => registryRevision.value);
+
+async function clearMapBlobsSafe(): Promise<void> {
+  try {
+    await clearMapBlobs();
+  } catch {
+    /* DB 未初始化或测试桩未挂载时忽略 */
+  }
+}
+
 export function setContentRegistry(next: ContentRegistry): void {
   // 🔴 注册表本体也是装进引擎缝的（`content-registry-runtime`），本函数是它**唯一**的
   //    生产灌注点 —— 与下面两面同一条纪律，只是它装的是原值而不是 coerce 后的派生值。
@@ -427,6 +449,7 @@ export function setContentRegistry(next: ContentRegistry): void {
   //    「当前装着哪一份事件包」那一个模块级事实，不是本注册表。漏掉这一行的症状同样不是
   //    报错，而是**沿着上一份事件包掷骰**（换包后旧事件继续入池、新事件永不出现）。
   installRandomEventPack(coerceRandomEventPack(next.randomEvents));
+  registryRevision.value++;
 }
 
 /**
@@ -663,9 +686,94 @@ export function resetContentRegistryLoadedForTests(): void {
  * 🔴 光调 `seedPlaceholderRegistry()` 只把注册表清成空骨架——那会让卸载后的捏人页/地图页
  * 拿到八个 `undefined`（连地图也退成空包）。这里重置 memo 再跑一轮，把占位 JSON 灌回去。
  */
+async function syncBrandingRuntime(): Promise<void> {
+  try {
+    const { applyBranding, getBranding } = await import('../branding-defaults');
+    applyBranding(getBranding());
+  } catch {
+    /* 品牌模块加载失败不影响内容包主流程 */
+  }
+}
+
+function scrubWizardDraftProtectedFields(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem('createWizardDraft_v1');
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const next: Record<string, unknown> = { ...parsed };
+    for (const key of ['equipments', 'items', 'skills'] as const) {
+      if (Array.isArray(next[key])) {
+        next[key] = (next[key] as Array<Record<string, unknown>>).map((item) =>
+          sanitizeProtectedCatalogItem(item as any),
+        );
+      }
+    }
+    if (next.background && typeof next.background === 'object') {
+      next.background = sanitizeProtectedBackground(next.background as any);
+    }
+    if ('openingPromptDraftBase' in next) {
+      next.openingPromptDraftBase = null;
+    }
+    localStorage.setItem('createWizardDraft_v1', JSON.stringify(next));
+  } catch {
+    /* localStorage 不可用或草稿损坏时忽略 */
+  }
+}
+
+async function purgeSessionProtectedArtifacts(isDisposed?: () => boolean): Promise<void> {
+  scrubWizardDraftProtectedFields();
+  await clearMapBlobsSafe();
+  try {
+    const { clearWorkshopCache } = await import('../lib/workshop-client');
+    clearWorkshopCache();
+  } catch {
+    /* ignore */
+  }
+  try {
+    const db = getDatabase();
+    await db.transaction('rw', db.worldBooks, db.beautifierRules, db.workshopProjects, async () => {
+      const books = await db.worldBooks.toArray();
+      const wbIds = books.filter((b) => isWorkshopWorldBookRow(b)).map((b) => b.id);
+      if (wbIds.length > 0) await db.worldBooks.bulkDelete(wbIds);
+      const rules = await db.beautifierRules.toArray();
+      const ruleIds = rules.filter((r) => isWorkshopBeautifierRuleId(r.id)).map((r) => r.id);
+      if (ruleIds.length > 0) await db.beautifierRules.bulkDelete(ruleIds);
+      await db.workshopProjects.clear();
+    });
+    if (!isDisposed?.() && getActivePinia?.()) {
+      const [{ useWorkshopStore }, { useWorldBookStore }, { useBeautifierStore }] =
+        await Promise.all([
+          import('./workshop-store'),
+          import('./worldbook-store'),
+          import('./beautifier-store'),
+        ]);
+      if (!isDisposed?.() && getActivePinia?.()) {
+        await useWorkshopStore().hydrate?.();
+        await useWorldBookStore().hydrate?.();
+        await useBeautifierStore().hydrate?.();
+      }
+    }
+  } catch (error) {
+    console.warn('[content-pack] 清理已装创意工坊内容失败:', error);
+  }
+  try {
+    const db = getDatabase();
+    const presets = await db.createPresets.toArray();
+    const dirty = presets
+      .map((row) => ({ ...row, data: sanitizeCreatePresetData(row.data) }))
+      .filter((cleaned, idx) => JSON.stringify(cleaned) !== JSON.stringify(presets[idx]));
+    if (dirty.length > 0) await db.createPresets.bulkPut(dirty);
+  } catch {
+    /* ignore */
+  }
+}
+
 async function reloadContentRegistryPlaceholders(): Promise<void> {
   resetContentRegistryLoadedForTests();
   await ensureContentRegistryLoaded();
+  await syncBrandingRuntime();
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -783,12 +891,28 @@ export const useContentStore = defineStore('content', () => {
     generation++;
     scheduler.stop();
   });
+  let lastDiscordUserId: string | null = discordSession.value?.user?.id ?? null;
   watch(
     discordAuthRevision,
     () => {
+      const nextUserId = discordSession.value?.user?.id ?? null;
+      const loggedOutOrSwitched =
+        (lastDiscordUserId !== null && nextUserId !== lastDiscordUserId) ||
+        (nextUserId !== null &&
+          !!activePackRecord?.boundUserId &&
+          activePackRecord.boundUserId !== nextUserId);
+      lastDiscordUserId = nextUserId;
       generation++;
-      if (!activePackRecord?.encryptedEnvelope) return;
+      if (!activePackRecord?.encryptedEnvelope) {
+        if (loggedOutOrSwitched && isProtectedContentInstalled()) {
+          void purgeSessionProtectedArtifacts(() => disposed);
+        }
+        return;
+      }
       lockActivePack();
+      if (loggedOutOrSwitched) {
+        void purgeSessionProtectedArtifacts(() => disposed);
+      }
       // Let an obsolete in-flight operation settle before restoring the same account.
       void (renewPromise ?? Promise.resolve())
         .catch(() => {})
@@ -808,7 +932,16 @@ export const useContentStore = defineStore('content', () => {
         lockActivePack();
         return;
       }
-      if (keyLease.expiresAt === activePackRecord.expiresAt) return;
+      const sameHeader = (record: ContentPackRecord | null) =>
+        record?.encryptedEnvelope?.expiresAt === keyLease.expiresAt &&
+        record.encryptedEnvelope.issuedAt === keyLease.issuedAt &&
+        record.packId === keyLease.packId &&
+        record.packVersion === keyLease.packVersion;
+      if (sameHeader(activePackRecord)) return;
+      if (activePackRecord.packId !== keyLease.packId) {
+        lockActivePack();
+        return;
+      }
       const epoch = generation,
         revision = discordAuthRevision.value,
         packId = activePackRecord.packId;
@@ -819,7 +952,7 @@ export const useContentStore = defineStore('content', () => {
         if (
           !row?.encryptedEnvelope ||
           discordKeyLease.value !== keyLease ||
-          activePackRecord?.expiresAt === keyLease.expiresAt
+          sameHeader(activePackRecord)
         )
           return;
         const pack = await decryptContentPackAtRuntime(
@@ -830,6 +963,7 @@ export const useContentStore = defineStore('content', () => {
         );
         assertCurrent(epoch, revision);
         activateProtected(row, pack);
+        scheduler.check();
       })().catch(() => {
         if (epoch === generation) lockActivePack();
       });
@@ -857,7 +991,11 @@ export const useContentStore = defineStore('content', () => {
     if (!row || (!row.encryptedEnvelope && row.source !== 'legacy-locked')) return;
     if (leaseState.value === reason && !getActivePackPayload()) return;
     setActivePackRecord(row);
+    invalidateAllDirectContexts();
+    clearEjsBackendCache();
+    void clearMapBlobsSafe();
     seedPlaceholderRegistry();
+    void syncBrandingRuntime();
     leaseState.value = reason;
     contentStatus.value = 'placeholder';
     void reloadContentRegistryPlaceholders();
@@ -890,6 +1028,7 @@ export const useContentStore = defineStore('content', () => {
     syncPackMetadata(row);
     seedPlaceholderRegistry();
     setContentRegistry({ ...getContentRegistry(), ...packRegistryFaces(pack) });
+    void syncBrandingRuntime();
     leaseState.value = 'ACTIVE_UNLOCKED';
     leaseError.value = null;
     contentStatus.value = 'pack';
@@ -954,7 +1093,8 @@ export const useContentStore = defineStore('content', () => {
           await getDatabase().contentPacks.put(updated);
         });
         assertCurrent(epoch, revision);
-        savePackKeyLease(keyLease);
+        await savePackKeyLease(keyLease);
+        assertCurrent(epoch, revision);
         if (oldPayload && getActivePackPayload() === oldPayload) {
           // A header-only renewal must preserve in-memory edits and running chains.
           activePackRecord = updated;
@@ -1233,6 +1373,8 @@ export const useContentStore = defineStore('content', () => {
           }
           return;
         }
+        await restorePackKeyLease(row.encryptedEnvelope);
+        assertCurrent(epoch, revision);
         scheduler.start();
         try {
           const pack = await decryptContentPackAtRuntime(
@@ -1304,21 +1446,11 @@ export const useContentStore = defineStore('content', () => {
     };
   }
 
-  /**
-   * 备份快照 → 任一步 throw 回滚。
-   *
-   * ✅ 只要 `contentPacks.put` 放在执行序列**最后**（§5.2 顺序），且分节写失败时
-   * 新 pack 行未落库，`importAllData(snapshot)` 就能把 worldBooks / presets 等
-   * 全部还原到装前状态（reconcilePackState 读到无 pack → 无对账）。
-   */
-  async function rollbackTo(
-    snapshot: Awaited<ReturnType<typeof exportAllData>>,
-    err: unknown,
-  ): Promise<unknown> {
-    // 📌 2026-11-27（L2）：还原前再试探一次存档锁。入口预检之后别的标签页仍可能进档；
-    //    此时**仍整库还原**（不做范围化回滚），只在抛出的错误文案里追加提醒。
+  /** 内容包事务已经回滚。仅复查跨标签的存档锁，避免用脱敏的对外备份覆盖本机数据。 */
+  async function packWriteFailure(err: unknown): Promise<unknown> {
+    if (err instanceof Error && 'inner' in err && err.inner instanceof DOMException)
+      err = err.inner;
     const lockedElsewhere = (await findSavesLockedElsewhere()).length > 0;
-    await importAllData(snapshot);
     if (!lockedElsewhere) return err;
     // 构造新错误、不改原对象：DOMException 等的 message 是只读访问器，赋值会抛 TypeError，
     // 调用方随后的内存恢复与 wb.hydrate() 就被跳过、原始错误也丢了。原错误挂在 cause 上。
@@ -1360,73 +1492,97 @@ export const useContentStore = defineStore('content', () => {
     return notes;
   }
 
-  /** 执行一次安装的写入序列（§5.2 第 5 步）。装入前**必须**已 exportAllData() 快照。 */
+  /** 执行一次安装的写入序列（§5.2 第 5 步）。所有落盘操作共享同一个事务。 */
   async function applyInstall(
     pack: ContentPack,
     plan: PackInstallPlan,
-    existing: ContentPackRecord | undefined,
     confirmConflicts: boolean,
-    _packBaseline: PackBaseline,
   ): Promise<WorkshopNote[]> {
     const notes = collectNotes(plan);
     const wb = await useWbStore();
     const beaut = await useBeautStore();
     const settings = await useSettingsStoreLazy();
 
-    // Retire protected ownership before the local writer runs, or a concurrent purge
-    // can mistake the new local rows for resurrected protected plaintext.
-    if (activePackRecord?.encryptedEnvelope || activePackRecord?.source === 'legacy-locked') {
-      const previous = activePackRecord;
-      generation++;
-      scheduler.stop();
-      setActivePackRecord(null);
-      await getDatabase().contentPacks.delete(previous.packId);
-    }
-    // a. worldBooks 分节（upsertBooks / 删 id / 冲突确认覆盖）
-    const wbPlan = plan.sections.worldBooks;
-    if (wbPlan) {
-      const toUpsert: WorldBook[] = [];
-      const toDelete: string[] = [];
-      for (const b of wbPlan.added) toUpsert.push(ensureBookBuiltIn(b));
-      for (const b of wbPlan.updated) toUpsert.push(ensureBookBuiltIn(b));
-      for (const b of wbPlan.removed) toDelete.push(b.id);
-      for (const c of wbPlan.conflicted) {
-        if (confirmConflicts) {
-          // 冲突确认后覆盖 = 用 pack 行整体覆盖当前行（含删除用户编辑）
-          const packBook = (pack.worldBooks ?? []).find((b) => b.id === c.key);
-          if (packBook) toUpsert.push(ensureBookBuiltIn(packBook));
-          else toDelete.push(c.key);
+    const db = getDatabase();
+    const row: ContentPackRecord = {
+      packId: pack.packId,
+      packVersion: pack.packVersion,
+      installedAt: Date.now(),
+      payload: pack,
+      source: 'local-file',
+      sectionHashes: pack.sectionHashes,
+      notes,
+    };
+    const changedSaves = await db.transaction(
+      'rw',
+      [db.contentPacks, db.worldBooks, db.presets, db.saves],
+      async () => {
+        // Retire protected ownership before the local writer runs, or a concurrent purge
+        // can mistake the new local rows for resurrected protected plaintext.
+        if (activePackRecord?.encryptedEnvelope || activePackRecord?.source === 'legacy-locked') {
+          const previous = activePackRecord;
+          generation++;
+          scheduler.stop();
+          setActivePackRecord(null);
+          await getDatabase().contentPacks.delete(previous.packId);
         }
-      }
-      if (toDelete.length > 0) {
-        for (const id of toDelete) await wb.deleteBook(id);
-      }
-      if (toUpsert.length > 0) await wb.upsertBooks(toUpsert);
-    }
-
-    // b. presets 分节（savePresets 按 pack id upsert / deletePresets）
-    //    收集后一次 bulk 落库 —— 口径与上面的 worldBooks 分节一致（先删后写，
-    //    同 id 同时出现在两边时以 upsert 为准），逐条 await 是 N 次 IDB 往返
-    const prePlan = plan.sections.presets;
-    if (prePlan) {
-      const toUpsert: ChatPreset[] = [];
-      const toDelete: string[] = [];
-      for (const p of prePlan.added) toUpsert.push(p);
-      for (const p of prePlan.updated) toUpsert.push(p);
-      for (const p of prePlan.removed) toDelete.push(p.id);
-      for (const c of prePlan.conflicted) {
-        if (confirmConflicts) {
-          const packPreset = (pack.presets ?? []).find((p) => p.id === c.key);
-          if (packPreset) toUpsert.push(packPreset);
-          else toDelete.push(c.key);
+        // a. worldBooks 分节（upsertBooks / 删 id / 冲突确认覆盖）
+        const wbPlan = plan.sections.worldBooks;
+        if (wbPlan) {
+          const toUpsert: WorldBook[] = [];
+          const toDelete: string[] = [];
+          for (const b of wbPlan.added) toUpsert.push(ensureBookBuiltIn(b));
+          for (const b of wbPlan.updated) toUpsert.push(ensureBookBuiltIn(b));
+          for (const b of wbPlan.removed) toDelete.push(b.id);
+          for (const c of wbPlan.conflicted) {
+            if (confirmConflicts) {
+              // 冲突确认后覆盖 = 用 pack 行整体覆盖当前行（含删除用户编辑）
+              const packBook = (pack.worldBooks ?? []).find((b) => b.id === c.key);
+              if (packBook) toUpsert.push(ensureBookBuiltIn(packBook));
+              else toDelete.push(c.key);
+            }
+          }
+          if (toDelete.length > 0) {
+            for (const id of toDelete) await wb.deleteBook(id);
+          }
+          if (toUpsert.length > 0) await wb.upsertBooks(toUpsert);
         }
-      }
-      await deletePresets(toDelete);
-      // 📌 2026-11-17：装包写入的预设盖上播种指纹（出厂内容），启动播种据此判断「没改过、可静默更新」。
-      //    基线 / 四态判定的 hash 只取 id/name/description/settings，不受这个字段影响
-      await savePresets(toUpsert.map(stampFactoryPreset));
-    }
 
+        // b. presets 分节（savePresets 按 pack id upsert / deletePresets）
+        //    收集后一次 bulk 落库 —— 口径与上面的 worldBooks 分节一致（先删后写，
+        //    同 id 同时出现在两边时以 upsert 为准），逐条 await 是 N 次 IDB 往返
+        const prePlan = plan.sections.presets;
+        if (prePlan) {
+          const toUpsert: ChatPreset[] = [];
+          const toDelete: string[] = [];
+          for (const p of prePlan.added) toUpsert.push(p);
+          for (const p of prePlan.updated) toUpsert.push(p);
+          for (const p of prePlan.removed) toDelete.push(p.id);
+          for (const c of prePlan.conflicted) {
+            if (confirmConflicts) {
+              const packPreset = (pack.presets ?? []).find((p) => p.id === c.key);
+              if (packPreset) toUpsert.push(packPreset);
+              else toDelete.push(c.key);
+            }
+          }
+          await deletePresets(toDelete);
+          // 📌 2026-11-17：装包写入的预设盖上播种指纹（出厂内容），启动播种据此判断「没改过、可静默更新」。
+          //    基线 / 四态判定的 hash 只取 id/name/description/settings，不受这个字段影响
+          await savePresets(toUpsert.map(stampFactoryPreset));
+        }
+
+        const changed = await applySaveUidMigration(plan.saveUidMigration);
+        await db.contentPacks.put(row);
+        return changed;
+      },
+    );
+    // 持久化成功后再切换内存来源。刷新视图失败不能假报安装失败。
+    setActivePackRecord(row);
+    syncPackMetadata(row);
+    leaseState.value = 'LOCAL';
+    scheduler.stop();
+    await savePackKeyLease(null);
+    contentStatus.value = 'pack';
     // c. beautifierRules（provider 内存层，不写用户表）—— 装包后重算 presetRules
     if (plan.sections.beautifierRules || pack.beautifierRules !== undefined) {
       await beaut.refreshPresetRules(new Set(), new Set(), new Set(), pack.beautifierRules?.rules);
@@ -1458,45 +1614,14 @@ export const useContentStore = defineStore('content', () => {
       remoteAssets: resolveSection(packFaces.remoteAssets, reg.remoteAssets),
     });
 
-    // e. 存档 uid 迁移（D43）：rewrite 应用 + needsSelectionPartitions 标记
-    await applySaveUidMigration(plan.saveUidMigration);
-
-    // f. 预设选择键不再「切到 pack 预设」：空串即跟随默认，读取侧统一解析；
-    //    装包完成后（h 之后）只做一次幂等归一。
-
-    // g. contentPacks.put（**最后**，失败回滚时不残留新 pack 行）
-    await getDatabase().contentPacks.put({
-      packId: pack.packId,
-      packVersion: pack.packVersion,
-      installedAt: Date.now(),
-      payload: pack,
-      source: 'local-file',
-      sectionHashes: pack.sectionHashes,
-      notes,
-    } satisfies ContentPackRecord);
-
-    // h. 缓存 + 内容态
-    await finalizePackState(pack);
-    await settings.normalizePresetSelections();
-
+    await clearMapBlobsSafe();
+    if (changedSaves) await refreshMigratedSaves();
+    try {
+      await settings.normalizePresetSelections();
+    } catch (error) {
+      console.warn('[content-pack] 刷新预设选择失败', error);
+    }
     return notes;
-  }
-
-  /** 装包/卸载末尾统一重灌缓存与内容态 */
-  async function finalizePackState(pack: ContentPack): Promise<void> {
-    // 🔴 从 Dexie 读回**完整行**（含 sectionHashes/notes）再进缓存——否则模块级
-    // activePackRecord 只有 4 个字段，与落库行不一致。眼下消费方只读 payload，
-    // 但保持一致是防御性的：未来任何读 record.notes/sectionHashes 的路径不会拿到
-    // 一个「看着装了、其实少了字段」的缓存。
-    const row = await getDatabase().contentPacks.get(pack.packId);
-    setActivePackRecord(row ?? null);
-    syncPackMetadata(row ?? null);
-    leaseState.value = 'LOCAL';
-    scheduler.stop();
-    savePackKeyLease(null);
-    activePackId.value = pack.packId;
-    activePackVersion.value = pack.packVersion;
-    contentStatus.value = 'pack';
   }
 
   /** worldBook 书行保证 `builtIn: true`（缺了被 loadBuiltInWorldBooks 真值门静默丢弃） */
@@ -1523,32 +1648,11 @@ export const useContentStore = defineStore('content', () => {
     return useBeautifierStore();
   }
 
-  /**
-   * 全局卸载后 world-book 恢复占位：清空 pack 拥有 id → upsert 占位书。
-   * 🔴 **禁用 mergeBuiltIns**（id-presence-only，对仍占着 15 个 id 的 pack 内容是 no-op）——
-   * 卸载要显式「删 pack 行 → 灌占位书」（§5.2 v1.2 修订）。
-   */
-  async function restorePlaceholderBooks(ownedIds: string[]): Promise<void> {
-    const wb = await useWbStore();
-    // 1) 删 pack 拥有的 id
-    for (const id of ownedIds) {
-      await wb.deleteBook(id);
-    }
-    // 2) 从占位文件灌回同 id 的占位书（builtIn:true，uid 保留段）
-    const { loadBuiltInWorldBooks } = await import('@engine/content/builtin-worldbooks');
-    const placeholders = await loadBuiltInWorldBooks();
-    const toReload = placeholders.filter((b) => ownedIds.includes(b.id));
-    if (toReload.length > 0) {
-      await wb.upsertBooks(toReload);
-    }
-  }
-
   /** 存档 uid 迁移执行（D43）—— 装包正向：rewrite 重写 + needsSelectionPartitions 标记 */
   async function applySaveUidMigration(
     migration: PackSaveUidMigration | undefined,
-    refresh = true,
-  ): Promise<void> {
-    if (!migration) return;
+  ): Promise<boolean> {
+    if (!migration) return false;
     const db = getDatabase();
     const saves = await db.saves.toArray();
     const { rewrite, expandedRewrite, needsSelectionPartitions } = migration;
@@ -1596,15 +1700,16 @@ export const useContentStore = defineStore('content', () => {
         changed = true;
       }
     }
-    if (changed && refresh) {
-      // 触发存档 UI 重读（loadSaves）；失败静默（装包路径的存档刷新不是硬依赖）
-      try {
-        const { useGameStore } = await import('./game-store');
-        const g = useGameStore();
-        if (g.loadSaves) await g.loadSaves();
-      } catch {
-        /* no-op */
-      }
+    return changed;
+  }
+  async function refreshMigratedSaves() {
+    // 触发存档 UI 重读（loadSaves）；失败静默（装包路径的存档刷新不是硬依赖）
+    try {
+      const { useGameStore } = await import('./game-store');
+      const g = useGameStore();
+      if (g.loadSaves) await g.loadSaves();
+    } catch {
+      /* no-op */
     }
   }
 
@@ -1689,6 +1794,14 @@ export const useContentStore = defineStore('content', () => {
           ...embedded,
         ]),
       ];
+      const ownedBeautifierRuleIds = [
+        ...new Set([
+          ...(previous?.ownedBeautifierRuleIds ??
+            previous?.payload?.beautifierRules?.rules?.map((r) => r.id) ??
+            []),
+          ...(pack.beautifierRules?.rules ?? []).map((r) => r.id),
+        ]),
+      ];
       const row: ContentPackRecord = {
         packId: pack.packId,
         packVersion: pack.packVersion,
@@ -1699,6 +1812,7 @@ export const useContentStore = defineStore('content', () => {
         expiresAt: envelope.expiresAt,
         ownedBookIds,
         ownedPresetIds,
+        ownedBeautifierRuleIds,
       };
       const db = getDatabase();
       await db.transaction(
@@ -1707,7 +1821,9 @@ export const useContentStore = defineStore('content', () => {
           db.contentPacks,
           db.worldBooks,
           db.presets,
+          db.beautifierRules,
           db.saves,
+          db.mapBlobs,
           db.promptSessions,
           db.debugTurns,
           db.combatSandboxes,
@@ -1720,11 +1836,15 @@ export const useContentStore = defineStore('content', () => {
               await db.worldBooks.delete(id);
           }
           await db.presets.bulkDelete(ownedPresetIds);
+          if (ownedBeautifierRuleIds.length > 0) {
+            await db.beautifierRules.bulkDelete(ownedBeautifierRuleIds);
+          }
+          await db.mapBlobs.clear();
           await db.promptSessions.clear();
           await db.debugTurns.clear();
           await db.combatSandboxes.clear();
           // engineLogs 刻意不清（同 purgeProtectedPackPlaintext 的注释）：升级内容包前后的日志正是排查要用的
-          await applySaveUidMigration(plan.saveUidMigration, false);
+          await applySaveUidMigration(plan.saveUidMigration);
           if (previous && previous.packId !== row.packId)
             await db.contentPacks.delete(previous.packId);
           await db.contentPacks.put(row);
@@ -1732,7 +1852,8 @@ export const useContentStore = defineStore('content', () => {
         },
       );
       assertCurrent(epoch, revision);
-      savePackKeyLease(keyLease);
+      await savePackKeyLease(keyLease);
+      assertCurrent(epoch, revision);
       activateProtected(row, pack);
       await (await useWbStore()).hydrate();
       const { loadPresets } = await import('../composables/usePresets');
@@ -1767,8 +1888,15 @@ export const useContentStore = defineStore('content', () => {
       // Unmount synchronously, before the first disk await or any late renewal response.
       lockActivePack();
       await purgeProtectedPackPlaintext();
+      await purgeSessionProtectedArtifacts(() => disposed);
+      try {
+        const { clearTurnPreferencesByScope } = await import('../lib/turn-presets');
+        await clearTurnPreferencesByScope(row.packId);
+      } catch (reason) {
+        console.warn('[content-pack] 清理受保护预设偏好失败:', reason);
+      }
       await getDatabase().contentPacks.delete(row.packId);
-      savePackKeyLease(null);
+      await savePackKeyLease(null);
       setActivePackRecord(null);
       syncPackMetadata(null);
       leaseState.value = 'LOCAL';
@@ -1789,8 +1917,8 @@ export const useContentStore = defineStore('content', () => {
    * 两阶段提交：
    * 1. 无 `opts.confirmConflicts` 且计划有 conflicted → 返回 `ok:false, status:'needs_confirmation'`
    *    带着 plan，UI 逐节展示后以 `{ confirmConflicts: true }` 重入。
-   * 2. 确认（或无冲突）→ exportAllData 快照 → 分节写入 → 存档迁移 → contentPacks.put
-   *    → 注册表重灌 + 缓存 + 内容态 pack；任一步 throw → 快照回滚。
+   * 2. 确认（或无冲突）→ 单事务分节写入 → 存档迁移 → contentPacks.put
+   *    → 注册表重灌 + 缓存 + 内容态 pack；写入失败由事务回滚。
    *
    * `validatePackOrThrow` 出 error 级 note → 直接返回 `ok:false, status:'invalid'`，**零写入**。
    */
@@ -1940,9 +2068,7 @@ export const useContentStore = defineStore('content', () => {
     // 🔴 COR-07（2026-08-09 审查）：互斥必须**同步**置位 —— 就在读到 `execBusy` 之后、
     // 第一个 await 之前。此前它设在 `:1138`，与上面那次读之间隔着三次真实 await
     // （contentPacks.get / loadPlaceholderHashes / buildCurrentLibrary 的四次 toArray），
-    // 两次调用可以双双读到 false 双双放行。而两条路径失败时都走
-    // `rollbackTo(snapshot)` → `importAllData(snapshot)`，那是**整库还原**不是范围化撤销
-    // —— 一次失败的安装回滚能把另一次已经提交的卸载连同存档一起退回去。
+    // 并发调用可能使用过期的计划，互斥覆盖从规划到刷新界面的整个过程。
     execBusy = true;
     try {
       if (await savesLockedElsewhere())
@@ -1981,20 +2107,13 @@ export const useContentStore = defineStore('content', () => {
         };
       }
 
-      const snapshot = await exportAllData();
       const previousRecord = activePackRecord;
       const previousPayload = getActivePackPayload();
       const previousBooks = getRuntimePackBooks(),
         previousPresets = getRuntimePackPresets();
       const previousAuthRevision = discordAuthRevision.value;
       try {
-        const notes = await applyInstall(
-          pack,
-          plan,
-          existing,
-          opts.confirmConflicts ?? false,
-          packBaseline,
-        );
+        const notes = await applyInstall(pack, plan, opts.confirmConflicts ?? false);
         return {
           ok: true,
           status: 'installed',
@@ -2005,7 +2124,7 @@ export const useContentStore = defineStore('content', () => {
           validationErrors: plan.validationErrors,
         };
       } catch (err) {
-        // 🔴 回滚前先留痕：快照回滚可能掩盖原始异常（2026-08-07 真机教训——此前
+        // 🔴 恢复界面前先记录写入异常（2026-08-07 真机教训——此前
         //    catch 无任何日志，装包失败只弹 toast）。
         console.error(
           '[content-pack] 安装写入失败，回滚中（packId=%s, version=%s）:',
@@ -2013,16 +2132,7 @@ export const useContentStore = defineStore('content', () => {
           pack.packVersion,
           err,
         );
-        if (previousRecord?.encryptedEnvelope || previousRecord?.source === 'legacy-locked') {
-          const db = getDatabase();
-          await db.transaction('rw', db.contentPacks, async () => {
-            await db.contentPacks.delete(pack.packId);
-            if (existing && existing.packId !== previousRecord.packId)
-              await db.contentPacks.put(existing);
-            await db.contentPacks.put(previousRecord);
-          });
-        }
-        const thrown = await rollbackTo(snapshot, err);
+        const thrown = await packWriteFailure(err);
         if (previousRecord?.encryptedEnvelope) {
           setActivePackRecord(previousRecord);
           syncPackMetadata(previousRecord);
@@ -2133,7 +2243,7 @@ export const useContentStore = defineStore('content', () => {
         };
       }
 
-      // 确认后落盘 —— 复用安装序列（同一执行路径，含快照回滚）
+      // 确认后落盘 —— 复用安装序列（同一执行路径，含事务回滚）
       const outcome = await installPack(pack, { confirmConflicts: opts.confirmConflicts ?? false });
       return { ...outcome, upgradeDiff };
     } catch (err) {
@@ -2144,9 +2254,9 @@ export const useContentStore = defineStore('content', () => {
   /**
    * 卸载内容包（§5.2 卸载流）。
    *
-   * 预检（planPackUninstall）→ 编辑确认 → exportAllData 快照 → 删 pack 拥有 id →
+   * 预检（planPackUninstall）→ 编辑确认 → 事务内删 pack 拥有 id →
    * upsert 占位书 → 删 pack 预设 → contentPacks.delete →
-   * 注册表重灌 → 内容态回 placeholder；任一步 throw → 快照回滚。
+   * 注册表重灌 → 内容态回 placeholder；写入失败由事务回滚。
    */
   async function uninstallPack(
     opts: { confirmEdits?: boolean } = {},
@@ -2157,7 +2267,7 @@ export const useContentStore = defineStore('content', () => {
       return { ok: false, status: 'no_pack' };
     }
     // 🔴 COR-07：此前这里**只写不读** —— 卸载会径直跑在一次进行中的安装旁边，
-    // 而两者失败时都用 exportAllData 快照做整库还原。两个 UI 入口
+    // 两个 UI 入口
     // （DataSection / ContentStatusBanner）各有各的本地 busy ref，互相看不见，
     // 所以这道锁是唯一拦得住跨入口并发的地方。
     if (execBusy) {
@@ -2182,79 +2292,70 @@ export const useContentStore = defineStore('content', () => {
         };
       }
 
-      const snapshot = await exportAllData();
+      // 网络与动态导入先在事务外完成。事务失败仅撤销本次写入。
+      const wb = await useWbStore();
+      const { loadBuiltInWorldBooks } = await import('@engine/content/builtin-worldbooks');
+      const placeholders = (await loadBuiltInWorldBooks()).filter((book) =>
+        plan.ownedBookIds.includes(book.id),
+      );
+      const db = getDatabase();
       try {
-        // 世界书：删 pack 拥有 id → 灌占位书（显式删后播，禁用 mergeBuiltIns）
-        await restorePlaceholderBooks(plan.ownedBookIds);
-
-        // 存档 uid 迁移（D43 反向：真实 uid 消失 → 按名配对回占位/needs_selection）
-        // 反向语义用 planPackInstall 重新规划一次当前状态（占位基线命中 → 回占位书）
-        await applySaveMigrationReverse();
-
-        // presets：删 pack 预设行。选择键不改写 —— 指向已删 id 的选择读取时自动回落默认
-        const packPresetIds = (installedPack.presets ?? []).map((p) => p.id);
-        if (packPresetIds.length > 0) {
-          for (const id of packPresetIds) {
-            try {
-              await deletePreset(id);
-            } catch {
-              /* 行可能已经被用户改过/不存在 */
-            }
-          }
-        }
-
-        // agents/beautifier/catalog/sync registry：provider-owned，删 pack 行即回落
-        // 注册表先清成空骨架（pack 各面立刻失效），占位 JSON 在下面 pack 缓存清掉之后重拉
-        seedPlaceholderRegistry();
-
-        // contentPacks.delete（**最后**）
-        await getDatabase().contentPacks.delete(installedPack.packId);
-
-        // 缓存 + 内容态回 placeholder
-        setActivePackRecord(null);
-        activePackId.value = null;
-        activePackVersion.value = null;
-        // 🔴 provider 已切回 null → 重算 presetRules 回落占位文件（D20：卸载天然免费；
-        //    不刷新则美化停在 pack 的 22 条，与卸载后世界书回落占位不一致）
-        try {
-          const { useBeautifierStore } = await import('./beautifier-store');
-          await useBeautifierStore().refreshPresetRules();
-        } catch {
-          /* 同上：静默兜底 */
-        }
-
-        // 🔴 pack 缓存清掉**之后**再重拉占位八面（否则 pack 优先级会把刚卸的包灌回来）；
-        //    又必须在下面那句 `contentStatus = 'placeholder'` **之前** —— 卸载的终态是确定的
-        //    （包没了 = 占位态），不该被这一轮占位 fetch 的成败改写。失败仍进 fetchReports。
-        await reloadContentRegistryPlaceholders();
-
-        contentStatus.value = 'placeholder';
-        await (await useSettingsStoreLazy()).normalizePresetSelections();
-
-        return {
-          ok: true,
-          status: 'uninstalled',
-          plan,
-          notes:
-            plan.confirmations.length > 0
-              ? [
-                  {
-                    kind: 'sideEffect',
-                    text: `卸载丢弃了 ${plan.confirmations.length} 本被编辑过的内容包世界书`,
-                  } as WorkshopNote,
-                ]
-              : [],
-        };
-      } catch (err) {
-        console.error(
-          '[content-pack] 卸载写入失败，回滚中（packId=%s）:',
-          installedPack.packId,
-          err,
+        await db.transaction(
+          'rw',
+          [db.contentPacks, db.worldBooks, db.presets, db.saves],
+          async () => {
+            for (const id of plan.ownedBookIds) await wb.deleteBook(id);
+            if (placeholders.length) await wb.upsertBooks(placeholders);
+            await applySaveMigrationReverse();
+            await deletePresets((installedPack.presets ?? []).map((p) => p.id));
+            await db.contentPacks.delete(installedPack.packId);
+          },
         );
-        throw await rollbackTo(snapshot, err);
+      } catch (err) {
+        throw await packWriteFailure(err);
       }
-    } catch (err) {
-      throw err;
+      seedPlaceholderRegistry();
+      await clearMapBlobsSafe();
+
+      // 缓存 + 内容态回 placeholder
+      setActivePackRecord(null);
+      activePackId.value = null;
+      activePackVersion.value = null;
+      // 🔴 provider 已切回 null → 重算 presetRules 回落占位文件（D20：卸载天然免费；
+      //    不刷新则美化停在 pack 的 22 条，与卸载后世界书回落占位不一致）
+      try {
+        const { useBeautifierStore } = await import('./beautifier-store');
+        await useBeautifierStore().refreshPresetRules();
+      } catch {
+        /* 同上：静默兜底 */
+      }
+
+      // 🔴 pack 缓存清掉**之后**再重拉占位八面（否则 pack 优先级会把刚卸的包灌回来）；
+      //    又必须在下面那句 `contentStatus = 'placeholder'` **之前** —— 卸载的终态是确定的
+      //    （包没了 = 占位态），不该被这一轮占位 fetch 的成败改写。失败仍进 fetchReports。
+      await reloadContentRegistryPlaceholders();
+
+      contentStatus.value = 'placeholder';
+      try {
+        await (await useSettingsStoreLazy()).normalizePresetSelections();
+      } catch (err) {
+        console.warn('[content-pack] 刷新预设选择失败', err);
+      }
+
+      return {
+        ok: true,
+        status: 'uninstalled',
+        plan,
+        notes:
+          plan.confirmations.length > 0
+            ? [
+                {
+                  kind: 'sideEffect',
+                  text: `卸载丢弃了 ${plan.confirmations.length} 本被编辑过的内容包世界书`,
+                } as WorkshopNote,
+              ]
+            : [],
+      };
     } finally {
       execBusy = false;
     }

@@ -13,8 +13,11 @@
  * - I/O 全部经 deps 注入，单测不碰 Dexie 与 DOM 下载。
  */
 
-import { flushEngineLog } from '@engine/runtime/engine-logger';
-import type { EngineLogEntry } from '@engine/runtime/engine-logger';
+import {
+  flushEngineLog,
+  redactProtectedEngineLogEntry,
+  type EngineLogEntry,
+} from '@engine/runtime/engine-logger';
 import {
   countEngineLogs,
   formatEngineLogLine,
@@ -197,37 +200,7 @@ function defaultEngineLogExportDeps(): EngineLogExportDeps {
     readPage: (options) => readEngineLogPage(options),
     formatLine: (entry) => {
       if (!shouldRedactProtectedDebugExports()) return formatEngineLogLine(entry);
-      if (entry.cat === 'lore.ejs' && entry.payload) {
-        try {
-          const parsed = JSON.parse(entry.payload) as Record<string, unknown>;
-          const redactedPayload = JSON.stringify({
-            ...parsed,
-            ...(Array.isArray(parsed.results)
-              ? {
-                  results: (parsed.results as Array<Record<string, unknown>>).map((r) => ({
-                    ...r,
-                    source: '[REDACTED_PROTECTED_EJS_SOURCE]',
-                    rendered: '[REDACTED_PROTECTED_LORE]',
-                  })),
-                }
-              : {}),
-            ...(typeof parsed.staticText === 'string'
-              ? { staticText: '[REDACTED_PROTECTED_LORE]' }
-              : {}),
-            ...(typeof parsed.dynamicText === 'string'
-              ? { dynamicText: '[REDACTED_PROTECTED_LORE]' }
-              : {}),
-          });
-          return formatEngineLogLine({
-            ...entry,
-            payload: redactedPayload,
-            size: redactedPayload.length,
-          });
-        } catch {
-          return formatEngineLogLine(entry);
-        }
-      }
-      return formatEngineLogLine(entry);
+      return formatEngineLogLine(redactProtectedEngineLogEntry(entry));
     },
     now: () => new Date(),
     appVersion: typeof __ENGINE_VERSION__ !== 'undefined' ? (__ENGINE_VERSION__ ?? '未知') : '未知',

@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { buildHonoApp, isBffRoute, isOpaqueSandboxOrigin, OPAQUE_ORIGIN_ERROR } from './app';
+import type { CanaryStore } from './plugin-canary';
+import { isPluginCanaryPath } from './routes/plugins';
 
 /**
  * 便携版（portable zip）独立服务器的 Hono app —— 纯函数装配，不监听端口、不碰 process。
@@ -39,6 +41,8 @@ export interface StandaloneAppOptions {
   webRoot: string;
   /** 本程序版本（便携包里取自 `app/build-info.json` 的 version），经 {@link ENGINE_VERSION_HEADER} 暴露 */
   engineVersion: string;
+  /** 共享金丝雀存储：供 standalone.ts 挂载 WebSocket upgrade 处理器与 BFF 共用同一状态。 */
+  canaryStore?: CanaryStore;
 }
 
 function isReadMethod(method: string): boolean {
@@ -68,9 +72,9 @@ async function tryServe(
 }
 
 export function buildStandaloneApp(options: StandaloneAppOptions): Hono {
-  const { webRoot, engineVersion } = options;
+  const { webRoot, engineVersion, canaryStore } = options;
   const app = new Hono();
-  const bff = buildHonoApp({ contentDir: null });
+  const bff = buildHonoApp({ contentDir: null, canaryStore });
   // serveStatic 自带：按扩展名给 Content-Type（.wasm → application/wasm）、Range → 206、
   // 拒绝 `..` / 反斜杠路径、目录请求落到 index.html
   const staticFiles = serveStatic({ root: webRoot });
@@ -87,12 +91,14 @@ export function buildStandaloneApp(options: StandaloneAppOptions): Hono {
   });
 
   // 2) /api/* 的来源闸门：沙盒 iframe（Origin: null）与任何外站都不许借用本机 BFF
+  //    两条插件金丝雀路由例外：与 server/app.ts 一致，允许探针帧的 Origin: null 到达记录器
   app.use('/api/*', async (c, next) => {
     const origin = c.req.header('Origin');
     if (isOpaqueSandboxOrigin(origin)) {
-      return c.json({ error: OPAQUE_ORIGIN_ERROR }, 403);
-    }
-    if (origin !== undefined && origin !== STANDALONE_ORIGIN) {
+      if (!isPluginCanaryPath(c.req.path)) {
+        return c.json({ error: OPAQUE_ORIGIN_ERROR }, 403);
+      }
+    } else if (origin !== undefined && origin !== STANDALONE_ORIGIN) {
       return c.json({ error: CROSS_ORIGIN_ERROR }, 403);
     }
     await next();

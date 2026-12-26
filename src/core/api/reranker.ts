@@ -2,7 +2,14 @@ import { scheduleApiRequest } from './api-rpm-limiter';
 import type { JsonObject, RerankerApiSource } from '../types/types-api';
 import { applyBodyParameters } from './body-parameters';
 import { resolveBffUrl } from './bff-base';
-import { attachBffAuthHeader, executeWithTransportFallback } from './direct-transport';
+import {
+  attachBffAuthHeader,
+  executeWithTransportFallback,
+  formatDirectTransportHint,
+  isHtmlResponse,
+  parseControlledProxyErrorText,
+  SPA_HTML_RESPONSE_ERROR,
+} from './direct-transport';
 import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
 import { asObject } from './adapter-utils';
 import { logEngine, registerLogSecret } from '../runtime/engine-logger';
@@ -91,49 +98,61 @@ export async function requestRerank(
     body,
   }));
   const payload = JSON.stringify(body);
-  const response = await scheduleApiRequest(
-    { baseUrl, apiKey: source.apiKey, label: source.name },
-    signal,
-    () =>
-      executeWithTransportFallback({
-        baseUrl,
-        channel: 'rerank',
-        transportMode: source.transportMode,
-        signal,
-        direct: () =>
-          fetch(`${baseUrl}/rerank`, {
-            method: 'POST',
-            headers: {
-              ...collectSafeCustomHeaders(source.headerOverrides),
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-              Authorization: `Bearer ${source.apiKey}`,
-            },
-            body: payload,
-            signal,
-          }),
-        proxy: () =>
-          fetch(resolveBffUrl('/api/rerank'), {
-            method: 'POST',
-            headers: attachBffAuthHeader({
-              'Content-Type': 'application/json',
-              'X-Target-Base-URL': baseUrl,
-              Authorization: `Bearer ${source.apiKey}`,
-              ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+  let response: Response;
+  try {
+    response = await scheduleApiRequest(
+      { baseUrl, apiKey: source.apiKey, label: source.name },
+      signal,
+      () =>
+        executeWithTransportFallback({
+          baseUrl,
+          channel: 'rerank',
+          transportMode: source.transportMode,
+          signal,
+          direct: () =>
+            fetch(`${baseUrl}/rerank`, {
+              method: 'POST',
+              headers: {
+                ...collectSafeCustomHeaders(source.headerOverrides),
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                Authorization: `Bearer ${source.apiKey}`,
+              },
+              body: payload,
+              signal,
             }),
-            body: payload,
-            signal,
-          }),
-      }),
-  );
+          proxy: () =>
+            fetch(resolveBffUrl('/api/rerank'), {
+              method: 'POST',
+              headers: attachBffAuthHeader({
+                'Content-Type': 'application/json',
+                'X-Target-Base-URL': baseUrl,
+                Authorization: `Bearer ${source.apiKey}`,
+                ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
+              }),
+              body: payload,
+              signal,
+            }),
+        }),
+    );
+  } catch (error) {
+    const directHint = formatDirectTransportHint(baseUrl, error);
+    if (directHint) throw new Error(directHint);
+    throw error;
+  }
   if (!response.ok) {
-    const errorText = await response.text();
+    const errorText = await response.text().catch(() => '');
+    const proxyHint = parseControlledProxyErrorText(response.status, errorText, response.headers);
+    const safeBody = redactSecrets(proxyHint || errorText);
     logEngine('error', 'retrieval.rerank.error', `Rerank HTTP ${response.status}`, () => ({
       status: response.status,
       durationMs: Date.now() - startTime,
-      body: redactSecrets(errorText),
+      body: safeBody,
     }));
-    throw new Error(`Reranker API ${response.status}: ${errorText.slice(0, 200)}`);
+    throw new Error(proxyHint ?? `Reranker API ${response.status}: ${safeBody.slice(0, 200)}`);
+  }
+  if (isHtmlResponse(response)) {
+    throw new Error(SPA_HTML_RESPONSE_ERROR);
   }
   const scores = parseRerankerResponse(await response.json(), documents.length);
   logEngine('info', 'retrieval.rerank.response', `Rerank 完成：${source.name}`, () => ({

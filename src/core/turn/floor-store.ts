@@ -1,3 +1,4 @@
+import { isProtectedTurnRuntime, scrubProtectedRuntime } from './protected-runtime';
 import Dexie, { type Table } from 'dexie';
 import { hashMediaBytes } from '../assets/media-hash';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
@@ -130,11 +131,11 @@ function checkDraftBase(draft: FloorDraft, parent: string, expected: Head): void
 }
 
 function presentationOf(floor: Floor): Message['presentation'] {
-  const { kind, correction, report } = floor.data.runtime;
+  const { kind, correction, refreshedReport, report } = floor.data.runtime;
   if (
     floor.parentId === null ||
     kind === 'local' ||
-    correction ||
+    (correction && !refreshedReport) ||
     !report ||
     typeof report !== 'object' ||
     Array.isArray(report)
@@ -161,8 +162,8 @@ function message(row: Floor | Message): Message {
   if (kind === 'story' && /<char_info\b/i.test(text)) {
     presentation = { ...presentation, visualProfiles: storyVisualProfiles(row.data.runtime, text) };
   }
-  const { createdAt, changes, correction, report, choices } = row.data.runtime;
-  const options = (!correction && fields(report).choices) || choices;
+  const { createdAt, changes, correction, refreshedReport, report, choices } = row.data.runtime;
+  const options = ((!correction || refreshedReport) && fields(report).choices) || choices;
   if (kind !== 'local' && Array.isArray(options) && options.length)
     presentation = { ...presentation, choices: options };
   if (kind !== 'opening') {
@@ -222,6 +223,10 @@ async function split(rows: Floor[]) {
   const snapshots: Snapshot[] = [];
   const requests = new Map<string, StoredRequest>();
   for (const floor of rows) {
+    // 进入写事务前归一化私有副本，幂等重试也与实际落盘内容对照。
+    if (isProtectedTurnRuntime(floor.data.runtime)) {
+      floor.data.runtime = scrubProtectedRuntime(floor.data.runtime);
+    }
     const {
       id,
       saveId,
@@ -832,17 +837,14 @@ export class FloorStore {
   /** 只读预检。只有重新读回并验证了同一份单档备份，才返回可供玩家确认的删除操作。 */
   async prepareRemoval(saveId: string) {
     await this.requireNoDraft(saveId);
-    const { backup, original } = await prepareFloorBackup(this, saveId);
+    const { backup, original, view: payload } = await prepareFloorBackup(this, saveId);
     if (
       original.sceneImages.some(
         (image) => image.status === 'queued' || image.status === 'generating',
       )
     )
       throw new Error('本档仍有进行中的插画，请先打开存档完成或取消出图。');
-    // 导入器会重映射楼层标识。预检与提交都要对照本机原始指针和楼层树。
-    const { payload } = JSON.parse(backup) as {
-      payload: { head: Head; floors: Floor[]; journal?: JournalEntry[]; notes?: FloorNotes };
-    };
+    // 文件仅用于核验导出结果。并发修改必须与脱敏前读取的本机快照对照。
     const parents = new Set(payload.floors.map((row) => row.parentId));
     return {
       backup,
@@ -974,20 +976,72 @@ export class FloorStore {
         }
         await insert(head.revision + 1);
         // 只在正文真正落库时消费这次发出的告知。重试、修正和恢复草稿也经过同一事务。
+        // 消费的楼层告知按分支归档到 pluginNotesArchive，保证回退或重新生成回到父楼时仍可重放。
         const sent = fields(snapshot.runtime.selection).pluginNotes;
-        if (
-          snapshot.runtime.kind === 'story' &&
-          Array.isArray(sent) &&
-          Array.isArray(head.notes?.pluginNotes)
-        ) {
+        if (snapshot.runtime.kind === 'story' && Array.isArray(sent) && sent.length) {
           const selected = new Map(sent.map(fields).map((note) => [note.id, note]));
-          head.notes.pluginNotes = head.notes.pluginNotes.filter((note) => {
-            const { id, pluginId, text } = fields(note);
+          const matchesSelected = (note: Record<string, unknown>) => {
+            const { id, pluginId, text } = note;
             const selectedNote = typeof id === 'string' && selected.get(id);
             return (
-              !selectedNote || selectedNote.pluginId !== pluginId || selectedNote.text !== text
+              !!selectedNote && selectedNote.pluginId === pluginId && selectedNote.text === text
             );
-          });
+          };
+          const archive = Array.isArray(head.notes?.pluginNotesArchive)
+            ? head.notes.pluginNotesArchive.map(fields)
+            : [];
+          let archiveChanged = false;
+          for (let i = 0; i < archive.length; i += 1) {
+            const item = archive[i];
+            if (!matchesSelected(item)) continue;
+            const consumed = Array.isArray(item.consumedBy)
+              ? item.consumedBy.filter((cid): cid is string => typeof cid === 'string')
+              : [];
+            if (!consumed.includes(turnId)) {
+              archive[i] = { ...item, consumedBy: [...consumed, turnId] };
+              archiveChanged = true;
+            }
+          }
+          if (Array.isArray(head.notes?.pluginNotes)) {
+            const remaining: unknown[] = [];
+            for (const note of head.notes.pluginNotes) {
+              const entry = fields(note);
+              if (!matchesSelected(entry)) {
+                remaining.push(note);
+                continue;
+              }
+              if (typeof entry.floorId === 'string' && entry.floorId) {
+                const existingIdx = archive.findIndex(
+                  (item) =>
+                    item.id === entry.id &&
+                    item.pluginId === entry.pluginId &&
+                    item.floorId === entry.floorId &&
+                    item.text === entry.text,
+                );
+                if (existingIdx >= 0) {
+                  const consumed = Array.isArray(archive[existingIdx].consumedBy)
+                    ? (archive[existingIdx].consumedBy as unknown[]).filter(
+                        (cid): cid is string => typeof cid === 'string',
+                      )
+                    : [];
+                  if (!consumed.includes(turnId)) {
+                    archive[existingIdx] = {
+                      ...archive[existingIdx],
+                      consumedBy: [...consumed, turnId],
+                    };
+                    archiveChanged = true;
+                  }
+                } else {
+                  archive.push({ ...entry, consumedBy: [turnId] });
+                  archiveChanged = true;
+                }
+              }
+            }
+            head.notes.pluginNotes = remaining;
+          }
+          if (archiveChanged && head.notes) {
+            head.notes.pluginNotesArchive = archive;
+          }
         }
         await this.heads.put({
           ...head,

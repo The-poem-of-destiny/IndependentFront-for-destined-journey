@@ -69,6 +69,8 @@ export interface PluginRoutesOptions {
   pluginsDir: ResolvePluginsDirResult;
   /** 与 app 最前面的记录器、`upgrade` 处理器共用的那一份金丝雀存储 */
   canaryStore: CanaryStore;
+  /** 与转发限流共享可信代理配置和连接来源判定。 */
+  clientIp: (c: Context) => string;
 }
 
 /** 列表里单个插件的形状（契约字段；不下发 `skipped`） */
@@ -211,7 +213,7 @@ export function createPluginRoutes(options: PluginRoutesOptions): Hono {
   app.get('/__selfcheck/register', (c) => {
     const nonces = parseNonceList(c.req.query('n'));
     if (nonces === null) return jsonError(c, 400, 'INVALID_NONCES', 'nonce 列表为空或超过上限');
-    if (!canaryStore.register(nonces)) {
+    if (!canaryStore.register(nonces, options.clientIp(c))) {
       return jsonError(c, 400, 'REGISTER_REJECTED', 'nonce 格式不合法或登记数已达上限');
     }
     return c.json({ ok: true, count: nonces.length });

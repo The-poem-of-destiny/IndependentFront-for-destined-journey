@@ -59,6 +59,7 @@
  */
 
 [data-theme='ivory'] {
+  color-scheme: light;
   --theme-window-bg: #e9e6df;
   --theme-window-border: #c4beb2;
   --theme-content-bg: #f5f3ed;
