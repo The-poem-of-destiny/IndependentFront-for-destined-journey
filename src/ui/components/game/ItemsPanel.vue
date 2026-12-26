@@ -10,6 +10,7 @@ import ItemDetailBody from './ItemDetailBody.vue';
 import FloorItemActions from './FloorItemActions.vue';
 import { useFloorUI } from '@ui/lib/floor-ui';
 import { floorCharacters } from '@ui/lib/floor-characters';
+import { row } from '@engine/turn/actions/shared';
 import { rewriteAction } from '@ui/lib/floor-loadout';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import PluginSurface from './PluginSurface.vue';
@@ -41,7 +42,9 @@ const activeFilter = ref('全部');
 const selectedIdx = ref(0);
 
 const player = computed(() =>
-  floor ? floor.active && floorCharacters(floor.active, floor.creation).player : game.player,
+  floor
+    ? floor.active && floorCharacters(floor.active, floor.creation, undefined, floor.notes).player
+    : game.player,
 );
 
 /** 金币变化时数字滚到新值、按涨跌短暂着色（动效 v1；只改显示，见 useTweenedNumber） */
@@ -191,7 +194,9 @@ function stageRewrite() {
   const entry = selected.value;
   if (!floor || floor.blocked || !entry) return;
   const group = entry.kind === 'skill' ? '技能' : entry.row.equippedSlot ? '装备' : '背包';
-  const owner = floor.creation?.name ? '主角「' + floor.creation.name + '」' : '主角';
+  const name = row(floor.stat.主角).姓名;
+  const hero = typeof name === 'string' && name.trim() ? name : floor.creation?.name;
+  const owner = hero ? '主角「' + hero + '」' : '主角';
   floor.fill(rewriteAction(owner, group, entry.row.name, rewriteDesc.value));
   resetRewrite();
 }
@@ -688,15 +693,15 @@ function stageRewrite() {
   padding: 5px 12px;
   font-size: 0.75rem;
   font-family: inherit;
-  color: var(--theme-danger, #e5484d);
-  background: color-mix(in srgb, var(--theme-danger, #e5484d) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--theme-danger, #e5484d) 40%, transparent);
+  color: var(--theme-error);
+  background: color-mix(in srgb, var(--theme-error) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--theme-error) 40%, transparent);
   border-radius: var(--theme-radius-sm, 4px);
   cursor: pointer;
   transition: all var(--theme-transition-fast);
 }
 .remove-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--theme-danger, #e5484d) 18%, transparent);
+  background: color-mix(in srgb, var(--theme-error) 18%, transparent);
 }
 .remove-btn:disabled {
   opacity: 0.5;

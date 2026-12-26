@@ -1,3 +1,4 @@
+import { hashMediaBytes } from '../assets/media-hash';
 import { z } from 'zod';
 import { applyNsfwMode, nsfwEnabled } from '../content/nsfw-filter';
 import type { TurnPresetItem } from '../types/types-content';
@@ -23,6 +24,13 @@ const plan = z.object({
   background: z.boolean().optional(),
 });
 
+export async function presetVersion(item: Pick<TurnPresetItem, 'preset' | 'adapter' | 'plugin'>) {
+  const bytes = new TextEncoder().encode(JSON.stringify([item.preset, item.adapter, item.plugin]));
+  const version = await hashMediaBytes(bytes);
+  if (!version) throw new Error('请通过本机或安全连接打开预设助手');
+  return version;
+}
+
 export type PresetSelection = {
   prompt: CardPrompt;
   ensureCurrent?: () => void | Promise<void>;
@@ -35,6 +43,7 @@ export type PresetSelection = {
     pluginId?: string;
     requireBody?: boolean;
     protected?: boolean;
+    personalPreset?: boolean;
     connection?: Record<string, unknown>;
   };
 };
@@ -77,7 +86,10 @@ export async function compilePreset(
           enabled: enabled.map((e) => e.id),
           user: base.user,
           character: base.character,
-          lore: base.lore.map(({ id, content }) => ({ id, content })),
+          lore: base.lore.map(({ id, content }) => ({
+            id,
+            content: applyNsfwMode(content, explicit),
+          })),
         }),
       )
     : undefined;

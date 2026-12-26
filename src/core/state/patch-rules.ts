@@ -61,6 +61,24 @@ export function validateStatePatch(patch: StatePatch): void {
     throw new Error(`${patch.op} 需要 amount 字段`);
   if (VALUE_REQUIRED_OPS.includes(patch.op) && patch.value === undefined)
     throw new Error(`${patch.op} 需要 value 字段`);
+  // 资源写入/增减必须为有限数值（P1-18：防 NaN / ±Infinity / 非数字污染资源值）
+  if (patch.op === 'set_hp' || patch.op === 'set_mp' || patch.op === 'set_sp') {
+    if (typeof patch.value !== 'number' || !Number.isFinite(patch.value))
+      throw new Error(`${patch.op} 的 value 必须是有限数值`);
+  }
+  if (patch.op === 'delta_hp' || patch.op === 'delta_mp' || patch.op === 'delta_sp') {
+    if (typeof patch.amount !== 'number' || !Number.isFinite(patch.amount))
+      throw new Error(`${patch.op} 的 amount 必须是有限数值`);
+  }
+  // 物品移除数量缺省为 1，显式给出时必须为 > 0 的有限数值（P1-18：防 NaN 与负数反向增物）
+  if (patch.op === 'remove_item') {
+    if (!isRecord(patch.value)) throw new Error('remove_item 的 value 必须是对象');
+    if (typeof patch.value.name !== 'string' || !patch.value.name)
+      throw new Error('remove_item 需要 value.name');
+    const qty = patch.value.quantity;
+    if (qty !== undefined && (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0))
+      throw new Error('remove_item 的 quantity 必须是大于 0 的有限数值');
+  }
   // move_variable 需要目标路径
   if (patch.op === 'move_variable' && !patch.metadata?.toPath)
     throw new Error('move_variable 需要 metadata.toPath');

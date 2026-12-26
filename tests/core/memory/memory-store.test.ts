@@ -1141,6 +1141,7 @@ describe('applyCompression', () => {
     const oldMemories = makeMemories(5, 'save_1');
     const summaryMemory = makeMemory({
       id: 'MEM_SUMMARY',
+      saveId: 'save_1',
       content: '这是压缩后的摘要记忆，包含了之前5条记忆的关键信息。'.repeat(4),
     });
 
@@ -1156,7 +1157,7 @@ describe('applyCompression', () => {
   });
 
   it('should handle empty oldMemories array', async () => {
-    const summaryMemory = makeMemory({ id: 'MEM_SUMMARY' });
+    const summaryMemory = makeMemory({ id: 'MEM_SUMMARY', saveId: 'save_1' });
 
     await applyCompression('save_1', [], summaryMemory);
 
@@ -1168,7 +1169,7 @@ describe('applyCompression', () => {
 
   it('should delete all old memories before saving the summary (ordering)', async () => {
     const oldMemories = makeMemories(3, 'save_1');
-    const summaryMemory = makeMemory({ id: 'MEM_SUMMARY' });
+    const summaryMemory = makeMemory({ id: 'MEM_SUMMARY', saveId: 'save_1' });
 
     const callOrder: string[] = [];
     mockDeleteMemories.mockImplementation(async () => {
@@ -1182,6 +1183,34 @@ describe('applyCompression', () => {
 
     // 删除（一次批量）必须发生在写摘要之前
     expect(callOrder).toEqual(['delete', 'save']);
+  });
+
+  it('rejects mismatched saveId in oldMemories or summaryMemory (P1-22)', async () => {
+    const oldMemories = makeMemories(2, 'save_other');
+    const summaryMemory = makeMemory({ id: 'MEM_SUMMARY', saveId: 'save_1' });
+    await expect(applyCompression('save_1', oldMemories, summaryMemory)).rejects.toThrow(/saveId/);
+    await expect(
+      applyCompression('save_1', [], makeMemory({ id: 'MEM_SUMMARY', saveId: 'save_other' })),
+    ).rejects.toThrow(/saveId/);
+    expect(mockDeleteMemories).not.toHaveBeenCalled();
+    expect(mockSaveMemory).not.toHaveBeenCalled();
+  });
+
+  it('recallByEmbedding rethrows AbortError when cancelled instead of swallowing fallback (P2-23)', async () => {
+    const controller = new AbortController();
+    const abortErr = new DOMException('Aborted', 'AbortError');
+    mockFetchRejected(abortErr);
+    controller.abort();
+    await expect(
+      recallByEmbedding(
+        [{ item: { id: 'a' } }],
+        'query',
+        5,
+        makeEndpoint(),
+        (items) => items,
+        controller.signal,
+      ),
+    ).rejects.toThrow();
   });
 });
 

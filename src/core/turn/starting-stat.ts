@@ -56,9 +56,10 @@ function startingInventory(character: CharacterState, loadout?: StartLoadoutInpu
   const bonuses = new Map<string, number>();
   for (const item of character.inventory) {
     const slot = item.equippedSlot;
+    const catalogType = items.get(item.name)?.type?.trim();
     const value = {
       ...fields(item),
-      类型: items.get(item.name)?.type ?? slot ?? item.type ?? '',
+      类型: catalogType || slot || item.type || '',
     };
     // buildStartLoadout 已决定同槽穿戴顺序。同名合并计数包含身上的一件。
     if (slot) {
@@ -81,7 +82,7 @@ function startingInventory(character: CharacterState, loadout?: StartLoadoutInpu
         {
           ...fields(skill),
           类型: SKILL_TYPE_LABELS[skill.type],
-          消耗: skills.get(skill.name)?.consume ?? formatSkillCost(skill),
+          消耗: skills.get(skill.name)?.consume?.trim() || formatSkillCost(skill),
         },
       ]),
     ),

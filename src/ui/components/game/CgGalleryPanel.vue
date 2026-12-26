@@ -25,6 +25,7 @@ import { useSettingsStore } from '../../stores/settings-store';
 import { useSceneImageUrls } from '../../composables/useSceneImageUrls';
 import { useManualSceneImage } from '../../composables/useManualSceneImage';
 import { confirmDialog } from '../../lib/confirm-dialog';
+import { stripPngTextMetadata } from '../../lib/floor-image-zip';
 import {
   buildGalleryCells,
   isNearViewport,
@@ -44,11 +45,20 @@ const presets = useImagePresetStore();
 // 详情栏是纯呈现组件（不认识 store），供值的人只能是这里
 const settings = useSettingsStore();
 
-const urls = useSceneImageUrls({ source: { blobOf: (id) => store.blobOf(id) } });
+const urls = useSceneImageUrls({ source: store });
 
 const busy = ref(false);
 
 const cells = computed(() => buildGalleryCells(store.records));
+/** 原卡楼层模式下当前分支的楼层 ID 集合，用于区分当前分支与历史兄弟分支插画 */
+const currentBranchMessageIds = computed<Set<string> | null>(() => {
+  if (!floor?.view) return null;
+  return new Set(floor.view.history.map((item) => item.id));
+});
+function isOtherBranch(messageId: string): boolean {
+  const ids = currentBranchMessageIds.value;
+  return ids !== null && !ids.has(messageId);
+}
 
 // ═══ 选中 ═══
 
@@ -326,15 +336,37 @@ function extOf(mime: string | undefined): string {
   return 'png';
 }
 
-function onExport(): void {
+async function onExport(): Promise<void> {
   const r = selectedRecord.value;
   if (!r) return;
-  const url = urls.urlFor(r.id);
+  const ext = extOf(r.mime);
+  const filename = `${(r.title || r.id).replace(/[\\/:*?"<>|]/g, '_')}.${ext}`;
+  let url: string | null = null;
+  let revokeAfter = false;
+  if (ext === 'png') {
+    const blob = await store.blobOf(r.id).catch(() => undefined);
+    if (blob) {
+      const raw = new Uint8Array(await blob.arrayBuffer());
+      const cleaned = stripPngTextMetadata(raw);
+      const copy = new Uint8Array(cleaned.byteLength);
+      copy.set(cleaned);
+      url = URL.createObjectURL(new Blob([copy.buffer], { type: 'image/png' }));
+      revokeAfter = true;
+    }
+  }
+  if (url === null) url = urls.urlFor(r.id);
   if (url === null) return;
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${(r.title || r.id).replace(/[\\/:*?"<>|]/g, '_')}.${extOf(r.mime)}`;
-  a.click();
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+  } finally {
+    if (revokeAfter) {
+      const ownedUrl = url;
+      setTimeout(() => URL.revokeObjectURL(ownedUrl), 1000);
+    }
+  }
 }
 
 async function onJump(): Promise<void> {
@@ -342,6 +374,10 @@ async function onJump(): Promise<void> {
   if (!r) return;
   const messageId = r.messageId;
   if (floor) {
+    if (isOtherBranch(messageId)) {
+      ui.toast('这张插画属于其他分支，当前对话流中不包含该楼层', 'info');
+      return;
+    }
     if (!(await floor.locate(messageId))) ui.toast('那条消息已经不在当前对话里了', 'warning');
     return;
   }
@@ -392,7 +428,11 @@ async function onJump(): Promise<void> {
             >
           </span>
           <span class="cg-cell-title">{{ cell.displayed.title || '未命名插画' }}</span>
-          <span class="cg-cell-turn">第 {{ cell.turn }} 回合</span>
+          <span class="cg-cell-turn">
+            第 {{ cell.turn }} 回合<template v-if="isOtherBranch(cell.displayed.messageId)">
+              · 其他分支</template
+            >
+          </span>
         </button>
       </div>
 

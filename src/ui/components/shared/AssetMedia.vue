@@ -26,6 +26,8 @@ const props = withDefaults(
     name?: string | null;
     /** 单个类型（精确匹配）或类型链（按序降级） */
     type: AssetType | readonly AssetType[];
+    /** 显式角色素材关联 ID（优先于按名字匹配，兼容工坊/内容包别名立绘） */
+    assetId?: string;
     /**
      * 情绪/表情变体（D11）；缺省 = 主图。
      *
@@ -35,13 +37,13 @@ const props = withDefaults(
      */
     variant?: string;
   }>(),
-  { name: '', variant: undefined },
+  { name: '', assetId: undefined, variant: undefined },
 );
 
 const { url, isVideo } = useAssetImage(
   () => props.name,
   () => props.type,
-  { variant: () => props.variant },
+  { assetId: () => props.assetId, variant: () => props.variant },
 );
 </script>
 

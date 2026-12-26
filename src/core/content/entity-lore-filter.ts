@@ -22,6 +22,7 @@ import type {
   LoreReadContext,
   ToolDefinition,
   WorldBook,
+  WorldBookEntry,
 } from '../types/types';
 import {
   loreEntryKey,
@@ -30,6 +31,8 @@ import {
   type RoutedLoreEntry,
 } from './lore-routing';
 import { filterNsfwText } from './nsfw-filter';
+import { isProtectedPackBookId } from './pack-runtime';
+import { isOfficialWorldBookEntryUid } from './pack-policy-runtime';
 import { loreRecentText } from './lore-activation';
 import { prerenderWorldBookEntries } from './worldbook-loader';
 import { parseSetvars, resolveGetvars, resolveRandoms } from '../prompts/preset-loader';
@@ -1394,10 +1397,38 @@ export function resolveAllowedTools(
   };
 }
 
+/** 判断世界书是否属于受保护官方内容包、内置书或创意工坊书（用户自定义书不得跨界读取）。 */
+export function isProtectedOrWorkshopBook(book: WorldBook | undefined): boolean {
+  if (!book) return false;
+  return (
+    book.builtIn === true ||
+    isProtectedPackBookId(book.id) ||
+    book.partition === 'creative_workshop' ||
+    book.id.startsWith('workshop:')
+  );
+}
+
+/** 判断世界书条目是否属于官方受保护或创意工坊来源（与 `prerenderScopedWorldBookEntries` 同口径）。 */
+export function isProtectedOrWorkshopEntry(
+  entry: WorldBookEntry,
+  book: WorldBook | undefined,
+): boolean {
+  if (isProtectedOrWorkshopBook(book)) return true;
+  if (isOfficialWorldBookEntryUid(entry.uid)) return true;
+  if (entry.extra?.workshop) return true;
+  return false;
+}
+
 /** 只读世界书补查渲染选项（复用正常提示装配的 EJS 上下文与固定快照） */
 export interface EntityLoreQueryOptions {
-  /** 只读 EJS 求值上下文（每次渲染前自动深克隆 stats/vars，不回写宿主变量） */
+  /** 只读 EJS 求值上下文（官方/工坊条目使用；每次渲染前自动深克隆 stats/vars，不回写宿主变量） */
   ejsContext?: EjsEvalContext;
+  /**
+   * 用户自定义书条目使用的隔离 EJS 求值上下文（或按需构建器）：
+   * 仅暴露自定义书条目并剥离 `seed` / 受保护 `localSeed`。
+   * 若调用方未提供，对自定义书条目默认按最小权限剥离跨书 `lore`、`localSeed` 与 `seed`。
+   */
+  customEjsContext?: EjsEvalContext | (() => EjsEvalContext);
   /** 开局冻结的 onCreate 条目快照（如有） */
   fixedLore?: AgentContext['fixedLore'];
 }
@@ -1413,6 +1444,7 @@ function buildSuppressedTemplateNotice(routed: RoutedLoreEntry): string {
 async function renderLoreEntryForQuery(
   routed: RoutedLoreEntry,
   options?: EntityLoreQueryOptions,
+  hasProtectedOrWorkshop = false,
 ): Promise<{ content: string; templateSuppressed?: boolean }> {
   if (routed.entry.extra?.lore?.evaluation === 'onCreate') {
     const fixedText = options?.fixedLore?.[routed.key]?.text;
@@ -1425,15 +1457,41 @@ async function renderLoreEntryForQuery(
     }
   }
 
-  const baseEjs = options?.ejsContext;
-  const stDefinitions = baseEjs?.stDefinitions ?? {};
+  const isCustomEntry = !isProtectedOrWorkshopEntry(routed.entry, routed.book);
+  const customBase = isCustomEntry
+    ? typeof options?.customEjsContext === 'function'
+      ? options.customEjsContext()
+      : options?.customEjsContext
+    : undefined;
+  const baseEjs = customBase ?? options?.ejsContext;
+
+  let stDefinitions = baseEjs?.stDefinitions ?? {};
+  let capabilities = baseEjs?.capabilities;
+  let seed = baseEjs?.seed;
+
+  if (isCustomEntry) {
+    // 强制信任隔离：自定义书条目绝不获取地理种子 `seed` 或受保护 `localSeed`；
+    // 若调用方未显式提供已隔离的 `customEjsContext`，按 fail-closed 剥离跨书 `lore` 与受保护定义。
+    seed = undefined;
+    if (customBase) {
+      capabilities = capabilities ? { ...capabilities, localSeed: undefined } : undefined;
+    } else {
+      capabilities = capabilities
+        ? { ...capabilities, lore: undefined, localSeed: undefined, charLoreBook: '' }
+        : undefined;
+      if (hasProtectedOrWorkshop) {
+        stDefinitions = {};
+      }
+    }
+  }
+
   const isolatedEjs: EjsEvalContext = {
     stats: clonePlainData(baseEjs?.stats ?? {}),
     vars: clonePlainData(baseEjs?.vars ?? {}),
     stDefinitions,
     historyText: baseEjs?.historyText ?? '',
-    capabilities: baseEjs?.capabilities,
-    seed: baseEjs?.seed,
+    capabilities,
+    seed,
   };
 
   const rendered = await prerenderWorldBookEntries([routed.entry], isolatedEjs);
@@ -1571,9 +1629,12 @@ export async function executeEntityLoreQueryTool(
     return { found: false, query, matches: [] };
   }
 
+  const hasProtectedOrWorkshop = validEntries.some((r) =>
+    isProtectedOrWorkshopEntry(r.entry, r.book),
+  );
   const matches = await Promise.all(
     top.map(async ({ routed }) => {
-      const rendered = await renderLoreEntryForQuery(routed, options);
+      const rendered = await renderLoreEntryForQuery(routed, options, hasProtectedOrWorkshop);
       return {
         uid: routed.key,
         name: routed.entry.name,

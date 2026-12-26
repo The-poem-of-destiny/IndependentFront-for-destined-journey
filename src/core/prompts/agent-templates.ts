@@ -16,7 +16,10 @@
 
 import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
 import { isProtectedContentInstalled } from '../content/pack-runtime';
-import { shouldRedactProtectedDebugExports } from '../content/pack-policy-runtime';
+import {
+  isProtectedFixedLoreKey,
+  shouldRedactProtectedDebugExports,
+} from '../content/pack-policy-runtime';
 import type {
   AgentPromptTemplate,
   AgentContext,
@@ -45,6 +48,8 @@ import { buildLoreDefinitions } from '../content/lore-definitions';
 import {
   filterEntityLoreForRequest,
   inferEntityLoreFilterRequestFromLocalParams,
+  isProtectedOrWorkshopBook,
+  isProtectedOrWorkshopEntry,
   type EntityLoreFilterRequest,
   type EntityLoreFilterResult,
 } from '../content/entity-lore-filter';
@@ -199,6 +204,8 @@ function resolveContextWeather(ctx: AgentContext): string {
  *
  * 🔴 `lore` 的可见性是**安全相关**的：`getEntriesForAgent` 已经按 Phase 8 分区过滤，
  * 这里只在它的产出里查 —— EJS 绝不能成为绕过可见性模型的旁路。
+ * 当 `isolateCustomBooks: true` 时（用户自定义世界书条目求值），仅暴露用户自定义书自身条目，
+ * 屏蔽官方内置/受保护包书与创意工坊书条目及官方地理种子，防越权套取。
  */
 function buildCapabilityInput(
   agentId: string,
@@ -206,7 +213,12 @@ function buildCapabilityInput(
   config: AgentConfig | undefined,
   configs: AgentConfig[] | undefined,
   worldBooks: WorldBook[] | undefined,
+  options?: { isolateCustomBooks?: boolean },
 ): EjsCapabilityInput {
+  const isolateCustom = options?.isolateCustomBooks === true;
+  const scopedBooks = isolateCustom
+    ? (worldBooks ?? []).filter((book) => !isProtectedOrWorkshopBook(book))
+    : worldBooks;
   /**
    * 可见条目 + uid→书名 索引，**惰性建、建一次**。
    *
@@ -218,15 +230,18 @@ function buildCapabilityInput(
     null;
   const getLoreIndex = () => {
     if (loreIndex) return loreIndex;
-    const visible = worldBooks
+    const rawVisible = scopedBooks
       ? filterActiveEntries(
-          getEntriesForAgent(agentId, worldBooks, loreRecentText(ctx), ctx.loreReadContext),
+          getEntriesForAgent(agentId, scopedBooks, loreRecentText(ctx), ctx.loreReadContext),
         )
       : [];
     const bookOf = new Map<WorldBookEntry, WorldBook>();
-    for (const book of worldBooks ?? []) {
+    for (const book of scopedBooks ?? []) {
       for (const e of book.entries ?? []) bookOf.set(e, book);
     }
+    const visible = isolateCustom
+      ? rawVisible.filter((entry) => !isProtectedOrWorkshopEntry(entry, bookOf.get(entry)))
+      : rawVisible;
     loreIndex = { visible, bookOf };
     return loreIndex;
   };
@@ -274,10 +289,12 @@ function buildCapabilityInput(
      * 尺度上与 `$map` **刻意并存**：这一份是城际/区域级（旧语义图 34 节点），
      * `$map` 是本地一跳的地块级 —— 316 块地全塞进 Mermaid 会撑爆它自带的 ≤30 边限流。
      */
-    localSeed: { [RUNTIME_GEO_LOCAL_VAR]: buildRuntimeGeoData(getLocationNodes(), playerLocation) },
+    localSeed: isolateCustom
+      ? undefined
+      : { [RUNTIME_GEO_LOCAL_VAR]: buildRuntimeGeoData(getLocationNodes(), playerLocation) },
     // 第一本有该 Agent 可读条目的书（世界书清单退役前取的是清单第一项）
     charLoreBook:
-      (worldBooks ?? []).find((book) =>
+      (scopedBooks ?? []).find((book) =>
         (book.entries ?? []).some((e) => isLoreEntryVisibleTo(agentId, book, e)),
       )?.id ?? '',
     projectId: 'builtin',
@@ -285,18 +302,36 @@ function buildCapabilityInput(
     lore: {
       get: (entryName, bookName) => {
         const { visible, bookOf } = getLoreIndex();
-        const name = String(entryName ?? '');
-        const hit = visible.find(
-          (e) => e.name === name && (bookName === undefined || bookOf.get(e)?.name === bookName),
-        );
-        if (hit && ctx.loreReadContext && hit.extra?.lore?.evaluation === 'onCreate')
-          return ctx.fixedLore?.[loreEntryKey(bookOf.get(hit)!, hit)]?.text ?? null;
+        const target = String(entryName ?? '');
+        const bookTarget = bookName === undefined ? undefined : String(bookName);
+        const matchesBook = (e: WorldBookEntry) => {
+          if (bookTarget === undefined) return true;
+          const book = bookOf.get(e);
+          return book?.name === bookTarget || book?.id === bookTarget;
+        };
+        const matchesEntry = (e: WorldBookEntry) =>
+          e.name === target ||
+          e.uid === target ||
+          (e.extra?.workshop?.sourceUid !== undefined &&
+            String(e.extra.workshop.sourceUid) === target);
+        const hit =
+          visible.find((e) => e.name === target && matchesBook(e)) ??
+          visible.find((e) => matchesEntry(e) && matchesBook(e));
+        if (hit && ctx.loreReadContext && hit.extra?.lore?.evaluation === 'onCreate') {
+          const key = loreEntryKey(bookOf.get(hit)!, hit);
+          if (isolateCustom && isProtectedFixedLoreKey(key)) return null;
+          return ctx.fixedLore?.[key]?.text ?? null;
+        }
         return hit ? (hit.content ?? '') : null;
       },
       list: (bookName) => {
         const { visible, bookOf } = getLoreIndex();
+        const bookTarget = String(bookName ?? '');
         return visible
-          .filter((e) => bookOf.get(e)?.name === String(bookName ?? ''))
+          .filter((e) => {
+            const book = bookOf.get(e);
+            return book?.name === bookTarget || book?.id === bookTarget;
+          })
           .map((e) => e.name ?? '');
       },
     },
@@ -366,7 +401,9 @@ export function buildEjsPassContext(
   configs?: AgentConfig[],
   worldBooks?: WorldBook[],
   definitionWorldBooks?: WorldBook[],
+  options?: { isolateCustomBooks?: boolean },
 ): NonNullable<AgentContext['ejsPass']> {
+  const isolateCustom = options?.isolateCustomBooks === true;
   const sysVars = (ctx.variables?.sys ?? {}) as Record<string, any>;
   const draft = deepCloneVars(sysVars);
 
@@ -374,7 +411,15 @@ export function buildEjsPassContext(
     ctx.ejsVarsDrafts.set(agentId, { base: deepCloneVars(sysVars), draft });
   }
 
-  const defBooks = definitionWorldBooks ?? worldBooks;
+  const rawDefBooks = definitionWorldBooks ?? worldBooks;
+  const defBooks = isolateCustom
+    ? rawDefBooks
+        ?.filter((book) => !isProtectedOrWorkshopBook(book))
+        .map((book) => ({
+          ...book,
+          entries: (book.entries ?? []).filter((entry) => !isProtectedOrWorkshopEntry(entry, book)),
+        }))
+    : rawDefBooks;
   return {
     stats: deepCloneVars(ctx.statData ?? {}),
     vars: draft,
@@ -385,10 +430,13 @@ export function buildEjsPassContext(
     // 🔴 少了这一行，§3.5-§3.12 的八个 namespace 在生产里全取默认空值：
     // `char.all()` 空数组、`quest.has()` 恒 false、`lore.get()` 恒 null、`ui.notify` 无出口。
     // 字段可选，所以漏接**编译期不报**——由 backend-parity 与 wiring 测试盯住（见 agent-templates.test.ts）。
-    capabilities: buildCapabilityInput(agentId, ctx, config, configs, worldBooks),
+    capabilities: buildCapabilityInput(agentId, ctx, config, configs, worldBooks, {
+      isolateCustomBooks: isolateCustom,
+    }),
     // 种子**不掺 agentId**：同一回合多个 Agent 装配同一条目时应看到同一个掷骰结果，
     // 否则「战斗 Agent 与叙事 Agent 对同一事件掷出不同的数」——那是分裂，不是随机（设计 §7）。
-    seed: ctx.ejsSeed,
+    // 自定义书隔离模式不注入 `seed`。
+    seed: isolateCustom ? undefined : ctx.ejsSeed,
   };
 }
 
@@ -406,6 +454,7 @@ export function buildReadOnlyEjsContext(
   worldBooks?: WorldBook[],
   definitionWorldBooks?: WorldBook[],
   stDefinitionsOverride?: Readonly<Record<string, string>>,
+  options?: { isolateCustomBooks?: boolean },
 ): NonNullable<AgentContext['ejsPass']> {
   const readOnlyCtx: AgentContext =
     ctx.ejsVarsDrafts !== undefined ? { ...ctx, ejsVarsDrafts: undefined } : ctx;
@@ -416,8 +465,9 @@ export function buildReadOnlyEjsContext(
     configs,
     worldBooks,
     definitionWorldBooks,
+    options,
   );
-  if (stDefinitionsOverride) {
+  if (stDefinitionsOverride && !options?.isolateCustomBooks) {
     pass.stDefinitions = stDefinitionsOverride;
   }
   return pass;
@@ -977,6 +1027,72 @@ export function buildAgentMessages(
 }
 
 /**
+ * 按信任层级隔离执行世界书 EJS 预渲染：
+ * - 官方内置/受保护包书与创意工坊书条目使用完整 `ejsPass`（保持合法跨条目能力）；
+ * - 用户自定义世界书的动态条目（含 `<%`）改用仅包含用户自定义书的隔离 `loreLookup`，
+ *   禁止通过 `lore.get`/`lore.list`/`getwi` 枚举或读取官方 `fated:*` 与工坊 `workshop:*` 条目；
+ * - 仍按 `order` 稳定顺序分段执行并共享 `ejsPass.vars`，保持静态/动态分区与变量写读语义。
+ */
+export async function prerenderScopedWorldBookEntries(
+  agentId: string,
+  activeEntries: WorldBookEntry[],
+  ejsPass: NonNullable<AgentContext['ejsPass']>,
+  ctx: AgentContext,
+  config: AgentConfig | undefined,
+  configs: AgentConfig[] | undefined,
+  worldBooks: WorldBook[],
+) {
+  const bookOf = new Map<WorldBookEntry, WorldBook>();
+  for (const book of worldBooks) {
+    for (const entry of book.entries ?? []) bookOf.set(entry, book);
+  }
+  const hasProtectedOrWorkshop = worldBooks.some((book) => isProtectedOrWorkshopBook(book));
+  const hasCustomEjs = activeEntries.some(
+    (entry) =>
+      (entry.content ?? '').includes('<%') && !isProtectedOrWorkshopEntry(entry, bookOf.get(entry)),
+  );
+  if (!hasProtectedOrWorkshop || !hasCustomEjs) {
+    return prerenderWorldBookEntries(activeEntries, ejsPass);
+  }
+
+  const sorted = [...activeEntries].sort((a, b) => a.order - b.order);
+  const customPass: NonNullable<AgentContext['ejsPass']> = {
+    ...ejsPass,
+    capabilities: buildCapabilityInput(agentId, ctx, config, configs, worldBooks, {
+      isolateCustomBooks: true,
+    }),
+  };
+
+  const runs: Array<{ custom: boolean; entries: WorldBookEntry[] }> = [];
+  for (const entry of sorted) {
+    const custom = !isProtectedOrWorkshopEntry(entry, bookOf.get(entry));
+    const prev = runs[runs.length - 1];
+    if (prev && prev.custom === custom) prev.entries.push(entry);
+    else runs.push({ custom, entries: [entry] });
+  }
+
+  const staticParts: string[] = [];
+  const dynamicParts: string[] = [];
+  const fallbackEntries: Array<{ uid: string; error: string }> = [];
+  const entryTexts = new Map<WorldBookEntry, string>();
+
+  for (const run of runs) {
+    const part = await prerenderWorldBookEntries(run.entries, run.custom ? customPass : ejsPass);
+    if (part.staticText) staticParts.push(part.staticText);
+    if (part.dynamicText) dynamicParts.push(part.dynamicText);
+    fallbackEntries.push(...part.fallbackEntries);
+    for (const [entry, text] of part.entryTexts) entryTexts.set(entry, text);
+  }
+
+  return {
+    staticText: staticParts.join('\n\n'),
+    dynamicText: dynamicParts.join('\n\n'),
+    fallbackEntries,
+    entryTexts,
+  };
+}
+
+/**
  * 异步装配入口 —— **生产路径用这个**（能力面设计 §11 切片 T1）。
  *
  * 形态是「**异步预渲染 + 同步 resolver**」，刻意不把整条模板链改异步：
@@ -1025,7 +1141,15 @@ export async function buildAgentMessagesAsync(
     const activeEntries = filterActiveEntries(
       getEntriesForAgent(agentId, effectiveWorldBooks, loreRecentText(ctx), ctx.loreReadContext),
     );
-    const rendered = await prerenderWorldBookEntries(activeEntries, ejsPass);
+    const rendered = await prerenderScopedWorldBookEntries(
+      agentId,
+      activeEntries,
+      ejsPass,
+      ctx,
+      config,
+      configs,
+      effectiveWorldBooks,
+    );
     entryTexts = rendered.entryTexts;
     ejsPass.stDefinitions = buildLoreDefinitions(
       agentId,

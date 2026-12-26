@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 import { getRequestListener } from '@hono/node-server';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BFF_ROUTE_PREFIXES, buildHonoApp, isBffRoute, OPAQUE_ORIGIN_ERROR } from '../server/app';
 import { CONTENT_DIR_NOT_CONFIGURED } from '../server/routes/content';
 
@@ -706,6 +706,31 @@ describe('BFF proxy target policy (F11)', () => {
       await new Promise<void>((resolve, reject) => {
         upstream.close((error) => (error ? reject(error) : resolve()));
       });
+    }
+  });
+
+  it('P2-6: 拒收上游 3xx 响应前取消 upstream.body 以释放上游连接', async () => {
+    const cancelSpy = vi.fn(async () => {});
+    const fakeUpstream = {
+      status: 302,
+      headers: new Headers({ Location: 'https://evil.example/next' }),
+      body: { cancel: cancelSpy },
+    } as unknown as Response;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => fakeUpstream) as typeof fetch;
+    try {
+      const response = await buildHonoApp().request(CHAT_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Target-Base-URL': 'https://api.example.com/v1',
+        },
+        body: '{}',
+      });
+      expect(response.status).toBe(502);
+      expect(cancelSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 

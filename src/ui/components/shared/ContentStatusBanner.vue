@@ -303,18 +303,18 @@ async function uninstallPack() {
   }
 }
 .content-banner-info {
-  background: var(--theme-bg-elevated, rgba(100, 149, 237, 0.08));
-  border-color: var(--theme-border, rgba(100, 149, 237, 0.25));
-  color: var(--theme-text-muted, inherit);
+  background: var(--theme-surface-muted);
+  border-color: var(--theme-card-border);
+  color: var(--theme-text-muted);
 }
 .content-banner-warn {
   background: rgba(230, 170, 40, 0.1);
   border-color: rgba(230, 170, 40, 0.35);
-  color: var(--theme-text, inherit);
+  color: var(--theme-text-primary);
 }
 .content-banner-error {
   background: rgba(220, 60, 60, 0.1);
   border-color: rgba(220, 60, 60, 0.35);
-  color: var(--theme-text, inherit);
+  color: var(--theme-text-primary);
 }
 </style>

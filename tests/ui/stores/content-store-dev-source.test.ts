@@ -14,7 +14,7 @@
  */
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import {
   resetPlaceholderHashesCache,
   setActivePackRecord,
@@ -80,6 +80,8 @@ function makePack(version = '1.0.0'): ContentPack {
     packId: 'fated-poem-official',
     packVersion: version,
     name: '测试内容包',
+    // 此夹具不依赖占位美化文件。显式声明空分节，避免模拟重启时旧实例的 404 干扰新实例。
+    beautifierRules: { version: 1, rules: [] },
     worldBooks: [
       {
         id: 'system_core',
@@ -124,11 +126,17 @@ async function cleanDb(): Promise<void> {
 /** 以「内容包」偏好装好一个包，然后复位模块缓存，模拟下一次启动 */
 async function installPackThenReboot(): Promise<void> {
   stubLocalStorage();
-  setActivePinia(createPinia());
-  const outcome = await useContentStore().installPack(makePack());
-  expect(outcome.ok).toBe(true);
-  setActivePackRecord(null);
-  vi.unstubAllGlobals();
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  try {
+    const outcome = await useContentStore().installPack(makePack());
+    expect(outcome.ok).toBe(true);
+  } finally {
+    // 模拟真正的页面卸载，停止上一实例的设置启动定时器和内容订阅。
+    disposePinia(pinia);
+    setActivePackRecord(null);
+    vi.unstubAllGlobals();
+  }
 }
 
 const PROTECTED_BOOK_ID = 'protected_core';
@@ -212,6 +220,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  const pinia = getActivePinia();
+  if (pinia) disposePinia(pinia);
   setActivePackRecord(null);
   resetPlaceholderHashesCache();
   vi.restoreAllMocks();

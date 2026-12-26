@@ -19,6 +19,7 @@ import {
   configureEngineLogger,
   flushEngineLog,
   installEngineLogSink,
+  logEngine,
 } from '../../../src/core/runtime/engine-logger';
 import {
   clearEngineLogs,
@@ -699,8 +700,8 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
     // 重新挂载受保护包以验证 3 处调试导出脱敏
     await installSignedProtectedPack('123');
 
-    // 3a. lore.ejs trace 日志与 exportEngineLogs 不泄露原始 EJS 源码与受保护正文
-    // 注：CTX-04 收窄了 entity_gen 的世界书可读范围，此处使用 story 触发 system_core/ejs_entry 求值以验证脱敏。
+    // 3a. lore.ejs 及全部 9 类敏感提示词/请求体日志在写入与导出时均不泄露原始 EJS 源码与受保护正文
+    // 注：必须使用真实占位符 {{SYS_PROMPT}} / {{LORE_BOOK}} 确保正文与系统提示真正展开后仍被脱敏。
     installEngineLogSink(createDexieEngineLogSink());
     configureEngineLogger({ enabled: true, level: 'trace' });
     await buildAgentMessagesAsync(
@@ -720,13 +721,64 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
           agentId: 'story',
           enabled: true,
           systemPrompt: `官方系统提示：${PRIVATE_TEXT}`,
-          template: '{{WORLD_BOOK}}\n{{USER_INPUT}}',
+          template: '{{SYS_PROMPT}}\n{{LORE_BOOK}}\n{{USER_INPUT}}',
         } as any,
       ],
       getRuntimePackBooks(),
       [],
     );
+    // 覆盖其余 8 类敏感日志类别（含 info 级 llm.request）与历史未脱敏存量记录导出兜底
+    const sensitiveSamples: Array<[string, Record<string, unknown>]> = [
+      [
+        'llm.request',
+        { model: 'test', body: { messages: [{ role: 'system', content: PRIVATE_TEXT }] } },
+      ],
+      ['prompt.preset', { beforeMacros: PRIVATE_TEXT, afterMacros: PRIVATE_TEXT }],
+      ['prompt.placeholder', { placeholders: [{ name: 'LORE_BOOK', value: PRIVATE_TEXT }] }],
+      [
+        'prompt.story_v2',
+        { zones: [PRIVATE_TEXT], messages: [PRIVATE_TEXT], cacheFrame: PRIVATE_TEXT },
+      ],
+      ['prompt.direct_frame', { frame: PRIVATE_TEXT, messages: [PRIVATE_TEXT] }],
+      ['session.direct_cache', { set: PRIVATE_TEXT, tail: PRIVATE_TEXT, messages: [PRIVATE_TEXT] }],
+      ['session.baseline', { firstUserContent: PRIVATE_TEXT, transcript: PRIVATE_TEXT }],
+      ['session.delta', { turnContext: PRIVATE_TEXT, userContent: PRIVATE_TEXT }],
+    ];
+    for (const [cat, payload] of sensitiveSamples) {
+      logEngine('info', cat, `test ${cat}`, () => payload);
+    }
     await flushEngineLog();
+
+    // 写入侧校验：IndexedDB engineLogs 中绝无受保护明文落盘
+    const persistedLogs = await getDatabase().engineLogs.toArray();
+    expect(persistedLogs.length).toBeGreaterThanOrEqual(sensitiveSamples.length);
+    expect(JSON.stringify(persistedLogs)).not.toContain(PRIVATE_TEXT);
+    expect(JSON.stringify(persistedLogs)).not.toContain(`const secret = "${PRIVATE_TEXT}"`);
+
+    // 导出侧兜底校验：即使库内存在一条历史未脱敏 llm.request 与损坏 JSON 的 prompt.messages，导出仍全量脱敏
+    await getDatabase().engineLogs.add({
+      ts: Date.now(),
+      level: 'info',
+      cat: 'llm.request',
+      saveId: '',
+      layer: 0,
+      msg: 'legacy raw request',
+      payload: JSON.stringify({
+        model: 'legacy',
+        body: { messages: [{ role: 'system', content: PRIVATE_TEXT }] },
+      }),
+      size: 64,
+    });
+    await getDatabase().engineLogs.add({
+      ts: Date.now(),
+      level: 'debug',
+      cat: 'prompt.messages',
+      saveId: '',
+      layer: 0,
+      msg: 'corrupt legacy payload',
+      payload: `{broken ${PRIVATE_TEXT}`,
+      size: 32,
+    });
 
     const origDownload = HTMLAnchorElement.prototype.click;
     const exportedLogBlobs: Blob[] = [];
@@ -747,6 +799,7 @@ describe('Phase 3 双块物理隔离与全量绕过通道防火墙集成验证',
     }
     const logText = await exportedLogBlobs[exportedLogBlobs.length - 1]!.text();
     expect(logText).toContain('[REDACTED_PROTECTED_EJS_SOURCE]');
+    expect(logText).toContain('[REDACTED_PROTECTED_PROMPT]');
     expect(logText).not.toContain(`const secret = "${PRIVATE_TEXT}"`);
     expect(logText).not.toContain(PRIVATE_TEXT);
 

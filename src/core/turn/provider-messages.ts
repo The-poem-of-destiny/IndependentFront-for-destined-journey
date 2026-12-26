@@ -16,13 +16,17 @@ export function providerMessages(messages: TurnMessage[], protocol: LlmProtocol,
     protocol === 'gemini' &&
     /^(?:models\/)?gemini-(?:(?:4|helium)(?:-|$)|3\.[678]-flash|3\.5-flash-lite)/i.test(model);
   const first = messages.findIndex((m) => m.role !== 'system');
-  // Claude / Gemini 只接收顶部系统指令。以助手开局时将最后一段前置背景作为会话起点。
+  // Claude / Gemini 只接收顶部系统指令。以助手开局时将最后一段前置背景作为会话起点；
+  // 若无任何前置 system 消息且直接以 assistant 开局，则将首条转为 user 避免协议 400。
   const start = first > 0 && messages[first].role === 'assistant' ? first - 1 : first;
+  const fold = protocol !== 'openai-chat';
+  const leadingAssistant = fold && first === 0 && messages[0]?.role === 'assistant';
   for (const [index, m] of messages.entries()) {
-    const fold = protocol !== 'openai-chat';
     const wrapped = fold && index >= start && m.role === 'system';
     const role =
-      wrapped || (asUser && m.role === 'assistant' && index === messages.length - 1)
+      wrapped ||
+      (leadingAssistant && index === 0) ||
+      (asUser && m.role === 'assistant' && index === messages.length - 1)
         ? 'user'
         : m.role;
     const content = wrapped ? '<system_context>\n' + m.content + '\n</system_context>' : m.content;

@@ -196,6 +196,11 @@ describe('A09：拆分装包后导入旧档', () => {
         sourceHash: 'opening-hash',
         definitionSources: { opening: 'fated:system_core/source' },
       },
+      'user:custom/opening': {
+        text: '玩家自定义开局冻结正文',
+        sourceHash: 'custom-hash',
+        definitionSources: {},
+      },
     };
     await db.saves.put(save);
     const split = makeWorldBook({
@@ -214,7 +219,14 @@ describe('A09：拆分装包后导入旧档', () => {
       const { saveId } = await importSessionSave(backup);
       const imported = (await db.saves.get(saveId))!;
       expect(imported.metadata.enabledWorldBookEntries).toEqual(CHILD_UIDS);
-      expect(imported.metadata.fixedLore).toEqual(save.metadata.fixedLore);
+      // 受保护 runtime overlay 下官方 fated:* fixedLore 被剥离，玩家自定义条目原样保留
+      expect(imported.metadata.fixedLore).toEqual({
+        'user:custom/opening': {
+          text: '玩家自定义开局冻结正文',
+          sourceHash: 'custom-hash',
+          definitionSources: {},
+        },
+      });
       const reexported = await exportSessionSave(saveId);
       expect(reexported.messages.map((message) => message.content).sort()).toEqual(
         backup.messages.map((message) => message.content).sort(),

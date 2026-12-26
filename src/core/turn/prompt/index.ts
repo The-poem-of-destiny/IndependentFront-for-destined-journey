@@ -1,7 +1,7 @@
 import type { FloorData } from '../floor-store';
 import type { JournalProjection } from '../preset-journal';
 import type { ReplayRules } from '../replay';
-import type { TurnMessage, OutputTool } from '../transport';
+import type { OutputTool } from '../transport';
 import type {
   CardPrompt,
   MessagePiece as Piece,
@@ -9,8 +9,16 @@ import type {
   PromptTrace,
   TemplateState,
 } from './types';
+import {
+  applyNsfwMode,
+  filterNsfwMessages,
+  filterNsfwText,
+  nsfwEnabled,
+} from '../../content/nsfw-filter';
+import { isProtectedContentInstalled } from '../../content/pack-runtime';
 import { estimateTokens } from '../../utils/token-estimate';
 import { localActionSummary } from '../actions';
+import { row } from '../actions/shared';
 import { historyText } from '../settle';
 import { createMacros } from './macros';
 import { renderTemplates } from './templates';
@@ -25,21 +33,18 @@ import {
 import { assemblePluginMessages } from '../preset-plugin';
 import type { CommittedHistory } from './history-cache';
 import { renderFloorPluginPrompt } from '../../plugins/floor-plugin-prompt';
-import { filterNsfwText, nsfwEnabled } from '../../content/nsfw-filter';
 import { floorTime } from '../floor-context';
-import { row } from '../actions/shared';
+import { rulePrompts } from '../rule-prompts';
 
-type Injection = TurnMessage & {
-  should_scan: boolean;
-  id: string;
-  depth: number;
-  position: string;
-};
 export type TurnSupplements = {
   /** 建档时选作核心的工坊项目仍在本档启用时，使用已装版本的名称。 */
   workshopCoreName?: string;
+  /** 从启用工坊角色条目静态提取的视觉配置，合并入本轮模板 locals 供首次登场渲染。 */
+  workshopProfiles?: Record<string, Record<string, unknown>>;
   creationOverrides?: import('./creation-lore').CreationOverrides;
   plugins?: import('../../types/types-plugin').PluginPromptInputs;
+  /** 插件在楼层 meta 中写入的变量/地图事实/新闻/扩展字段摘要（纯文本，不执行模板）。 */
+  pluginState?: string;
   memories?: string[];
   lore?: string[];
   excludedLore?: number[];
@@ -167,7 +172,7 @@ export async function assemblePrompt(
       { role: 'assistant', content: record.text, ids: ['discussion.' + record.id + '.answer'] },
     );
   }
-  const injections = (parent.runtime.prompts ?? []) as Injection[];
+  const injections = rulePrompts(rules, parent);
   const ignored = new Set(options.excludedLore);
   const creationText = new Map<number, string>();
   const lore = creation
@@ -230,6 +235,11 @@ export async function assemblePrompt(
   const before: Piece[] = [];
   const after: Piece[] = [];
   let slot = before;
+  // 受保护内容包下，个人导入 ST 预设使用独立宏表，不可读写官方 lore.* 写入的 state.macros。
+  const presetExpand =
+    card.dataOnly && !card.plugin && isProtectedContentInstalled()
+      ? createMacros(card, {}, trace)
+      : expand;
   for (const b of card.blocks) {
     if (b.marker) {
       if (b.id === 'chatHistory') slot = after;
@@ -249,7 +259,7 @@ export async function assemblePrompt(
       continue;
     }
     const id = 'preset.' + b.id;
-    const content = expand(id, b.content);
+    const content = presetExpand(id, b.content);
     if (card.dataOnly && content.includes('<%')) {
       if (!card.plugin) throw new Error('导入预设的模板脚本不可执行');
       fieldVariables[id] = { ...state.macros };
@@ -288,18 +298,66 @@ export async function assemblePrompt(
       p.ids[0] !== 'local' &&
       (!card.dataOnly || p.ids[0].startsWith('lore.')),
   );
+  const activeLoreEntries = ignored.size ? lore.filter((entry) => !ignored.has(entry.id)) : lore;
+  const loreLookup = {
+    get: (entryName: string) => {
+      const target = String(entryName ?? '');
+      if (!target) return null;
+      const byId = activeLoreEntries.find((entry) => String(entry.id) === target);
+      if (byId) return byId.content;
+      const byKey = activeLoreEntries.find((entry) => entry.keys.includes(target));
+      if (byKey) return byKey.content;
+      const matchedCatalog = (rules.creationEntries ?? []).find(
+        (entry) => entry.name === target || entry.uid === target,
+      );
+      if (matchedCatalog) {
+        const hit = activeLoreEntries.find(
+          (entry) =>
+            entry.order === matchedCatalog.order &&
+            entry.keys.length === matchedCatalog.key.length &&
+            entry.keys.every((k, i) => k === matchedCatalog.key[i]),
+        );
+        if (hit) return hit.content;
+      }
+      return null;
+    },
+    list: () => activeLoreEntries.map((entry) => entry.keys[0] ?? String(entry.id)),
+  };
+  const pluginMeta = row(parent.runtime.meta);
+  const pluginVars = row(pluginMeta.pluginVariables);
   const rendered = await renderTemplates(
     templates.map((p) => ({ uid: p.ids.join('/'), content: p.content })),
     parent.stat,
     rules.geo,
     state,
     trace,
+    {
+      lore: loreLookup,
+      pluginVars,
+      turn: past.length,
+      weather:
+        typeof row(parent.stat.世界).天气 === 'string' ? String(row(parent.stat.世界).天气) : '',
+    },
   );
+  if (options.workshopProfiles && Object.keys(options.workshopProfiles).length) {
+    const locals = row(state.locals);
+    const charInfo = row(locals.char_info);
+    const profiles = { ...row(charInfo.profiles) };
+    for (const [name, profile] of Object.entries(options.workshopProfiles)) {
+      if (!Object.prototype.hasOwnProperty.call(profiles, name)) profiles[name] = profile;
+    }
+    state.locals = { ...locals, char_info: { ...charInfo, profiles } };
+  }
   for (const p of templates) {
     const key = p.ids.join('/');
     const text = rendered.get(key);
     if (text === undefined) throw new Error('未能完成模板 ' + key);
     p.content = p.ids.includes('lore.' + card.projection) ? visibleStatus(text, options) : text;
+  }
+  const explicit = nsfwEnabled();
+  if (!explicit) {
+    for (const p of allPieces()) p.content = applyNsfwMode(p.content, false);
+    for (const p of past) p.content = applyNsfwMode(p.content, false);
   }
   // 先执行固定模板，再合并同深度的扩展，确保剧情衍生的提示只作为数据。
   for (const [depth, pieces] of depths) {
@@ -331,12 +389,13 @@ export async function assemblePrompt(
     });
   // 已确认的分层记忆只作为纯文本插入，不能触发模板、世界书或宏。
   const pluginText = options.plugins ? renderFloorPluginPrompt(options.plugins) : '';
+  const pluginBlocks = [pluginText, options.pluginState ?? ''].filter(Boolean);
   const overrides = selected.flatMap(({ entry }) => creationText.get(entry.id) ?? []);
   for (const [id, entries] of [
     ['memories', options.memories],
     ['worldbook', [...overrides, ...(options.lore ?? [])]],
     ['events', options.events],
-    ['plugins', pluginText ? [pluginText] : []],
+    ['plugins', pluginBlocks],
   ] as const) {
     if (entries?.length) inject(1, { role: 'system', content: entries.join('\n'), ids: [id] });
   }
@@ -392,6 +451,9 @@ export async function assemblePrompt(
   trace.budget = { context, output, omittedTokens: Math.max(0, originalTokens - total) };
   trace.reads = [...new Set(trace.reads)];
   trace.writes = [...new Set(trace.writes)];
-  const messages = pieces.map(({ role, content }) => ({ role, content }));
+  const messages = filterNsfwMessages(
+    pieces.map(({ role, content }) => ({ role, content })),
+    explicit,
+  );
   return { messages, trace, state, ...(outputTool ? { outputTool } : {}) };
 }

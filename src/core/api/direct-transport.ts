@@ -219,3 +219,94 @@ export function formatDirectTransportHint(baseUrl: string, error: unknown): stri
     ? '浏览器直连被拒绝（可能缺少 CORS 头或网络不可达），请检查地址或切换传输方式'
     : '浏览器直连失败（目标接口可能不支持跨域 CORS 或网络不可达），请确认该服务支持浏览器直连或改用支持 CORS 的网关';
 }
+
+/** 静态 SPA fallback（200 text/html）误命中的统一中文错误提示。 */
+export const SPA_HTML_RESPONSE_ERROR =
+  '接口返回了 HTML 页面而非 JSON，请检查接口地址、反代路由或 VITE_BFF_BASE_URL 配置';
+
+/** 判定响应 Content-Type 是否为 HTML（如静态托管 SPA fallback 误把 `/api/*` 回成 `index.html`）。 */
+export function isHtmlResponse(response: { headers?: Pick<Headers, 'get'> }): boolean {
+  const ct = response.headers?.get?.('content-type')?.toLowerCase() ?? '';
+  return ct.includes('text/html') || ct.includes('application/xhtml+xml');
+}
+
+/**
+ * 将受控 BFF 代理返回的标准错误码（`server/app.ts` + `server/security/proxy-auth.ts`）
+ * 映射为安全的中文用户提示（不回显任何上游原文或凭据）。非白名单错误码返回 `null`。
+ */
+export function formatControlledProxyError(
+  status: number,
+  code: string | undefined,
+  retryAfterSec?: number | null,
+): string | null {
+  if (!code || !/^[A-Z0-9_]{1,64}$/.test(code)) return null;
+  if (
+    status === 401 &&
+    (code === 'AUTH_REQUIRED' || code === 'SESSION_EXPIRED' || code === 'INVALID_TOKEN')
+  ) {
+    return '公网代理鉴权已过期或未登录，请重新登录 Discord 后重试（HTTP 401）';
+  }
+  if (status === 403) {
+    if (code === 'PROXY_DISABLED') {
+      return '当前服务端未开放公网转发，请改用支持 CORS 的直连接口（HTTP 403）';
+    }
+    if (code === 'SSRF_BLOCKED') {
+      return '目标接口地址被公网代理安全策略拒绝（HTTP 403）';
+    }
+    if (code === 'ORIGIN_NOT_ALLOWED') {
+      return '当前站点来源未被公网代理允许，请检查部署配置（HTTP 403）';
+    }
+    if (
+      code === 'USER_BLOCKED' ||
+      code === 'MISSING_REQUIRED_ROLE' ||
+      code === 'NOT_IN_GUILD' ||
+      code === 'ACCESS_DENIED'
+    ) {
+      return '公网代理访问被拒绝，请检查 Discord 社区资格或账号状态（HTTP 403）';
+    }
+  }
+  if (status === 413 && code === 'REQUEST_TOO_LARGE') {
+    return '请求体超过公网代理大小限制，请精简上下文后重试（HTTP 413）';
+  }
+  if (status === 429) {
+    const sec =
+      typeof retryAfterSec === 'number' && Number.isFinite(retryAfterSec) && retryAfterSec > 0
+        ? Math.max(1, Math.ceil(retryAfterSec))
+        : null;
+    if (code === 'CONCURRENCY_LIMITED') {
+      return sec !== null
+        ? `公网代理并发已满，请约 ${sec} 秒后重试（HTTP 429）`
+        : '公网代理并发已满，请稍后重试（HTTP 429）';
+    }
+    if (code === 'RATE_LIMITED') {
+      return sec !== null
+        ? `公网代理请求过于频繁，请约 ${sec} 秒后重试（HTTP 429）`
+        : '公网代理请求过于频繁，请稍后重试（HTTP 429）';
+    }
+  }
+  if (
+    (status === 502 || status === 503) &&
+    (code === 'AUTH_UPSTREAM_UNAVAILABLE' || code === 'AUTH_INVALID_RESPONSE')
+  ) {
+    return `公网代理鉴权中心服暂时不可用，请稍后重试（HTTP ${status}）`;
+  }
+  return null;
+}
+
+/** 从 JSON 文本中提取合法的受控代理错误码，并格式化为安全中文提示。 */
+export function parseControlledProxyErrorText(
+  status: number,
+  bodyText: string,
+  headers?: Pick<Headers, 'get'>,
+): string | null {
+  const retryRaw = headers?.get?.('retry-after')?.trim();
+  const retrySec =
+    retryRaw && /^\d+$/.test(retryRaw) ? Math.max(1, Number.parseInt(retryRaw, 10)) : null;
+  try {
+    const parsed = JSON.parse(bodyText) as { code?: unknown };
+    const code = typeof parsed?.code === 'string' ? parsed.code : undefined;
+    return formatControlledProxyError(status, code, retrySec);
+  } catch {
+    return null;
+  }
+}

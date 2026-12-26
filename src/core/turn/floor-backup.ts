@@ -1,7 +1,16 @@
+import { isProtectedTurnRuntime, scrubProtectedRuntime } from './protected-runtime';
+import { isPromptReference } from './rule-prompts';
 import { hashMediaBytes } from '../assets/media-hash';
 import { isDirectMode } from '../story/generation-mode';
+import { getActivePackPayload } from '../content/pack-runtime';
+import { getContentRegistry as getInstalledContentRegistry } from '../content/content-registry-runtime';
 import { createdRole } from './creation';
 import { DANGEROUS_PATH_SEGMENTS } from '../variables/var-resolver';
+import {
+  hasUnredactedProtectedNotesPatch,
+  stripProtectedPatchPlaintext,
+  type PresetPatch,
+} from './preset-config';
 import type { Floor, FloorStore, Head, JournalEntry } from './floor-store';
 import {
   checkFloorMedia,
@@ -263,18 +272,27 @@ function validate(payload: unknown): asserts payload is Payload {
     )
       throw new Error('角色创建资料损坏或不在起始楼层');
     if (contentId && contentId !== data.contentId) throw new Error('存档内容版本不一致');
-    const { presetSnapshot, request, template } = data.runtime;
+    const { presetSnapshot, request, template, prompts } = data.runtime;
+    const hasExtraLocals =
+      record(template) &&
+      record(template.locals) &&
+      Object.keys(template.locals).some((key) => key !== 'char_info');
+    const hasPrompts = Array.isArray(prompts) && !prompts.every(isPromptReference);
     if (
-      record(presetSnapshot) &&
-      presetSnapshot.protected === true &&
+      isProtectedTurnRuntime(data.runtime) &&
       ((record(request) &&
         (!Array.isArray(request.messages) ||
           request.messages.length ||
           request.outputTool !== undefined ||
           request.stop !== undefined)) ||
-        (record(template) && record(template.macros) && Object.keys(template.macros).length))
+        (record(template) && record(template.macros) && Object.keys(template.macros).length) ||
+        hasExtraLocals ||
+        hasPrompts ||
+        (record(presetSnapshot) &&
+          presetSnapshot.personalPreset !== true &&
+          hasUnredactedProtectedNotesPatch(presetSnapshot.patch)))
     ) {
-      throw new Error('受保护预设含请求正文或临时宏，不能备份。');
+      throw new Error('受保护预设含请求正文、临时宏或未脱敏官方设定，不能备份。');
     }
     // 旧版原卡档没有此字段，始终按普通直出读取。切换到兄弟楼也不能切换模式。
     const saved = data.runtime.generationMode;
@@ -319,18 +337,91 @@ async function checksum(payload: Payload): Promise<string> {
   return digest;
 }
 
+function sanitizeProtectedFloorPatch(floor: Floor): Floor {
+  const { runtime } = floor.data;
+  const { presetSnapshot, request } = runtime;
+  let next = scrubProtectedRuntime(runtime);
+  if (
+    !isProtectedTurnRuntime(runtime) &&
+    record(request) &&
+    (!Array.isArray(request.messages) ||
+      request.messages.length ||
+      request.outputTool !== undefined ||
+      request.stop !== undefined)
+  ) {
+    const { outputTool: _tool, stop: _stop, ...rest } = request;
+    next = { ...next, request: { ...rest, messages: [] } };
+  }
+  if (
+    record(presetSnapshot) &&
+    presetSnapshot.personalPreset !== true &&
+    record(presetSnapshot.patch) &&
+    hasUnredactedProtectedNotesPatch(presetSnapshot.patch)
+  ) {
+    next = {
+      ...next,
+      presetSnapshot: {
+        ...presetSnapshot,
+        patch: stripProtectedPatchPlaintext(presetSnapshot.patch as unknown as PresetPatch),
+      },
+    };
+  }
+  return next === runtime ? floor : { ...floor, data: { ...floor.data, runtime: next } };
+}
+
+const USER_CUSTOM_MARKER_ID_RE = /^marker-\d+-[0-9a-f]+$/i;
+
+function sanitizeProtectedFloorNotes(
+  notes: Record<string, unknown> | undefined,
+  isProtected: boolean,
+): Record<string, unknown> | undefined {
+  if (!notes || !isProtected || !Array.isArray(notes.mapMarkers)) return notes;
+  const officialIds = new Set<string>();
+  const activeMarkers = getActivePackPayload()?.mapMarkers;
+  if (Array.isArray(activeMarkers)) {
+    for (const m of activeMarkers) {
+      if (record(m) && typeof m.id === 'string' && m.id) officialIds.add(m.id);
+    }
+  }
+  const regMarkers = getInstalledContentRegistry().markers;
+  if (Array.isArray(regMarkers)) {
+    for (const m of regMarkers) {
+      if (record(m) && typeof m.id === 'string' && m.id) officialIds.add(m.id);
+    }
+  }
+  const kept: unknown[] = [];
+  let changed = false;
+  for (const entry of notes.mapMarkers) {
+    if (
+      !record(entry) ||
+      typeof entry.id !== 'string' ||
+      officialIds.has(entry.id) ||
+      !USER_CUSTOM_MARKER_ID_RE.test(entry.id)
+    ) {
+      changed = true;
+      continue;
+    }
+    kept.push(entry);
+  }
+  if (!changed) return notes;
+  return { ...notes, mapMarkers: kept };
+}
+
 /** 删除预检还需保留未标记清理的原始媒体快照，以辨认预检后发生的编辑。 */
 export async function prepareFloorBackup(store: FloorStore, saveId: string) {
   const view = await store.read(saveId);
   if (!view) throw new Error('存档不存在');
   const original = await readFloorMedia(saveId);
-  const media = mediaForBackup(original);
+  // 旧档可能只有叙事楼带预设保护标记，开场和本地楼须随同档处理。
+  const hasProtectedFloor = view.floors.some((floor) => isProtectedTurnRuntime(floor.data.runtime));
+  const media = mediaForBackup(original, hasProtectedFloor);
+  const sanitizedNotes = sanitizeProtectedFloorNotes(view.notes, hasProtectedFloor);
   const payload = {
     saveId,
     head: view.head,
-    floors: view.floors,
+    floors: hasProtectedFloor ? view.floors.map(sanitizeProtectedFloorPatch) : view.floors,
     ...(view.journal ? { journal: view.journal } : {}),
-    ...(view.notes ? { notes: view.notes } : {}),
+    ...(sanitizedNotes ? { notes: sanitizedNotes } : {}),
     ...(media ? { media } : {}),
   };
   validate(payload);
@@ -338,7 +429,7 @@ export async function prepareFloorBackup(store: FloorStore, saveId: string) {
     format: FORMAT,
     formatVersion: media
       ? MEDIA_VERSION
-      : view.notes
+      : sanitizedNotes
         ? NOTES_VERSION
         : view.journal
           ? JOURNAL_VERSION
@@ -346,7 +437,7 @@ export async function prepareFloorBackup(store: FloorStore, saveId: string) {
     payload,
     digest: await checksum(payload),
   });
-  return { backup, original };
+  return { backup, original, view };
 }
 
 export async function exportFloorBackup(store: FloorStore, saveId: string): Promise<string> {
@@ -419,8 +510,17 @@ export async function parseFloorBackup(json: string) {
     return restored;
   });
   const { notes } = payload;
-  // 本地插件的运行授权只对原存档生效，导入备份不得自行获得执行权限。
-  if (notes) delete notes.enabledPluginIds;
+  // 保留原存档勾选的插件列表以便恢复后展示「待重确认 / 缺失插件」引导；
+  // 恢复档使用全新的 saveId，本机 saveConsents 不含新 saveId，因此不会自动获得执行权限。
+  if (notes && notes.enabledPluginIds !== undefined) {
+    if (
+      !Array.isArray(notes.enabledPluginIds) ||
+      !notes.enabledPluginIds.every((pluginId) => id(pluginId))
+    ) {
+      throw new Error('存档启用插件列表格式无效');
+    }
+    notes.enabledPluginIds = [...new Set(notes.enabledPluginIds)];
+  }
   if (notes && record(notes.pluginData)) {
     for (const [id, versions] of Object.entries(notes.pluginData)) {
       if (!record(versions)) throw new Error('插件存储格式无效');
@@ -440,6 +540,28 @@ export async function parseFloorBackup(json: string) {
       if (!record(note) || !id(note.floorId) || !ids.has(note.floorId))
         throw new Error('插件告知引用了不存在的楼层');
       return { ...note, floorId: ids.get(note.floorId) };
+    });
+  }
+  if (notes && notes.pluginNotesArchive !== undefined) {
+    if (!Array.isArray(notes.pluginNotesArchive)) throw new Error('插件告知归档格式无效');
+    notes.pluginNotesArchive = notes.pluginNotesArchive.map((note) => {
+      if (!record(note) || !id(note.floorId) || !ids.has(note.floorId)) {
+        throw new Error('插件告知归档引用了不存在的楼层');
+      }
+      if (
+        note.consumedBy !== undefined &&
+        (!Array.isArray(note.consumedBy) ||
+          !note.consumedBy.every((cid) => id(cid) && ids.has(cid)))
+      ) {
+        throw new Error('插件告知归档消费楼层引用无效');
+      }
+      return {
+        ...note,
+        floorId: ids.get(note.floorId),
+        ...(Array.isArray(note.consumedBy)
+          ? { consumedBy: note.consumedBy.map((cid) => ids.get(cid as string)!) }
+          : {}),
+      };
     });
   }
   for (const key of floorKeys) {

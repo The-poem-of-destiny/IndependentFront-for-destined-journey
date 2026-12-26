@@ -47,11 +47,9 @@ export const CLEAR_ALL_LOCKED_MESSAGE =
 export const PACK_SAVES_IN_USE_MESSAGE =
   '有存档正在另一个标签页中游玩，安装、升级或卸载内容包可能改动它。请先关闭那个标签页，或在那边返回首页后再试。';
 
-/**
- * 内容包写入失败、整库回滚时复查到别的标签页持锁：仍整库还原，但把这句追加到抛出的错误文案里，
- * 提醒玩家那个标签页内存里的状态已过时。
- */
-export const PACK_ROLLBACK_SAVES_RESTORED_NOTICE = '另一标签页的存档已被还原，请刷新它';
+/** 内容包事务回滚后复查锁，提醒玩家同步其他标签页的状态。 */
+export const PACK_ROLLBACK_SAVES_RESTORED_NOTICE =
+  '内容包写入已撤销，请刷新正在使用存档的另一标签页';
 
 /** 已取得的锁；`release()` 幂等 */
 export interface SaveTabLockHandle {

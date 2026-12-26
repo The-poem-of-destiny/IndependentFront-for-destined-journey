@@ -167,7 +167,8 @@ describe('DataSection —— 内容包搬走后的指路与危险区（S-01）',
     expect(archive.get('summary').text()).toContain('原卡存档');
     expect(archive.text()).toContain('查阅原卡存档');
     expect(archive.text()).toContain('预检单档或批量备份');
-    expect(w.text()).toContain('以下导入、导出及清除操作均不包含原卡存档和预设助手偏好');
+    expect(w.text()).toContain('旧档导入和导出不包含原卡存档与预设助手偏好');
+    expect(w.text()).toContain('清除所有数据会删除预设助手偏好和个人导入的预设');
     expect(archive.text()).not.toContain('清除所有数据');
     expect(importAllData).not.toHaveBeenCalled();
     expect(clearAllData).not.toHaveBeenCalled();

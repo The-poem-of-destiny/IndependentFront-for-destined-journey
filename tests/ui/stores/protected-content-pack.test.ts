@@ -66,6 +66,9 @@ beforeEach(async () => {
   await Promise.all([
     db.contentPacks.clear(),
     db.worldBooks.clear(),
+    db.workshopProjects.clear(),
+    db.beautifierRules.clear(),
+    db.sceneImages.clear(),
     db.presets.clear(),
     db.saves.clear(),
     db.promptSessions.clear(),
@@ -117,7 +120,9 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
     expect(await db.worldBooks.count()).toBe(0);
     expect(await db.presets.count()).toBe(0);
     expect(JSON.stringify(await exportAllData())).not.toContain(PRIVATE_TEXT);
-    expect(localStorage.getItem('poem_discord_pack_lease_v1')).not.toContain(PRIVATE_TEXT);
+    // 租约主密钥绝不落入 localStorage，响应式句柄上的裸密钥串亦被清空
+    expect(localStorage.getItem('poem_discord_pack_lease_v1')).toBeNull();
+    expect(discordKeyLease.value?.distributedKeyB64).toBe('');
     expect(await store.ensurePackLeaseActive()).toBe(true);
   });
   it('keeps edits in memory and drops them synchronously on logout/account switch', async () => {
@@ -153,7 +158,7 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
     await next.hydratePackState();
     expect(next.leaseState).toBe('ACTIVE_UNLOCKED');
     expect(getActivePackPayload()?.packId).toBe('fixture');
-    expect(discordKeyLease.value).toEqual(download.keyLease);
+    expect(discordKeyLease.value).toEqual({ ...download.keyLease, distributedKeyB64: '' });
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/renew'))).toBe(false);
   });
   it('renewal changes only headers, preserves edited overlay, and retains valid content on 503', async () => {
@@ -166,7 +171,7 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
     const row = await getDatabase().contentPacks.get('fixture');
     expect(row?.encryptedEnvelope?.ciphertextB64).toBe(download.envelope.ciphertextB64);
     expect(row?.expiresAt).toBe(renewed.envelope.expiresAt);
-    expect(discordKeyLease.value).toEqual(renewed.keyLease);
+    expect(discordKeyLease.value).toEqual({ ...renewed.keyLease, distributedKeyB64: '' });
     expect(wb.books[0].entries[0].content).toBe('session-edit');
     vi.stubGlobal(
       'fetch',
@@ -230,16 +235,29 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
     expect(getActivePackPayload()).toBeUndefined();
     expect(await getDatabase().contentPacks.count()).toBe(1);
   });
-  it('scrubs old backup plaintext even while locked, keeping player/workshop books', async () => {
+  it('scrubs old backup plaintext and workshop books while locked, keeping legitimate player books', async () => {
     const { store } = await install();
     clearDiscordSession();
     const pack = makePrivatePack(),
       db = getDatabase();
-    const user = { ...pack.worldBooks![0], id: 'player', builtIn: false };
+    const user = {
+      ...pack.worldBooks![0],
+      id: 'player',
+      builtIn: false,
+      entries: pack.worldBooks![0].entries.map((entry, idx) => ({
+        ...entry,
+        uid: `user:world_setting/custom_${idx}`,
+      })),
+    };
     const workshop = {
       ...pack.worldBooks![0],
-      id: 'workshop',
+      id: 'workshop:mod1',
       partition: 'creative_workshop' as const,
+      builtIn: false,
+      entries: pack.worldBooks![0].entries.map((entry, idx) => ({
+        ...entry,
+        uid: `workshop.mod1:creative_workshop/e_${idx}`,
+      })),
     };
     const backup = await exportAllData();
     backup.worldBooks = [...pack.worldBooks!, user, workshop];
@@ -247,18 +265,13 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
     await importAllData(backup);
     await loadPresets();
     await useWorldBookStore().hydrate();
-    expect((await db.worldBooks.toArray()).map((book) => book.id).sort()).toEqual([
-      'player',
-      'workshop',
-    ]);
+    // 受保护态下：官方书与创意工坊书均不随整库备份导入，仅保留合法玩家自定义书
+    expect((await db.worldBooks.toArray()).map((book) => book.id).sort()).toEqual(['player']);
     expect(await db.presets.count()).toBe(0);
     expect(store.leaseState).toBe('LOCKED_NOT_LOGGED_IN');
     await store.uninstallPack();
     expect(await db.contentPacks.count()).toBe(0);
-    expect((await db.worldBooks.toArray()).map((book) => book.id).sort()).toEqual([
-      'player',
-      'workshop',
-    ]);
+    expect((await db.worldBooks.toArray()).map((book) => book.id).sort()).toEqual(['player']);
   });
   it('retires protected ownership when importing a local file with a different pack id', async () => {
     const { store } = await install();
@@ -281,6 +294,19 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
     const wb = useWorldBookStore();
     await wb.upsertEntry('system_core', { ...wb.books[0].entries[0], content: 'before-failure' });
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    const db = getDatabase();
+    await db.workshopProjects.put({ id: 'installed' } as never);
+    await db.worldBooks.put({
+      id: 'workshop:installed',
+      partition: 'creative_workshop',
+      entries: [],
+    } as never);
+    await db.beautifierRules.put({ id: 'workshop-rule:installed:1' } as never);
+    await db.sceneImages.put({
+      id: 'picture',
+      positive: '自己的提示',
+      negative: '自己的负向词',
+    } as never);
     vi.spyOn(wb, 'upsertBooks').mockRejectedValueOnce(new Error('disk failed'));
     await expect(
       store.installPack(
@@ -293,14 +319,23 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
       download.envelope,
     );
     expect(store.leaseState).toBe('ACTIVE_UNLOCKED');
-    expect(wb.books[0].entries[0].content).toBe('before-failure');
+    expect(wb.books.find((book) => book.id === 'system_core')?.entries[0].content).toBe(
+      'before-failure',
+    );
+    expect(await db.workshopProjects.get('installed')).toBeDefined();
+    expect(await db.worldBooks.get('workshop:installed')).toBeDefined();
+    expect(await db.beautifierRules.get('workshop-rule:installed:1')).toBeDefined();
+    expect(await db.sceneImages.get('picture')).toMatchObject({
+      positive: '自己的提示',
+      negative: '自己的负向词',
+    });
     expect(JSON.stringify(await exportAllData())).not.toContain(PRIVATE_TEXT);
   });
   it('recovers a missing cached lease at boot through renewal', async () => {
     const { store, download } = await install();
     store.$dispose();
     setActivePackRecord(null);
-    savePackKeyLease(null);
+    await savePackKeyLease(null);
     respondRenew(await renewPrivatePack(download));
     const next = useContentStore();
     await next.hydratePackState();
@@ -328,7 +363,7 @@ describe('authenticated content lifecycle and plaintext boundary', () => {
       ownedBookIds: ['system_core'],
       ownedPresetIds: ['fixture-preset'],
     });
-    savePackKeyLease(download.keyLease);
+    await savePackKeyLease(download.keyLease);
     const store = useContentStore();
     await store.hydratePackState();
     expect(store.leaseState).toBe('LOCKED_EXPIRED');

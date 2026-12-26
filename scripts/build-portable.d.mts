@@ -26,4 +26,9 @@ export declare function findPackServerEnv(
   modes: string[],
 ): Promise<Array<{ mode: string; value: string }>>;
 
+export declare function findForbiddenPortableEnv(
+  root: string,
+  modes: string[],
+): Promise<Array<{ mode: string; key: string; value: string }>>;
+
 export declare function filesContaining(files: string[], needles: string[]): string[];

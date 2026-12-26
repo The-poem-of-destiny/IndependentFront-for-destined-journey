@@ -15,28 +15,69 @@
  * `normalize` 回调表达 —— 从形态上就长不出「两个分支两套兜底」。
  */
 
+/** 从 start（指向 `{` 或 `[`）出发做括号配平扫描，跳过字符串内符号；配平则返回切片，否则 null。 */
+function extractBalancedJson(text: string, start: number): string | null {
+  const open = text[start];
+  if (open !== '{' && open !== '[') return null;
+  const stack: string[] = [open === '{' ? '}' : ']'];
+  let inString = false;
+  let escaped = false;
+  for (let i = start + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      stack.push('}');
+    } else if (ch === '[') {
+      stack.push(']');
+    } else if (ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return null;
+      stack.pop();
+      if (stack.length === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
 /**
  * 从模型原始输出里抠出最可能是 JSON 的那一段；抠不到返回 null。
  *
  * 依次尝试（顺序即优先级）：
- *   1. 整段本身就是 JSON（trim 后以 `{`/`[` 开头）
+ *   1. 整段本身就是 JSON（trim 后以 `{`/`[` 开头，尾随解说时自动按括号配平剥尾）
  *   2. ` ```json … ``` ` / ` ``` … ``` ` 围栏（取第一个内容像 JSON 的）
  *   3. `<json> … </json>` 标签
- *   4. 首个 `{` 到末个 `}`（或首个 `[` 到末个 `]`）的贪婪切片 —— 吃掉前后夹带的解说文字
+ *   4. 跳过说明文字中配平但非 JSON 的片段，返回首个合法对象或数组
  */
 export function extractJsonPayload(raw: string): string | null {
   if (!raw) return null;
   const text = raw.trim();
 
-  // ① 裸 JSON
-  if (text.startsWith('{') || text.startsWith('[')) return text;
+  // ① 裸 JSON（兼容尾部夹带解说文字，如 `{"a":1}\n以上是结果`）
+  if (text.startsWith('{') || text.startsWith('[')) {
+    const balanced = extractBalancedJson(text, 0);
+    if (!balanced || balanced.length === text.length) return balanced ?? text;
+    if (validJson(balanced)) return balanced;
+  }
 
   // ② markdown 围栏（可能有多个，取第一个内容像 JSON 的）
   const fence = /```(?:json)?\s*\n?([\s\S]*?)\n?```/g;
   let m: RegExpExecArray | null;
   while ((m = fence.exec(text)) !== null) {
     const inner = m[1].trim();
-    if (inner.startsWith('{') || inner.startsWith('[')) return inner;
+    if (inner.startsWith('{') || inner.startsWith('[')) {
+      const candidate = extractBalancedJson(inner, 0);
+      if (candidate && validJson(candidate)) return candidate;
+    }
   }
 
   // ③ <json> 标签（memory_summary 等 Agent 的包壳习惯）
@@ -46,16 +87,25 @@ export function extractJsonPayload(raw: string): string | null {
     if (inner) return inner;
   }
 
-  // ④ 贪婪切片：首个 { 到末个 }（对象优先，其次数组）
-  const objStart = text.indexOf('{');
-  const objEnd = text.lastIndexOf('}');
-  if (objStart >= 0 && objEnd > objStart) return text.slice(objStart, objEnd + 1);
-
-  const arrStart = text.indexOf('[');
-  const arrEnd = text.lastIndexOf(']');
-  if (arrStart >= 0 && arrEnd > arrStart) return text.slice(arrStart, arrEnd + 1);
-
+  // ④ 说明文字中的 [示例] 之类虽配平却不是 JSON，继续向后找，避免拆开对象数组。
+  const open = /[\[{]/g;
+  let match: RegExpExecArray | null;
+  while ((match = open.exec(text)) !== null) {
+    const balanced = extractBalancedJson(text, match.index);
+    if (!balanced) break;
+    if (validJson(balanced)) return balanced;
+    open.lastIndex = match.index + balanced.length;
+  }
   return null;
+}
+
+function validJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -7,6 +7,7 @@
 给不想装 Node.js / 不会用 git 的玩家准备的 Windows x64 免安装包：解压后双击 `Start.bat`，自带的 `node.exe` 跑一个本地独立服务器（前端静态资源 + BFF 同源路由），并自动用默认浏览器打开游戏页。
 
 - 服务器入口：`server/standalone.ts`（进程层：读 `config.json`、监听、开浏览器、端口冲突指引）+ `server/standalone-app.ts`（纯函数装配的 Hono app，复用 `server/app.ts` 的 `buildHonoApp`，便于单测 `app.request()`）。
+- 插件自检由同一进程处理 HTTP 与 WebSocket 请求。独立服务器在记录自检命中后关闭握手连接，也会关闭其他未识别的升级连接。
 - 启动器：`scripts/portable/Start.bat`；随包说明：`scripts/portable/README.txt`（打包时改名为 `使用说明.txt`）。
 - 打包：`scripts/build-portable.mjs`（`npm run release:portable`）；冒烟：`scripts/smoke-portable.mjs`。
 - 单测：`tests/server-standalone.test.ts`、`tests/build-portable.test.ts`、`tests/portable-launcher.test.ts`。
@@ -65,6 +66,7 @@ npm run release:portable -- --no-pack-server
 ```
 
 - 不给中心服地址、也不加 `--no-pack-server` 时脚本直接失败，避免误发一个拿不到内容的包。
+- 构建时可注入公开验签公钥 `VITE_OFFICIAL_PACK_SIGNING_PUBKEY`。配置公钥后，携带签名的内容包会校验签名。便携版不启用网页版的 `VITE_STRICT_PACK_VERIFICATION`，仍允许未签名的包。
 - 🔴 便携版的中心服地址只走 `app/config.json`。用 Vite 自己的 `loadEnv`（前端构建所用的 production mode）判断：仓库根 `.env*` 在该 mode 下定义了 `VITE_PACK_SERVER_URL`（`KEY=value` 与 `KEY: value` 两种写法都算）时脚本拒绝打包（否则会被烧进前端产物，出现「前端直连 + BFF 代理」两套来源）。development mode 下或 shell 环境里有该值时不拦截，但构建后会扫一遍前端产物的 JS / HTML，出现该值就失败。
 - `public/` 里被 git 忽略的文件不进包（`git ls-files -z` 按 NUL 切分，中文文件名不受 `core.quotepath` 转义影响）。2026-11-16 主检出实测：`public/audio/bgm/` 下 57 首本机 bgm mp3 因此不随包分发（授权未定）。
 - 产物里不允许有 sourcemap，且必须含 `.wasm`（QuickJS 沙盒），否则脚本失败。

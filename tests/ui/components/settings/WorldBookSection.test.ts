@@ -279,4 +279,21 @@ describe('WorldBookSection 恢复全部默认（S-22）', () => {
     expect(toast).toHaveBeenCalledWith(expect.stringContaining('未能载入任何默认世界书'), 'error');
     expect(toast).not.toHaveBeenCalledWith('世界书已恢复为默认', 'success');
   });
+
+  it('P2-9: 创意工坊世界书隐藏单表删除按钮、引导走工坊卸载，且不计入恢复默认删除清单', async () => {
+    wbState.books = [
+      makeBook('mine', '我的书', 2),
+      { ...makeBook('workshop:p1', '工坊扩展书', 3), partition: 'creative_workshop' },
+    ];
+    const wrapper = mountSection();
+    expect(wrapper.find('button[aria-label="删除 工坊扩展书"]').exists()).toBe(false);
+    expect(wrapper.find('button[aria-label="删除 我的书"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="workshop-uninstall-hint"]').text()).toContain('工坊卸载');
+
+    await wrapper.get('.danger-zone button').trigger('click');
+    await flushPromises();
+    const opts = confirmDialog.mock.calls[0][0] as { message: string; details: string[] };
+    expect(opts.message).toContain('1 本');
+    expect(opts.details).toEqual(['《我的书》（2 条目）']);
+  });
 });

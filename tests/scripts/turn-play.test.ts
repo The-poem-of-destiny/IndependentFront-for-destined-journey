@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createServer, request } from 'node:http';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { localCardOnly } from '../../scripts/turn-lab/play-content.mjs';
 
@@ -21,9 +21,15 @@ describe('本机原卡开发入口', () => {
   const files = [
     'content/catalog',
     'content/characters',
+    'content/image-dialects',
+    'content/map-pack',
+    'content/random-events',
+    'content/remote-assets',
     'worldbooks/system_core',
     'worldbooks/character',
     'defaults/agent-config',
+    'defaults/beautifier-rules',
+    'defaults/map-marker-presets',
     'defaults/turn-presets',
   ];
   const handle = localCardOnly(data, 5173);
@@ -88,5 +94,13 @@ describe('本机原卡开发入口', () => {
 
   it('拒绝将目录链接到只读根之外', async () => {
     expect((await get('/data/content/bloodlines.json')).status).toBe(403);
+  });
+
+  it('turn:lab 构建目标支持顶层 await 并放行插件 WASM 的 MIME 与 CSP', () => {
+    const labSource = readFileSync(resolve('scripts/turn-lab/lab.mjs'), 'utf8');
+    expect(labSource).toContain("target: 'esnext'");
+    expect(labSource).toContain("'application/wasm'");
+    expect(labSource).toContain("'wasm-unsafe-eval'");
+    expect(labSource).toContain("connect-src 'self'");
   });
 });

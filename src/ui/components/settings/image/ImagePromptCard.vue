@@ -25,7 +25,9 @@
  *    「出图」卡里的画质后缀/全局负向则**直接拼进每一张图**。写错框两边都不报错，
  *    只是画出来不对（§11.3，与 D27 同一类的静默失败）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onScopeDispose, ref } from 'vue';
+import { subscribePackRuntime } from '@engine/content/pack-runtime';
+import { turnCardEnabled } from '../../../lib/turn-route';
 import AgentConfigPanel from '../agent/AgentConfigPanel.vue';
 import AppCard from '../../shared/AppCard.vue';
 import AppButton from '../../shared/AppButton.vue';
@@ -52,6 +54,12 @@ const s = cfg.settings;
  *   真正的判定全在引擎的 `parseImageDialects` / `resolveImageDialect` 里，只有这一份。）
  */
 const dialectFace = ref<unknown>(getContentRegistry().imageDialects);
+
+onScopeDispose(
+  subscribePackRuntime(() => {
+    dialectFace.value = getContentRegistry().imageDialects;
+  }),
+);
 
 onMounted(() => {
   void ensureContentRegistryLoaded().then(() => {
@@ -107,15 +115,21 @@ function restoreDialectDefault() {
 <template>
   <div class="image-card-head">
     <h4>提示词生成</h4>
-    <p class="image-card-scope">
+    <p v-if="turnCardEnabled" class="image-card-scope">
+      原卡楼层模式下默认复用当前对话的 LLM
+      接口，在这里调整<strong>按方言分档</strong>的系统提示词（用于把中文场景转成出图提示词）。
+      <br />
+      每张图都带上的画质词与负向词在下面的「出图」卡中设置。
+    </p>
+    <p v-else class="image-card-scope">
       在这里选择<strong>把中文场景转成出图提示词</strong>的模型，调整温度和<strong>按方言分档</strong>的系统提示词。
       <br />
       每张图都带上的画质词与负向词在下面的「出图」卡中设置。
     </p>
   </div>
 
-  <!-- 模型 / 温度 / 世界书走通用配置面；提示词卡藏掉（真源是方言，见文件头 C6） -->
-  <AgentConfigPanel :agent-id="AGENT_ID" hide-prompt />
+  <!-- 模型 / 温度 / 世界书走通用配置面（原卡楼层模式复用对话接口，不展示未接线的独立 Agent 模型卡） -->
+  <AgentConfigPanel v-if="!turnCardEnabled" :agent-id="AGENT_ID" hide-prompt />
 
   <AppCard padding="md">
     <div class="dialect-prompt-head">

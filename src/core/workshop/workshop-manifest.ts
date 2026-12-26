@@ -264,9 +264,16 @@ function clampSelectiveLogic(value: number): 0 | 1 | 2 | 3 {
 
 function parseSourceEntry(raw: unknown, index: number): WorkshopSourceEntry {
   const rawUid = pick(raw, 'uid');
-  // 原样保留（string | number）供溯源；非法值退化成序号，保证 extra 里总有个可读的东西
-  const sourceUid: string | number =
-    typeof rawUid === 'string' || typeof rawUid === 'number' ? rawUid : index;
+  const rawNestedSourceUid = pick(pick(pick(raw, 'extra'), 'workshop'), 'sourceUid');
+  // 原样保留（string | number）供溯源；若二次洗白把官方 UID 藏在 extra.workshop.sourceUid，也必须保留供安装闸拦截
+  const nestedIsOfficial =
+    typeof rawNestedSourceUid === 'string' &&
+    (rawNestedSourceUid.startsWith('fated:') || rawNestedSourceUid.startsWith('placeholder:'));
+  const sourceUid: string | number = nestedIsOfficial
+    ? rawNestedSourceUid
+    : typeof rawUid === 'string' || typeof rawUid === 'number'
+      ? rawUid
+      : index;
 
   // 名字是 D15 按名匹配的逻辑键，必须非空且在项目内稳定。
   // 上游 comment 为空时只能拿序号兜底 —— 这类条目在上游重排时会错配，

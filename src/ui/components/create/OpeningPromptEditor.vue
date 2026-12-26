@@ -9,11 +9,17 @@
  * - `openingPromptStale`：改写之后建档选择又变了，默认稿已经不同 —— 提示玩家可以恢复默认
  * - 建档提交中（`isCreating`）整块只读
  */
+import { computed } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
+import { useNsfwText } from '../../composables/useNsfwText';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import AppButton from '../shared/AppButton.vue';
 
 const store = useCreateStore();
+const nsfwText = useNsfwText();
+const displayPromptText = computed(() =>
+  store.openingPromptEdited ? store.openingPromptText : nsfwText(store.openingPromptText),
+);
 
 const TEXTAREA_ID = 'opening-prompt-editor';
 const HINT_ID = 'opening-prompt-hint';
@@ -61,7 +67,7 @@ async function onRestore() {
     <textarea
       :id="TEXTAREA_ID"
       class="op-editor"
-      :value="store.openingPromptText"
+      :value="displayPromptText"
       :disabled="store.isCreating"
       :aria-describedby="HINT_ID"
       spellcheck="false"

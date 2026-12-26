@@ -34,8 +34,18 @@
  * 第二套 uid 分配与第二套冲突判定。
  */
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, onScopeDispose, ref } from 'vue';
 import { getDatabase } from '@engine/persistence/database';
+import {
+  getActivePackPayload,
+  getPackRuntimeRevision,
+  isProtectedContentInstalled,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
+import {
+  isWorkshopBeautifierRuleId,
+  isWorkshopWorldBookRow,
+} from '@engine/content/pack-policy-runtime';
 import type { BeautifierRule, WorkshopProject } from '@engine/types/types';
 import { planInstall } from '@engine/workshop/workshop-install-plan';
 import { diffInstallPlan } from '@engine/workshop/workshop-diff';
@@ -52,11 +62,13 @@ import type {
   InstallRegistry,
   WorkshopInstallInput,
 } from '@engine/workshop/workshop-types';
+import { discordAuthRevision } from '../lib/discord-auth-client';
 import { fetchInstallInput, fetchProject } from '../lib/workshop-client';
 import type { WorkshopBundle, WorkshopFailure } from '../lib/workshop-client';
 import { useBeautifierStore } from './beautifier-store';
 import { useWorldBookStore } from './worldbook-store';
 import { afterCommit, detach } from './db-write';
+import { syncNonFloorWorkshopTokens } from '../lib/workshop-enable';
 
 // ═══════════════════════════════════════════════════════════
 // 常量与对外形状
@@ -76,6 +88,8 @@ export type WorkshopSourceKind = WorkshopBundle['entriesSource'];
  * 保留 `input` 以便提交时重算当前已装条目的正文冲突与变更。
  */
 export interface WorkshopPrepared {
+  /** 预览、确认、提交须属于同一授权和同一次内容挂载。 */
+  context: string;
   projectId: string;
   /** 喂给 `planInstall()` 的原始输入（详情 + 载荷合成，或本地文件解析结果） */
   input: WorkshopInstallInput;
@@ -114,7 +128,20 @@ function describeError(err: unknown): string {
 
 export const useWorkshopStore = defineStore('workshop', () => {
   /** 已装项目 —— Dexie `workshopProjects` 的响应式投影 */
-  const projects = ref<WorkshopProject[]>([]);
+  const diskProjects = ref<WorkshopProject[]>([]);
+  const protectedLocked = ref(isProtectedContentInstalled() && !getActivePackPayload());
+  /** 受保护内容包锁包期间隐藏已装工坊项目，待解锁恢复（保留可写 computed 兼容测试直写投影） */
+  const projects = computed<WorkshopProject[]>({
+    get: () => (protectedLocked.value ? [] : diskProjects.value),
+    set: (next) => {
+      diskProjects.value = next;
+    },
+  });
+  onScopeDispose(
+    subscribePackRuntime(() => {
+      protectedLocked.value = isProtectedContentInstalled() && !getActivePackPayload();
+    }),
+  );
   /** init() 是否已**成功**完成；失败时保持 false，原因见 {@link initError} */
   const ready = ref(false);
   /**
@@ -162,7 +189,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
    * 而那是一句对装过项目的用户撒的谎。由 init() 统一收进 {@link initError}。
    */
   async function hydrate(): Promise<void> {
-    projects.value = await getDatabase().workshopProjects.toArray();
+    diskProjects.value = await getDatabase().workshopProjects.toArray();
   }
 
   /** 本项目已装条目（按名称检测更新冲突）。 */
@@ -184,13 +211,23 @@ export const useWorkshopStore = defineStore('workshop', () => {
   // ── 计划（不写任何一行）────────────────────────────────
 
   /** 走网络取详情 + 载荷，出计划。失败时把已装项目置 `broken`，**不抛** */
+  function currentContext() {
+    return getPackRuntimeRevision() + '/' + discordAuthRevision.value;
+  }
+  function canCommit(context: string) {
+    return !protectedLocked.value && context === currentContext();
+  }
+
   async function prepareInstall(
     projectId: string,
     opts: { force?: boolean } = {},
   ): Promise<WorkshopPrepareResult> {
+    const context = currentContext();
+    if (!canCommit(context))
+      return { ok: false, error: { kind: 'cancelled', message: '请先解锁内容包', url: '' } };
     const previous = getProject(projectId);
     const res = await fetchInstallInput(projectId, opts);
-    if (getProject(projectId) !== previous) {
+    if (!canCommit(context) || getProject(projectId) !== previous) {
       return { ok: false, error: { kind: 'cancelled', message: '已安装项目已变更', url: '' } };
     }
     if (!res.ok) {
@@ -198,13 +235,27 @@ export const useWorkshopStore = defineStore('workshop', () => {
       return { ok: false, error: res.error };
     }
     const bundle = res.data;
-    const prepared = toPrepared(bundle.input, bundle.notes, bundle.entriesSource);
+    let prepared: WorkshopPrepared;
+    try {
+      prepared = toPrepared(bundle.input, bundle.notes, bundle.entriesSource);
+    } catch (err) {
+      await markBroken(projectId);
+      return {
+        ok: false,
+        error: { kind: 'malformed', message: describeError(err), url: '' },
+      };
+    }
     if (!prepared.plan.entries.length && !prepared.plan.rules.length) {
+      const blockedOfficial = prepared.plan.droppedNotes.some(
+        (n) => n.kind === 'dropped' && n.text.includes('官方保留 UID'),
+      );
       return {
         ok: false,
         error: {
-          kind: 'no_source',
-          message: '当前版本没有世界书条目或支持的美化规则，未改动本机内容。',
+          kind: blockedOfficial ? 'malformed' : 'no_source',
+          message: blockedOfficial
+            ? '该项目仅包含受双块隔离拦截的官方保留条目，已拒绝安装。'
+            : '当前版本没有世界书条目或支持的美化规则，未改动本机内容。',
           url: '',
         },
       };
@@ -218,6 +269,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
     entriesSource: WorkshopSourceKind,
   ): WorkshopPrepared {
     return {
+      context: currentContext(),
       projectId: input.project.id,
       input,
       sourceNotes,
@@ -237,7 +289,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
     );
   }
 
-  /** 安装、更新和卸载共用三表事务。各 store 的视图只在事务成功后更新。 */
+  /** 安装、更新和卸载共用事务，更新时同步存档选择。各 store 的视图只在事务成功后更新。 */
   function writeProject(projectId: string, change: () => Promise<void>) {
     const db = getDatabase();
     const previous = getProject(projectId);
@@ -246,6 +298,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
       db.worldBooks,
       db.beautifierRules,
       db.workshopProjects,
+      db.saves,
       async () => {
         if (!sameRevision(previous, await db.workshopProjects.get(projectId)))
           throw new Error('安装状态已变更，请刷新后重试');
@@ -257,8 +310,14 @@ export const useWorkshopStore = defineStore('workshop', () => {
   async function commitInstall(
     prepared: WorkshopPrepared,
   ): Promise<{ project: WorkshopProject; plan: InstallPlan }> {
+    const checkContext = () => {
+      if (!canCommit(prepared.context)) throw new Error('授权或内容包已变更，请重新确认安装');
+    };
+    checkContext();
     // prepare 后条目可能被编辑过，提交前基于当前条目重算。
-    const plan = planInstall(prepared.input, buildRegistry(prepared.projectId));
+    const registry = buildRegistry(prepared.projectId);
+    const previousEntryUids = (registry.existingEntries ?? []).map((e) => e.uid);
+    const plan = planInstall(prepared.input, registry);
     const meta = prepared.input.project;
     const now = Date.now();
 
@@ -290,6 +349,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
     };
     if (prepared.plan.isUpdate !== plan.isUpdate) throw new Error('安装状态已变更，请重新确认');
     await writeProject(meta.id, async () => {
+      checkContext();
       await useWorldBookStore().upsertBook({
         id: plan.bookId,
         name: meta.name,
@@ -300,9 +360,56 @@ export const useWorkshopStore = defineStore('workshop', () => {
       });
       await replaceProjectRules(meta.id, plan.rules);
       await putProject(row);
+      // 更新工坊项目时，同步非楼层存档中已完整启用该项目的条目集合，避免新增条目破坏全选判定。
+      if (plan.isUpdate) {
+        await syncUpdatedProjectInNonFloorSaves(
+          meta.id,
+          previousEntryUids,
+          plan.entries.map((e) => e.uid),
+          plan.rules.length > 0,
+        );
+      }
+      checkContext();
     });
+    // 异步触发远端资产同步，使新装工坊角色立绘在当次会话即可生效。
+    void import('./asset-store')
+      .then(({ useAssetStore }) => {
+        if (canCommit(prepared.context)) return useAssetStore().syncRemoteAssets();
+      })
+      .catch((err) => {
+        console.warn('[workshop-store] 安装后同步远端资产失败:', err);
+      });
     // 楼层档在生成时按本档的项目选择解析当前安装内容，不另写全局开关。
     return { project: row, plan };
+  }
+
+  async function syncUpdatedProjectInNonFloorSaves(
+    projectId: string,
+    previousEntryUids: readonly string[],
+    nextEntryUids: readonly string[],
+    hasNextRules: boolean,
+  ): Promise<void> {
+    const db = getDatabase();
+    const saves = await db.saves.toArray();
+    for (const save of saves) {
+      const current = save.metadata?.enabledWorldBookEntries;
+      if (!Array.isArray(current) || current.length === 0) continue;
+      const synced = syncNonFloorWorkshopTokens(
+        current,
+        projectId,
+        previousEntryUids,
+        nextEntryUids,
+        hasNextRules,
+      );
+      if (synced.length === current.length && synced.every((v, i) => v === current[i])) continue;
+      await db.saves.put({
+        ...save,
+        metadata: {
+          ...save.metadata,
+          enabledWorldBookEntries: synced,
+        },
+      });
+    }
   }
 
   /**
@@ -332,9 +439,9 @@ export const useWorkshopStore = defineStore('workshop', () => {
     const clean = detach(row);
     await getDatabase().workshopProjects.put(clean);
     afterCommit(() => {
-      const idx = projects.value.findIndex((p) => p.id === clean.id);
-      if (idx >= 0) projects.value[idx] = clean;
-      else projects.value.push(clean);
+      const idx = diskProjects.value.findIndex((p) => p.id === clean.id);
+      if (idx >= 0) diskProjects.value[idx] = clean;
+      else diskProjects.value.push(clean);
     });
   }
 
@@ -413,10 +520,34 @@ export const useWorkshopStore = defineStore('workshop', () => {
       await replaceProjectRules(projectId, []);
       await getDatabase().workshopProjects.delete(projectId);
       afterCommit(() => {
-        projects.value = projects.value.filter((p) => p.id !== projectId);
+        diskProjects.value = diskProjects.value.filter((p) => p.id !== projectId);
       });
     });
     return true;
+  }
+
+  /**
+   * 清空本机已安装的全部创意工坊内容（世界书、美化规则、项目元数据）。
+   * 用于退出 Discord、切换绑定账号或卸载受保护内容包时的防残留清理。
+   */
+  async function purgeAllInstalledProjects(): Promise<void> {
+    const db = getDatabase();
+    await db.transaction('rw', db.worldBooks, db.beautifierRules, db.workshopProjects, async () => {
+      const books = await db.worldBooks.toArray();
+      const workshopBookIds = books.filter((b) => isWorkshopWorldBookRow(b)).map((b) => b.id);
+      if (workshopBookIds.length > 0) await db.worldBooks.bulkDelete(workshopBookIds);
+
+      const rules = await db.beautifierRules.toArray();
+      const workshopRuleIds = rules
+        .filter((r) => isWorkshopBeautifierRuleId(r.id))
+        .map((r) => r.id);
+      if (workshopRuleIds.length > 0) await db.beautifierRules.bulkDelete(workshopRuleIds);
+
+      await db.workshopProjects.clear();
+    });
+    diskProjects.value = [];
+    await useWorldBookStore().hydrate?.();
+    await useBeautifierStore().hydrate?.();
   }
 
   /**
@@ -485,6 +616,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
     install,
     confirmInstall,
     uninstall,
+    purgeAllInstalledProjects,
     checkUpdate,
   };
 });

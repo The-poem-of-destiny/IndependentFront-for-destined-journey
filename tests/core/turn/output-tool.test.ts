@@ -127,6 +127,46 @@ describe('正文工具返回协议', () => {
       wire.fingerprint,
     );
   });
+  it('正文前的提前结束符在任意切分点都不计入正文完整性，完整内容按相同方式交付', () => {
+    function read(chunks: string[]) {
+      const received: string[] = [];
+      const output = new OutputDocument(tool, (chunk) => received.push(chunk));
+      chunks.forEach((chunk, index) =>
+        output.accept(
+          {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: tool.name,
+                        partialArgs: [{ jsonPath: tool.field, stringValue: chunk }],
+                        willContinue: index < chunks.length - 1,
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          'gemini',
+        ),
+      );
+      output.finish();
+      return received.join('');
+    }
+    for (const preamble of ['计划</end><main>正文', '计划\n</end>\n<page>正文']) {
+      expect(() => read([...preamble])).toThrow('完整文档');
+      expect(read([...preamble, ...'</end>'])).toBe(preamble.replace(/<\/end>\s*/u, '') + '</end>');
+      for (let i = 0; i <= preamble.length; i++) {
+        const chunks = [preamble.slice(0, i), preamble.slice(i)];
+        expect(() => read(chunks)).toThrow('完整文档');
+        expect(read([...chunks, '</end>'])).toBe(preamble.replace(/<\/end>\s*/u, '') + '</end>');
+      }
+    }
+  });
+
   it('长参数逐字符送达时，在结束帧前增量交付，不重复发出累计前缀', () => {
     const note = '便笺'.repeat(32000) + '<main>最后一行</end>';
     const chunks: string[] = [];

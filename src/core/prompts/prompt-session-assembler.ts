@@ -26,7 +26,7 @@ import { invalidateDirectContext } from './direct-context-session';
  *   防止过期完成回写（设计 §7.7）。
  * - 失败 / 取消 / 重入 / 显式 invalidate 删除对应 session；重入即重基线，不建锁（§5.3）。
  * - 动态世界书每轮用同一个 EJS pass 至多求值一次（`buildEjsPassContext` +
- *   `prerenderWorldBookEntries`，见 `renderDynamicLore`）。
+ *   `prerenderScopedWorldBookEntries`，见 `renderDynamicLore`）。
  * - token 预算：保存最近两次 provider `prompt_tokens`，按 §8.3 公式决定下一轮是否重基线；
  *   未配置 contextWindowTokens 或 provider 不返回 prompt token 时不猜。
  * - 占位符用代码固定四类清单分类（设计 §7.4）：baseline-only / projection-backed /
@@ -46,6 +46,7 @@ import { stripCharacterUpdates, stripNativeCharacterUpdates } from '../character
 import {
   buildAgentMessages,
   buildEjsPassContext,
+  prerenderScopedWorldBookEntries,
   defaultHistoryLayers,
   reportEjsFallback,
 } from './agent-templates';
@@ -53,7 +54,6 @@ import {
   getEntriesForAgent,
   loreRecentText,
   filterActiveEntries,
-  prerenderWorldBookEntries,
 } from '../content/worldbook-loader';
 import { buildLoreDefinitions } from '../content/lore-definitions';
 import { getPreset, assemblePresetContent } from './preset-loader';
@@ -606,7 +606,15 @@ async function renderDynamicLore(
     const activeEntries = filterActiveEntries(
       getEntriesForAgent(agentId, worldBooks, loreRecentText(ctx)),
     );
-    const rendered = await prerenderWorldBookEntries(activeEntries, ejsPass);
+    const rendered = await prerenderScopedWorldBookEntries(
+      agentId,
+      activeEntries,
+      ejsPass,
+      ctx,
+      config,
+      configs,
+      worldBooks,
+    );
     ejsPass.stDefinitions = buildLoreDefinitions(
       agentId,
       worldBooks,

@@ -150,6 +150,8 @@ describe('内容包装卸的存档锁提示（L2）', () => {
   it('拒绝提示点明另一个标签页与装 / 升 / 卸，回滚提醒要求刷新', () => {
     expect(PACK_SAVES_IN_USE_MESSAGE).toContain('另一个标签页');
     expect(PACK_SAVES_IN_USE_MESSAGE).toMatch(/安装、升级或卸载内容包/);
-    expect(PACK_ROLLBACK_SAVES_RESTORED_NOTICE).toBe('另一标签页的存档已被还原，请刷新它');
+    expect(PACK_ROLLBACK_SAVES_RESTORED_NOTICE).toBe(
+      '内容包写入已撤销，请刷新正在使用存档的另一标签页',
+    );
   });
 });

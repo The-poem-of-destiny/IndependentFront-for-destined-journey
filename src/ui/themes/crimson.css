@@ -1,5 +1,6 @@
 /* ===== Blood Rose Window — Rose Reliquary ===== */
 [data-theme='crimson'] {
+  color-scheme: dark;
   --theme-window-bg: #100e11;
   --theme-window-border: #423238;
   --theme-content-bg: #171317;

@@ -41,6 +41,7 @@ import {
   findApiSourceBindings,
   useApiSourceStore,
 } from '../../../src/ui/stores/api-source-store';
+import { useUIStore } from '../../../src/ui/stores/ui-store';
 
 describe('api-source-store Vue proxy boundaries', () => {
   beforeEach(() => {
@@ -209,5 +210,53 @@ describe('S-09 删除 API 源：列出并清除指向它的用户绑定', () => 
     expect(deleteApiEndpoint).toHaveBeenCalledWith('doomed');
     expect(state.settings.agents).toEqual({});
     expect(state.settings.rerankerSourceId).toBe('');
+  });
+
+  it('reload() 在初始化后重新从 Dexie 拉取最新源与图像连接，removeSource 同步清理 turn/creation 连接绑定', async () => {
+    getApiEndpoints.mockResolvedValueOnce([
+      {
+        id: 'src-a',
+        name: 'Source A',
+        kind: 'llm',
+        protocol: 'openai-chat',
+        baseUrl: 'https://a.example.com/v1',
+        apiKey: 'k1',
+        defaultModel: 'm1',
+        models: ['m1'],
+        timeoutMs: 60_000,
+      },
+    ]);
+    const store = useApiSourceStore();
+    await store.initialize();
+    expect(store.sources.map((s) => s.id)).toEqual(['src-a']);
+
+    getApiEndpoints.mockResolvedValueOnce([
+      {
+        id: 'src-b',
+        name: 'Source B',
+        kind: 'llm',
+        protocol: 'anthropic-messages',
+        baseUrl: 'https://b.example.com/v1',
+        apiKey: 'k2',
+        defaultModel: 'claude-4',
+        models: ['claude-4'],
+        timeoutMs: 60_000,
+      },
+    ]);
+    await store.reload();
+    expect(store.sources.map((s) => s.id)).toEqual(['src-b']);
+    expect(state.settings.apiPool).toMatchObject([{ id: 'src-b', protocol: 'anthropic-messages' }]);
+
+    const ui = useUIStore();
+    ui.turnEndpointId = 'src-b';
+    ui.creationEndpointId = 'src-b';
+    expect(findApiSourceBindings(state.settings, 'src-b', ui)).toEqual({
+      agentIds: [],
+      retrieval: [],
+      turnEndpoints: ['turn', 'creation'],
+    });
+    await store.removeSource('src-b');
+    expect(ui.turnEndpointId).toBe('');
+    expect(ui.creationEndpointId).toBe('');
   });
 });

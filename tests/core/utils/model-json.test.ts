@@ -43,9 +43,28 @@ describe('extractJsonPayload —— 四种包裹形态', () => {
     expect(extractJsonPayload('好的，这是结果：\n{"a":1}\n希望有帮助！')).toBe('{"a":1}');
   });
 
+  it('跳过解释中的无效方括号或花括号，保留首个完整对象或数组', () => {
+    expect(parseModelJson('Result [example] {"correct":true}', (p) => p)).toEqual({
+      correct: true,
+    });
+    expect(extractJsonPayload('[示例] {示例} 内容：[{"a":1},{"b":2}]')).toBe('[{"a":1},{"b":2}]');
+    expect(extractJsonPayload('结果 [说明] [补充] [1,2]')).toBe('[1,2]');
+  });
+
   it('抠不到返回 null（不是空串，也不是原文）', () => {
     expect(extractJsonPayload('完全没有 JSON')).toBeNull();
     expect(extractJsonPayload('')).toBeNull();
+  });
+
+  it('P2-22：裸 JSON 尾部夹带解说文字应按括号配平剥尾', () => {
+    expect(extractJsonPayload('{"a":1}\n以上是结果')).toBe('{"a":1}');
+    expect(extractJsonPayload('{"text":"a}b\\"c"}\n补充说明')).toBe('{"text":"a}b\\"c"}');
+    expect(extractJsonPayload('[{"a":1},{"b":2}]\n完成')).toBe('[{"a":1},{"b":2}]');
+  });
+
+  it('P2-22：夹带前导文字的对象数组应完整抠出数组而非截断内部对象', () => {
+    expect(extractJsonPayload('结果如下：[{"a":1},{"b":2}] 完')).toBe('[{"a":1},{"b":2}]');
+    expect(parseModelJson('结果如下：[{"a":1},{"b":2}]', (p) => p)).toEqual([{ a: 1 }, { b: 2 }]);
   });
 });
 

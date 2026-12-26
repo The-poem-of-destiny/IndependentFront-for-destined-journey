@@ -14,6 +14,7 @@ import { onBeforeUnmount, ref, watch } from 'vue';
 import type { ChatMessage } from '@engine/types/types';
 import { useGameStore } from '../../stores/game-store';
 import { createItemFlight, isItemGainMessage } from '../../lib/fx-item-flight';
+import { onFloorItemFlight } from '../../lib/fx-item-flight-bus';
 
 const game = useGameStore();
 const overlay = ref<HTMLElement | null>(null);
@@ -45,7 +46,14 @@ watch(
   { flush: 'post' },
 );
 
-onBeforeUnmount(() => flight.dispose());
+const offFloorFlight = onFloorItemFlight(() => {
+  flight.request();
+});
+
+onBeforeUnmount(() => {
+  offFloorFlight();
+  flight.dispose();
+});
 </script>
 
 <template>

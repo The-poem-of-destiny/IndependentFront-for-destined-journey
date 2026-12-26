@@ -1,7 +1,19 @@
+import { detach } from './db-write';
 import { getDatabase } from '@engine/persistence/database';
 import type { ApiEndpoint } from '@engine/types/types';
-import type { ApiTransportMode } from '@engine/types/types-api';
-import { coerceTransportMode, defaultApiTimeoutMs } from '@engine/api/source-config';
+import type {
+  ApiProtocol,
+  ApiSourceKind,
+  ApiTransportMode,
+  HeaderOverrides,
+  JsonObject,
+  LlmDefaultParameters,
+} from '@engine/types/types-api';
+import {
+  coerceTransportMode,
+  defaultApiTimeoutMs,
+  parseApiSource,
+} from '@engine/api/source-config';
 
 type AppDatabase = ReturnType<typeof getDatabase>;
 
@@ -21,6 +33,16 @@ export interface StoredApiEntry {
    *    值一律翻成 `'chat'`，而它跑在每次启动的读取路径上。
    */
   apiType: 'chat' | 'embedding' | 'reranker' | 'image';
+  kind?: ApiSourceKind;
+  protocol?: ApiProtocol;
+  timeoutMs?: number;
+  bodyOverrides?: JsonObject;
+  bodyOmitPaths?: string[];
+  headerOverrides?: HeaderOverrides;
+  defaultParameters?: LlmDefaultParameters;
+  revision?: number;
+  anthropicVersion?: string;
+  anthropicBeta?: string[];
   /** 🆕 2026-08-22 Delta 会话（T4）：上下文窗口 token 上限（非密钥字段，跟着映射走） */
   contextWindowTokens?: number;
   transportMode?: ApiTransportMode;
@@ -69,7 +91,60 @@ function readEntries(settings: Record<string, unknown>): StoredApiEntry[] {
     )
     .map((entry) => {
       const apiKey = typeof entry.apiKey === 'string' ? entry.apiKey : '';
+      const timeout = entry.timeoutMs ?? entry.timeout;
+      const options: Partial<StoredApiEntry> = {};
+      if (typeof timeout === 'number' && Number.isSafeInteger(timeout) && timeout > 0)
+        options.timeoutMs = timeout;
+      if (
+        typeof entry.revision === 'number' &&
+        Number.isSafeInteger(entry.revision) &&
+        entry.revision > 0
+      )
+        options.revision = entry.revision;
+      // 旧投影可能没有 kind / protocol；只有显式提供多源配置时才套用新版校验。
+      const apiType = normalizeApiType(entry.apiType ?? entry.kind);
+      if (
+        apiType !== 'image' &&
+        (entry.protocol ||
+          entry.kind ||
+          entry.bodyOverrides ||
+          entry.bodyOmitPaths ||
+          entry.headerOverrides ||
+          entry.defaultParameters ||
+          entry.anthropicBeta ||
+          entry.anthropicVersion)
+      ) {
+        const kind = entry.kind ?? (apiType === 'chat' ? 'llm' : apiType);
+        const source = parseApiSource({
+          ...entry,
+          kind,
+          protocol:
+            entry.protocol ??
+            (kind === 'embedding'
+              ? 'openai-embeddings'
+              : kind === 'reranker'
+                ? 'openai-rerank'
+                : 'openai-chat'),
+          defaultModel: entry.model,
+          timeoutMs: options.timeoutMs,
+          revision: options.revision,
+          transportMode: coerceTransportMode(entry.transportMode),
+        });
+        options.kind = source.kind;
+        if (entry.protocol !== undefined) options.protocol = source.protocol;
+        if (entry.bodyOverrides !== undefined) options.bodyOverrides = source.bodyOverrides;
+        if (entry.bodyOmitPaths !== undefined) options.bodyOmitPaths = source.bodyOmitPaths;
+        if (entry.headerOverrides !== undefined) options.headerOverrides = source.headerOverrides;
+        if (source.kind === 'llm') {
+          if (entry.defaultParameters !== undefined)
+            options.defaultParameters = source.defaultParameters;
+          if (entry.anthropicBeta !== undefined) options.anthropicBeta = source.anthropicBeta;
+          if (entry.anthropicVersion !== undefined)
+            options.anthropicVersion = source.anthropicVersion;
+        }
+      }
       return {
+        ...options,
         id: typeof entry.id === 'string' ? entry.id : '',
         name: typeof entry.name === 'string' ? entry.name : '',
         baseUrl: typeof entry.baseUrl === 'string' ? entry.baseUrl : '',
@@ -82,7 +157,7 @@ function readEntries(settings: Record<string, unknown>): StoredApiEntry[] {
         models: Array.isArray(entry.models)
           ? entry.models.filter((model): model is string => typeof model === 'string')
           : [],
-        apiType: normalizeApiType(entry.apiType),
+        apiType,
         // 🆕 2026-08-22：contextWindowTokens 只认正整数，其余一律 undefined（不做主动预算判断）
         contextWindowTokens:
           typeof entry.contextWindowTokens === 'number' &&
@@ -96,14 +171,15 @@ function readEntries(settings: Record<string, unknown>): StoredApiEntry[] {
 }
 
 export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
-  const kind = entry.apiType === 'chat' ? 'llm' : entry.apiType;
-  const timeoutMs = defaultApiTimeoutMs(kind);
-  const protocol =
+  const defaultKind = entry.apiType === 'chat' ? 'llm' : entry.apiType;
+  const kind = entry.kind ?? (defaultKind === 'image' ? undefined : defaultKind);
+  const defaultProtocol =
     kind === 'embedding'
       ? 'openai-embeddings'
       : kind === 'reranker'
         ? 'openai-rerank'
         : 'openai-chat';
+  const timeoutMs = entry.timeoutMs ?? defaultApiTimeoutMs(kind ?? defaultKind);
   return {
     id: entry.id,
     name: entry.name,
@@ -114,11 +190,15 @@ export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
     models: [...entry.models],
     timeout: timeoutMs,
     timeoutMs,
-    kind: kind === 'image' ? undefined : kind,
-    protocol: kind === 'image' ? undefined : protocol,
-    bodyOverrides: {},
-    bodyOmitPaths: [],
-    revision: 1,
+    kind,
+    protocol: entry.protocol ?? (kind ? defaultProtocol : undefined),
+    bodyOverrides: entry.bodyOverrides ? detach(entry.bodyOverrides) : {},
+    bodyOmitPaths: entry.bodyOmitPaths ? [...entry.bodyOmitPaths] : [],
+    ...(entry.headerOverrides ? { headerOverrides: detach(entry.headerOverrides) } : {}),
+    ...(entry.defaultParameters ? { defaultParameters: detach(entry.defaultParameters) } : {}),
+    revision: entry.revision ?? 1,
+    ...(entry.anthropicVersion !== undefined ? { anthropicVersion: entry.anthropicVersion } : {}),
+    ...(entry.anthropicBeta ? { anthropicBeta: [...entry.anthropicBeta] } : {}),
     contextWindowTokens: entry.contextWindowTokens,
     transportMode: coerceTransportMode(entry.transportMode),
   };
@@ -126,6 +206,23 @@ export function apiEntryToEndpoint(entry: StoredApiEntry): ApiEndpoint {
 
 export function apiEndpointToEntry(endpoint: ApiEndpoint, local?: StoredApiEntry): StoredApiEntry {
   const apiKey = endpoint.apiKey || local?.apiKey || '';
+  const kind = endpoint.kind ?? local?.kind;
+  const protocol = endpoint.protocol ?? local?.protocol;
+  const timeoutMs = endpoint.timeoutMs ?? endpoint.timeout ?? local?.timeoutMs;
+  const bodyOverrides = endpoint.bodyOverrides ?? local?.bodyOverrides;
+  const bodyOmitPaths = endpoint.bodyOmitPaths ?? local?.bodyOmitPaths;
+  const headerOverrides = endpoint.headerOverrides ?? local?.headerOverrides;
+  const defaultParameters = endpoint.defaultParameters ?? local?.defaultParameters;
+  const revision = endpoint.revision ?? local?.revision;
+  const anthropicVersion = endpoint.anthropicVersion ?? local?.anthropicVersion;
+  const anthropicBeta = endpoint.anthropicBeta ?? local?.anthropicBeta;
+  const apiType =
+    local?.apiType ??
+    (kind === 'llm'
+      ? 'chat'
+      : kind === 'embedding' || kind === 'reranker'
+        ? kind
+        : normalizeApiType(endpoint.provider));
   return {
     id: endpoint.id,
     name: local?.name ?? endpoint.name,
@@ -134,7 +231,17 @@ export function apiEndpointToEntry(endpoint: ApiEndpoint, local?: StoredApiEntry
     maskedKey: maskApiKey(apiKey),
     model: local?.model ?? endpoint.defaultModel,
     models: local?.models?.length ? [...local.models] : [...(endpoint.models ?? [])],
-    apiType: local?.apiType ?? normalizeApiType(endpoint.provider),
+    apiType,
+    ...(kind !== undefined ? { kind } : {}),
+    ...(protocol !== undefined ? { protocol } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(bodyOverrides !== undefined ? { bodyOverrides: detach(bodyOverrides) } : {}),
+    ...(bodyOmitPaths !== undefined ? { bodyOmitPaths: [...bodyOmitPaths] } : {}),
+    ...(headerOverrides !== undefined ? { headerOverrides: detach(headerOverrides) } : {}),
+    ...(defaultParameters !== undefined ? { defaultParameters: detach(defaultParameters) } : {}),
+    ...(revision !== undefined ? { revision } : {}),
+    ...(anthropicVersion !== undefined ? { anthropicVersion } : {}),
+    ...(anthropicBeta !== undefined ? { anthropicBeta: [...anthropicBeta] } : {}),
     contextWindowTokens: local?.contextWindowTokens ?? endpoint.contextWindowTokens,
     transportMode: coerceTransportMode(local?.transportMode ?? endpoint.transportMode),
   };
@@ -158,7 +265,20 @@ function mergeEntries(rows: ApiEndpoint[], localEntries: StoredApiEntry[]): Stor
 export async function migrateApiKeysToDexie(
   deps: ApiKeyMigrationDeps,
 ): Promise<ApiKeyMigrationOutcome> {
-  const localEntries = readEntries(deps.settings);
+  let localEntries: StoredApiEntry[];
+  try {
+    localEntries = readEntries(deps.settings);
+  } catch (error) {
+    return {
+      status: 'failed',
+      stage: 'read',
+      message: String(error),
+      entries: [],
+      legacyKeysRetained:
+        Array.isArray(deps.settings.apiPool) &&
+        deps.settings.apiPool.some((entry) => Boolean(entry?.apiKey)),
+    };
+  }
   const legacyKeysRetained = localEntries.some((entry) => Boolean(entry.apiKey));
   const ids = localEntries.map((entry) => entry.id);
   if (ids.some((id) => !id) || new Set(ids).size !== ids.length) {
@@ -195,7 +315,10 @@ export async function migrateApiKeysToDexie(
   const rows = localEntries.map((entry) => {
     const existing = existingById.get(entry.id);
     return apiEntryToEndpoint({
+      ...(existing ? apiEndpointToEntry(existing) : {}),
       ...entry,
+      transportMode: entry.transportMode ?? existing?.transportMode,
+      contextWindowTokens: entry.contextWindowTokens ?? existing?.contextWindowTokens,
       apiKey: entry.apiKey || existing?.apiKey || '',
     });
   });

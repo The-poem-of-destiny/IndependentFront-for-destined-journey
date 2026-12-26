@@ -224,4 +224,15 @@ describe('原面板的楼层操作', () => {
     expect(floor.edit).not.toHaveBeenCalled();
     expect(current.value).toEqual(original);
   });
+
+  it('重铸主角物品时优先使用 stat.主角.姓名，再回退 creation.name', async () => {
+    const { floor, click } = setup(ItemsPanel);
+    (floor.stat.主角 as Record<string, unknown>).姓名 = '新主角名';
+    await click('重铸');
+    await click('重铸 · 写入行动');
+    expect(floor.fill).toHaveBeenCalledExactlyOnceWith(
+      '我想重铸主角「新主角名」的背包物品「指环」。',
+    );
+    expect(floor.edit).not.toHaveBeenCalled();
+  });
 });

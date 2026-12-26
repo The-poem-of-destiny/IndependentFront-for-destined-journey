@@ -13,9 +13,11 @@ import {
 } from '../../../src/core/api/bff-base';
 import {
   clearTransportFallbackCache,
+  formatControlledProxyError,
   formatDirectTransportHint,
   isLocalOrPrivateBaseUrl,
   resolveEffectiveTransportMode,
+  SPA_HTML_RESPONSE_ERROR,
 } from '../../../src/core/api/direct-transport';
 import { fetchLlmModels, postLlmRequest } from '../../../src/core/api/transport';
 import { requestEmbedding } from '../../../src/core/api/embedding';
@@ -456,7 +458,7 @@ describe('公网显式开启兜底转发态（auto 回退 + X-Poem-Auth）', () 
         defaultModel: 'text-embedding-3-small',
         transportMode: 'direct',
       }),
-    ).rejects.toThrow(TypeError);
+    ).rejects.toThrow(/浏览器直连被拒绝/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe('https://direct-emb.test/v1/embeddings');
 
@@ -543,5 +545,71 @@ describe('公网显式开启兜底转发态（auto 回退 + X-Poem-Auth）', () 
     expect(proxyRerankOut.selected[0]?.id).toBe('2');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.play.test/api/rerank');
+  });
+
+  it('受控代理标准错误码、SPA HTML 兜底拦截与上游错误体凭据脱敏', async () => {
+    expect(formatControlledProxyError(401, 'INVALID_TOKEN')).toContain('HTTP 401');
+    expect(formatControlledProxyError(403, 'USER_BLOCKED')).toContain('HTTP 403');
+    expect(formatControlledProxyError(403, 'MISSING_REQUIRED_ROLE')).toContain('HTTP 403');
+    expect(formatControlledProxyError(403, 'NOT_IN_GUILD')).toContain('HTTP 403');
+    expect(formatControlledProxyError(403, 'ACCESS_DENIED')).toContain('HTTP 403');
+    expect(formatControlledProxyError(413, 'REQUEST_TOO_LARGE')).toContain('HTTP 413');
+    expect(formatControlledProxyError(429, 'CONCURRENCY_LIMITED', 12)).toContain('12 秒');
+    expect(formatControlledProxyError(503, 'AUTH_UPSTREAM_UNAVAILABLE')).toContain('HTTP 503');
+    expect(formatControlledProxyError(502, 'AUTH_INVALID_RESPONSE')).toContain('HTTP 502');
+
+    const htmlRes = () =>
+      new Response('<!doctype html><html><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+
+    // testConnection 遇到 200 text/html 绝不误报成功
+    fetchMock.mockResolvedValueOnce(htmlRes());
+    const conn = await testConnection({
+      baseUrl: 'https://api.provider.test/v1',
+      apiKey: 'sk-123',
+    });
+    expect(conn.ok).toBe(false);
+    expect(conn.error).toBe(SPA_HTML_RESPONSE_ERROR);
+
+    // testConnection 非 2xx 错误体必须脱敏
+    fetchMock.mockResolvedValueOnce(
+      new Response('invalid key sk-leaked-secret-abcdef123456', { status: 401 }),
+    );
+    const failedConn = await testConnection({
+      baseUrl: 'https://api.provider.test/v1',
+      apiKey: 'sk-leaked-secret-abcdef123456',
+    });
+    expect(failedConn.ok).toBe(false);
+    expect(failedConn.errorBody).not.toContain('sk-leaked-secret-abcdef123456');
+
+    // fetchModels / fetchLlmModels / requestEmbedding / requestRerank 均拒绝 200 text/html
+    fetchMock.mockResolvedValueOnce(htmlRes()).mockResolvedValueOnce(htmlRes());
+    const models = await fetchModels({ baseUrl: 'https://api.provider.test/v1', apiKey: 'k' });
+    expect(models.source).toBe('fallback');
+    expect(models.error).toBe(SPA_HTML_RESPONSE_ERROR);
+
+    fetchMock.mockResolvedValueOnce(htmlRes());
+    await expect(fetchLlmModels(llmEndpoint())).rejects.toThrow(SPA_HTML_RESPONSE_ERROR);
+
+    fetchMock.mockResolvedValueOnce(htmlRes());
+    await expect(requestEmbedding(embeddingSource(), 'hi')).rejects.toThrow(
+      SPA_HTML_RESPONSE_ERROR,
+    );
+
+    fetchMock.mockResolvedValueOnce(htmlRes());
+    await expect(requestRerank(rerankerSource(), 'q', ['doc'])).rejects.toThrow(
+      SPA_HTML_RESPONSE_ERROR,
+    );
+
+    // Embedding / Reranker 错误体脱敏
+    fetchMock.mockResolvedValueOnce(
+      new Response('bad key Bearer sk-emb-leak-secret-987654', { status: 401 }),
+    );
+    await expect(requestEmbedding(embeddingSource(), 'hi')).rejects.not.toThrow(
+      /sk-emb-leak-secret-987654/,
+    );
   });
 });

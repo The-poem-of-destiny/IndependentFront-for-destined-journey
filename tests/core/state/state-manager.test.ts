@@ -3093,7 +3093,7 @@ describe('StateManager', () => {
       expect(vi.mocked(db.trimSnapshots)).toHaveBeenLastCalledWith('save-001', 30, 'tiered');
     });
 
-    it('🆕 amendCurrentTurnSnapshot: 覆写最新 turn 快照载荷，id/createdAt/turn 一律不变', async () => {
+    it('🆕 amendCurrentTurnSnapshot: 覆写最新 turn 快照载荷，id/createdAt/turn 一律不变，并仅在快照副本记录记忆截断水位', async () => {
       const createdAt = 111;
       vi.mocked(db.getLatestTurnSnapshotMeta).mockResolvedValue({
         id: 'snap-5',
@@ -3103,13 +3103,16 @@ describe('StateManager', () => {
         turn: 5,
       });
       const chars = [{ id: 'c1', hp: 1 }];
-      const profile = { saveId: 'save-001', fp: 9 };
+      const profile = { saveId: 'save-001', fp: 9, worldFlags: { existing: true } };
       const events = [{ id: 'pe-1' }];
       const msgs = [{ id: 'm-1', role: 'assistant', content: '改后正文' }];
       vi.mocked(db.getCharacters).mockResolvedValue(chars as any);
       vi.mocked(saveProfile.getProfile).mockResolvedValue(profile as any);
       vi.mocked(db.getPlotEvents).mockResolvedValue(events as any);
       vi.mocked(db.getMessages).mockResolvedValue(msgs as any);
+      vi.mocked(db.getMemories).mockResolvedValue([
+        { id: 'm1', realTimestamp: 9_999_999_999_999 },
+      ] as any);
       vi.mocked(db.saveSnapshot).mockClear();
 
       const sm = new StateManager({ saveId: 'save-001' });
@@ -3123,11 +3126,65 @@ describe('StateManager', () => {
         reason: 'turn',
         turn: 5,
         characters: chars,
-        saveProfile: profile,
+        saveProfile: {
+          ...profile,
+          worldFlags: {
+            existing: true,
+            __snapshotMemoryCutoffAt: 9_999_999_999_999,
+          },
+        },
         plotEvents: events,
         messages: msgs,
         characterChronicle: [],
       });
+      // 不修改活表 profile 对象本身
+      expect(profile.worldFlags).toEqual({ existing: true });
+    });
+
+    it('P1-17: createSnapshot 剥离残留的内部记忆截断水位键，restoreSnapshot 按水位清理记忆且不污染活表', async () => {
+      const sm = new StateManager({ saveId: 'save-001' });
+      const pollutedProfile = {
+        saveId: 'save-001',
+        fp: 5,
+        worldFlags: { existing: 1, __snapshotMemoryCutoffAt: 5000 },
+      };
+      vi.mocked(db.getCharacters).mockResolvedValue([]);
+      vi.mocked(saveProfile.getProfile).mockResolvedValue(pollutedProfile as any);
+      vi.mocked(db.getPlotEvents).mockResolvedValue([]);
+      vi.mocked(db.getMessages).mockResolvedValue([]);
+      vi.mocked(db.saveSnapshot).mockClear();
+
+      await sm.createSnapshot('manual', 2);
+      const createdSnap = vi.mocked(db.saveSnapshot).mock.calls[0][0];
+      expect(createdSnap.saveProfile.worldFlags).toEqual({ existing: 1 });
+
+      // restoreSnapshot 读取 __snapshotMemoryCutoffAt 传给 deleteMemoriesAfter，
+      // 写入活表前删除该键，且 deleteSnapshotsAfter 仍用 snapshot.createdAt
+      vi.mocked(db.getSnapshot).mockResolvedValue({
+        id: 'snap-amended',
+        saveId: 'save-001',
+        createdAt: 1000,
+        reason: 'turn',
+        turn: 2,
+        characters: [],
+        saveProfile: {
+          saveId: 'save-001',
+          fp: 5,
+          worldFlags: { existing: 1, __snapshotMemoryCutoffAt: 2500 },
+        } as any,
+        plotEvents: [],
+        messages: [],
+      });
+      vi.mocked(saveProfile.updateProfile).mockClear();
+      vi.mocked(db.deleteMemoriesAfter).mockClear();
+      vi.mocked(db.deleteSnapshotsAfter).mockClear();
+
+      const res = await sm.restoreSnapshot('snap-amended');
+      expect(res.success).toBe(true);
+      expect(vi.mocked(db.deleteMemoriesAfter)).toHaveBeenCalledWith('save-001', 2500);
+      expect(vi.mocked(db.deleteSnapshotsAfter)).toHaveBeenCalledWith('save-001', 1000);
+      const writtenProfile = vi.mocked(saveProfile.updateProfile).mock.calls[0][0];
+      expect(writtenProfile.worldFlags).toEqual({ existing: 1 });
     });
 
     it('🆕 amendCurrentTurnSnapshot: 没有 turn 快照时 no-op（不写库）', async () => {

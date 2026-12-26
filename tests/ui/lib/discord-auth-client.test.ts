@@ -54,7 +54,7 @@ describe('Discord opaque session client', () => {
     expect(fetch.mock.calls[1][1].headers.Authorization).toBe(`Bearer ${next.token}`);
   });
   it.each([401, 403])('clears unusable authorization on confirmed %s', async (status) => {
-    savePackKeyLease(encryptPrivatePack().keyLease);
+    void savePackKeyLease(encryptPrivatePack().keyLease);
     const response = reply(
       { ok: false, code: status === 401 ? 'SESSION_EXPIRED' : 'NOT_IN_GUILD', error: 'denied' },
       status,
@@ -67,7 +67,7 @@ describe('Discord opaque session client', () => {
     else expect(discordSession.value?.access.eligible).toBe(false);
   });
   it.each([401, 403])('revokes on %s even with invalid error clock metadata', async (status) => {
-    savePackKeyLease(encryptPrivatePack().keyLease);
+    void savePackKeyLease(encryptPrivatePack().keyLease);
     await expect(
       authenticatedPackRequest('verify', {}, async () =>
         reply(
@@ -86,7 +86,7 @@ describe('Discord opaque session client', () => {
     else expect(discordSession.value?.access.eligible).toBe(false);
   });
   it('clears a 401 session even when the response body is not JSON', async () => {
-    savePackKeyLease(encryptPrivatePack().keyLease);
+    void savePackKeyLease(encryptPrivatePack().keyLease);
     await expect(
       authenticatedPackRequest(
         'verify',
@@ -208,6 +208,24 @@ describe('Discord opaque session client', () => {
 });
 
 describe('popup login handoff', () => {
+  it('切换账号中途失败时保留原会话及授权', async () => {
+    const previous = discordSession.value;
+    const revision = discordAuthRevision.value;
+    await savePackKeyLease(encryptPrivatePack().keyLease);
+    const currentLease = discordKeyLease.value;
+    const popup = { location: { href: '' }, closed: false, close: vi.fn() } as unknown as Window;
+    vi.spyOn(window, 'open').mockReturnValue(popup);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('离线');
+      }),
+    );
+    await expect(loginDiscord()).rejects.toThrow('离线');
+    expect(discordSession.value).toBe(previous);
+    expect(discordKeyLease.value).toBe(currentLease);
+    expect(discordAuthRevision.value).toBe(revision);
+  });
   it('opens synchronously and requires expected origin, source and attempt id', async () => {
     const popup = { location: { href: '' }, close: vi.fn(), closed: false } as unknown as Window;
     vi.spyOn(window, 'open').mockReturnValue(popup);
@@ -215,6 +233,7 @@ describe('popup login handoff', () => {
       'fetch',
       vi.fn(async () => reply({ ok: true, serverUrl: 'https://packs.example' })),
     );
+    clearDiscordSession();
     const pending = loginDiscord();
     expect(window.open).toHaveBeenCalled();
     await vi.waitFor(() => expect(popup.location.href).toContain('/auth/discord/login'));
@@ -285,5 +304,38 @@ describe('popup login handoff', () => {
     await expect(
       authenticatedPackRequest('playtest/batch', { schema: 1 }, async () => html413),
     ).rejects.toMatchObject({ status: 413, code: 'REQUEST_TOO_LARGE' });
+  });
+
+  it('清理历史明文租约、GET 省略 Content-Type 并拒绝伪成功 HTML', async () => {
+    localStorage.setItem(
+      'poem_discord_pack_lease_v1',
+      JSON.stringify({ distributedKeyB64: 'legacy-secret' }),
+    );
+    void savePackKeyLease({
+      packId: 'fixture',
+      packVersion: '1.0.0',
+      boundUserId: '123',
+      issuedAt: 1000,
+      expiresAt: Date.now() + 60_000,
+      distributedKeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+    });
+    expect(localStorage.getItem('poem_discord_pack_lease_v1')).toBeNull();
+    expect(discordKeyLease.value?.distributedKeyB64).toBe('');
+
+    const getSpy = vi.fn(async (_url: string, _init?: RequestInit) =>
+      reply({ ok: true, serverTime: Date.now() }),
+    );
+    await authenticatedPackRequest('latest', undefined, getSpy);
+    const getHeaders = getSpy.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(getHeaders).toEqual({ Authorization: expect.stringMatching(/^Bearer dps1\./) });
+    expect(getHeaders).not.toHaveProperty('Content-Type');
+
+    const spaHtml = new Response('<!doctype html><html><body>SPA</body></html>', {
+      status: 200,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+    await expect(
+      authenticatedPackRequest('latest', undefined, async () => spaHtml),
+    ).rejects.toMatchObject({ status: 502, code: 'INVALID_RESPONSE' });
   });
 });

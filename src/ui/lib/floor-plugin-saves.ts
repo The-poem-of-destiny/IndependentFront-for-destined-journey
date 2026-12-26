@@ -1,4 +1,5 @@
 import { FloorStore, type FloorNotes } from '@engine/turn/floor-store';
+import { isSaveLockedElsewhere, SAVE_TAB_LOCKED_MESSAGE } from './save-tab-lock';
 
 /** 本机确认从不随存档导出。删档后清理本机标记，避免重新导入同一备份时复用。 */
 export async function forgetFloorPlugins(saveId: string) {
@@ -25,6 +26,7 @@ export async function listPluginSaves() {
 }
 
 export async function annotatePluginSave(saveId: string, change: (notes: FloorNotes) => void) {
+  if (await isSaveLockedElsewhere(saveId)) throw new Error(SAVE_TAB_LOCKED_MESSAGE);
   const store = new FloorStore();
   try {
     const target = (await store.list()).find((item) => item.saveId === saveId);

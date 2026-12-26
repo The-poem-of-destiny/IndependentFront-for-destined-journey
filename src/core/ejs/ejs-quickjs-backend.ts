@@ -1073,6 +1073,7 @@ const GUEST_FACADE = `
   globalThis.setLocalVar = function (k, v) { globalThis.local.set(String(k), v); };
   Object.defineProperty(globalThis, 'variables', {
     get: function () { return { stat_data: mergedView() }; },
+    configurable: true,
   });
   globalThis.matchChatMessages = function (p) { return !!P(__b_chat_match(RX(p))); };
   globalThis.getChatMessage = function (i, role) { return P(__b_chat_at(i, role)); };

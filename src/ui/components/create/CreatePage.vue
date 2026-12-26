@@ -27,6 +27,11 @@ import {
   type BlockedHint,
 } from '../../lib/create-options';
 import { isDirectMode } from '@engine/story/generation-mode';
+import {
+  getActivePackPayload,
+  isProtectedContentInstalled,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
 import { turnCardEnabled } from '../../lib/turn-route';
@@ -51,18 +56,38 @@ const presetEditor = ref<InstanceType<typeof TurnPresetPanel>>();
 const lastStep = confirmStep(!!turn);
 const adjustingPreset = computed(() => !!turn && store.currentStep === PRESET_STEP);
 const staging = ref(false);
-const issues = computed(
-  () =>
-    turn?.issues ??
-    checkJourneyReadiness(
-      settings.settings,
-      settings.projectAgentDefaults.agents,
-      store.plotMode,
-      store.generationMode,
-    ),
-);
+const packLocked = ref(isProtectedContentInstalled() && !getActivePackPayload());
+const unsubscribePackRuntime = subscribePackRuntime(() => {
+  const locked = isProtectedContentInstalled() && !getActivePackPayload();
+  packLocked.value = locked;
+  if (locked) {
+    editingDefaults.value = false;
+    store.showPresetModal = false;
+    if (!turn) accepted.value = false;
+  }
+});
+const issues = computed(() => {
+  if (turn) return turn.issues;
+  const list = checkJourneyReadiness(
+    settings.settings,
+    settings.projectAgentDefaults.agents,
+    store.plotMode,
+    store.generationMode,
+  );
+  if (packLocked.value) {
+    return [
+      {
+        message: content.leaseMessage || '当前受保护内容包已锁定，请先在设置中解锁后继续。',
+        blocking: true,
+      },
+      ...list,
+    ];
+  }
+  return list;
+});
 const blocked = computed(
   () =>
+    packLocked.value ||
     !isDirectMode(store.generationMode) ||
     checking.value ||
     !!checkError.value ||
@@ -74,6 +99,7 @@ const stepBusy = computed(
   () => staging.value || store.isCreating || !!(turn && store.isPlotGenerating),
 );
 onBeforeUnmount(() => {
+  unsubscribePackRuntime();
   if (turn && store.isPlotGenerating) store.abortPlotGeneration();
 });
 
@@ -118,6 +144,11 @@ async function checkReadiness(resetMode = false) {
     const result = await settings.initApiSecrets();
     if (result.status === 'failed') throw new Error('API 配置未能加载，请到 API 设置重试。');
     if (turn) return await turn.check(resetMode);
+    if (isProtectedContentInstalled() && !(await content.ensurePackLeaseActive())) {
+      packLocked.value = true;
+      throw new Error(content.leaseMessage || '请先在设置中解锁当前内容包。');
+    }
+    packLocked.value = isProtectedContentInstalled() && !getActivePackPayload();
     await Promise.all([
       store.initContent(true),
       settings.loadAgentProjectDefaults(),
@@ -126,7 +157,7 @@ async function checkReadiness(resetMode = false) {
     initializeCachedDirectSettings(settings.settings, settings.projectAgentDefaults.agents);
   } catch (error) {
     checkError.value =
-      turn && error instanceof Error
+      (turn || packLocked.value) && error instanceof Error
         ? error.message
         : '配置未能加载，请重新检查；若仍失败，请打开 API 设置。';
   } finally {

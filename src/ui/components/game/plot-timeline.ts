@@ -13,7 +13,13 @@
  *    与 `plot-thread-view.ts` 的四重遮蔽同口径。
  */
 import type { PlotEvent } from '@engine/types/types';
-import { fromEpochMinutes, parseMonthTime, toGameDay } from '@engine/time/time-system';
+import {
+  fromEpochMinutes,
+  fromGregorianEpochMinutes,
+  parseMonthTime,
+  toGameDay,
+  toGregorianEpochMinutes,
+} from '@engine/time/time-system';
 import type { ThreadDisplayView } from './plot-thread-view';
 import {
   chapterPeekKey,
@@ -122,6 +128,8 @@ export interface PlotTimelineInput {
   peekedEventIds?: ReadonlySet<string>;
   /** 每天占多少像素（缩放控件给的，>0） */
   pxPerDay: number;
+  /** 原卡楼层模式使用公历纪元（`toGregorianEpochMinutes`）；缺省 false 沿用 360 日历 */
+  gregorian?: boolean;
 }
 
 interface RawNode {
@@ -139,12 +147,12 @@ interface RawNode {
 }
 
 /** 大纲事件时间窗起点（年-月）→ 该月首日的游戏日；无/坏格式 → null */
-function outlineEventDay(ev: PlotEvent): number | null {
+function outlineEventDay(ev: PlotEvent, gregorian: boolean): number | null {
   const start = ev.timeWindow?.start;
   if (!start) return null;
   const mt = parseMonthTime(start);
   if (!mt) return null;
-  return toGameDay({
+  const date = {
     era: '',
     year: mt.year,
     month: mt.month,
@@ -152,11 +160,14 @@ function outlineEventDay(ev: PlotEvent): number | null {
     weekday: 1,
     hour: 0,
     minute: 0,
-  });
+  };
+  return gregorian ? Math.floor(toGregorianEpochMinutes(date) / MIN_PER_DAY) : toGameDay(date);
 }
 
-function shortDate(day: number): { y: number; m: number; d: number } {
-  const t = fromEpochMinutes(day * MIN_PER_DAY);
+function shortDate(day: number, gregorian: boolean): { y: number; m: number; d: number } {
+  const t = gregorian
+    ? fromGregorianEpochMinutes(day * MIN_PER_DAY)
+    : fromEpochMinutes(day * MIN_PER_DAY);
   return { y: t.year, m: t.month, d: t.day };
 }
 
@@ -166,6 +177,7 @@ function buildRuler(
   maxDay: number,
   startX: number,
   pxPerDay: number,
+  gregorian: boolean,
 ): TimelineRulerTick[] {
   const steps: Array<{ d: number; mode: 'day' | 'month' | 'year' }> = [
     { d: 1, mode: 'day' },
@@ -185,7 +197,7 @@ function buildRuler(
   const ticks: TimelineRulerTick[] = [];
   const first = Math.ceil(minDay / chosen.d) * chosen.d;
   for (let day = first; day <= maxDay; day += chosen.d) {
-    const { y, m, d } = shortDate(day);
+    const { y, m, d } = shortDate(day, gregorian);
     const label =
       chosen.mode === 'year'
         ? `${y}`
@@ -248,6 +260,7 @@ function edgeCurve(sx: number, sy: number, tx: number, ty: number, horizontal: b
 /** 构建时间线布局模型 */
 export function buildPlotTimeline(input: PlotTimelineInput): PlotTimelineModel {
   const pxPerDay = Math.max(1, input.pxPerDay);
+  const gregorian = input.gregorian === true;
   const peeked = input.peekedEventIds ?? new Set<string>();
 
   // ── 收集要点：章节定义 + 原始节点 ──
@@ -286,7 +299,7 @@ export function buildPlotTimeline(input: PlotTimelineInput): PlotTimelineModel {
       status: ev.status,
       statusLabel: OUTLINE_STATUS_LABELS[ev.status] ?? ev.status,
       masked,
-      day: outlineEventDay(ev),
+      day: outlineEventDay(ev, gregorian),
       lane: ev.chapterTitle || OTHER_LANE,
       x: 0,
     });
@@ -302,7 +315,9 @@ export function buildPlotTimeline(input: PlotTimelineInput): PlotTimelineModel {
           status: node.status,
           statusLabel: threadStatusLabel(node.status),
           masked: node.masked,
-          day: toGameDay(fromEpochMinutes(node.seededAt)),
+          day: gregorian
+            ? Math.floor(node.seededAt / MIN_PER_DAY)
+            : toGameDay(fromEpochMinutes(node.seededAt)),
           lane: group.showLabel ? group.thread : '',
           x: 0,
         });
@@ -320,7 +335,8 @@ export function buildPlotTimeline(input: PlotTimelineInput): PlotTimelineModel {
   const xOf = (day: number) => startX + (day - minDay) * pxPerDay;
   for (const n of raw) n.x = n.day === null ? PAD_X : xOf(n.day);
 
-  const rulerTicks = allDays.length > 0 ? buildRuler(minDay, maxDay, startX, pxPerDay) : [];
+  const rulerTicks =
+    allDays.length > 0 ? buildRuler(minDay, maxDay, startX, pxPerDay, gregorian) : [];
 
   // ── 章节条（只覆盖有日期的关键事件）+ 分多行 ──
   const bars: TimelineChapterBar[] = chapters

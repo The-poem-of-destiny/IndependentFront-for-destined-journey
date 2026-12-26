@@ -159,8 +159,9 @@ function choose(items: PresetEntry[], id: string | null) {
           ></textarea>
         </label>
         <p>
-          新请求使用当前预设的生成参数。请为正文、变量和摘要留足输出空间。连接地址和密钥在 API
-          设置中管理。
+          新请求使用当前预设的生成参数（Claude
+          连接下思考等级「最低」按「低」发送；存在惩罚与频率惩罚由支持协议生效）。请为正文、变量和摘要留足输出空间。连接地址和密钥在
+          API 设置中管理。
         </p>
       </div>
     </template>

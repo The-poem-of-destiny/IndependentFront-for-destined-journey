@@ -37,7 +37,9 @@ export function escapeRegex(s: string): string {
  */
 export function tagInner(source: string, tag: string): string | null {
   const t = escapeRegex(tag);
-  const m = source.match(new RegExp(`<${t}[^>]*?>([\\s\\S]*?)<\\/${t}>`, 'i'));
+  const m = source.match(
+    new RegExp(`<${t}(?=[\\s/>])[^>]*?(?<!\\/)>([\\s\\S]*?)<\\/${t}\\s*>`, 'i'),
+  );
   return m ? m[1].trim() : null;
 }
 
@@ -49,7 +51,7 @@ export function tagInner(source: string, tag: string): string | null {
  */
 export function tagBlock(source: string, tag: string): string | null {
   const t = escapeRegex(tag);
-  const m = source.match(new RegExp(`<${t}[^>]*?>[\\s\\S]*?<\\/${t}>`, 'i'));
+  const m = source.match(new RegExp(`<${t}(?=[\\s/>])[^>]*?(?<!\\/)>[\\s\\S]*?<\\/${t}\\s*>`, 'i'));
   return m ? m[0] : null;
 }
 
@@ -61,9 +63,13 @@ export function tagBlock(source: string, tag: string): string | null {
 export function tagAttr(source: string, tag: string, attr: string): string | null {
   const t = escapeRegex(tag);
   const a = escapeRegex(attr);
-  const dq = source.match(new RegExp(`<${t}[^>]*?${a}\\s*=\\s*"([^"]*)"`, 'i'));
+  const dq = source.match(
+    new RegExp(`<${t}(?=[\\s/>])[^>]*?(?<![\\w-])${a}\\s*=\\s*"([^"]*)"`, 'i'),
+  );
   if (dq) return dq[1];
-  const sq = source.match(new RegExp(`<${t}[^>]*?${a}\\s*=\\s*'([^']*)'`, 'i'));
+  const sq = source.match(
+    new RegExp(`<${t}(?=[\\s/>])[^>]*?(?<![\\w-])${a}\\s*=\\s*'([^']*)'`, 'i'),
+  );
   return sq ? sq[1] : null;
 }
 
@@ -144,14 +150,15 @@ export function parseNamedChildren(
 export function stripKnownChildBlocks(inner: string): string {
   return (
     inner
-      .replace(/<(effect|script)\s[^>]*>[\s\S]*?<\/(effect|script)>/gi, '')
-      .replace(/<modifiers\b[^>]*>[\s\S]*?<\/modifiers>/gi, '')
+      .replace(/<(effect|script)\b[^>]*\/>/gi, '')
+      .replace(/<(effect|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
       .replace(/<modifiers\b[^>]*\/>/gi, '')
+      .replace(/<modifiers\b[^>]*>[\s\S]*?<\/modifiers>/gi, '')
       // 🔴 2026-09-11 修复：<buffs> 块此前**既没剥也没解析**，其 JSON 正文会经 stripInnerTags
       //    落进 description（真机：灼热射线 / 钢锋长剑 描述尾部粘着状态效果 JSON）。
-      .replace(/<buffs?\b[^>]*>[\s\S]*?<\/buffs?>/gi, '')
       .replace(/<buffs?\b[^>]*\/>/gi, '')
-      .replace(/<automaton\b[^>]*>[\s\S]*?<\/automaton>/gi, '')
+      .replace(/<buffs?\b[^>]*>[\s\S]*?<\/buffs?>/gi, '')
       .replace(/<automaton\b[^>]*\/>/gi, '')
+      .replace(/<automaton\b[^>]*>[\s\S]*?<\/automaton>/gi, '')
   );
 }

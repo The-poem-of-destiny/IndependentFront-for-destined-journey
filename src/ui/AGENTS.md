@@ -396,6 +396,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   帧经 fx-ticker 合并，宿主不再挂 pointermove、不直接调 rAF（只挂 pointerenter / pointerleave）
 │   ├── fx-item-flight.ts            ← 🆕 [特效层] 获得物品消息出现时一道光沿弧线飞向侧栏背包按钮、按钮轻弹；
 │   │                                   闸门关 / 页面隐藏 / 目标不可见 / 已有一次在飞时整个跳过。只读 DOM、不碰数据
+│   ├── fx-item-flight-bus.ts        ← 🆕 [特效层] 原卡楼层 `use-floor-surface.ts` → 应用级 `FxItemFlight.vue` 跨树
+│   │                                   物品飞入通知总线（`emitFloorItemFlight` / `onFloorItemFlight`）
 │   ├── narrative-reveal.ts          ← 🆕 [特效层] 流式正文「墨迹洇开」纯状态机：只有新追加的尾巴成 chunk，
 │   │                                   各片拼接恒等于正文；单次至多 12 片、同时至多 48 片，420ms 后并回纯文本
 │   ├── narrative-names.ts           ← 🆕 [特效层] 「名字初次登场」纯判定：最长优先、每条至多 3 个、只活在本次会话
@@ -431,10 +433,10 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   📌 2026-11-25（审查 R8，`fix/save-tab-lock-import-delete`）：另导出 `findSavesLockedElsewhere` /
 │   │                                   `isSaveLockedElsewhere`，经 `navigator.locks.query()` 只读试探；删档、整库导入、清除所有数据
 │   │                                   （存档管理窗口与设置页数据分区）被别的标签页占用时拒绝，本标签页自持的锁不拦。
-│   │                                   🔴 内容包装包失败的整库回滚尚未经此试探（见 docs/known-issue.md）
+│   │                                   本地内容包装卸在同一事务中变更包记录、世界书、预设和存档选择
 │   │                                   📌 2026-11-27 更正（审查遗留 L2）：上一句作废 —— `stores/content-store.ts` 装 / 升 / 卸内容包的五个入口
 │   │                                   写入前经此试探，被别的标签页占用时返回 `saves_in_use`、零写入（提示常量 `PACK_SAVES_IN_USE_MESSAGE`）；
-│   │                                   `rollbackTo` 还原前复查，命中时仍整库还原，错误文案后追加 `PACK_ROLLBACK_SAVES_RESTORED_NOTICE`（提醒刷新那个标签页）
+│   │                                   事务回滚后复查，命中时在错误文案后追加 `PACK_ROLLBACK_SAVES_RESTORED_NOTICE`（提醒刷新那个标签页）
 │   ├── turn-failure.ts              ← 🆕 [2026-11-14 / GAME-05] 回合失败归类（auth/quota/rate_limit/network/
 │   │                                   server/rejected/config/unknown）与措辞的**唯一出处**；原文先
 │   │                                   `redactSecrets` 脱敏再截断（上游错误体可能回显密钥）。

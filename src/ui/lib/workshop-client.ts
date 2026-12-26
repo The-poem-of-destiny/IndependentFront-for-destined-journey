@@ -622,10 +622,12 @@ const cache = new Map<string, CacheRow>();
  * 这类并发是常态。没有去重就是两份 340 KB 同时在路上，且两边各自解析一遍。
  * 只挂**成功也失败**的同一个 Promise —— 失败不写缓存，所以下一次调用会真的重试。
  */
+let cacheGeneration = 0;
 const inflight = new Map<string, Promise<WorkshopResult<unknown>>>();
 
 /** 清空缓存与在飞记录。测试的 `beforeEach`、以及 UI 上的「强制刷新」都用它 */
 export function clearWorkshopCache(): void {
+  cacheGeneration++;
   cache.clear();
   inflight.clear();
 }
@@ -716,8 +718,14 @@ async function withCache<T>(
     }
   }
 
+  const generation = cacheGeneration;
   const task = (async (): Promise<WorkshopResult<T>> => {
     const result = await run();
+    if (generation !== cacheGeneration)
+      return {
+        ok: false,
+        error: { kind: 'cancelled', message: '工坊缓存已清理，请重试', url: '' },
+      };
     if (result.ok) writeCache(key, result.data, ttlMs);
     return result;
   })();
@@ -728,7 +736,7 @@ async function withCache<T>(
   try {
     return await task;
   } finally {
-    inflight.delete(key);
+    if (inflight.get(key) === task) inflight.delete(key);
   }
 }
 

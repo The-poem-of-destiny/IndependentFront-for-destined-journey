@@ -1,8 +1,15 @@
 import { scheduleApiRequest } from '../api/api-rpm-limiter';
+import {
+  formatControlledProxyError,
+  formatDirectTransportHint,
+  isHtmlResponse,
+  SPA_HTML_RESPONSE_ERROR,
+} from '../api/direct-transport';
 import { buildLlmRequest, createLlmStreamAccumulator, parseLlmResponse } from '../api/llm-adapter';
 import { directCacheUsage } from '../api/prompt-caching';
 import { postLlmRequest } from '../api/transport';
 import { hashMediaBytes } from '../assets/media-hash';
+import { filterNsfwMessages, nsfwEnabled } from '../content/nsfw-filter';
 import { providerMessages, type ProviderGroup } from './provider-messages';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { estimateTokens } from '../utils/token-estimate';
@@ -49,6 +56,44 @@ export type TurnTransport = ((
   plan?: (request: TurnRequest) => Promise<WirePlan>;
 };
 
+/** 仅提取受控 BFF 代理的白名单错误码与 Retry-After，绝不透出上游原始错误正文或凭据。 */
+async function formatSafeHttpFailure(response: Response): Promise<string> {
+  const status = response.status;
+  const retryRaw = response.headers.get('retry-after')?.trim();
+  const retrySec =
+    retryRaw && /^\d+$/.test(retryRaw) ? Math.max(1, Number.parseInt(retryRaw, 10)) : null;
+
+  let code: string | undefined;
+  const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
+  if (
+    (status === 401 ||
+      status === 403 ||
+      status === 413 ||
+      status === 429 ||
+      status === 502 ||
+      status === 503) &&
+    contentType.includes('application/json')
+  ) {
+    try {
+      const parsed = (await response.json()) as { code?: unknown };
+      if (typeof parsed?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(parsed.code)) {
+        code = parsed.code;
+      }
+    } catch {
+      // 非合法 JSON，退回仅按状态码提示
+    }
+  } else {
+    void response.body?.cancel().catch(() => undefined);
+  }
+
+  const proxyError = formatControlledProxyError(status, code, retrySec);
+  if (proxyError) return proxyError;
+  if (status === 429 && retrySec !== null) {
+    return `请求过于频繁，请稍后重试（HTTP 429，建议等待 ${retrySec} 秒）`;
+  }
+  return `模型请求失败（HTTP ${status}）`;
+}
+
 // 只透出本模块定义的报错。网络异常、上游错误体和解析器异常都可能回显凭据。
 export class TransportError extends Error {
   metrics?: Record<string, unknown>;
@@ -93,6 +138,11 @@ function actualSampling(body: JsonObject, protocol: LlmProtocol, outputBudget?: 
     const level = (config.thinkingConfig as JsonObject | undefined)?.thinkingLevel;
     if (typeof level === 'string' && /^(MINIMAL|LOW|MEDIUM|HIGH)$/u.test(level))
       params.reasoningEffort = level.toLowerCase();
+  }
+  if (protocol === 'anthropic-messages') {
+    const effort = (body.output_config as JsonObject | undefined)?.effort;
+    if (typeof effort === 'string' && /^(minimal|low|medium|high)$/u.test(effort))
+      params.reasoningEffort = effort;
   }
   return params;
 }
@@ -286,8 +336,9 @@ export function createTurnTransport(endpoint: ApiEndpoint): TurnTransport {
     throw new TransportError('该连接不支持对话生成');
 
   const build = (request: TurnRequest) => {
+    const safeMessages = filterNsfwMessages(request.messages, nsfwEnabled());
     const { messages, groups } = providerMessages(
-      request.messages,
+      safeMessages,
       protocol,
       request.legacySource ? '' : request.model,
     );
@@ -472,8 +523,11 @@ export function createTurnTransport(endpoint: ApiEndpoint): TurnTransport {
               signal: controller.signal,
             });
             if (!response.ok) {
+              throw new TransportError(await formatSafeHttpFailure(response));
+            }
+            if (isHtmlResponse(response)) {
               void response.body?.cancel().catch(() => undefined);
-              throw new TransportError(`模型请求失败（HTTP ${response.status}）`);
+              throw new TransportError(SPA_HTML_RESPONSE_ERROR);
             }
             if (!response.body) throw new TransportError('模型返回空正文');
             reader = response.body.getReader();
@@ -523,13 +577,17 @@ export function createTurnTransport(endpoint: ApiEndpoint): TurnTransport {
       return { raw: output?.text ?? result.fullText, metrics: { ...metrics(), sampling } };
     } catch (error) {
       if (signal.aborted) throw cancelled();
+      const directHint =
+        error instanceof TransportError || error instanceof OutputToolError
+          ? null
+          : formatDirectTransportHint(endpoint.baseUrl, error);
       const failure =
         error instanceof TransportError
           ? error
           : new TransportError(
               error instanceof OutputToolError
                 ? error.message
-                : '模型请求失败或响应流损坏，请检查连接和请求参数',
+                : (directHint ?? '模型请求失败或响应流损坏，请检查连接和请求参数'),
             );
       failure.metrics = metrics();
       throw failure;

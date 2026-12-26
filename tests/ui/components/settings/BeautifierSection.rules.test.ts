@@ -192,4 +192,19 @@ describe('BeautifierSection 导入规则（S-33）', () => {
     expect(store.upsertRules).toHaveBeenCalledTimes(1);
     expect(toast).toHaveBeenCalledWith('已导入 2 条规则', 'success');
   });
+
+  it('P1-7: 导入包含核心内置保留 ID（builtin-dialogue-card / builtin:item_info）时拒绝', async () => {
+    const wrapper = await mountSection();
+    await importFile(
+      wrapper,
+      JSON.stringify({ version: 1, rules: [rule('builtin-dialogue-card')] }),
+    );
+    expect(store.upsertRules).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('内置美化规则冲突'), 'error');
+
+    toast.mockClear();
+    await importFile(wrapper, JSON.stringify({ version: 1, rules: [rule('builtin:item_info')] }));
+    expect(store.upsertRules).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('内置美化规则冲突'), 'error');
+  });
 });

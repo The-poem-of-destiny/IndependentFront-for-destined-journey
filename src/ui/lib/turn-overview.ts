@@ -105,9 +105,13 @@ export function turnHero({ stat }: FloorData, filter: Filter, user?: string) {
   const mp = resource(hero.法力值);
   const sp = resource(hero.体力值);
   const stats = row(hero.属性);
-  const userName = text(user).trim();
+  const pickName = (candidate: unknown) => {
+    const raw = text(candidate);
+    const trimmed = raw.trim();
+    return trimmed && safeKey(trimmed) && !/^\{\{user\}\}$/i.test(trimmed) ? raw : '';
+  };
   return {
-    name: safeKey(userName) && !/^\{\{user\}\}$/i.test(userName) ? userName : '',
+    name: pickName(user) || pickName(hero.姓名),
     race: text(hero.种族),
     occupation: Array.isArray(hero.职业) ? hero.职业.map(text).filter(Boolean) : [],
     tierName: text(hero.生命层级),

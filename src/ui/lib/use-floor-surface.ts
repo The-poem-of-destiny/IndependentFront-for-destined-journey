@@ -17,6 +17,8 @@ import { usePluginRuntimeStore } from '../stores/plugin-runtime-store';
 import { useApiSourceStore } from '../stores/api-source-store';
 import { getContentRegistry } from '../stores/content-store';
 import { useNsfwText } from '../composables/useNsfwText';
+import { daypartOf } from './fx-game-state';
+import { emitFloorItemFlight } from './fx-item-flight-bus';
 import { buildSceneImageSeams, runFloorImagePrompt } from './scene-image-seams';
 import { provideFloorUI, type FloorUI } from './floor-ui';
 import { floorCharacters } from './floor-characters';
@@ -124,10 +126,11 @@ export function useFloorSurface(session: TurnControls) {
   provideFloorUI(floor);
   const scene = computed(() => floor.active && turnScene(floor.active.data, filter));
   watch(
-    () => floor.active,
-    (active) => {
+    () => [floor.active, floor.notes.workshopEntries, floor.notes.workshopEntriesVersion] as const,
+    ([active]) => {
       game.characters = active
-        ? floorCharacters(active, activeRole(floor.creation, floor.meta)).characters
+        ? floorCharacters(active, activeRole(floor.creation, floor.meta), undefined, floor.notes)
+            .characters
         : [];
     },
     { immediate: true, flush: 'sync' },
@@ -137,6 +140,7 @@ export function useFloorSurface(session: TurnControls) {
     (busy) => {
       game.isGenerating = busy;
     },
+    { immediate: true, flush: 'sync' },
   );
 
   async function loadMedia(saveId: string, current: () => boolean) {
@@ -204,19 +208,65 @@ export function useFloorSurface(session: TurnControls) {
       if (plugins.saveId === floor.saveId) floor.fill(text);
     },
   );
+  const floorInCombat = computed(() => {
+    const world = row(floor.stat.世界);
+    const combat = row(floor.stat.战斗);
+    if (combat.进行中 === true || world.战斗中 === true) return true;
+    if (typeof world.状态 === 'string' && world.状态.includes('战斗')) return true;
+    const latest = floor.view?.history[floor.view.history.length - 1];
+    return Boolean(latest?.presentation?.notices?.some((notice) => notice.type === 'combat'));
+  });
+
   watch(
-    () => scene.value?.location,
-    async (location) => {
+    [() => scene.value?.location, () => scene.value?.time?.hour, floorInCombat],
+    async ([location, , inCombat]) => {
       if (!location || settings.audioSceneAutoPlay === false) return;
+      const dp = daypartOf(scene.value?.time);
+      const variant = dp === 'night' || dp === 'dusk' ? 'B' : 'A';
       try {
         await audio.init();
         if (location === scene.value?.location && floor.saveId)
-          await audio.playByScene({ location, characters: scene.value.people.map((p) => p.name) });
+          await audio.playByScene({
+            location,
+            characters: scene.value.people.map((p) => p.name),
+            variant,
+            ...(inCombat ? { situations: ['战斗'] } : {}),
+          });
       } catch {
         ui.toast('场景音乐未能载入', 'warning');
       }
     },
+    { immediate: true },
   );
+  let lastFlightSaveId = floor.saveId;
+  let seenFlightIds = new Set<string>((floor.view?.history ?? []).map((entry) => entry.id));
+
+  watch(
+    () => [floor.saveId, floor.view?.history ?? [], floor.view?.history.length ?? 0] as const,
+    ([saveId, history]) => {
+      if (!saveId || saveId !== lastFlightSaveId) {
+        lastFlightSaveId = saveId;
+        seenFlightIds = new Set(history.map((entry) => entry.id));
+        return;
+      }
+      // 分支切换/回退时历史长度缩短或未增长，仅重新记账不起飞
+      if (history.length <= seenFlightIds.size) {
+        seenFlightIds = new Set(history.map((entry) => entry.id));
+        return;
+      }
+      let gained = false;
+      for (const entry of history) {
+        if (seenFlightIds.has(entry.id)) continue;
+        seenFlightIds.add(entry.id);
+        if (entry.presentation?.notices?.some((notice) => notice.type === 'item_gen')) {
+          gained = true;
+        }
+      }
+      if (gained) emitFloorItemFlight();
+    },
+    { flush: 'post' },
+  );
+
   onBeforeUnmount(() => {
     game.closeModal();
     game.characters = [];

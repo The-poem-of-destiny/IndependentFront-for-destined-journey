@@ -239,6 +239,36 @@ export function fromEpochMinutes(em: number, era: string = NEUTRAL_ERA): GameTim
   };
 }
 
+const GREGORIAN_EPOCH_MS = Date.UTC(GAME_EPOCH_YEAR, 0, 1, 0, 0, 0, 0);
+
+/**
+ * 原卡公历 GameTime → 分钟时间戳（按真实公历大小月与闰年换算，避免 31 日与下月 1 日撞车）。
+ */
+export function toGregorianEpochMinutes(time: GameTime): number {
+  const date = new Date(0);
+  date.setUTCFullYear(time.year, time.month - 1, time.day);
+  date.setUTCHours(time.hour, time.minute, 0, 0);
+  return Math.floor((date.getTime() - GREGORIAN_EPOCH_MS) / 60000);
+}
+
+/**
+ * 原卡公历分钟时间戳 → GameTime。
+ */
+export function fromGregorianEpochMinutes(em: number, era: string = NEUTRAL_ERA): GameTime {
+  const date = new Date(GREGORIAN_EPOCH_MS + em * 60000);
+  const utcDay = date.getUTCDay();
+  const weekday = utcDay === 0 ? 7 : utcDay;
+  return {
+    era,
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+    weekday,
+    hour: date.getUTCHours(),
+    minute: date.getUTCMinutes(),
+  };
+}
+
 // ========== 时间比较 ==========
 
 /** a 是否在 b 之前 */

@@ -1,5 +1,6 @@
 /* ===== Jade Conservatory (翡翠温室) — jade-framed herbarium cabinet ===== */
 [data-theme='forest'] {
+  color-scheme: light;
   --theme-window-bg: #e5e6dc;
   --theme-window-border: #91a293;
   --theme-content-bg: #f2eee3;
@@ -52,6 +53,15 @@
   --theme-currency-gold: #957027;
   --theme-currency-silver: #6f7d76;
   --theme-currency-copper: #9b6548;
+
+  --theme-tag-present-bg: rgba(63, 117, 84, 0.12);
+  --theme-tag-present-text: #2f5e42;
+  --theme-tag-contract-bg: rgba(183, 91, 123, 0.12);
+  --theme-tag-contract-text: #8d3d5a;
+
+  --theme-ascension-element: rgba(75, 114, 168, 0.1);
+  --theme-ascension-power: rgba(164, 123, 40, 0.1);
+  --theme-ascension-law: rgba(123, 95, 161, 0.1);
 
   --theme-shadow-sm: 0 2px 4px rgba(50, 66, 53, 0.1);
   --theme-shadow-md: 0 3px 8px rgba(50, 66, 53, 0.13);

@@ -298,6 +298,24 @@ describe('worldbook-store', () => {
     await expect(store.resetToDefaults()).resolves.toBe(2);
   });
 
+  it('P2-9: resetToDefaults 保留创意工坊书，不撕裂工坊三表一致性', async () => {
+    const store = useWorldBookStore();
+    await store.init();
+    await store.upsertBook(makeBook('my-own', 1));
+    await store.upsertBook({
+      ...makeBook('workshop:p1', 2, false),
+      partition: 'creative_workshop',
+    });
+    builtInBooks.value = [makeBook('world_setting', 3, true)];
+
+    await store.resetToDefaults();
+
+    expect(store.getBook('my-own')).toBeUndefined();
+    expect(store.getBook('world_setting')).toBeDefined();
+    expect(store.getBook('workshop:p1')).toBeDefined();
+    expect(await getDatabase().worldBooks.get('workshop:p1')).toBeDefined();
+  });
+
   // ── uniqueBookId（S-21）────────────────────────────────
   it('uniqueBookId 生成可读 slug，被占用时追加序号，绝不与已有书撞 id', async () => {
     const store = useWorldBookStore();

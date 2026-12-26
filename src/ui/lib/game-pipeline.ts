@@ -1,6 +1,7 @@
 import { filterNsfwBooks, nsfwEnabled } from '@engine/content/nsfw-filter';
 import { effectiveMaxRating } from '@engine/image/image-prompt';
 import { invalidateDirectContext } from '@engine/prompts/direct-context-session';
+import { hydrateMissingFixedLore } from '@engine/prompts/story-context-v2';
 import { isDirectMode } from '@engine/story/generation-mode';
 import type { StatePatch, StateUpdateRecord } from '@engine/types/types';
 import { withSaveWriteLock } from '@engine/state/state-write-queue';
@@ -92,7 +93,11 @@ import {
   type StagedStreamingStory,
 } from '@engine/story/story-output';
 import { loadWorldBooksWithFallback } from '@engine/content/builtin-worldbooks';
-import { getActivePackPayload, subscribePackRuntime } from '@engine/content/pack-runtime';
+import {
+  getActivePackPayload,
+  isProtectedContentInstalled,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
 import { useContentStore } from '../stores/content-store';
 import { filterBooksByEnabledEntries } from '@engine/content/worldbook-loader';
 import { buildStatData } from '@engine/character/stat-projection';
@@ -611,6 +616,9 @@ export class GamePipeline {
     //    不同的解析结果（一侧吃默认层 model、另一侧裸读覆写）。
     agentDefaults: Record<string, Record<string, unknown>>;
   } | null = null;
+  /** 本轮用于落库冻结的角色定义（已按受保护规则脱敏，不直接复用含明文 lore 的 forModel）。 */
+  private currentTurnFreezeDefinitions: import('@engine/types/types-character').CharacterDefinition[] =
+    [];
   /** 步5: 本轮共享 context 引用 — pre_check 剧情导演区块注入 / post_check 年度大纲检测需要 */
   private currentContext: AgentContext | null = null;
   /** 步5: 剧情异步落库任务（preCheckPlot/postCheckPlot），run() 末尾统一 await 避免 refreshFromDb 读到中间态 */
@@ -915,12 +923,12 @@ export class GamePipeline {
         storyTurnSource(turn),
       );
       for (const warning of warnings) this.notify(warning, 'warning');
-      await manager.initializeCharacterDefinitions(context.characterDefinitions ?? []);
+      await manager.initializeCharacterDefinitions(this.currentTurnFreezeDefinitions);
     });
     await auxiliary('剧情收尾', () => this.commitPlotThreadTurnIfAny());
     await auxiliary('随机事件收尾', () => manager.syncRandomEventsForTurn());
     await auxiliary('回合快照', () => manager.advanceTurn());
-    // 🧩 本楼已接纳：清掉本回合消费过的插件待告知条目（锁外调用，失败不致命）
+    // 🧩 本楼已接纳：清掉本回合消费过的插件待告知条目并同步修订本回合快照（锁外调用，失败不致命）
     await this.clearConsumedPluginNotes();
     // 收尾已完成；此后的记忆摘要是可选的尽力而为，取消/切档在这里才生效
     if (!this.isRunCurrent(controller)) return;
@@ -1259,12 +1267,21 @@ export class GamePipeline {
         nsfwEnabled: nsfwOn,
       });
       context.characterDefinitions = definitions.forModel;
+      this.currentTurnFreezeDefinitions = definitions.toFreeze;
       await createStateManager(this.saveId).initializeCharacterDefinitions(
         definitions.toFreeze,
         () => this.isRunCurrent(controller),
       );
       const { getCharacters, getDatabase } = await import('@engine/persistence/database');
       context.characters = await getCharacters(this.saveId);
+      // 在共享 AgentContext 上统一按开局元数据补建缺失的受保护 fixedLore，
+      // 让 story / direct_main / entity_gen 及 EJS lore.get 共享同一份补建结果（含本地单书环境）。
+      const playerCharacter = context.characters.find((c) => c.type === 'player');
+      context.fixedLore = hydrateMissingFixedLore(context.fixedLore, worldBooks, {
+        characterName: playerCharacter?.name ?? metadata?.characterName,
+        userName: metadata?.userName ?? playerCharacter?.name,
+        agentId: isDirectMode(this.generationMode) ? 'direct_main' : 'story',
+      });
       if (isDirectMode(this.generationMode))
         context.characters = projectDirectCombatCharacters(
           context.characters,
@@ -1458,7 +1475,7 @@ export class GamePipeline {
         for (const warning of warnings) this.notify(warning, 'warning');
       }
       await createStateManager(this.saveId).initializeCharacterDefinitions(
-        context.characterDefinitions,
+        this.currentTurnFreezeDefinitions,
         () => this.isRunCurrent(controller),
       );
 
@@ -1478,7 +1495,7 @@ export class GamePipeline {
         console.error('[GamePipeline] advanceTurn 失败（已提交副作用不会自动撤销）:', err);
         throw err;
       }
-      // 🧩 回合已推进：清掉本回合消费过的插件待告知条目（锁外调用，失败不致命）
+      // 🧩 回合已推进：清掉本回合消费过的插件待告知条目并同步修订当前回合快照，防止回退快照后复活重注
       await this.clearConsumedPluginNotes();
 
       // CTX-03：前台只等待已接纳回合的必要记忆写入（摘要 + 简要归档 + 待细化重试记录）；
@@ -1617,6 +1634,8 @@ export class GamePipeline {
     if (turnNo === null) return;
     try {
       await clearPluginNotesForTurn(this.saveId, turnNo);
+      // 同步修订刚落盘的本回合快照，确保回退至本回合时已消费的 pluginNotes 不会复活重复注入。
+      await createStateManager(this.saveId).amendCurrentTurnSnapshot();
     } catch (err) {
       console.warn('[GamePipeline] 插件待告知条目清理失败（下一回合可能重复告知）:', err);
     }
@@ -2480,6 +2499,7 @@ export class GamePipeline {
         saveId,
         timeout: agentId === 'item_gen' ? 300000 : undefined, // 300s；其余 agent 沿用 endpoint.timeout
         maxRetries: chainCfg?.maxRetries ?? 1,
+        protectedContent: isProtectedContentInstalled(),
       });
       const label = AGENT_LABELS[agentId] ?? agentId;
       const record = (
@@ -4441,7 +4461,6 @@ export class GamePipeline {
       const memory = await summarizeAndSave({
         saveId: this.saveId,
         agentRawOutput: result.rawResponse || '',
-        gameTimeRange: this.currentContext?.gameTime ? { start: '未知', end: '未知' } : undefined,
         embeddingEndpoint,
         onEmbeddingRequest: embeddingEndpoint
           ? (trace: EmbeddingRequestTrace) =>

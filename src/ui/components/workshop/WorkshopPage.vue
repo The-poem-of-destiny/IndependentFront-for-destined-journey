@@ -17,7 +17,13 @@
  *
  * 「哪些工坊项目在这个存档里启用」是另一条轴（P1-5，捏人页 + 每存档面板），不在这里。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import {
+  getActivePackPayload,
+  isProtectedContentInstalled,
+  subscribePackRuntime,
+} from '@engine/content/pack-runtime';
+import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 import type { WorkshopProject } from '@engine/types/types';
 import type { InstallConflict, WorkshopProjectMeta } from '@engine/workshop/workshop-types';
 import type { WorkshopUpdateDiff } from '@engine/workshop/workshop-diff';
@@ -59,6 +65,24 @@ const social = useWorkshopSocialStore();
  * 都会离开本页。
  */
 const workshopConfigured = ref(isWorkshopConfigured());
+const webPreviewLocked = computed(() => isWebPreviewLocked());
+const packLocked = ref(isProtectedContentInstalled() && !getActivePackPayload());
+
+const unsubscribePackRuntime = subscribePackRuntime(() => {
+  workshopConfigured.value = isWorkshopConfigured();
+  packLocked.value = isProtectedContentInstalled() && !getActivePackPayload();
+  if (!workshopConfigured.value || packLocked.value) {
+    browseOpen.value = false;
+    detailOpen.value = false;
+    submitOpen.value = false;
+    adminOpen.value = false;
+    pending.value = null;
+  }
+});
+
+onBeforeUnmount(() => {
+  unsubscribePackRuntime();
+});
 
 function loadInstalled() {
   workshop.init().catch(() => {
@@ -68,9 +92,18 @@ function loadInstalled() {
 
 onMounted(() => {
   workshopConfigured.value = isWorkshopConfigured();
+  packLocked.value = isProtectedContentInstalled() && !getActivePackPayload();
   loadInstalled();
-  if (workshopConfigured.value) social.init();
+  if (workshopConfigured.value && !webPreviewLocked.value) social.init();
 });
+
+function openBrowse(): void {
+  if (webPreviewLocked.value) {
+    notifyWebPreviewClosed();
+    return;
+  }
+  browseOpen.value = true;
+}
 
 const projects = computed<WorkshopProject[]>(() => workshop.projects);
 
@@ -392,7 +425,11 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
         公开引擎默认不带社区源地址。这里是**空态**不是错误：没配置不是坏了，
         只是这个引擎实例还没有被指向任何一个社区。下方已装列表照常渲染。
       -->
-      <p v-if="!workshopConfigured" class="wk-unconfigured">
+      <p v-if="webPreviewLocked" class="wk-unconfigured" data-testid="workshop-preview-locked">
+        当前为公开预览模式，创意工坊浏览、安装与社区登录已关闭。
+      </p>
+
+      <p v-else-if="!workshopConfigured" class="wk-unconfigured">
         当前没有配置社区源，无法浏览或安装工坊项目。<br />
         社区源由内容包提供。导入已配置社区源的内容包后即可浏览。
       </p>
@@ -408,7 +445,7 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
         左：身份（登录 / 头像 + 登出）。右：动作，「浏览工坊」作为主动作排在最后
         （视线终点，也是最常按的那个）。
       -->
-      <section v-if="workshopConfigured" class="wk-actionbar">
+      <section v-if="workshopConfigured && !webPreviewLocked" class="wk-actionbar">
         <div class="wk-actionbar-identity">
           <!-- ═══ 登录位（P3c） ═══ -->
           <div v-if="social.isLoggedIn" class="wk-account">
@@ -446,8 +483,8 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
           <AppButton
             variant="primary"
             size="sm"
-            :disabled="!workshop.ready"
-            @click="browseOpen = true"
+            :disabled="!workshop.ready || webPreviewLocked"
+            @click="openBrowse"
             >浏览工坊</AppButton
           >
         </div>

@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { isIP } from 'node:net';
+import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { chatRoutes } from './routes/chat';
@@ -7,7 +8,7 @@ import { embeddingsRoutes } from './routes/embeddings';
 import { modelsRoutes } from './routes/models';
 import { imageRoutes } from './routes/image';
 import { createContentWriteRoutes } from './routes/content';
-import { contentPackRoutes } from './routes/content-pack';
+import { createContentPackRoutes } from './routes/content-pack';
 import { playtestRoutes } from './routes/playtest';
 import { llmRoutes } from './routes/llm';
 import { rerankRoutes } from './routes/rerank';
@@ -15,8 +16,17 @@ import { bindProxyForwardPolicy } from './routes/proxy';
 import { PROXY_AUTH_HEADER, type ProxyAuthVerifier } from './security/proxy-auth';
 import type { ProxyRateLimiter } from './security/rate-limiter';
 import type { SsrfLookupFn } from './security/ssrf-guard';
-import { createCanaryRecorder, createPluginRoutes, isPluginCanaryPath } from './routes/plugins';
-import { createCanaryStore } from './plugin-canary';
+import {
+  createCanaryRecorder,
+  createPluginRoutes,
+  isPluginCanaryPath,
+  type PluginRoutesOptions,
+} from './routes/plugins';
+import {
+  CANARY_DEFAULT_MAX_NONCES_PER_BUCKET,
+  CANARY_PUBLIC_MAX_NONCES,
+  createCanaryStore,
+} from './plugin-canary';
 import type { CanaryStore } from './plugin-canary';
 import { resolvePluginsDir } from './plugin-dir';
 import type { ResolvePluginsDirResult } from './plugin-dir';
@@ -58,6 +68,12 @@ export interface BffAppOptions {
   proxyMaxBodyBytes?: number;
   /** 公网转发上游建连 / 响应超时（ms）。 */
   proxyUpstreamTimeoutMs?: number;
+  /**
+   * 是否采信反向代理转发头（`X-Forwarded-For` / `X-Real-IP`）作为限流主体 IP：
+   * - 默认 `false`（或由 `TRUST_PROXY` 环境变量显式开启），仅使用真实 socket 对端地址，防伪造头绕过限流；
+   * - `true` 或正整数 `n` 表示可信反代跳数（取 `X-Forwarded-For` 右侧第 `n` 个地址而非客户端可控首段）。
+   */
+  trustProxy?: boolean | number;
   /** 测试注入用自定义 DNS 解析函数（仅公网模式生效）。 */
   ssrfLookup?: SsrfLookupFn;
   /**
@@ -76,11 +92,12 @@ export interface BffAppOptions {
 interface BffRouteEntry {
   readonly prefix: string;
   readonly isProxy?: boolean;
-  readonly create: (options: {
-    contentDir: string | null;
-    pluginsDir: ResolvePluginsDirResult;
-    canaryStore: CanaryStore;
-  }) => Hono;
+  readonly create: (
+    options: PluginRoutesOptions & {
+      contentDir: string | null;
+      publicDeployMode: boolean;
+    },
+  ) => Hono;
 }
 
 /**
@@ -99,7 +116,10 @@ const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
   { prefix: '/api/rerank', isProxy: true, create: () => rerankRoutes },
   { prefix: '/api/models', isProxy: true, create: () => modelsRoutes },
   { prefix: '/api/image', isProxy: true, create: () => imageRoutes },
-  { prefix: '/api/content-pack', create: () => contentPackRoutes },
+  {
+    prefix: '/api/content-pack',
+    create: ({ publicDeployMode }) => createContentPackRoutes({ publicDeployMode }),
+  },
   { prefix: '/api/playtest', create: () => playtestRoutes },
   {
     prefix: '/api/worldbooks',
@@ -112,7 +132,7 @@ const BFF_ROUTE_TABLE: readonly BffRouteEntry[] = [
   },
   {
     prefix: '/api/plugins',
-    create: ({ pluginsDir, canaryStore }) => createPluginRoutes({ pluginsDir, canaryStore }),
+    create: createPluginRoutes,
   },
 ];
 
@@ -163,14 +183,35 @@ function isOriginAllowed(
   return origin === requestOrigin;
 }
 
-function extractClientIp(headers: Headers): string {
-  const forwarded = headers.get('x-forwarded-for');
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+/** BFF 直接装配与独立 Web 服务配置共用，非法或缺省值不信任代理。 */
+export function resolveTrustedProxyHops(option: boolean | number | string | undefined): number {
+  const raw = typeof option === 'string' ? option.trim().toLowerCase() : option;
+  if (raw === true || raw === 'true') return 1;
+  const count = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+function extractPeerAddress(env: unknown): string | null {
+  const remote = (env as { incoming?: { socket?: { remoteAddress?: unknown } } } | undefined)
+    ?.incoming?.socket?.remoteAddress;
+  if (typeof remote === 'string' && remote.trim()) return remote.trim();
+  return null;
+}
+
+function extractClientIp(headers: Headers, env: unknown, trustedProxyHops: number): string {
+  if (trustedProxyHops > 0) {
+    const forwarded = headers.get('x-forwarded-for');
+    if (forwarded) {
+      const parts = forwarded.split(',');
+      const address = parts[parts.length - trustedProxyHops]?.trim();
+      // 缺失可信跳数时退回对端地址，不向左取客户端自行提供的头。
+      if (address && isIP(address)) return address;
+    } else if (trustedProxyHops === 1) {
+      const realIp = headers.get('x-real-ip')?.trim();
+      if (realIp && isIP(realIp)) return realIp;
+    }
   }
-  const realIp = headers.get('x-real-ip')?.trim();
-  return realIp || 'unknown';
+  return extractPeerAddress(env) ?? 'direct';
 }
 
 function wrapBodyWithRelease(res: Response, release: () => void): Response {
@@ -218,12 +259,21 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         message: '公网模式已禁用服务器本地插件目录',
       }
     : (options.pluginsDir ?? resolvePluginsDir(process.env, process.cwd()));
-  const canaryStore = options.canaryStore ?? createCanaryStore();
+  const canaryStore =
+    options.canaryStore ??
+    (publicDeployMode
+      ? createCanaryStore({
+          maxNonces: CANARY_PUBLIC_MAX_NONCES,
+          maxNoncesPerBucket: CANARY_DEFAULT_MAX_NONCES_PER_BUCKET,
+        })
+      : createCanaryStore());
   // 公网默认关闭兜底转发，必须显式启用
   const proxyEnabled = options.proxyEnabled ?? !publicDeployMode;
   const corsAllowedOrigins =
     options.corsAllowedOrigins ?? (publicDeployMode ? ([] as readonly string[]) : '*');
 
+  const trustedProxyHops = resolveTrustedProxyHops(options.trustProxy ?? process.env.TRUST_PROXY);
+  const clientIp = (c: Context) => extractClientIp(c.req.raw.headers, c.env, trustedProxyHops);
   const app = new Hono();
 
   // 🔴 金丝雀记录器必须是第一个中间件（插件设计 §4.8）：探针帧发来的请求带
@@ -308,7 +358,7 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         );
       }
 
-      let subjectKey = `ip:${extractClientIp(c.req.raw.headers)}`;
+      let subjectKey = `ip:${clientIp(c)}`;
       if (options.proxyAuth) {
         const authResult = await options.proxyAuth(c.req.header(PROXY_AUTH_HEADER));
         if (!authResult.ok) {
@@ -341,17 +391,21 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
         release = decision.release;
       }
 
-      if (publicDeployMode) {
-        bindProxyForwardPolicy(c.req.raw, {
-          publicDeployMode: true,
-          upstreamTimeoutMs: options.proxyUpstreamTimeoutMs,
-          lookupFn: options.ssrfLookup,
-        });
-      }
-
       let handedOffToBody = false;
       try {
-        await proxyBodyLimit(c, next);
+        // 🔴 策略必须在 proxyBodyLimit 放行后的 next 回调内绑定到最终的 c.req.raw：
+        //    hono/body-limit 遇到 Transfer-Encoding: chunked 或无 Content-Length 时会重建
+        //    c.req.raw = new Request(...)，在它之前写入 WeakMap 会导致下游 forward() 丢失公网策略。
+        await proxyBodyLimit(c, async () => {
+          if (publicDeployMode) {
+            bindProxyForwardPolicy(c.req.raw, {
+              publicDeployMode: true,
+              upstreamTimeoutMs: options.proxyUpstreamTimeoutMs,
+              lookupFn: options.ssrfLookup,
+            });
+          }
+          await next();
+        });
         if (release && c.res) {
           c.res = wrapBodyWithRelease(c.res, release);
           handedOffToBody = true;
@@ -363,7 +417,10 @@ export function buildHonoApp(options: BffAppOptions = {}): Hono {
   }
 
   for (const entry of BFF_ROUTE_TABLE) {
-    app.route(entry.prefix, entry.create({ contentDir, pluginsDir, canaryStore }));
+    app.route(
+      entry.prefix,
+      entry.create({ contentDir, pluginsDir, canaryStore, publicDeployMode, clientIp }),
+    );
   }
 
   return app;

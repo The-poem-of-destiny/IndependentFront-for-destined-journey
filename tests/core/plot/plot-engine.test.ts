@@ -877,6 +877,44 @@ describe('postCheckPlot', () => {
     expect(result.outlineUpdated).toBe(false);
     expect(updateOutlineVersion).not.toHaveBeenCalled();
   });
+
+  it('世界线变动级联传播到子事件时应通过 savePlotEvents 持久化全部受影响子事件', async () => {
+    const parent = makeEvent({
+      id: 'evt-parent',
+      title: '王都政变',
+      status: 'active',
+      childrenIds: ['evt-child'],
+    });
+    const child = makeEvent({
+      id: 'evt-child',
+      title: '边境动荡',
+      parentId: 'evt-parent',
+      status: 'pending',
+      worldLineChanged: false,
+    });
+    vi.mocked(getPlotEvents).mockResolvedValue([parent, child]);
+    vi.mocked(savePlotEvent).mockResolvedValue('evt-parent');
+    vi.mocked(savePlotEvents).mockResolvedValue(undefined);
+    vi.mocked(getActiveOutline).mockResolvedValue(undefined);
+
+    const agentOutput = JSON.stringify({
+      worldLineChanged: true,
+      changeLevel: 'major',
+      outlineChanges: { action: 'none', changes: '' },
+      eventUpdates: [
+        {
+          title: '王都政变',
+          action: 'update',
+          changes: { description: '政变提前', worldLineChanged: true },
+        },
+      ],
+      newChildEvents: [],
+    });
+
+    await postCheckPlot('save-1', agentOutput);
+    expect(child.worldLineChanged).toBe(true);
+    expect(savePlotEvents).toHaveBeenCalledWith([child]);
+  });
 });
 
 // ====================================================================

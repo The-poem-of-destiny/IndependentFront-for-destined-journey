@@ -164,6 +164,83 @@ describe('Story lore selection', () => {
     expect(result.diagnostics.candidateKeys).toEqual([uid('current')]);
   });
 
+  it('P1-2: 无 extra.lore.section 的 constant=false 工坊关键词条目按关键词触发进候选，不退化为固定/必选全量注入', async () => {
+    const workshopBook: WorldBook = {
+      id: 'workshop:p1',
+      name: '工坊扩展',
+      partition: 'creative_workshop',
+      builtIn: false,
+      entries: [
+        {
+          uid: 'workshop.p1:creative_workshop/kw_static',
+          name: '关键词静态条目',
+          content: '湖畔秘密设定',
+          enabled: true,
+          order: 10,
+          position: 4,
+          key: ['/湖畔.*秘密/'],
+          keysecondary: ['船'],
+          selectiveLogic: 0,
+          extra: {
+            lore: { audiences: ['story', 'lore_select'] },
+            workshop: {
+              projectId: 'p1',
+              projectName: '工坊扩展',
+              sourceUid: 1,
+              sourceComment: '关键词静态条目',
+              constant: false,
+              sourceHash: 'h1',
+            },
+          },
+        },
+        {
+          uid: 'workshop.p1:creative_workshop/kw_dynamic',
+          name: '关键词动态条目',
+          content: '<% var x = 1; %>动态湖畔',
+          enabled: true,
+          order: 20,
+          position: 4,
+          key: ['湖畔'],
+          keysecondary: [],
+          selectiveLogic: 0,
+          extra: {
+            lore: { audiences: ['story', 'lore_select'] },
+            workshop: {
+              projectId: 'p1',
+              projectName: '工坊扩展',
+              sourceUid: 2,
+              sourceComment: '关键词动态条目',
+              constant: false,
+              sourceHash: 'h2',
+            },
+          },
+        },
+      ],
+    };
+
+    const miss = await selectStoryLore([workshopBook], context('在城里散步'), undefined, {
+      mode: 'local',
+    });
+    expect(miss.zones[1]).toEqual([]);
+    expect(miss.diagnostics.requiredKeys).toEqual([]);
+    expect(miss.diagnostics.candidateKeys).toEqual([]);
+
+    const hit = await selectStoryLore(
+      [workshopBook],
+      context('前往湖畔的秘密渡口乘船'),
+      undefined,
+      {
+        mode: 'local',
+      },
+    );
+    expect(hit.zones[1]).toEqual([]);
+    expect(hit.diagnostics.requiredKeys).toEqual([]);
+    expect(hit.diagnostics.candidateKeys).toEqual([
+      'workshop.p1:creative_workshop/kw_static',
+      'workshop.p1:creative_workshop/kw_dynamic',
+    ]);
+  });
+
   it.each([
     ['realm central province-city', 'realm', true],
     ['realm-city-port district', 'port', true],

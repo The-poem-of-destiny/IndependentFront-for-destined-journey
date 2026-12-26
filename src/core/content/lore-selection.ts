@@ -6,7 +6,7 @@ import {
   loreEntrySection,
   type RoutedLoreEntry,
 } from './lore-routing';
-import { hasDynamic } from './worldbook-loader';
+import { hasDynamic, matchKeyword } from './worldbook-loader';
 import { splitLocationSegments } from '../map/map-index';
 import { hashContentDeterministic } from './content-source';
 import { withoutLoreKeyDates } from './lore-key-dates';
@@ -142,25 +142,40 @@ export async function selectStoryLore(
     required: RoutedLoreEntry[] = [],
     candidates: RoutedLoreEntry[] = [],
     extra: RoutedLoreEntry[] = [];
+  const isWorkshopKeywordEntry = (r: RoutedLoreEntry) =>
+    !loreEntrySection(r.book, r.entry) &&
+    r.entry.extra?.workshop?.constant === false &&
+    r.entry.key.length > 0;
   const section = (r: RoutedLoreEntry) =>
-    loreEntrySection(r.book, r.entry) ?? (hasDynamic(r.entry.content) ? 'turn' : 'fixed');
+    loreEntrySection(r.book, r.entry) ??
+    (isWorkshopKeywordEntry(r) || hasDynamic(r.entry.content) ? 'turn' : 'fixed');
   for (const r of allowed) {
     const meta = r.entry.extra?.lore;
     const activation = meta?.activation;
     const locationMatch = locationPathMatches(regionPath, activation?.locations);
-    const match =
-      !!activation?.readWhen ||
-      !activation ||
-      (!activation.locations?.length &&
-        !activation.characters?.length &&
-        !activation.keywords?.length) ||
-      locationMatch ||
-      activation.characters?.some((n) => present.includes(n)) ||
-      activation.keywords?.some((k) => k !== '' && text.includes(k));
+    const workshopKeywordOnly = isWorkshopKeywordEntry(r);
+    const match = workshopKeywordOnly
+      ? matchKeyword(r.entry, text) ||
+        (!!activation &&
+          (!!activation.readWhen ||
+            locationMatch ||
+            Boolean(activation.characters?.some((n) => present.includes(n))) ||
+            Boolean(activation.keywords?.some((k) => k !== '' && text.includes(k)))))
+      : !!activation?.readWhen ||
+        !activation ||
+        (!activation.locations?.length &&
+          !activation.characters?.length &&
+          !activation.keywords?.length) ||
+        locationMatch ||
+        activation.characters?.some((n) => present.includes(n)) ||
+        activation.keywords?.some((k) => k !== '' && text.includes(k));
     if (section(r) === 'fixed') fixed.push(r);
     else if (section(r) === 'region') {
       if (locationMatch) region.push(r);
       else if (match) candidates.push(r);
+      else extra.push(r);
+    } else if (workshopKeywordOnly) {
+      if (match) (meta?.required ? required : candidates).push(r);
       else extra.push(r);
     } else if (hasDynamic(r.entry.content) && !loreEntrySection(r.book, r.entry)) required.push(r);
     else if (match) (meta?.required ? required : candidates).push(r);

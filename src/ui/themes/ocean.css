@@ -1,5 +1,6 @@
 /* ===== Abyssal Cathedral (深海圣堂) — 深海石材与冷光海玻璃 ===== */
 [data-theme='ocean'] {
+  color-scheme: dark;
   --theme-window-bg: #07131b;
   --theme-window-border: #254757;
   --theme-content-bg: #050d14;

@@ -36,7 +36,12 @@
         <span>全部禁用</span>
       </button>
       <span v-if="readonly" class="builtin-notice"
-        ><i class="fa-solid fa-lock" aria-hidden="true"></i> 内置世界书 · 只读</span
+        ><i class="fa-solid fa-lock" aria-hidden="true"></i>
+        {{
+          book.partition === 'creative_workshop' || book.id.startsWith('workshop:')
+            ? '创意工坊世界书 · 只读'
+            : '内置世界书 · 只读'
+        }}</span
       >
     </div>
 
@@ -416,9 +421,19 @@ const inStory = (list: readonly string[]) => list.some((id) => storyRoutes.has(i
 const storyCount = computed(
   () => entries.value.filter((e) => inStory(loreEntryAudiences(props.book, e))).length,
 );
+function defaultCardAudiences(): string[] {
+  return props.book.partition === 'character'
+    ? ['story', 'direct_main', 'entity_gen']
+    : ['story', 'direct_main'];
+}
 function storyAudience(list: readonly string[], enabled: boolean) {
   if (!enabled) return list.filter((id) => !storyRoutes.has(id));
-  return inStory(list) ? [...list] : [...list, 'story'];
+  if (inStory(list)) return [...list];
+  const next = [...list];
+  for (const id of defaultCardAudiences()) {
+    if (!next.includes(id)) next.push(id);
+  }
+  return next;
 }
 function toggleStoryBook() {
   const enabled = storyCount.value < entries.value.length;
@@ -513,10 +528,10 @@ function addEntry() {
         audiences: cardSettings.value
           ? entries.value.length && !storyCount.value
             ? []
-            : ['story']
+            : defaultCardAudiences()
           : bookAudiences.value.length > 0
             ? [...bookAudiences.value]
-            : ['story'],
+            : ['story', 'direct_main'],
       },
     },
   };

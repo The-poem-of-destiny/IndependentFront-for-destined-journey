@@ -17,7 +17,8 @@ export type EventState = {
   disabled?: boolean;
 };
 
-export function floorEventDay(time: GameTime) {
+export function floorEventDay(time: GameTime | null) {
+  if (!time) return;
   const date = cardDay(time.year, time.month, time.day);
   if (date.getUTCMonth() !== time.month - 1) return;
   return (date.getTime() - Date.UTC(GAME_EPOCH_YEAR, 0, 1)) / 86400000;

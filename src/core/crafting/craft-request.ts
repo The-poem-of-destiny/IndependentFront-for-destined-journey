@@ -42,6 +42,7 @@ import type {
   QualityLevel,
 } from '../types/types';
 import { determineAdvantage } from './craft-dc';
+import { generateDCModifier } from './craft-quality';
 
 /**
  * 这次检定要掷几颗 d20。
@@ -91,13 +92,17 @@ export function buildCraftRequest(
   args: CraftToolArgs,
   dice: CraftDiceTape,
 ): CraftActionRequest {
-  const materials: CraftMaterial[] = (args.materials ?? []).map((m, i) => ({
-    itemId: `mat_${i}`,
-    itemName: m.name ?? '未知材料',
-    quantity: m.quantity ?? 1,
-    quality: (m.quality ?? '普通') as QualityLevel,
-    dcModifier: 0, // 由 craft-quality 在结算时计算
-  }));
+  const materials: CraftMaterial[] = (args.materials ?? []).map((m, i) => {
+    const quality = (m.quality ?? '普通') as QualityLevel;
+    return {
+      itemId: `mat_${i}`,
+      itemName: m.name ?? '未知材料',
+      quantity: m.quantity ?? 1,
+      quality,
+      // 按材料品质确定性填充中位 DC 修正，避免装配层永远写死 0
+      dcModifier: generateDCModifier(quality, 0.5),
+    };
+  });
 
   return {
     // CraftActionRequest 沿用历史字段名，但 StatePatch 的逻辑键必须是角色名（铁律 ①）。

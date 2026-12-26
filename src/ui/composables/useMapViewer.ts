@@ -107,6 +107,24 @@ export function useMapViewer(
   const objectUrlCache = new Map<string, string>();
   let abortController: AbortController | null = null;
   let openSequence = 0;
+  let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let activeOnOpen: (() => void) | null = null;
+
+  function clearPendingOpen() {
+    if (activeTimeoutId !== null) {
+      clearTimeout(activeTimeoutId);
+      activeTimeoutId = null;
+    }
+    if (activeOnOpen && viewerRef.value && !viewerRef.value.isDestroyed()) {
+      viewerRef.value.removeHandler('open', activeOnOpen);
+    }
+    activeOnOpen = null;
+  }
+
+  function revokeAllObjectUrls() {
+    objectUrlCache.forEach((url) => URL.revokeObjectURL(url));
+    objectUrlCache.clear();
+  }
 
   function availableSources(): MapSourceConfig[] {
     return sourcesRef?.value ?? [];
@@ -141,6 +159,7 @@ export function useMapViewer(
     viewerRef.value = viewer;
 
     viewer.addHandler('open-failed', (event: any) => {
+      clearPendingOpen();
       const message = event?.message || '地图资源打开失败';
       errorMessage.value = message;
       status.value = 'error';
@@ -173,11 +192,22 @@ export function useMapViewer(
     const viewer = viewerRef.value;
     if (!viewer) return;
 
+    // 取消上一次加载、定时器和挂起的 open 监听
+    abortController?.abort();
+    clearPendingOpen();
+    const currentSequence = ++openSequence;
+
     const config = availableSources().find((s) => s.key === key);
     // 🔴 没有这个源 = 没有图可加载。**必须落进 error 态**，不能悄悄 return ——
     //    否则内容包缺 branding.mapSources 时地图永远停在「地图加载中…」的转圈上，
-    //    看着像卡死而不是「这里没有内容」。
+    //    看着像卡死而不是「这里没有内容」；同时立即清空已渲染图面与旧 Blob URL。
     if (!config) {
+      abortController = null;
+      currentSourceKey.value = '';
+      if (!viewer.isDestroyed()) {
+        viewer.close?.();
+      }
+      revokeAllObjectUrls();
       errorMessage.value = '没有可用的地图图源（需要内容包提供）';
       status.value = 'error';
       return;
@@ -188,11 +218,8 @@ export function useMapViewer(
     errorMessage.value = '';
     onProgress?.(0);
 
-    // 取消上一次加载
-    abortController?.abort();
     const controller = new AbortController();
     abortController = controller;
-    const currentSequence = ++openSequence;
 
     const isLatest = () => openSequence === currentSequence;
 
@@ -211,11 +238,18 @@ export function useMapViewer(
       onProgress?.(100);
 
       const objectUrl = URL.createObjectURL(blob);
+      const prevObjectUrl = objectUrlCache.get(key);
+      if (prevObjectUrl) URL.revokeObjectURL(prevObjectUrl);
       objectUrlCache.set(key, objectUrl);
 
       // ② 打开阶段超时（本地 blob 读取很快；下载阶段刻意不设超时 —— 慢网慢慢下，
       //    进度已上报，用户看到「下载中 xx%」而不是死等 30 秒被砍）
-      const timeoutId = setTimeout(() => {
+      activeTimeoutId = setTimeout(() => {
+        activeTimeoutId = null;
+        if (activeOnOpen && !viewer.isDestroyed()) {
+          viewer.removeHandler('open', activeOnOpen);
+        }
+        activeOnOpen = null;
         controller.abort();
         if (isLatest()) {
           errorMessage.value = '地图打开超时，请稍后重试';
@@ -225,19 +259,20 @@ export function useMapViewer(
 
       // 等待 open 事件
       const onOpen = () => {
-        viewer.removeHandler('open', onOpen);
-        clearTimeout(timeoutId);
+        clearPendingOpen();
         if (!isLatest()) return;
         status.value = 'ready';
         viewer.forceResize();
         viewer.viewport.applyConstraints(true);
       };
+      activeOnOpen = onOpen;
       viewer.addHandler('open', onOpen);
 
       viewer.open({
         tileSource: new OpenSeadragon.ImageTileSource({ url: objectUrl }),
       });
     } catch (err: any) {
+      clearPendingOpen();
       if (controller.signal.aborted || !isLatest()) return;
       errorMessage.value = err?.message || '地图加载失败';
       status.value = 'error';
@@ -246,13 +281,15 @@ export function useMapViewer(
 
   // ========== 销毁 ==========
   function destroy() {
+    openSequence++;
     abortController?.abort();
+    abortController = null;
+    clearPendingOpen();
     if (viewerRef.value && !viewerRef.value.isDestroyed()) {
       viewerRef.value.destroy();
     }
     viewerRef.value = null;
-    objectUrlCache.forEach((url) => URL.revokeObjectURL(url));
-    objectUrlCache.clear();
+    revokeAllObjectUrls();
   }
 
   // ========== 焦点到指定归一化坐标 ==========

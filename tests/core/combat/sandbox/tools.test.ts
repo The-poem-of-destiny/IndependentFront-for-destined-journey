@@ -258,4 +258,47 @@ describe('executeCombatTool — 只读查询', () => {
       /角色不存在/,
     );
   });
+
+  it('calc_damage 与 calc_initiative 拒绝 NaN/Infinity，并对极端倍率/段数安全夹紧', async () => {
+    const { runDamagePipeline } = await import('../../../../src/core/combat/combat-damage');
+    const state = makeState();
+    await expect(
+      executeCombatTool(
+        'calc_damage',
+        { weaponAtk: Number.NaN, relevantAttribute: 10, attackerTier: 1 },
+        state,
+      ),
+    ).rejects.toThrow(/有限数值/);
+    await expect(
+      executeCombatTool('calc_initiative', { dex: Number.POSITIVE_INFINITY }, state),
+    ).rejects.toThrow(/有限数值/);
+
+    const clamped = (await executeCombatTool(
+      'calc_damage',
+      { relevantAttribute: 10, attackerTier: 1, weaponAtk: 50, multiHitCount: 0 },
+      state,
+    )) as { finalDamage: number };
+    expect(Number.isFinite(clamped.finalDamage)).toBe(true);
+    expect(clamped.finalDamage).toBeGreaterThanOrEqual(0);
+
+    const negMult = runDamagePipeline({
+      relevantAttribute: 10,
+      attackerTier: 1,
+      skillPower: 0,
+      weaponAtk: 50,
+      multiHitCount: -3,
+      defenderDefense: 0,
+      penetrationRate: 0,
+      damageType: '物理',
+      defenderAttributes: { str: 5, dex: 5, con: 5, int: 5, spi: 5 },
+      ratingCoefficient: 1,
+      intentionCoefficient: 1,
+      drRate: 0,
+      isClusterTarget: false,
+      currentHp: 100,
+      modifiers: { damageMultiplier: -5 },
+    });
+    expect(Number.isFinite(negMult.finalDamage)).toBe(true);
+    expect(negMult.finalDamage).toBeGreaterThanOrEqual(0);
+  });
 });

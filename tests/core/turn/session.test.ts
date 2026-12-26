@@ -5,6 +5,8 @@ import { assemblePrompt } from '../../../src/core/turn/prompt';
 import { openReference, type ReplayRules } from '../../../src/core/turn/replay';
 import { TurnSession, type TurnClient, type TurnStage } from '../../../src/core/turn/session';
 import { floorPlot } from '@engine/turn/floor-context';
+import { fromGregorianEpochMinutes, toEpochMinutes } from '@engine/time/time-system';
+import { floorTime } from '@engine/turn/floor-context';
 import { floorThreads } from '@engine/turn/floor-plot-threads';
 import { row } from '@engine/turn/actions/shared';
 import { giftInput } from '../../../src/core/turn/gift';
@@ -216,8 +218,8 @@ describe('原卡回合的请求、草稿与分支', () => {
       name: '北行',
       rewrites: { [newId]: '新正文' },
       bookmarks: { [newId]: '第一章' },
+      enabledPluginIds: ['本机插件'],
     });
-    expect(copy.notes).not.toHaveProperty('enabledPluginIds');
     await store.checkout(saveId, (await current()).head, '0');
     await generate((await current()).head);
     expect(JSON.stringify(assemble.mock.calls[assemble.mock.calls.length - 1][2])).not.toContain(
@@ -692,6 +694,40 @@ describe('原卡回合的请求、草稿与分支', () => {
     });
   });
 
+  it('旧楼层的事件线按 360 日纪元解码，写入新标识后不二次转换', () => {
+    const date = floorTime('489年-3月-15日-星期日-8:00')!;
+    const old = toEpochMinutes(date);
+    const flags = floorThreads(
+      {
+        plotThreads: {
+          nodes: {
+            旧事: {
+              name: '旧事',
+              gist: '',
+              thread: '',
+              motive: '',
+              status: 'resolved',
+              foreshadows: [],
+              payoffs: [],
+              involvedNpcs: [],
+              visibility: 'revealed',
+              seededAt: old,
+              resolvedAt: old + 3,
+            },
+          },
+        },
+      },
+      {},
+    );
+    expect(fromGregorianEpochMinutes(flags.nodes.旧事.seededAt)).toMatchObject({
+      year: 489,
+      month: 3,
+      day: 15,
+    });
+    expect(flags.nodes.旧事.resolvedAt).toBe(flags.nodes.旧事.seededAt + 3);
+    expect(floorThreads({ plotThreads: flags }, {})).toEqual(flags);
+  });
+
   it('随机事件只按第一条候选回执结算，编辑重算、重抽、回退分别读取原候选快照', async () => {
     const eventState = {
       day: 5,
@@ -927,6 +963,26 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect((await current()).notes?.pluginNotes).toEqual([note]);
     expect(await session.repair(saveId, result.draft, reply())).toMatchObject({ status: 'saved' });
     expect((await current()).notes?.pluginNotes).toEqual([]);
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('迁移后仅有楼层保护标记时允许修正和重算，缺少原预设时拒绝重放请求', async () => {
+    rules.protectedContent = true;
+    transport.mockResolvedValueOnce({ raw: malformedBlock, metrics });
+    const result = await generate();
+    if (result.status !== 'draft') throw new Error('应保留草稿');
+    expect(result.draft.runtime).toMatchObject({
+      protectedContent: true,
+      request: { messages: [] },
+    });
+    expect(result.draft.runtime?.presetSnapshot).toBeUndefined();
+    expect(await session.repair(saveId, result.draft, reply(delta(-3)))).toMatchObject({
+      status: 'saved',
+    });
+    await session.recalculate(saveId, (await current()).head);
+    const after = await current();
+    expect(after.floor.data.stat.主角).toEqual({ 金钱: 7 });
+    await expect(generate(after.head, { mode: 'resample' })).rejects.toThrow('重新组装');
     expect(transport).toHaveBeenCalledOnce();
   });
 

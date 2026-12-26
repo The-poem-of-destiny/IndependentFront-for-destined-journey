@@ -60,10 +60,34 @@ describe('protected content pack BFF', () => {
       expect.objectContaining({
         method,
         redirect: 'error',
-        headers: { ...auth, 'Content-Type': 'application/json' },
+        headers: method === 'POST' ? { ...auth, 'Content-Type': 'application/json' } : { ...auth },
         ...(requestBody ? { body: requestBody } : {}),
       }),
     );
+  });
+  it('rejects loopback HTTP pack server URL in publicDeployMode /config while allowing it locally', async () => {
+    vi.stubEnv('POEM_PACK_SERVER_URL', 'http://127.0.0.1:8787');
+    const localRes = await buildHonoApp({ publicDeployMode: false }).request(
+      '/api/content-pack/config',
+    );
+    expect(localRes.status).toBe(200);
+    expect(await localRes.json()).toEqual({ ok: true, serverUrl: 'http://127.0.0.1:8787' });
+
+    const publicRes = await buildHonoApp({ publicDeployMode: true }).request(
+      '/api/content-pack/config',
+    );
+    expect(publicRes.status).toBe(503);
+    expect(await publicRes.json()).toMatchObject({
+      ok: false,
+      code: 'PACK_SERVER_LOOPBACK_IN_PUBLIC_MODE',
+    });
+
+    vi.stubEnv('POEM_PACK_SERVER_URL', base);
+    const publicHttpsRes = await buildHonoApp({ publicDeployMode: true }).request(
+      '/api/content-pack/config',
+    );
+    expect(publicHttpsRes.status).toBe(200);
+    expect(await publicHttpsRes.json()).toEqual({ ok: true, serverUrl: base });
   });
   it.each([401, 403, 429, 503])('preserves upstream %s and retry hints', async (status) => {
     const body = { ok: false, serverTime: 123, code: 'TEST_ERROR', error: 'try later' };
@@ -106,5 +130,25 @@ describe('protected content pack BFF', () => {
         })
       ).status,
     ).toBe(413);
+  });
+
+  it('P2-6: 下游请求取消时将 abort 信号传导至中心服上游 fetch', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const clientAbort = new AbortController();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal ?? undefined;
+        clientAbort.abort();
+        return Response.json({ ok: true });
+      }),
+    );
+
+    await buildHonoApp().request('/api/content-pack/blob', {
+      headers: auth,
+      signal: clientAbort.signal,
+    });
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });

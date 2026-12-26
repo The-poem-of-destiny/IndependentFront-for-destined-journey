@@ -3,6 +3,7 @@ import { buildLlmRequest } from '@engine/api/llm-adapter';
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import type { ContentPack } from '@engine/types/types-content';
 import {
+  clearTurnPreferencesByScope,
   exportPreset,
   followPresetDefault,
   importPreset,
@@ -387,6 +388,22 @@ describe('预设库按实际内容来源分隔', () => {
     expect(JSON.parse(await exportPreset(imported)).temperature).toBe(0.75);
     installRuntimePack(library().pack, false);
     expect((await loadPresetEditor()).choices).toHaveLength(1);
+  });
+  it('卸包保留个人导入预设的改写和方案，受保护请求单独标记个人来源', async () => {
+    const { pack, preset } = library();
+    installRuntimePack(pack, true);
+    const draft = await importPreset(JSON.stringify({ ...preset, temperature: 0.7 }), '个人');
+    draft.entries.find((e) => e.id === 'sample')!.content = '玩家改写';
+    await savePreset(draft);
+    await saveProfile('我的方案', draft);
+    await clearTurnPreferencesByScope(pack.packId);
+    const loaded = await loadPresetEditor();
+    expect(loaded.draft.entries.find((e) => e.id === 'sample')?.content).toBe('玩家改写');
+    expect((await loadProfile('我的方案')).entries.find((e) => e.id === 'sample')?.content).toBe(
+      '玩家改写',
+    );
+    const selected = await resolveTurnPreset(card, 'save', 'test');
+    expect(selected.snapshot).toMatchObject({ protected: true, personalPreset: true });
   });
   it('包内自带 scope 字段也禁止导出，个人文件不继承保护包插件', async () => {
     const { pack, preset } = library();

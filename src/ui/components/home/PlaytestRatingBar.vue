@@ -6,6 +6,7 @@ import {
   claimPlaytestRatingPrompt,
   submitPlaytestReport,
 } from '../../lib/playtest-client';
+import { getPlaytestLastSession } from '../../lib/use-turn-controls';
 import { useUIStore } from '../../stores/ui-store';
 import AppButton from '../shared/AppButton.vue';
 import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
@@ -17,6 +18,13 @@ import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
  * - 问卷表单为空时，回退显示底部 1–5 星 + 一句话评价条。
  * 克制：本次会话 ≥ 5 回合、同一天最多出现一次、可关闭；判定全在 `claimPlaytestRatingPrompt`。
  */
+const props = withDefaults(
+  defineProps<{
+    saveId?: string | null;
+    turn?: number;
+  }>(),
+  { saveId: null, turn: undefined },
+);
 const ui = useUIStore();
 const visible = ref(false);
 const surveyPromptOpen = ref(false);
@@ -24,6 +32,8 @@ const rating = ref<NonNullable<PlaytestReport['rating']>>();
 const comment = ref('');
 const submitting = ref(false);
 const canSubmit = computed(() => rating.value !== undefined && !submitting.value);
+const effectiveSaveId = computed(() => props.saveId ?? getPlaytestLastSession()?.saveId ?? null);
+const effectiveTurn = computed(() => props.turn ?? getPlaytestLastSession()?.turn);
 const stars = [1, 2, 3, 4, 5] as const;
 
 onMounted(() => {
@@ -43,6 +53,8 @@ async function submit() {
     severity: 'minor',
     text: comment.value,
     rating: rating.value,
+    saveId: effectiveSaveId.value,
+    ...(effectiveTurn.value !== undefined ? { turn: effectiveTurn.value } : {}),
   });
   submitting.value = false;
   if (!ok) {
@@ -55,7 +67,13 @@ async function submit() {
 </script>
 
 <template>
-  <PlaytestSurveyModal :open="surveyPromptOpen" entry="prompt" @close="surveyPromptOpen = false" />
+  <PlaytestSurveyModal
+    :open="surveyPromptOpen"
+    entry="prompt"
+    :save-id="effectiveSaveId"
+    :turn="effectiveTurn"
+    @close="surveyPromptOpen = false"
+  />
   <form v-if="visible" class="rating-bar" aria-label="本局评价" @submit.prevent="submit">
     <span class="rating-title">这局玩得怎么样？</span>
     <span class="rating-stars" role="radiogroup" aria-label="评分">

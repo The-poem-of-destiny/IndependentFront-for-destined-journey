@@ -7,10 +7,22 @@ import {
   type PresetDraft,
   type PresetEntry,
   type PresetValues,
+  type SettingLine,
   validateDraft,
 } from './presets';
 
 type Fields = Pick<PresetEntry, 'enabled' | 'content' | 'role' | 'depth'>;
+type NotesPatchDefaultDelta = {
+  enabled?: boolean;
+  deleted?: boolean;
+  text?: string;
+};
+export type NotesPatchDelta = {
+  $notesDelta: 1;
+  defaults: Record<string, NotesPatchDefaultDelta>;
+  added: SettingLine[];
+  order?: string[];
+};
 export type PresetPatch = {
   id: string;
   version: string;
@@ -18,6 +30,202 @@ export type PresetPatch = {
   entries: { id: string; group: string; change: Partial<Fields> }[];
   order?: string[];
 };
+
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isSettingLine(value: unknown): value is SettingLine {
+  return (
+    isPlainRecord(value) &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.text === 'string'
+  );
+}
+
+function isSettingLineArray(value: unknown): value is SettingLine[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isSettingLine);
+}
+
+export function isNotesPatchDelta(value: unknown): value is NotesPatchDelta {
+  if (!isPlainRecord(value) || value.$notesDelta !== 1) return false;
+  if (!isPlainRecord(value.defaults) || !Array.isArray(value.added)) return false;
+  if (
+    value.order !== undefined &&
+    (!Array.isArray(value.order) || !value.order.every((id) => typeof id === 'string'))
+  ) {
+    return false;
+  }
+  for (const [id, entry] of Object.entries(value.defaults)) {
+    if (FORBIDDEN_RECORD_KEYS.has(id) || !isPlainRecord(entry)) return false;
+    if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') return false;
+    if (entry.deleted !== undefined && typeof entry.deleted !== 'boolean') return false;
+    if (entry.text !== undefined && typeof entry.text !== 'string') return false;
+  }
+  return value.added.every((item) => isSettingLine(item) && !FORBIDDEN_RECORD_KEYS.has(item.id));
+}
+
+function makeNotesDelta(
+  before: SettingLine[],
+  after: SettingLine[],
+  isProtected: boolean,
+): NotesPatchDelta | undefined {
+  if (JSON.stringify(before) === JSON.stringify(after)) return undefined;
+  const beforeMap = new Map(before.map((item) => [item.id, item]));
+  const afterMap = new Map(after.map((item) => [item.id, item]));
+  const defaults: Record<string, NotesPatchDefaultDelta> = {};
+  for (const orig of before) {
+    const next = afterMap.get(orig.id);
+    if (!next) {
+      defaults[orig.id] = { deleted: true };
+      continue;
+    }
+    if (isProtected && next.text !== orig.text) {
+      throw new Error('受保护预设的内置设定不可修改原文');
+    }
+    const change: NotesPatchDefaultDelta = {};
+    if (next.enabled !== orig.enabled) change.enabled = next.enabled;
+    if (!isProtected && next.text !== orig.text) change.text = next.text;
+    if (Object.keys(change).length > 0) defaults[orig.id] = change;
+  }
+  const added = after
+    .filter((item) => !beforeMap.has(item.id))
+    .map(({ id, enabled, text }) => ({ id, enabled, text }));
+  const naturalOrder = [
+    ...before.filter((item) => afterMap.has(item.id)).map((item) => item.id),
+    ...added.map((item) => item.id),
+  ];
+  const actualOrder = after.map((item) => item.id);
+  const orderChanged =
+    actualOrder.length !== naturalOrder.length ||
+    actualOrder.some((id, idx) => id !== naturalOrder[idx]);
+  return {
+    $notesDelta: 1,
+    defaults,
+    added,
+    ...(orderChanged ? { order: actualOrder } : {}),
+  };
+}
+
+function applyNotesDelta(
+  before: SettingLine[],
+  patchValue: NotesPatchDelta,
+  isProtected: boolean,
+): SettingLine[] {
+  const resultMap = new Map<string, SettingLine>();
+  const defaultOrder: string[] = [];
+  for (const orig of before) {
+    const mod = Object.prototype.hasOwnProperty.call(patchValue.defaults, orig.id)
+      ? patchValue.defaults[orig.id]
+      : undefined;
+    if (mod?.deleted === true) continue;
+    const item: SettingLine = {
+      id: orig.id,
+      enabled: mod?.enabled !== undefined ? mod.enabled : orig.enabled,
+      text: !isProtected && mod?.text !== undefined ? mod.text : orig.text,
+    };
+    resultMap.set(item.id, item);
+    defaultOrder.push(item.id);
+  }
+  const addedOrder: string[] = [];
+  for (const extra of patchValue.added) {
+    if (resultMap.has(extra.id)) continue;
+    resultMap.set(extra.id, { id: extra.id, enabled: extra.enabled, text: extra.text });
+    addedOrder.push(extra.id);
+  }
+  const orderedIds = patchValue.order ?? [...defaultOrder, ...addedOrder];
+  const out: SettingLine[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedIds) {
+    if (seen.has(id)) continue;
+    const item = resultMap.get(id);
+    if (!item) continue;
+    seen.add(id);
+    out.push(item);
+  }
+  for (const id of [...defaultOrder, ...addedOrder]) {
+    if (seen.has(id)) continue;
+    const item = resultMap.get(id);
+    if (!item) continue;
+    seen.add(id);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * 检查受保护预设的补丁是否仍携带未脱敏的官方明文：
+ * 1. `values` 中包含旧格式整组 `SettingLine[]` 数组（或 `NotesPatchDelta.defaults` 含内置 `text` 改写）；
+ * 2. `entries` 中包含 `change.content` 正文改写。
+ * 供 `floor-backup.ts` 与 `session.ts` 复用。
+ */
+export function hasUnredactedProtectedNotesPatch(patch: unknown): boolean {
+  if (!isPlainRecord(patch)) return false;
+  if (isPlainRecord(patch.values)) {
+    for (const value of Object.values(patch.values)) {
+      if (isSettingLineArray(value)) return true;
+      if (isNotesPatchDelta(value)) {
+        for (const mod of Object.values(value.defaults)) {
+          if (typeof mod.text === 'string') return true;
+        }
+      }
+    }
+  }
+  if (Array.isArray(patch.entries)) {
+    for (const item of patch.entries) {
+      if (isPlainRecord(item) && isPlainRecord(item.change) && item.change.content !== undefined) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 净化受保护预设的补丁：移除旧格式 `SettingLine[]` 整组明文数组、`defaults[].text` 与 `entries[].change.content`，
+ * 仅保留结构化开关/删除增量与用户新增项。供 `session.ts:forStorage()` 与 `floor-backup.ts` 复用。
+ */
+export function stripProtectedPatchPlaintext(patch: PresetPatch): PresetPatch {
+  const nextValues: Partial<PresetValues> = {};
+  for (const [key, value] of Object.entries(patch.values)) {
+    if (isSettingLineArray(value)) continue;
+    if (isNotesPatchDelta(value)) {
+      const cleanDefaults: Record<string, NotesPatchDefaultDelta> = {};
+      for (const [id, mod] of Object.entries(value.defaults)) {
+        const cleanMod: NotesPatchDefaultDelta = {};
+        if (mod.enabled !== undefined) cleanMod.enabled = mod.enabled;
+        if (mod.deleted !== undefined) cleanMod.deleted = mod.deleted;
+        if (Object.keys(cleanMod).length > 0) cleanDefaults[id] = cleanMod;
+      }
+      nextValues[key] = {
+        $notesDelta: 1,
+        defaults: cleanDefaults,
+        added: value.added.map(({ id, enabled, text }) => ({ id, enabled, text })),
+        ...(value.order ? { order: [...value.order] } : {}),
+      };
+      continue;
+    }
+    nextValues[key] = structuredClone(value);
+  }
+  const nextEntries = patch.entries.flatMap((item) => {
+    const cleanChange = { ...item.change };
+    delete cleanChange.content;
+    return Object.keys(cleanChange).length > 0
+      ? [{ id: item.id, group: item.group, change: cleanChange }]
+      : [];
+  });
+  return {
+    id: patch.id,
+    version: patch.version,
+    values: nextValues,
+    entries: nextEntries,
+    ...(patch.order ? { order: [...patch.order] } : {}),
+  };
+}
 
 function delta<T extends object>(before: T, after: T): Partial<T> {
   const result: Partial<T> = {};
@@ -35,11 +243,27 @@ function fields({ enabled, content, role, depth }: PresetEntry): Fields {
 export function makePatch(base: PresetDraft, draft: PresetDraft, version: string): PresetPatch {
   if (base.id !== draft.id || base.entries.length !== draft.entries.length)
     throw new Error('预设版本已变化，请重新读取');
+  const isProtected = base.protected === true || draft.protected === true;
+  const notesControls = new Set(
+    (base.controls ?? []).filter((c) => c.type === 'notes').map((c) => c.key),
+  );
   const old = new Map(base.entries.map((x) => [x.id, x]));
+  const rawValues = delta(base.values, draft.values);
+  const values: Partial<PresetValues> = {};
+  for (const [key, value] of Object.entries(rawValues)) {
+    if (notesControls.has(key)) {
+      const beforeList = Array.isArray(base.values[key]) ? (base.values[key] as SettingLine[]) : [];
+      const afterList = Array.isArray(value) ? (value as SettingLine[]) : [];
+      const notesDelta = makeNotesDelta(beforeList, afterList, isProtected);
+      if (notesDelta) values[key] = notesDelta;
+    } else {
+      values[key] = value;
+    }
+  }
   const patch: PresetPatch = {
     id: base.id,
     version,
-    values: delta(base.values, draft.values),
+    values,
     entries: [],
   };
   for (const e of draft.entries) {
@@ -48,6 +272,8 @@ export function makePatch(base: PresetDraft, draft: PresetDraft, version: string
     old.delete(e.id);
     const change = delta(fields(original), fields(e));
     if (original.locked && Object.keys(change).length) throw new Error('不能更改受保护的结构条目');
+    if (isProtected && change.content !== undefined)
+      throw new Error('不能更改受保护预设的条目正文');
     if (Object.keys(change).length) patch.entries.push({ id: e.id, group: original.group, change });
   }
   if (base.entries.some((e, i) => draft.entries[i].id !== e.id)) {
@@ -66,13 +292,17 @@ export function applyPresetPatch(
   version: string,
 ): PresetDraft {
   const d = structuredClone(base);
+  const isProtected = base.protected === true;
   if (patch.id !== base.id) throw new Error('不能跨预设套用旧版配置');
   const changed = version !== patch.version;
   if (changed) d.warnings.push('预设版本已更新，已按条目标识迁移可用设置，请检查选项。');
   for (const [key, value] of Object.entries(patch.values)) {
     const control = d.controls?.find((c) => c.key === key);
     const aliases = control?.aliases;
-    if (
+    if (control?.type === 'notes' && isNotesPatchDelta(value)) {
+      const beforeList = Array.isArray(d.values[key]) ? (d.values[key] as SettingLine[]) : [];
+      d.values[key] = applyNotesDelta(beforeList, value, isProtected);
+    } else if (
       aliases &&
       typeof value === 'string' &&
       Object.prototype.hasOwnProperty.call(aliases, value)

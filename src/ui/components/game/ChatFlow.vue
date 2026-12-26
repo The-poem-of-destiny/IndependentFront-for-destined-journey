@@ -110,7 +110,7 @@ const floor = useFloorUI();
 const roster = computed(() =>
   props.turn
     ? floor?.active
-      ? floorCharacters(floor.active, floor.creation).characters
+      ? floorCharacters(floor.active, floor.creation, undefined, floor.notes).characters
       : []
     : (game.characters ?? []),
 );
@@ -140,9 +140,18 @@ provide(turnEntranceKey, {
   },
 });
 watch(
-  () => history.value?.[0]?.saveId,
-  () => {
-    selectedEntrance.value = undefined;
+  () => history.value,
+  (next, prev) => {
+    if (!selectedEntrance.value) return;
+    if (next?.[0]?.saveId !== prev?.[0]?.saveId) {
+      selectedEntrance.value = undefined;
+      return;
+    }
+    const prevHeadId = prev?.[prev.length - 1]?.id;
+    // 同档前进（含草稿交接）保留已打开的角色卡；仅当分支 checkout（旧头不在当前历史链）时清空。
+    if (prevHeadId && !next?.some((entry) => entry.id === prevHeadId)) {
+      selectedEntrance.value = undefined;
+    }
   },
 );
 const rewrites = computed(() => props.turn?.rewrites);
@@ -385,7 +394,7 @@ const stagedEnabled = () =>
   props.turn ? props.turn.interactiveProgression === true : isDirectMode(game.generationMode);
 const { getBeautifierRules, isBeautifierEnabled } = useBeautify(floor);
 const stageRules = computed(() =>
-  props.turn && isBeautifierEnabled() ? floorRenderableRules(getBeautifierRules()) : undefined,
+  isBeautifierEnabled() ? floorRenderableRules(getBeautifierRules()) : undefined,
 );
 const staged = useStagedPlayback({
   enabled: stagedEnabled,
@@ -1383,6 +1392,7 @@ defineExpose({
               <BeautifiedNarrative
                 v-for="attempt in discarded.groups.get(msg.id)"
                 :key="attempt.id"
+                :floor="!!turn"
                 class="narrative-body discarded-narrative"
                 :text="attempt.content"
                 image-mode="off"

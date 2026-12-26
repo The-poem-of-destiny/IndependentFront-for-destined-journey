@@ -13,6 +13,7 @@
  *    任何具体单位名/技能名/数值；集中映射见 combat-view.ts。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { row as asRecord } from '@engine/turn/actions/shared';
 import { useFloorUI } from '@ui/lib/floor-ui';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { ownModalFocus } from '@ui/lib/modal-focus';
@@ -35,9 +36,13 @@ const ui = useUIStore();
 
 const floor = useFloorUI();
 const filter = useNsfwText();
-const projection = computed(() =>
-  floor?.active ? floorCombat(floor.active, floor.creation?.name ?? '', filter) : undefined,
-);
+const projection = computed(() => {
+  if (!floor?.active) return undefined;
+  const statName = asRecord(asRecord(floor.active.data.stat).主角).姓名;
+  const playerName =
+    typeof statName === 'string' && statName.trim() ? statName : (floor.creation?.name ?? '');
+  return floorCombat(floor.active, playerName, filter);
+});
 const state = computed(() => (floor ? (projection.value?.state ?? null) : game.combatState));
 const visible = computed(() => (floor ? !!state.value : game.isAgentCombat));
 const target = ref('');

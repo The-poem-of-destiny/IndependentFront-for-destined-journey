@@ -283,7 +283,63 @@ export type TreePathNormalization =
     }
   | { readonly ok: false; readonly reason: string; readonly polluted?: boolean };
 
-/** 点号写法分词：`a.b["c.d"][0]` → `['a', 'b', 'c.d', '0']`。括号段不再按点拆。 */
+/**
+ * 跳过从 `quoteIndex` 开始的引号字符串，返回解码内容与闭合引号下标；未闭合返回 null。
+ */
+function readQuotedSegment(
+  text: string,
+  quoteIndex: number,
+): { value: string; closeQuoteIndex: number } | null {
+  const quote = text[quoteIndex];
+  let value = '';
+  let i = quoteIndex + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) {
+      value += text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return { value, closeQuoteIndex: i };
+    }
+    value += ch;
+    i++;
+  }
+  return null;
+}
+
+/**
+ * 路径字符串是否包含位于括号引号段（`["..."]` / `['...']`）之外的 `/`：
+ * 非 `/` 开头但含 `["A/B"]` 的点号路径不应因引号内的 `/` 被误判为 JSON Pointer。
+ */
+function hasUnquotedSlash(text: string): boolean {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '[') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '"' || text[j] === "'") {
+        const quoted = readQuotedSegment(text, j);
+        if (!quoted) return false;
+        let after = quoted.closeQuoteIndex + 1;
+        while (after < text.length && /\s/.test(text[after])) after++;
+        if (text[after] === ']') {
+          i = after + 1;
+          continue;
+        }
+        return false;
+      }
+    } else if (ch === '/') {
+      return true;
+    }
+    i++;
+  }
+  return false;
+}
+
+/** 点号写法分词：`a.b["c.d"][0]` → `['a', 'b', 'c.d', '0']`。括号段不再按点拆，引号内跳过 `]` 与 `/` 。 */
 function splitDotPath(text: string): string[] | null {
   const out: string[] = [];
   let cur = '';
@@ -297,18 +353,22 @@ function splitDotPath(text: string): string[] | null {
     } else if (ch === '[') {
       if (cur) out.push(cur);
       cur = '';
-      const close = text.indexOf(']', i);
-      if (close < 0) return null;
-      let inner = text.slice(i + 1, close).trim();
-      if (
-        inner.length >= 2 &&
-        (inner[0] === '"' || inner[0] === "'") &&
-        inner[inner.length - 1] === inner[0]
-      ) {
-        inner = inner.slice(1, -1);
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] === '"' || text[j] === "'") {
+        const quoted = readQuotedSegment(text, j);
+        if (!quoted) return null;
+        let after = quoted.closeQuoteIndex + 1;
+        while (after < text.length && /\s/.test(text[after])) after++;
+        if (text[after] !== ']') return null;
+        out.push(quoted.value);
+        i = after + 1;
+      } else {
+        const close = text.indexOf(']', j);
+        if (close < 0) return null;
+        out.push(text.slice(j, close).trim());
+        i = close + 1;
       }
-      out.push(inner);
-      i = close + 1;
       // 括号段之后可以直接跟 `.` 或 `[`
       if (text[i] === '.') i++;
     } else {
@@ -340,7 +400,7 @@ export function normalizeTreePath(raw: unknown): TreePathNormalization {
   } else if (typeof raw === 'string') {
     const text = raw.trim();
     if (!text) return { ok: false, reason: '路径为空' };
-    if (text.startsWith('/') || text.includes('/')) {
+    if (text.startsWith('/') || hasUnquotedSlash(text)) {
       style = 'pointer';
       if (!text.startsWith('/')) notes.push(`路径「${text}」缺开头的 /，已补上`);
       segments = splitStateTreePath(text.startsWith('/') ? text : `/${text}`);

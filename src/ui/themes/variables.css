@@ -8,6 +8,7 @@
    场景：无光观星台上缓慢运转的命运星盘 */
 :root,
 [data-theme='obsidian'] {
+  color-scheme: dark;
   /* 基础背景 — 冷黑曜石色阶 */
   --theme-window-bg: #0e1015;
   --theme-window-border: #303641;

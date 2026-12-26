@@ -13,7 +13,13 @@ import AppModal from '../shared/AppModal.vue';
 import AppButton from '../shared/AppButton.vue';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { useUIStore } from '../../stores/ui-store';
-import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
+import { MAX_START_LEVEL, type CatalogItem } from '@engine/content/start-catalog-mechanics';
+import { sanitizeCustomCatalogItem } from '@engine/content/start-custom-entries';
+import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
+import {
+  isStrictPackVerificationEnabled,
+  sanitizeCreatePresetData,
+} from '@engine/content/pack-policy-runtime';
 
 const props = defineProps<{ visible: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -264,9 +270,16 @@ async function handleOverwrite(preset: CreatePresetRecord) {
   }
 }
 
+function preparePresetForExport(data: CreatePreset): CreatePreset {
+  if (isProtectedContentInstalled() || isStrictPackVerificationEnabled()) {
+    return sanitizeCreatePresetData(data);
+  }
+  return data;
+}
+
 function handleExport(preset: CreatePresetRecord) {
-  // 导出扁平的 CreatePreset 数据（不包 DB 外壳），与导入格式对齐
-  const blob = new Blob([JSON.stringify(preset.data, null, 2)], {
+  // 导出扁平的 CreatePreset 数据（不包 DB 外壳），与导入格式对齐；受保护态下剥离非自制目录/背景原文
+  const blob = new Blob([JSON.stringify(preparePresetForExport(preset.data), null, 2)], {
     type: 'application/json;charset=utf-8',
   });
   const url = URL.createObjectURL(blob);
@@ -280,7 +293,7 @@ function handleExport(preset: CreatePresetRecord) {
 function handleExportAll() {
   if (presets.value.length === 0) return;
   // 导出扁平的 CreatePreset[] 数组（不包 DB 外壳），与导入格式对齐
-  const exportData = presets.value.map((p) => p.data);
+  const exportData = presets.value.map((p) => preparePresetForExport(p.data));
   const blob = new Blob([JSON.stringify(exportData, null, 2)], {
     type: 'application/json;charset=utf-8',
   });
@@ -292,6 +305,76 @@ function handleExportAll() {
   URL.revokeObjectURL(url);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizePresetCatalogItems(
+  raw: unknown,
+  category: 'equipment' | 'item' | 'skill',
+): CatalogItem[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return null;
+  const out: CatalogItem[] = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) return null;
+    if (typeof item.id === 'string' && item.id.startsWith('custom_')) {
+      const clean = sanitizeCustomCatalogItem(item);
+      if (!clean || clean.category !== category) return null;
+      out.push(clean);
+      continue;
+    }
+    out.push(item as unknown as CatalogItem);
+  }
+  return out;
+}
+
+function sanitizeOptionalStringArray(raw: unknown): string[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) return null;
+  return raw.filter((item): item is string => typeof item === 'string');
+}
+
+function sanitizeImportedPreset(raw: unknown): CreatePreset | null {
+  if (!isPlainObject(raw)) return null;
+  const payload = isPlainObject(raw.data)
+    ? { ...raw.data, name: raw.name || raw.data.name, id: raw.id || raw.data.id }
+    : raw;
+  const presetName = typeof payload.name === 'string' ? payload.name.trim() : '';
+  if (!presetName || !isPlainObject(payload.character)) return null;
+  const equipments = sanitizePresetCatalogItems(payload.equipments, 'equipment');
+  const items = sanitizePresetCatalogItems(payload.items, 'item');
+  const skills = sanitizePresetCatalogItems(payload.skills, 'skill');
+  const enabledWorkshopProjectIds = sanitizeOptionalStringArray(payload.enabledWorkshopProjectIds);
+  const enabledCharacterEntryUids = sanitizeOptionalStringArray(payload.enabledCharacterEntryUids);
+  const enabledCharacterDefinitionIds = sanitizeOptionalStringArray(
+    payload.enabledCharacterDefinitionIds,
+  );
+  if (
+    equipments === null ||
+    items === null ||
+    skills === null ||
+    enabledWorkshopProjectIds === null ||
+    enabledCharacterEntryUids === null ||
+    enabledCharacterDefinitionIds === null
+  ) {
+    return null;
+  }
+  const normalized: CreatePreset = {
+    ...(payload as unknown as CreatePreset),
+    name: presetName,
+    equipments,
+    items,
+    skills,
+    ...(enabledWorkshopProjectIds !== undefined ? { enabledWorkshopProjectIds } : {}),
+    ...(enabledCharacterEntryUids !== undefined ? { enabledCharacterEntryUids } : {}),
+    ...(enabledCharacterDefinitionIds !== undefined ? { enabledCharacterDefinitionIds } : {}),
+  };
+  return isProtectedContentInstalled() || isStrictPackVerificationEnabled()
+    ? sanitizeCreatePresetData(normalized)
+    : normalized;
+}
+
 async function handleImport() {
   const input = document.createElement('input');
   input.type = 'file';
@@ -300,25 +383,36 @@ async function handleImport() {
     const file = input.files?.[0];
     if (!file) return;
     const text = await file.text();
+    let raw: unknown;
     try {
-      const raw = JSON.parse(text);
-      const rawArray = Array.isArray(raw) ? raw : [raw];
-      // 兼容两种格式:
-      //   旧: CreatePresetRecord[] (有顶层 id/name/data 壳，数据在 .data 里)
-      //   新: CreatePreset[]     (直接就是预设数据，有 .difficulty/.character 等)
-      const imported: CreatePreset[] = rawArray.map((r) =>
-        r.data ? { ...r.data, name: r.name || r.data.name, id: r.id || r.data.id } : r,
-      );
-      const conflicts = imported.filter((p) =>
-        presets.value.some((ep) => ep.name === p.name),
-      ).length;
-      if (conflicts > 0) {
-        importConflict.value = { presets: imported, conflicts };
-      } else {
-        await batchImport(imported, false);
-      }
+      raw = JSON.parse(text);
     } catch {
-      /* ignore invalid JSON */
+      ui.toast('导入失败：文件不是有效的 JSON', 'error');
+      return;
+    }
+    const rawArray = Array.isArray(raw) ? raw : [raw];
+    // 兼容两种格式:
+    //   旧: CreatePresetRecord[] (有顶层 id/name/data 壳，数据在 .data 里)
+    //   新: CreatePreset[]     (直接就是预设数据，有 .difficulty/.character 等)
+    const imported: CreatePreset[] = [];
+    let skipped = 0;
+    for (const item of rawArray) {
+      const sanitized = sanitizeImportedPreset(item);
+      if (sanitized) imported.push(sanitized);
+      else skipped++;
+    }
+    if (imported.length === 0) {
+      ui.toast('导入失败：预设文件结构无效或包含损坏的自制条目', 'error');
+      return;
+    }
+    if (skipped > 0) {
+      ui.toast(`已跳过 ${skipped} 条格式无效的预设记录`, 'warning');
+    }
+    const conflicts = imported.filter((p) => presets.value.some((ep) => ep.name === p.name)).length;
+    if (conflicts > 0) {
+      importConflict.value = { presets: imported, conflicts };
+    } else {
+      await batchImport(imported, false);
     }
   };
   input.click();

@@ -1,7 +1,8 @@
+import { isProtectedTurnRuntime, scrubProtectedRuntime } from './protected-runtime';
 import type { FloorData, FloorDraft, FloorStore, Head } from './floor-store';
 import { promptVisualProfiles, type TurnVisualProfile } from './visual-profile';
 import type { TurnRequest, TurnTransport } from './transport';
-import type { PromptTrace, TemplateState } from './prompt/types';
+import type { PromptPlugin, PromptTrace, TemplateState } from './prompt/types';
 import { assemblePrompt } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
@@ -16,10 +17,13 @@ import { replay, type ReplayRules } from './replay';
 import { applyFloorEdit, type EditDraft, applyLocalAction, type LocalAction } from './actions';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { checkFloorValues } from './floor-backup';
-import type { PresetSelection } from './preset-adapter';
+import { compilePreset, presetVersion, type PresetSelection } from './preset-adapter';
+import { applyPresetPatch, stripProtectedPatchPlaintext } from './preset-config';
+import { parsePreset } from './presets';
 import { row } from './actions/shared';
 import { settleFloorEvents, type EventState } from './event-receipt';
 import { nsfwEnabled } from '../content/nsfw-filter';
+import { getActivePackPayload } from '../content/pack-runtime';
 
 export type TurnClient = Omit<TurnRequest, 'messages'> & {
   supplements?: (
@@ -49,9 +53,11 @@ const turnSelection = z.object({
 });
 type TurnSelection = z.infer<typeof turnSelection>;
 type SavedPrompt = {
+  protectedContent?: boolean;
   eventState?: EventState;
   selection?: TurnSelection;
   gift?: GiftIntent;
+  explicit?: boolean;
   request: TurnRequest;
   sources: PromptTrace;
   template: TemplateState;
@@ -103,14 +109,14 @@ function attempt(expected: Head, parent: string, input: string, retry?: FloorDra
 }
 
 function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt {
-  const { request, sources, template, presetSnapshot, gift, eventState, selection } = (runtime ??
-    {}) as Partial<SavedPrompt>;
+  const { request, sources, template, presetSnapshot, gift, eventState, selection, explicit } =
+    (runtime ?? {}) as Partial<SavedPrompt>;
   if (
     !request ||
     !sources ||
     !template ||
     !Array.isArray(request.messages) ||
-    (!request.messages.length && !presetSnapshot?.protected) ||
+    (!request.messages.length && !isProtectedTurnRuntime(runtime ?? {})) ||
     !Number.isInteger(sources.seed) ||
     !request.messages.every(
       (m) => m && ['user', 'assistant', 'system'].includes(m.role) && typeof m.content === 'string',
@@ -123,6 +129,8 @@ function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt 
     request,
     sources,
     template,
+    ...(runtime?.protectedContent === true ? { protectedContent: true } : {}),
+    ...(typeof explicit === 'boolean' ? { explicit } : {}),
     ...(presetSnapshot ? { presetSnapshot } : {}),
     ...(eventState ? { eventState } : {}),
     ...(gift ? { gift } : {}),
@@ -130,16 +138,26 @@ function savedPrompt(runtime: Record<string, unknown> | undefined): SavedPrompt 
   };
 }
 
-/** 保护包只保存复原请求所需的版本、随机种子和摘要，不将提示正文或临时宏写进草稿和备份。 */
+/** 保护包只保存复原请求所需的版本、随机种子和摘要，不将提示正文、官方默认设定明文或临时宏写进草稿和备份。 */
 function forStorage(prompt: SavedPrompt): SavedPrompt {
-  if (!prompt.presetSnapshot?.protected) return prompt;
+  if (!isProtectedTurnRuntime(prompt)) return prompt;
   const request: TurnRequest = { ...prompt.request, messages: [] };
   delete request.outputTool;
   delete request.stop;
   return {
-    ...prompt,
+    ...(scrubProtectedRuntime(prompt) as SavedPrompt),
     request,
-    template: { ...prompt.template, macros: {} },
+    ...(prompt.presetSnapshot
+      ? {
+          presetSnapshot: {
+            ...prompt.presetSnapshot,
+            protected: true,
+            patch: prompt.presetSnapshot.personalPreset
+              ? prompt.presetSnapshot.patch
+              : stripProtectedPatchPlaintext(prompt.presetSnapshot.patch),
+          },
+        }
+      : {}),
   };
 }
 
@@ -201,6 +219,9 @@ export class TurnSession {
     if (original) {
       prompt = structuredClone(savedPrompt(retry ? retry.runtime : reply.data.runtime));
       const request = prompt.request;
+      // 迁移后只有规则快照的旧楼可以重新结算，但无法证明原网络请求一致。
+      if (prompt.protectedContent && !prompt.presetSnapshot?.protected)
+        throw new Error('原受保护请求不可用，请重新组装');
       // 新版显式记录 false。旧请求只在原采样、连接修订和实际请求摘要一致时重放。
       const legacy = request.legacySource !== false;
       if (legacy) request.legacySource = true;
@@ -217,10 +238,11 @@ export class TurnSession {
       )
         throw new Error('原预设插件或设置不可用，请重新组装');
       const savedConnection = legacy ? client.sampling : connection;
+      const wasExplicit = prompt.presetSnapshot?.explicit ?? prompt.explicit;
       if (
         request.model !== client.model ||
         request.provider !== client.provider ||
-        (prompt.presetSnapshot?.explicit === true && !nsfwEnabled()) ||
+        (wasExplicit === true && !nsfwEnabled()) ||
         (prompt.presetSnapshot?.connection
           ? !deepEqualVars(prompt.presetSnapshot.connection, savedConnection)
           : !deepEqualVars(request.sampling, { ...card.sampling, ...savedConnection }))
@@ -301,6 +323,10 @@ export class TurnSession {
         ...(extra?.selection ? { selection: extra.selection } : {}),
         ...(extra?.eventState ? { eventState: extra.eventState } : {}),
         ...(args.gift ? { gift: structuredClone(args.gift) } : {}),
+        ...(this.rules.protectedContent || isProtectedTurnRuntime(base.runtime)
+          ? { protectedContent: true }
+          : {}),
+        explicit: nsfwEnabled(),
         request: {
           model: client.model,
           provider: client.provider,
@@ -353,14 +379,14 @@ export class TurnSession {
       endpointId: prompt.request.sampling.endpointId,
       createdAt: Date.now(),
       ...(draft.runtime?.metrics ? { metrics: draft.runtime.metrics } : {}),
-      ...(draft.runtime?.report && !draft.runtime.correction
-        ? { report: draft.runtime.report }
-        : {}),
+      ...(draft.runtime?.report ? { report: draft.runtime.report } : {}),
       ...(draft.runtime?.correction ? { correction: true } : {}),
+      ...(draft.runtime?.correction && draft.runtime.report ? { refreshedReport: true } : {}),
       ...(draft.runtime?.originalRaw === undefined
         ? {}
         : { originalRaw: draft.runtime.originalRaw }),
     };
+    if (isProtectedTurnRuntime(data.runtime)) data.runtime = scrubProtectedRuntime(data.runtime);
     settleFloorEvents(base, data, prompt.eventState);
     const plotThreads = advanceFloorThreads(prepared.parent, data);
     if (plotThreads) data.runtime.meta = { ...row(data.runtime.meta), plotThreads };
@@ -501,33 +527,93 @@ export class TurnSession {
     return answer;
   }
 
-  /** 保存编辑只改原文和展示，沿用上一次实际结算的快照与操作记录。 */
-  async editReply(saveId: string, expected: Head, raw: string) {
+  /** 结合当前内存内容包与快照解析预设插件并刷新回复报告；无插件楼层返回 undefined。 */
+  private async refreshPluginReport(
+    runtime: Record<string, unknown> | undefined,
+    raw: string,
+    explicitPlugin?: PromptPlugin,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (explicitPlugin) {
+      return parsePluginReply(explicitPlugin, historyText(raw));
+    }
+    const snapshot = (runtime as Partial<SavedPrompt> | undefined)?.presetSnapshot;
+    if (!snapshot?.pluginId || !snapshot.patch || snapshot.personalPreset) return undefined;
+    const pack = getActivePackPayload();
+    const item = pack?.turnPresets?.items.find(
+      (candidate) =>
+        candidate.id === snapshot.patch.id && candidate.plugin?.id === snapshot.pluginId,
+    );
+    if (!item?.plugin) return undefined;
+    try {
+      const version = await presetVersion(item);
+      if (pack !== getActivePackPayload() || snapshot.patch.version !== version) return undefined;
+      const original = await parsePreset(item);
+      if (snapshot.protected) original.protected = true;
+      const draft = applyPresetPatch(original, snapshot.patch, version);
+      if (snapshot.protected) draft.protected = true;
+      const basePrompt: import('./prompt/types').CardPrompt = {
+        user: '主角',
+        character: '世界',
+        preset: draft.name,
+        context: draft.values.context,
+        sampling: {},
+        blocks: [],
+        lore: [],
+        regex: [],
+        projection: 0,
+      };
+      const selection = await compilePreset(
+        basePrompt,
+        item,
+        draft,
+        snapshot.patch,
+        snapshot.model ?? '',
+        false,
+      );
+      if (pack !== getActivePackPayload() || !selection.prompt.plugin) return undefined;
+      return await parsePluginReply(selection.prompt.plugin, historyText(raw));
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 保存编辑只改原文和展示，沿用上一次实际结算的快照与操作记录，并尝试刷新插件报告。 */
+  async editReply(saveId: string, expected: Head, raw: string, plugin?: PromptPlugin) {
     const { floor } = await this.read(saveId, expected);
     const { data } = floor;
     if (!floor.parentId || data.runtime.kind !== 'story') throw new Error('只能编辑当前叙事回复');
     if (!raw.trim() || raw === data.raw) throw new Error('请先修改回复内容');
     const { text, choices } = editedReply(raw);
+    const report = await this.refreshPluginReport(data.runtime, raw, plugin);
     data.runtime.originalRaw ??= data.raw;
     data.runtime.correction = true;
     data.runtime.choices = choices;
-    delete data.runtime.report;
+    if (report) {
+      data.runtime.report = report;
+      data.runtime.refreshedReport = true;
+    } else {
+      delete data.runtime.report;
+      delete data.runtime.refreshedReport;
+    }
     data.raw = raw;
     data.text = text;
     await this.store.replaceReply(expected, floor);
   }
 
   /** 每次都从父快照重新应用本楼指令，不能在本楼余额上重复扣费。 */
-  async recalculate(saveId: string, expected: Head) {
+  async recalculate(saveId: string, expected: Head, plugin?: PromptPlugin) {
     const { floor } = await this.read(saveId, expected);
     if (!floor.parentId || floor.data.runtime.kind !== 'story')
       throw new Error('只能重算当前叙事回复');
     const parent = await this.read(saveId, expected, floor.parentId);
     const { runtime, input, raw } = floor.data;
     const prompt = savedPrompt(runtime);
+    const report = await this.refreshPluginReport(runtime, raw, plugin);
     const draft = attempt(expected, floor.parentId, input);
     draft.raw = raw;
-    draft.runtime = runtime;
+    draft.runtime = { ...runtime };
+    if (report) draft.runtime.report = report;
+    else delete draft.runtime.report;
     this.settle({ draft, base: parent.floor.data, prompt, parent });
     const data = draft.data!;
     if (runtime.createdAt !== undefined) data.runtime.createdAt = runtime.createdAt;
@@ -538,7 +624,7 @@ export class TurnSession {
     saveId: string,
     previous: FloorDraft,
     raw: string,
-    options: { completePartial?: boolean } = {},
+    options: { completePartial?: boolean; plugin?: PromptPlugin } = {},
   ): Promise<TurnOutcome> {
     const complete = previous.stage === 'generate' && options.completePartial === true;
     if (previous.data || (!complete && previous.stage !== 'settle'))
@@ -556,8 +642,11 @@ export class TurnSession {
       correction: true,
       ...(complete ? { metrics: { mainRequests: 1, backgroundRequests: 0 } } : {}),
     };
+    delete draft.runtime.report;
     draft.raw = raw;
     try {
+      const report = await this.refreshPluginReport(draft.runtime, raw, options.plugin);
+      if (report) draft.runtime.report = report;
       this.settle({ draft, base: parent.floor.data, prompt, parent });
     } catch (error) {
       return this.failed(saveId, draft, error);

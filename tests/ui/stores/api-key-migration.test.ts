@@ -148,4 +148,92 @@ describe('contextWindowTokens —— ApiEntry/ApiEndpoint 映射保留（T4）',
     expect(outcome.status).toBe('migrated');
     expect(rows.get('ep-1')?.contextWindowTokens).toBe(64000);
   });
+
+  it('首次迁移和密钥重试均保留多源设置，未配置超时时采用主线默认值', async () => {
+    const { db, rows } = fakeDb();
+    const options = {
+      kind: 'llm',
+      protocol: 'anthropic-messages',
+      timeoutMs: 90_000,
+      revision: 5,
+      bodyOverrides: { metadata: { tier: 'pro' } },
+      bodyOmitPaths: ['/top_p'],
+      headerOverrides: { 'x-custom': '1' },
+      defaultParameters: { temperature: 0.5 },
+      anthropicBeta: ['test'],
+      anthropicVersion: '2023-06-01',
+    };
+    const settings = {
+      apiPool: [
+        { ...entry(), ...options },
+        { ...entry(), id: 'legacy', timeout: 70000 },
+        { ...entry(), id: 'default' },
+      ],
+    };
+    const outcome = await migrateApiKeysToDexie({ settings, db, persistSettings: () => true });
+    expect(outcome.status).toBe('migrated');
+    expect(rows.get('ep-1')).toMatchObject({ ...options, timeout: 90_000 });
+    expect(rows.get('legacy')?.timeoutMs).toBe(70_000);
+    expect(rows.get('default')?.timeoutMs).toBe(600_000);
+    await migrateApiKeysToDexie({
+      settings: { apiPool: [entry('replacement')] },
+      db,
+      persistSettings: () => true,
+    });
+    expect(rows.get('ep-1')).toMatchObject({ ...options, apiKey: 'replacement' });
+  });
+
+  it('apiEndpointToEntry 与 apiEntryToEndpoint 完整保留 10 项多源字段', () => {
+    const endpoint: ApiEndpoint = {
+      id: 'claude-1',
+      name: 'Claude Primary',
+      provider: 'llm',
+      kind: 'llm',
+      protocol: 'anthropic-messages',
+      baseUrl: 'https://api.anthropic.example/v1',
+      apiKey: 'sk-ant-123',
+      defaultModel: 'claude-sonnet-4-5',
+      models: ['claude-sonnet-4-5'],
+      timeout: 90_000,
+      timeoutMs: 90_000,
+      bodyOverrides: { metadata: { tier: 'pro' } },
+      bodyOmitPaths: ['/top_p'],
+      headerOverrides: { 'x-custom': '1' },
+      defaultParameters: { temperature: 0.7, maxTokens: 4096 },
+      revision: 5,
+      anthropicVersion: '2023-06-01',
+      anthropicBeta: ['prompt-caching-2024-07-31'],
+      contextWindowTokens: 200_000,
+      transportMode: 'direct',
+    };
+    const projected = apiEndpointToEntry(endpoint);
+    expect(projected).toMatchObject({
+      apiType: 'chat',
+      kind: 'llm',
+      protocol: 'anthropic-messages',
+      timeoutMs: 90_000,
+      bodyOverrides: { metadata: { tier: 'pro' } },
+      bodyOmitPaths: ['/top_p'],
+      headerOverrides: { 'x-custom': '1' },
+      defaultParameters: { temperature: 0.7, maxTokens: 4096 },
+      revision: 5,
+      anthropicVersion: '2023-06-01',
+      anthropicBeta: ['prompt-caching-2024-07-31'],
+      contextWindowTokens: 200_000,
+      transportMode: 'direct',
+    });
+    const roundTripped = apiEntryToEndpoint(projected);
+    expect(roundTripped).toMatchObject({
+      kind: 'llm',
+      protocol: 'anthropic-messages',
+      timeoutMs: 90_000,
+      bodyOverrides: { metadata: { tier: 'pro' } },
+      bodyOmitPaths: ['/top_p'],
+      headerOverrides: { 'x-custom': '1' },
+      defaultParameters: { temperature: 0.7, maxTokens: 4096 },
+      revision: 5,
+      anthropicVersion: '2023-06-01',
+      anthropicBeta: ['prompt-caching-2024-07-31'],
+    });
+  });
 });

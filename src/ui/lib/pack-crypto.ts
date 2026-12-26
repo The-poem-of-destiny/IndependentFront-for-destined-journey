@@ -1,3 +1,4 @@
+import Dexie from 'dexie';
 import { gunzipSync } from 'fflate';
 import { validatePackOrThrow } from '@engine/content/content-source';
 import type { ContentPack } from '@engine/types/types-content';
@@ -24,6 +25,121 @@ export interface EnvelopePreVerifyOptions {
 
 const utf8 = new TextEncoder();
 const publicKeyCache = new Map<string, Promise<CryptoKey>>();
+/** 运行时通过私有 WeakMap 持有不可导出的 HKDF CryptoKey。 */
+const leaseKeyVault = new WeakMap<PackKeyLease, Promise<CryptoKey>>();
+
+/**
+ * 将服务端下发的租约封装为脱敏只读句柄：
+ * - 返回对象上的 `distributedKeyB64` 置空，避免裸密钥落入响应式状态或 localStorage；
+ * - 原始密钥字节立即导入为不可导出（extractable: false）HKDF CryptoKey 并清零临时缓冲区。
+ */
+export function sealPackKeyLease(lease: PackKeyLease): PackKeyLease {
+  if (leaseKeyVault.has(lease)) return lease;
+  const rawB64 = lease.distributedKeyB64;
+  const sanitized: PackKeyLease = Object.freeze({
+    packId: lease.packId,
+    packVersion: lease.packVersion,
+    boundUserId: lease.boundUserId,
+    issuedAt: lease.issuedAt,
+    expiresAt: lease.expiresAt,
+    distributedKeyB64: '',
+  });
+  if (typeof rawB64 === 'string' && rawB64.length > 0) {
+    try {
+      const rawBytes = bytes(rawB64, 32);
+      const pending = crypto.subtle
+        .importKey('raw', rawBytes, 'HKDF', false, ['deriveKey'])
+        .finally(() => {
+          rawBytes.fill(0);
+        });
+      pending.catch(() => undefined);
+      leaseKeyVault.set(sanitized, pending);
+    } catch {
+      // 格式非法时不写入密钥库，后续解密会按失败拒绝
+    }
+  }
+  return sanitized;
+}
+
+// 独立于游戏数据和备份。仅使用浏览器结构化克隆保存不可导出的 CryptoKey，
+// 不支持此能力时仍允许本次在线解锁。指针同步撤销，避免退出与异步写入竞态。
+const leaseDb = new Dexie('pod-if-offline-lease');
+leaseDb.version(1).stores({ leases: 'id' });
+const leases = leaseDb.table<
+  { id: string; serverUrl: string; lease: PackKeyLease; key: CryptoKey },
+  string
+>('leases');
+export const LEASE_POINTER = 'poem_offline_lease_id';
+let cacheRevision = 0;
+
+export async function cacheOfflineLease(
+  lease: PackKeyLease | null,
+  session: DiscordAuthSession | null,
+): Promise<void> {
+  try {
+    const revision = ++cacheRevision;
+    const previous = localStorage.getItem(LEASE_POINTER);
+    const pending = lease && leaseKeyVault.get(lease);
+    if (!lease || !pending || !session?.access.eligible || session.user.id !== lease.boundUserId) {
+      localStorage.removeItem(LEASE_POINTER);
+      if (previous) await leases.delete(previous);
+      return;
+    }
+    const id = crypto.randomUUID();
+    const key = await pending;
+    const stillCurrent = () =>
+      revision === cacheRevision &&
+      localStorage.getItem(LEASE_POINTER) === previous &&
+      leaseKeyVault.has(lease);
+    if (!stillCurrent()) return;
+    await leases.put({ id, serverUrl: session.serverUrl, lease, key });
+    // 写库完成后一次性替换指针，续期不产生中间的“退出”事件。
+    try {
+      if (!stillCurrent()) return;
+      localStorage.setItem(LEASE_POINTER, id);
+    } finally {
+      if (localStorage.getItem(LEASE_POINTER) !== id) await leases.delete(id);
+    }
+    if (previous) await leases.delete(previous);
+  } catch {
+    // 禁用存储、配额耗尽或无法克隆密钥时，下次启动走联网续期。
+  }
+}
+
+export async function readOfflineLease(
+  envelope: EncryptedPackEnvelope | undefined,
+  session: DiscordAuthSession | null,
+  now: number,
+): Promise<PackKeyLease | null> {
+  try {
+    const id = localStorage.getItem(LEASE_POINTER);
+    if (!id || !session?.access.eligible || now >= session.expiresAt) return null;
+    const row = await leases.get(id);
+    if (!row || row.serverUrl !== session.serverUrl || localStorage.getItem(LEASE_POINTER) !== id)
+      return null;
+    if (row.lease.boundUserId !== session.user.id || now >= row.lease.expiresAt) return null;
+    // 跨标签页续期的最新信封由内容仓在读取后核对，启动路径可以直接核对。
+    if (envelope) verifyEnvelopeBinding(envelope, row.lease, session, now);
+    const { key, lease } = row;
+    if (
+      key.extractable !== false ||
+      key.algorithm.name !== 'HKDF' ||
+      !key.usages.includes('deriveKey') ||
+      lease.distributedKeyB64 !== ''
+    )
+      return null;
+    const handle = sealPackKeyLease(lease);
+    leaseKeyVault.set(handle, Promise.resolve(key));
+    return handle;
+  } catch {
+    return null;
+  }
+}
+
+/** 立即撤销租约句柄对应的内存 CryptoKey 引用。 */
+export function revokePackKeyLease(lease: PackKeyLease | null): void {
+  if (lease) leaseKeyVault.delete(lease);
+}
 
 function bytes(value: string, length?: number): Uint8Array<ArrayBuffer> {
   if (
@@ -236,18 +352,26 @@ export function verifyEnvelopeBinding(
     throw new PackCryptoError('EXPIRED', '内容包授权已到期，联网后将自动续期');
 }
 
+async function resolveLeaseHkdfKey(lease: PackKeyLease): Promise<CryptoKey> {
+  const vaulted = leaseKeyVault.get(lease);
+  if (vaulted) return vaulted;
+  if (typeof lease.distributedKeyB64 !== 'string' || lease.distributedKeyB64.length === 0) {
+    throw new Error('Missing lease key material');
+  }
+  const rawBytes = bytes(lease.distributedKeyB64, 32);
+  try {
+    return await crypto.subtle.importKey('raw', rawBytes, 'HKDF', false, ['deriveKey']);
+  } finally {
+    rawBytes.fill(0);
+  }
+}
+
 async function unwrapPackDek(
   envelope: EncryptedPackEnvelope,
   lease: PackKeyLease,
   currentUserId: string,
 ): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey(
-    'raw',
-    bytes(lease.distributedKeyB64, 32),
-    'HKDF',
-    false,
-    ['deriveKey'],
-  );
+  const material = await resolveLeaseHkdfKey(lease);
   const kek = await crypto.subtle.deriveKey(
     {
       name: 'HKDF',
@@ -258,9 +382,12 @@ async function unwrapPackDek(
     material,
     { name: 'AES-GCM', length: 256 },
     false,
-    ['decrypt'],
+    ['unwrapKey'],
   );
-  const dek = await crypto.subtle.decrypt(
+  return crypto.subtle.unwrapKey(
+    'raw',
+    bytes(envelope.wrappedDekB64, 48),
+    kek,
     {
       name: 'AES-GCM',
       iv: bytes(envelope.wrapNonceB64, 12),
@@ -268,10 +395,10 @@ async function unwrapPackDek(
         `dps-pack-wrap-v1|${envelope.packId}|${envelope.packVersion}|${envelope.boundUserId}|${envelope.expiresAt}`,
       ),
     },
-    kek,
-    bytes(envelope.wrappedDekB64, 48),
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
   );
-  return crypto.subtle.importKey('raw', dek, 'AES-GCM', false, ['decrypt']);
 }
 
 export async function decryptContentPackAtRuntime(
@@ -298,20 +425,28 @@ export async function decryptContentPackAtRuntime(
       dek,
       bytes(envelope.ciphertextB64),
     );
-    const digest = sha256HexFromBuffer(await crypto.subtle.digest('SHA-256', compressed));
-    if (!constantTimeEqualAscii(digest, envelope.plainSha256)) throw new Error('Hash mismatch');
-    const pack: unknown = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(gunzipSync(new Uint8Array(compressed))),
-    );
-    const errors = validatePackOrThrow(pack).filter((note) => note.level === 'error');
-    const content = pack as ContentPack;
-    if (
-      errors.length ||
-      content.packId !== envelope.packId ||
-      content.packVersion !== envelope.packVersion
-    )
-      throw new Error('Invalid content pack');
-    return content;
+    const compressedBytes = new Uint8Array(compressed);
+    let plainBytes: Uint8Array | undefined;
+    try {
+      const digest = sha256HexFromBuffer(await crypto.subtle.digest('SHA-256', compressedBytes));
+      if (!constantTimeEqualAscii(digest, envelope.plainSha256)) throw new Error('Hash mismatch');
+      plainBytes = gunzipSync(compressedBytes);
+      const pack: unknown = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(plainBytes),
+      );
+      const errors = validatePackOrThrow(pack).filter((note) => note.level === 'error');
+      const content = pack as ContentPack;
+      if (
+        errors.length ||
+        content.packId !== envelope.packId ||
+        content.packVersion !== envelope.packVersion
+      )
+        throw new Error('Invalid content pack');
+      return content;
+    } finally {
+      compressedBytes.fill(0);
+      plainBytes?.fill(0);
+    }
   } catch {
     throw new PackCryptoError('DECRYPT_FAILED', '内容包解密或完整性校验失败，请重新获取');
   }

@@ -131,6 +131,13 @@ function parseSkillsXML(xml: string): ItemGenOutput['skills'] {
     const quality = qualityRaw && qualityRaw !== '?' ? qualityRaw : undefined;
     const tags = collectItemTags(innerContent);
 
+    const parsedCostAmount =
+      attrs['cost_amount'] !== undefined ? parseInt(attrs['cost_amount'], 10) : 0;
+    const costAmount = Number.isFinite(parsedCostAmount) ? parsedCostAmount : 0;
+    const parsedCooldown =
+      attrs['cooldown'] !== undefined ? parseInt(attrs['cooldown'], 10) : Number.NaN;
+    const cooldown = Number.isFinite(parsedCooldown) ? parsedCooldown : undefined;
+
     results.push({
       name: attrs['name'] ?? '未命名技能',
       description,
@@ -138,10 +145,10 @@ function parseSkillsXML(xml: string): ItemGenOutput['skills'] {
       cost: attrs['cost_type']
         ? {
             type: attrs['cost_type'] as 'HP' | 'MP' | 'SP',
-            amount: parseInt(attrs['cost_amount'] ?? '0'),
+            amount: costAmount,
           }
         : undefined,
-      cooldown: attrs['cooldown'] ? parseInt(attrs['cooldown']) : undefined,
+      cooldown,
       ...(quality ? { quality } : {}),
       effects: Object.keys(effects).length > 0 ? effects : undefined,
       ...(skillPowerAttr !== undefined ? { skillPower: skillPowerAttr } : {}),
@@ -173,12 +180,16 @@ function parseEquipmentXML(xml: string): ItemGenOutput['equipment'] {
     const qualityRaw = attrs['quality'];
     const tags = collectItemTags(innerContent);
 
+    const parsedDurability =
+      attrs['durability'] !== undefined ? parseInt(attrs['durability'], 10) : Number.NaN;
+    const durability = Number.isFinite(parsedDurability) ? parsedDurability : undefined;
+
     results.push({
       slot: attrs['slot'] ?? '饰品',
       name: attrs['name'] ?? '未命名装备',
       description: extractDescription(innerContent),
       stats,
-      durability: attrs['durability'] ? parseInt(attrs['durability']) : undefined,
+      durability,
       quality: qualityRaw && qualityRaw !== '?' ? qualityRaw : undefined,
       ...(Object.keys(effects).length > 0 ? { effects } : {}),
       ...(innerContent ? { protocolText: innerContent } : {}),
@@ -238,6 +249,9 @@ export function parseStatusesXML(xml: string): EntityStatusOutput[] {
       timeUnitRaw === '分钟' || timeUnitRaw === '小时' ? timeUnitRaw : '回合';
     const tags = collectItemTags(innerContent);
 
+    const parsedTime = parseInt(attrs['remainingTime'] ?? '60', 10);
+    const remainingTime = Number.isFinite(parsedTime) ? parsedTime : 60;
+
     results.push({
       owner: attrs['owner'] ?? '',
       name: attrs['name'] ?? '未命名状态',
@@ -245,7 +259,7 @@ export function parseStatusesXML(xml: string): EntityStatusOutput[] {
       description: extractDescription(innerContent),
       stacks: parseInt(attrs['stacks'] ?? '1', 10) || 1,
       maxStacks: parseInt(attrs['maxStacks'] ?? attrs['stacks'] ?? '1', 10) || 1,
-      remainingTime: parseInt(attrs['remainingTime'] ?? '60', 10) || 60,
+      remainingTime,
       timeUnit,
       ...(Object.keys(effects).length > 0 ? { effects, effectDescriptions: { ...effects } } : {}),
       ...(innerContent ? { protocolText: innerContent } : {}),
@@ -419,12 +433,14 @@ function parseAscensionXML(ascXML: string, source: string): CharGenOutput['ascen
     laws: ascLaws,
     deityPosition: tagInner(ascXML, 'deity_position') ?? '',
     divineKingdom: (() => {
-      const kdXML = tagInner(ascXML, 'kingdom');
+      const kdBlock =
+        tagBlock(ascXML, 'kingdom') ?? ascXML.match(/<kingdom(?=[\s/>])[^>]*\/>/i)?.[0] ?? null;
+      if (!kdBlock) return { name: '', description: '' };
+      const kdInner = tagInner(kdBlock, 'kingdom') ?? '';
       return {
-        name: kdXML ? (tagAttr(kdXML, 'kingdom', 'name') ?? tagInner(kdXML, 'name') ?? '') : '',
-        description: kdXML
-          ? (tagAttr(kdXML, 'kingdom', 'description') ?? tagInner(kdXML, 'description') ?? '')
-          : '',
+        name: tagAttr(kdBlock, 'kingdom', 'name') ?? tagInner(kdInner, 'name') ?? '',
+        description:
+          tagAttr(kdBlock, 'kingdom', 'description') ?? tagInner(kdInner, 'description') ?? '',
       };
     })(),
   };

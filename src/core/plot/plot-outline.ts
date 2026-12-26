@@ -23,6 +23,7 @@ import {
 } from '../persistence/database';
 // Q-05：从模型输出抢救 JSON 的唯一入口
 import { parseModelJson } from '../utils/model-json';
+import { parseAttrsStr } from '../agents/agent-xml';
 
 // ========== 大纲生成 ==========
 
@@ -136,43 +137,46 @@ export const parseOutlineAgentOutput = parseOutlineJson;
 // ========== XML 解析 ==========
 
 /** 用非贪婪正则提取一对 XML 标签的内容（不含标签本身） */
-function extractXmlTag(content: string, tag: string): { text: string; rest: string } {
+function extractXmlTag(
+  content: string,
+  tag: string,
+): { matched: boolean; text: string; rest: string } {
   const regex = new RegExp(`<\\s*${tag}\\s*>([\\s\\S]*?)<\\/\\s*${tag}\\s*>`, 'i');
   const match = content.match(regex);
-  if (!match) return { text: '', rest: content };
-  return { text: match[1], rest: content.replace(regex, '') };
+  if (!match) return { matched: false, text: '', rest: content };
+  return { matched: true, text: match[1], rest: content.replace(regex, '') };
 }
 
-/** 用非贪婪正则提取带属性的 XML 标签内容 */
+/** 用顺序无关的属性解析提取带属性的 XML 标签内容 */
 function extractXmlTagWithAttrs(
   content: string,
   tag: string,
   attrs: string[],
-): { text: string; attrs: Record<string, string>; rest: string } {
-  const attrPattern = attrs.map((a) => `\\s+${a}\\s*=\\s*"([^"]*)"`).join('') || '\\s*';
-  const regex = new RegExp(`<\\s*${tag}${attrPattern}\\s*>([\\s\\S]*?)<\\/\\s*${tag}\\s*>`, 'i');
+): { matched: boolean; text: string; attrs: Record<string, string>; rest: string } {
+  const regex = new RegExp(`<\\s*${tag}\\b([^>]*)>([\\s\\S]*?)<\\/\\s*${tag}\\s*>`, 'i');
   const match = content.match(regex);
-  if (!match) return { text: '', attrs: {}, rest: content };
+  if (!match) return { matched: false, text: '', attrs: {}, rest: content };
+  const parsed = parseAttrsStr(match[1] ?? '');
   const result: Record<string, string> = {};
-  for (let i = 0; i < attrs.length; i++) {
-    result[attrs[i]] = match[i + 1] || '';
+  for (const attr of attrs) {
+    result[attr] = parsed[attr] ?? '';
   }
-  return { text: match[attrs.length + 1], attrs: result, rest: content.replace(regex, '') };
+  return { matched: true, text: match[2], attrs: result, rest: content.replace(regex, '') };
 }
 
-/** 提取自闭合标签的属性（如 <timerange start="..." end="..." />） */
+/** 提取自闭合标签的属性（顺序无关，如 <timerange end="..." start="..." />） */
 function extractSelfClosingAttrs(
   content: string,
   tag: string,
   attrs: string[],
 ): { attrs: Record<string, string>; rest: string } | null {
-  const attrPattern = attrs.map((a) => `\\s+${a}\\s*=\\s*"([^"]*)"`).join('');
-  const regex = new RegExp(`<\\s*${tag}${attrPattern}\\s*\\/>`, 'i');
+  const regex = new RegExp(`<\\s*${tag}\\b([^>]*?)\\/>`, 'i');
   const match = content.match(regex);
   if (!match) return null;
+  const parsed = parseAttrsStr(match[1] ?? '');
   const result: Record<string, string> = {};
-  for (let i = 0; i < attrs.length; i++) {
-    result[attrs[i]] = match[i + 1] || '';
+  for (const attr of attrs) {
+    result[attr] = parsed[attr] ?? '';
   }
   return { attrs: result, rest: content.replace(regex, '') };
 }
@@ -240,19 +244,20 @@ export function parseOutlineXml(raw: string): ParsedOutlineOutput | null {
     // content is required — but we'll check chapters later before returning null
   }
 
-  // chapters — parse each <chapter> with attrs
+  // chapters — parse each <chapter> with order-independent attrs
   const chapters: ParsedOutlineOutput['chapters'] = [];
 
   while (true) {
-    const chRegex =
-      /<\s*chapter\s+title\s*=\s*"([^"]*)"(?:\s+summary\s*=\s*"([^"]*)")?(?:\s+start\s*=\s*"([^"]*)")?(?:\s+end\s*=\s*"([^"]*)")?\s*>([\s\S]*?)<\/\s*chapter\s*>/i;
+    const chRegex = /<\s*chapter\b([^>]*)>([\s\S]*?)<\/\s*chapter\s*>/i;
     const chExec = chRegex.exec(inner);
     if (!chExec) break;
     inner = inner.replace(chRegex, '');
 
-    const chTitle = chExec[1] || '';
-    const chSummary = chExec[2] || '';
-    let chInner = chExec[5];
+    const chAttrs = parseAttrsStr(chExec[1] ?? '');
+    if (chAttrs.title === undefined) continue;
+    const chTitle = chAttrs.title || '';
+    const chSummary = chAttrs.summary || '';
+    let chInner = chExec[2];
 
     // npc_agendas (optional, before event parsing)
     const naResult = extractXmlTag(chInner, 'npc_agendas');
@@ -267,12 +272,14 @@ export function parseOutlineXml(raw: string): ParsedOutlineOutput | null {
     const keyEvents: ParsedOutlineOutput['chapters'][number]['keyEvents'] = [];
 
     while (true) {
-      const evRegex = /<\s*event\s+title\s*=\s*"([^"]*)"\s*>([\s\S]*?)<\/\s*event\s*>/i;
+      const evRegex = /<\s*event\b([^>]*)>([\s\S]*?)<\/\s*event\s*>/i;
       const evExec = evRegex.exec(chInner);
       if (!evExec) break;
       chInner = chInner.replace(evRegex, '');
 
-      const evTitle = evExec[1] || '';
+      const evAttrs = parseAttrsStr(evExec[1] ?? '');
+      if (evAttrs.title === undefined) continue;
+      const evTitle = evAttrs.title || '';
       let evInner = evExec[2];
 
       // time (self-closing inside event)
@@ -342,23 +349,26 @@ export function parseOutlineXml(raw: string): ParsedOutlineOutput | null {
 
     while (true) {
       const strResult = extractXmlTag(scInner, 'strength');
-      if (!strResult.text) break;
+      if (!strResult.matched) break;
       scInner = strResult.rest;
-      strengths.push(strResult.text.trim());
+      const trimmed = strResult.text.trim();
+      if (trimmed) strengths.push(trimmed);
     }
 
     while (true) {
       const weakResult = extractXmlTag(scInner, 'weakness');
-      if (!weakResult.text) break;
+      if (!weakResult.matched) break;
       scInner = weakResult.rest;
-      weaknesses.push(weakResult.text.trim());
+      const trimmed = weakResult.text.trim();
+      if (trimmed) weaknesses.push(trimmed);
     }
 
     while (true) {
       const sugResult = extractXmlTag(scInner, 'suggestion');
-      if (!sugResult.text) break;
+      if (!sugResult.matched) break;
       scInner = sugResult.rest;
-      suggestions.push(sugResult.text.trim());
+      const trimmed = sugResult.text.trim();
+      if (trimmed) suggestions.push(trimmed);
     }
 
     selfCritique = formatSelfCritique({

@@ -19,6 +19,8 @@ export function floorPluginCommands(
       const floorId = floor.floorId;
       const allowed = input.isAllowed();
       if (allowed !== 'ok') return { ok: false, code: allowed, message: '当前不能写入' };
+      if (floor.blocked)
+        return { ok: false, code: 'BUSY', message: '请先处理当前草稿或结束当前操作' };
       if (!authorized() || pluginId !== record.id || saveId !== floor.saveId)
         return { ok: false, code: 'DENIED', message: '插件授权已失效' };
       let failure: PluginResult = { ok: false, code: 'INVALID', message: '插件命令未能保存' };

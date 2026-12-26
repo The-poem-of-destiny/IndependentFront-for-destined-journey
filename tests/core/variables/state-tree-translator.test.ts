@@ -28,10 +28,15 @@ function tr(
   ops: RawOp[],
   actor: TreeTranslateActor = 'ai',
   snap = snapshot(),
+  extra: Partial<Parameters<typeof translateTreeOps>[2]> = {},
 ): TreeTranslateResult {
   const parsed = parseTreePatchBlock({ version: 2, patch: ops });
   if (parsed.kind !== 'patch') throw new Error(parsed.kind);
-  return translateTreeOps(parsed.ops, snap, { actor, parseNormalized: parsed.normalized });
+  return translateTreeOps(parsed.ops, snap, {
+    actor,
+    parseNormalized: parsed.normalized,
+    ...extra,
+  });
 }
 
 const ops = (r: TreeTranslateResult) => r.patches.map((p) => p.op);
@@ -784,5 +789,101 @@ describe('复审修复：影子按 StateManager 同一判据重算上限（3）'
       { op: 'replace', path: '/关系列表/卡拉/生命值/当前', value: 99999 },
     ]);
     expect(r.records[1].after).toBeGreaterThan(before.maxHp);
+  });
+});
+
+describe('第三轮修复回归：P2-28 / P2-29 / P3-13', () => {
+  it('P2-28: 同角色物品 move 改名穿戴按新名查后续位置，装备内改名同时改槽触发顶替与 equip_item', () => {
+    // 1. 背包 → 装备同时改名，位置由后续 op 对新名写入
+    const renamedEquip = tr([
+      { op: 'move', from: '/主角/背包/绳子', path: '/主角/装备/灵绳' },
+      { op: 'replace', path: '/主角/装备/灵绳/位置', value: '腰带' },
+    ]);
+    expect(renamedEquip.dropped).toEqual([]);
+    expect(ops(renamedEquip)).toEqual(['remove_item', 'add_item', 'equip_item']);
+    expect(renamedEquip.patches[2]).toEqual({
+      op: 'equip_item',
+      target: 'characters.艾琳',
+      value: { name: '灵绳', slot: '腰带' },
+    });
+    expect(renamedEquip.records[1]).toMatchObject({ foldedInto: 0, foldKind: 'slot' });
+
+    // 2. 装备 → 装备改名并改槽，顶替目标槽位既有穿戴者
+    const snap = snapshot();
+    const hero = snap.characters.find((c) => c.type === 'player')!;
+    hero.inventory.push({ name: '圆盾', quantity: 1, equippedSlot: '副手' });
+    const swapSlot = tr(
+      [{ op: 'move', from: '/主角/装备/长剑', path: '/主角/装备/副手剑', value: '副手' }],
+      'ai',
+      snap,
+    );
+    expect(swapSlot.dropped).toEqual([]);
+    expect(ops(swapSlot)).toEqual(['remove_item', 'add_item', 'equip_item']);
+    expect(swapSlot.patches[2]).toEqual({
+      op: 'equip_item',
+      target: 'characters.艾琳',
+      value: { name: '副手剑', slot: '副手' },
+    });
+    expect(swapSlot.records[0].note).toContain('「圆盾」已自动卸回背包');
+  });
+
+  it('P2-29: 新建人物对背包与装备同名物品去重（装备优先），且定义改名含 / 与 ~ 正确转义 pointer', () => {
+    const r = tr(
+      [
+        {
+          op: 'add',
+          path: '/关系列表/别名新人',
+          value: {
+            地点: '港口',
+            在场: true,
+            成长: { 等级: 2, 属性: { 力量: 10, 敏捷: 10, 体质: 10, 智力: 10, 精神: 10 } },
+            背包: { 铁剑: { 数量: 1, 描述: '背包版' }, 干粮: { 数量: 2 } },
+            装备: { 铁剑: { 位置: '武器', 描述: '装备版' } },
+          },
+        },
+      ],
+      'ai',
+      snapshot(),
+      {
+        definitions: [
+          {
+            id: 'def-slash',
+            name: '黑/白~使',
+            profile: { aliases: ['别名新人'] },
+          } as any,
+        ],
+      },
+    );
+    expect(r.dropped).toEqual([]);
+    expect(r.newCharacters).toHaveLength(1);
+    const inv = r.newCharacters[0].inventory;
+    expect(inv.filter((i) => i.name === '铁剑')).toHaveLength(1);
+    expect(inv.find((i) => i.name === '铁剑')).toMatchObject({
+      equippedSlot: '武器',
+      description: '装备版',
+    });
+    expect(inv.find((i) => i.name === '干粮')?.quantity).toBe(2);
+    expect(r.records[0].path).toBe('/关系列表/黑~1白~0使');
+  });
+
+  it('P3-13: 已存在技能执行 add 且 { 消耗: "无" } 时清除旧 cost 与 costText', () => {
+    const snap = snapshot();
+    const hero = snap.characters.find((c) => c.type === 'player')!;
+    const slash = hero.skills.find((s) => s.name === '斩击')!;
+    slash.cost = { type: 'SP', amount: 10 };
+    const r = tr(
+      [{ op: 'add', path: '/主角/技能/斩击', value: { 消耗: '无', 描述: '无消耗连斩' } }],
+      'ai',
+      snap,
+    );
+    expect(r.dropped).toEqual([]);
+    expect(r.patches).toEqual([
+      {
+        op: 'add_skill',
+        target: 'characters.艾琳',
+        value: { name: '斩击', description: '无消耗连斩', cost: undefined, costText: '' },
+      },
+    ]);
+    expect(r.records[0].after).not.toHaveProperty('消耗');
   });
 });
