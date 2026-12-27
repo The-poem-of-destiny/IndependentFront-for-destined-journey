@@ -195,6 +195,7 @@ function stateText(p: WorkshopProject): string {
         </div>
 
         <div class="wk-row-actions">
+          <slot name="selection" :project="p" />
           <AppButton
             v-if="!offline && p.installState === 'update_available'"
             variant="primary"

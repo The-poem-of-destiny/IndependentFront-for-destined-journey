@@ -9,6 +9,7 @@ import { matchKeyword } from '../../content/worldbook-loader';
 import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import type { LoreReadContext, WorldBook, WorldBookEntry } from '../../types/types';
 import { extractBuilderProfiles, stripBuilderBlocks } from '../visual-profile';
+import { isDlcBook, isDlcEntry } from '../creation';
 import type { CardPrompt } from './types';
 import type { CreationOverrides } from './creation-lore';
 
@@ -31,6 +32,7 @@ export function userLore(
   ctx: LoreReadContext,
   selected: ReadonlySet<string>,
   workshopBooks: ReadonlySet<string> = new Set(),
+  hasDlcSelection = false,
 ) {
   const excluded = new Set<number>();
   const creationOverrides: CreationOverrides = {};
@@ -74,10 +76,13 @@ export function userLore(
     const base = original.find((b) => b.id === book.id);
     if (base === book || (book.builtIn && !base)) continue;
     const entries = new Map(book.entries.map((e) => [e.uid, e]));
-    if (base && (base.partition === 'system_core' || base.partition === 'character')) {
-      // 启用范围由各存档创角选择决定。包中核心默认关闭，编辑器的 enabled 不代表本档是否选择。
-      for (const before of base.entries) {
-        const after = entries.get(before.uid);
+    const catalog = base?.partition === 'system_core' || base?.partition === 'character';
+    const scopedDlc = hasDlcSelection && base && isDlcBook(base);
+    for (const before of base?.entries ?? []) {
+      const after = entries.get(before.uid);
+      // 档内选择优先于全局 enabled。DLC 和普通条目可同属一本书，逐条决定覆盖路径。
+      if (catalog || (scopedDlc && isDlcEntry(before))) {
+        entries.delete(before.uid);
         if (!after || after.extra?.workshop || (!nsfwEnabled() && isNsfwEntry(after))) {
           creationOverrides[before.uid] = null;
           continue;
@@ -98,16 +103,13 @@ export function userLore(
           all: after.selectiveLogic === 3,
           ...(edited ? { text: plainLore(after) } : {}),
         };
+        continue;
       }
-      continue;
-    }
-    for (const before of base?.entries ?? []) {
-      const after = entries.get(before.uid);
       if (byUid.get(before.uid) === card.projection || (after && deepEqualVars(before, after)))
         entries.delete(before.uid);
       else removeOriginal(before);
     }
-    if (entries.size)
+    if (!catalog && entries.size)
       local.push({
         ...book,
         entries: [...entries.values()].filter((e) => !e.extra?.workshop && !selected.has(e.uid)),

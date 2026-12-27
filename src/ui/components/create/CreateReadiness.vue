@@ -19,6 +19,7 @@ import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import { turnCardEnabled, turnSource } from '../../lib/turn-route';
 
 const props = defineProps<{
+  embedded?: boolean;
   generationMode: GenerationMode | '';
   issues: readonly ReadinessIssue[];
   checking: boolean;
@@ -97,9 +98,12 @@ const blockedReason = computed(() =>
 </script>
 
 <template>
-  <section class="readiness" aria-labelledby="readiness-title">
-    <h1 id="readiness-title" class="readiness-title">启程前的准备</h1>
-    <p class="readiness-lead">先选定生成模式并确认本机配置，再开始创建角色。</p>
+  <section
+    class="readiness"
+    :aria-labelledby="embedded ? 'readiness-mode-label' : 'readiness-title'"
+  >
+    <h1 v-if="!embedded" id="readiness-title" class="readiness-title">启程前的准备</h1>
+    <p v-if="!embedded" class="readiness-lead">先选定生成模式并确认本机配置，再开始创建角色。</p>
     <ContentStatusBanner v-if="turnSource !== 'pinned'" />
 
     <div class="readiness-section">
@@ -157,7 +161,7 @@ const blockedReason = computed(() =>
         </ul>
         <p v-if="allClear" class="check-status">对话配置已齐备。</p>
       </template>
-      <p class="readiness-note">
+      <p v-if="!embedded" class="readiness-note">
         此处只检查本机配置，不发送模型请求。密钥权限与连接可在 API
         设置中测试；实际生成可能产生费用。图像生成和额外的 Embedding 服务均为可选。
       </p>
@@ -165,7 +169,7 @@ const blockedReason = computed(() =>
 
     <div class="readiness-actions">
       <div class="action-row">
-        <AppButton variant="primary" :disabled="blocked" @click="emit('accept')">{{
+        <AppButton v-if="!embedded" variant="primary" :disabled="blocked" @click="emit('accept')">{{
           !turnCardEnabled && contentSource === 'placeholder'
             ? '使用演示内容创建角色'
             : '开始创建角色'

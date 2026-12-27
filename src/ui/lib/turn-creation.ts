@@ -63,6 +63,7 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
     ...(data.core ? { core: reference(data.core) } : {}),
     characters: data.characters.map(reference),
     disabledCharacters: data.disabledCharacters.map(reference),
+    ...(data.dlcEntryUids !== undefined && { dlcEntryUids: data.dlcEntryUids }),
     extraEntries: data.extraEntries,
   });
 }

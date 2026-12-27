@@ -1,0 +1,306 @@
+/* 仅消费游戏已应用的主题。横向三栏独立滚动，内容宽度由当前轨道决定。 */
+.create-page.journey-wizard {
+  --journey-gutter: clamp(var(--theme-spacing-lg), 2.7vw, calc(2 * var(--theme-spacing-xl)));
+  --journey-accent: var(--theme-primary);
+  --journey-action-ink: var(--theme-primary-text);
+  --journey-rail: var(--theme-window-bg);
+  --journey-rail-ink: var(--theme-text-primary);
+  --journey-rail-accent: var(--theme-primary);
+  --journey-cap: var(--theme-title-bar-bg);
+  --journey-cap-ink: var(--theme-title-bar-text);
+  --journey-cap-accent: var(--theme-title-bar-icon);
+  --journey-active: color-mix(in srgb, var(--journey-rail-accent) 16%, var(--journey-rail));
+  --journey-active-ink: var(--journey-rail-ink);
+  --journey-left: var(--journey-rail);
+  --journey-right: var(--journey-left);
+  --journey-paper: var(--theme-content-bg);
+  display: grid;
+  grid-template-columns: clamp(13.5rem, 19.6vw, 22rem) minmax(0, 1fr) clamp(14.5rem, 21.4vw, 24rem);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'cap cap cap' 'steps paper info' 'steps foot info';
+  overflow: hidden;
+  color: var(--theme-text-primary);
+}
+.create-page.journey-wizard .create-content {
+  grid-area: paper;
+  margin: 0;
+  min-width: 0;
+  max-width: none;
+  padding: var(--theme-spacing-lg) max(var(--journey-gutter), calc((100% - 72rem) / 2))
+    var(--theme-spacing-xl);
+  background: var(--journey-paper);
+  border-inline: 1px solid var(--theme-window-border);
+  container: journey / inline-size;
+  overflow-wrap: anywhere;
+}
+/* 中栏宽度会随两侧栏的显隐改变，不能由整个窗口的宽度推断。 */
+@container journey (max-width: 54rem) {
+  .journey-wizard .step-selections .selection-main {
+    flex-direction: column;
+  }
+  .journey-wizard .step-selections .selected-sidebar {
+    width: 100%;
+    overflow: visible;
+  }
+}
+@container journey (max-width: 36rem) {
+  .journey-wizard .create-content .cat-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .journey-wizard .create-content .cat-sidebar {
+    width: 100% !important;
+    position: static;
+    margin-bottom: var(--theme-spacing-sm);
+  }
+  .journey-wizard .create-content .cat-toolbar {
+    position: static;
+  }
+  .journey-wizard .step-selections .sidebar-nav {
+    max-height: none;
+  }
+  .journey-wizard .step-selections .sub-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .journey-wizard .step-selections .sub-btn {
+    width: auto;
+  }
+}
+.journey-wizard .folio-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-lg);
+  margin-bottom: var(--theme-spacing-lg);
+  font-family: var(--theme-font-title);
+  color: var(--theme-primary);
+}
+.journey-wizard .folio-heading > span:first-child {
+  font-size: 2.1rem;
+  font-variant-numeric: lining-nums;
+  line-height: 1.1;
+  border-right: 1px solid var(--theme-card-border);
+  padding-right: var(--theme-spacing-lg);
+}
+.journey-wizard .folio-heading h1 {
+  font: 700 clamp(1.35rem, 2vw, 2rem) / 1.35 var(--theme-font-title);
+  margin: 0;
+  letter-spacing: 0.1em;
+  color: var(--theme-text-primary);
+}
+.journey-wizard .folio-heading small {
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-weight: 600;
+  font-size: 0.75rem;
+}
+.journey-wizard .journey-rule {
+  position: relative;
+  height: 1px;
+  background: linear-gradient(to right, transparent, currentColor);
+  opacity: 0.45;
+  flex: 1;
+}
+.journey-wizard .journey-rule::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 0.3rem;
+  height: 0.3rem;
+  background: currentColor;
+  transform: translateY(-50%) rotate(45deg);
+}
+.journey-wizard .ornament .journey-rule:nth-child(2) {
+  transform: rotate(180deg);
+}
+.journey-wizard .readiness {
+  margin-bottom: var(--theme-spacing-xl);
+}
+.journey-wizard .readiness-section:first-child {
+  margin-top: 0;
+}
+.journey-wizard .difficulty-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: var(--theme-spacing-md);
+}
+.journey-wizard .step-difficulty .selected-hint {
+  display: none;
+}
+.journey-wizard .step-difficulty .step-title {
+  font-size: 1.05rem;
+}
+.journey-wizard .step-confirm > .step-title {
+  display: none;
+}
+
+/* 展开侧栏的配色、纹理和徽章直接复用游戏对应的主题素材。 */
+[data-theme='parchment'] .journey-wizard {
+  --journey-accent: var(--atlas-ink);
+  --journey-cap: var(--atlas-ink);
+  --journey-cap-ink: var(--atlas-paper);
+  --journey-cap-accent: color-mix(in srgb, var(--atlas-brass) 52%, var(--atlas-paper));
+  --journey-active: var(--atlas-ink);
+  --journey-active-ink: var(--atlas-paper);
+  --journey-rail: color-mix(in srgb, var(--atlas-paper) 82%, var(--atlas-brass));
+  --journey-banner: url('../../assets/themes/parchment/navigator-azimuth-v2.webp');
+  --journey-veil: color-mix(in srgb, var(--journey-rail) 88%, transparent);
+  --journey-left:
+    linear-gradient(var(--journey-veil), var(--journey-veil)),
+    url('../../assets/themes/parchment/aged-vellum-ledger-v1.webp') center/cover,
+    var(--journey-rail);
+  --journey-paper: color-mix(in srgb, var(--theme-content-bg) 35%, var(--atlas-paper));
+}
+[data-theme='obsidian'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/obsidian/gilded-orrery-field-v3.webp');
+  --journey-left:
+    linear-gradient(transparent, var(--theme-window-bg) 90%),
+    url('../../assets/themes/obsidian/gilded-orrery-chassis-16x9-v4.webp') left center/auto 100%,
+    var(--theme-window-bg);
+  --journey-veil: color-mix(in srgb, var(--theme-content-bg) 65%, transparent);
+  --journey-paper:
+    linear-gradient(var(--journey-veil), var(--journey-veil)), var(--journey-banner) center / cover;
+  --journey-angle: 0deg;
+}
+[data-theme='crimson'] .journey-wizard {
+  --journey-seal: url('../../assets/themes/crimson/avatar-rose-reliquary.png');
+  --journey-compass: 0;
+  --journey-banner: url('../../assets/themes/crimson/rose-vine-reliquary.png');
+  --journey-left:
+    linear-gradient(var(--theme-window-bg) 36%, transparent),
+    var(--journey-banner) bottom left / 100% auto no-repeat, var(--theme-window-bg);
+}
+[data-theme='indigo'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/indigo/porcelain-shared-landscape-band-v1.png');
+  --journey-veil: linear-gradient(var(--theme-window-bg) 26%, transparent);
+  --journey-left:
+    var(--journey-veil),
+    url('../../assets/themes/indigo/porcelain-left-shanshui-alpha-v4.png') left bottom / 100% auto
+      no-repeat,
+    var(--theme-window-bg);
+  --journey-right:
+    var(--journey-veil),
+    url('../../assets/themes/indigo/porcelain-right-birds-alpha-v5.png') right bottom / 100% auto
+      no-repeat,
+    var(--theme-window-bg);
+  --journey-angle: 0deg;
+  --journey-active: var(--theme-primary);
+  --journey-active-ink: var(--theme-primary-text);
+}
+[data-theme='bronze'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/bronze/precision-reticle-leather-v3.webp');
+  --journey-seal: url('../../assets/themes/bronze/instrument-cap-v2.webp');
+  --journey-compass: 0.58;
+  --journey-veil: color-mix(in srgb, var(--theme-window-bg) 58%, transparent);
+  --journey-left:
+    linear-gradient(var(--journey-veil), var(--journey-veil)),
+    url('../../assets/themes/bronze/bronze-mechanism-chassis-16x9-v5.webp') left center/auto 110%,
+    var(--theme-window-bg);
+}
+[data-theme='sakura'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/sakura/raden-sakura-branch.png');
+  --journey-seal: url('../../assets/themes/sakura/raden-seal-accent.png');
+  --journey-compass: 0;
+  --journey-left:
+    linear-gradient(var(--theme-window-bg) 36%, transparent),
+    var(--journey-banner) bottom right / 100% auto no-repeat, var(--theme-window-bg);
+  --journey-right:
+    linear-gradient(transparent, var(--theme-window-bg)),
+    url('../../assets/themes/sakura/sakura-petals.webp') center / cover, var(--theme-window-bg);
+}
+[data-theme='ivory'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/ivory/moonwhite-brocade-chassis-16x9-v1.webp');
+  --journey-veil: color-mix(in srgb, var(--theme-window-bg) 58%, transparent);
+  --journey-left:
+    linear-gradient(var(--journey-veil), var(--journey-veil)),
+    var(--journey-banner) 2% center/auto 120%, var(--theme-window-bg);
+}
+[data-theme='misty-lilac'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/misty-lilac/aurora-frostglass-scene-v3.webp');
+  --journey-seal: url('../../assets/themes/misty-lilac/planisphere.webp');
+  --journey-compass: 0;
+  --journey-rail: var(--theme-text-primary);
+  --journey-rail-ink: var(--theme-card-bg);
+  --journey-rail-accent: var(--theme-window-bg);
+  --journey-cap: var(--journey-rail);
+  --journey-cap-ink: var(--journey-rail-ink);
+  --journey-cap-accent: var(--journey-rail-accent);
+  --journey-left:
+    linear-gradient(var(--journey-rail) 34%, transparent 98%),
+    url('../../assets/themes/misty-lilac/polar-range.webp') center bottom/100% auto no-repeat,
+    var(--journey-rail);
+}
+[data-theme='forest'] .journey-wizard {
+  --journey-seal: url('../../assets/themes/forest/herbarium-leaf-medallion.png');
+  --journey-compass: 0;
+  --journey-banner: url('../../assets/themes/forest/herbarium-sprig.png');
+  --journey-rail: var(--theme-title-bar-text);
+  --journey-rail-ink: var(--theme-content-bg);
+  --journey-rail-accent: var(--theme-window-bg);
+  --journey-cap: var(--journey-rail);
+  --journey-cap-ink: var(--journey-rail-ink);
+  --journey-cap-accent: var(--journey-rail-accent);
+  --journey-veil: color-mix(in srgb, var(--journey-rail) 68%, transparent);
+  --journey-left:
+    linear-gradient(var(--journey-veil), var(--journey-veil)),
+    url('../../assets/themes/forest/jade-conservatory-chassis-16x9-v2.webp') left center/auto 112%,
+    var(--journey-rail);
+  --journey-paper:
+    url('../../assets/themes/forest/herbarium-parchment.webp') center/cover, var(--theme-content-bg);
+}
+[data-theme='ocean'] .journey-wizard {
+  --journey-banner: url('../../assets/themes/ocean/abyssal-cathedral-chassis-16x9-v1.webp');
+  --journey-left:
+    linear-gradient(var(--theme-window-bg), transparent),
+    var(--journey-banner) left bottom/auto 110%, var(--theme-window-bg);
+  --journey-angle: 45deg;
+}
+[data-theme='wanxiang'] .journey-wizard {
+  --journey-angle: -21deg;
+  --journey-banner: url('../../assets/themes/indigo/porcelain-left-shanshui-alpha-v4.png');
+  --journey-left:
+    linear-gradient(
+      var(--theme-window-bg) 40%,
+      color-mix(in srgb, var(--theme-window-bg) 70%, transparent)
+    ),
+    var(--journey-banner) bottom left/100% auto no-repeat, var(--theme-window-bg);
+}
+@media (max-width: 65rem) {
+  .create-page.journey-wizard {
+    grid-template-columns: 12.5rem minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas: 'cap cap' 'steps paper' 'budget paper' 'budget foot';
+  }
+  .journey-wizard .compact-balance {
+    justify-self: stretch;
+    text-align: center;
+    padding-block: var(--theme-spacing-md);
+  }
+}
+@media (max-width: 48rem) {
+  .create-page.journey-wizard {
+    --journey-gutter: var(--theme-spacing-md);
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: 'cap cap' 'steps budget' 'paper paper' 'foot foot';
+    background: var(--journey-rail);
+  }
+  .journey-wizard .compact-balance {
+    padding-block: 0;
+  }
+  .journey-wizard .folio-heading {
+    gap: var(--theme-spacing-sm);
+    margin-bottom: var(--theme-spacing-md);
+  }
+  .journey-wizard .folio-heading > span:first-child {
+    font-size: 1.4rem;
+    padding-right: var(--theme-spacing-sm);
+  }
+  .journey-wizard .folio-heading h1 {
+    font-size: 1.15rem;
+  }
+  .journey-wizard .folio-heading small {
+    font-size: 0.625rem;
+  }
+}

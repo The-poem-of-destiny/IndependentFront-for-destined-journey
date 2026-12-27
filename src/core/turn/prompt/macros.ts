@@ -43,8 +43,9 @@ export function createMacros(card: CardPrompt, vars: Record<string, string>, tra
         .map((s) => s.trim());
       return pool[pick(pool.length)];
     }
-    const die = /^roll 1d(\d+)$/.exec(name);
-    if (die && +die[1] > 0) return String(1 + pick(+die[1]));
+    // 事件扩展也使用带固定加值的单骰表达式。
+    const die = /^roll 1d(\d+)(?:\+(\d+))?$/.exec(name);
+    if (die && +die[1] > 0) return String(1 + pick(+die[1]) + Number(die[2] ?? 0));
     throw new Error('不支持的宏 ' + name.slice(0, 50));
   }
   return (source: string, text: string) => {

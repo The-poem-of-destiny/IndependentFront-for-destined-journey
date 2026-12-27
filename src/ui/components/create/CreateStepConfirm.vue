@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useCreateStore } from '../../stores/create-store';
-import { CREATION_PLOT_ENABLED } from '../../lib/create-options';
+import { turnCardEnabled } from '../../lib/turn-route';
+import { ATTRIBUTES_STEP, CREATION_PLOT_ENABLED } from '../../lib/create-options';
 import { useAssetImage } from '../../composables/useAssetImage';
 import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
 import { ATTRIBUTE_NAMES } from '@engine/content/start-catalog';
@@ -139,8 +140,12 @@ const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
         转生点数超支 {{ store.overspentPoints }} 点（已花费 {{ store.totalCost }} /
         {{ store.reincarnationPoints }}）。超支未解决前无法创建角色。
       </p>
-      <button type="button" class="points-fix-link" @click="store.currentStep = 1">
-        前往基础信息调整开销
+      <button
+        type="button"
+        class="points-fix-link"
+        @click="store.currentStep = turnCardEnabled ? ATTRIBUTES_STEP : 1"
+      >
+        前往{{ turnCardEnabled ? '属性分配' : '基础信息' }}调整开销
       </button>
     </div>
     <p v-else class="points-remaining">

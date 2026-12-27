@@ -185,6 +185,12 @@ export function reference({ lab = false } = {}) {
   ].join('\n');
   const moduleSource = [
     rulesSource,
+    // 仅在本机入口标记原卡自带的 DLC，避免重命名或已移除的旧条目绕过新档选择。
+    'export const pinnedDlcIds = ' +
+      JSON.stringify(
+        entries.filter((entry) => entry.comment?.startsWith('[DLC]')).map((entry) => entry.id),
+      ) +
+      ';',
     'export const sample = JSON.parse(' + JSON.stringify(JSON.stringify(sample)) + ');',
     'export const labPreset = JSON.parse(' + JSON.stringify(JSON.stringify(preset)) + ');',
   ].join('\n');

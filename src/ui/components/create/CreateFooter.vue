@@ -3,6 +3,7 @@ import AppButton from '../shared/AppButton.vue';
 import type { BlockedHint } from '../../lib/create-options';
 
 defineProps<{
+  journey?: boolean;
   busy?: boolean;
   canPrev?: boolean;
   canNext?: boolean;
@@ -24,8 +25,8 @@ defineEmits<{
 </script>
 
 <template>
-  <footer class="create-footer">
-    <div class="footer-left">
+  <footer class="create-footer" :class="{ journey }">
+    <div v-if="!journey" class="footer-left">
       <AppButton variant="ghost" size="sm" :disabled="busy" @click="$emit('openPreset')">
         <i class="btn-icon fa-solid fa-bookmark" aria-hidden="true"></i>角色预设
       </AppButton>
@@ -53,6 +54,7 @@ defineEmits<{
       </p>
       <div class="footer-nav">
         <AppButton
+          v-if="!journey || canPrev"
           variant="secondary"
           size="md"
           :disabled="canPrev === false"
@@ -140,6 +142,47 @@ defineEmits<{
   .footer-nav {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
+.journey {
+  grid-area: foot;
+  background: var(--theme-content-bg);
+  padding-inline: var(--journey-gutter);
+  border-inline: 1px solid var(--theme-window-border);
+}
+.journey .footer-right {
+  flex: 1;
+  justify-content: flex-end;
+}
+.journey .footer-nav {
+  display: flex;
+  justify-content: flex-end;
+}
+.journey .footer-nav :deep(button) {
+  min-height: 2.7rem;
+}
+.journey .footer-nav :deep(button:last-child) {
+  min-width: min(10rem, 48vw);
+  font-family: var(--theme-font-title);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  background: var(--journey-accent);
+  color: var(--journey-action-ink);
+  border-color: var(--journey-accent);
+}
+.journey .blocked-hint {
+  color: var(--theme-text-secondary);
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 4.8em;
+}
+@media (max-width: 40rem) {
+  .journey .footer-nav {
+    justify-content: space-between;
+  }
+  .journey .footer-nav :deep(button:last-child) {
+    margin-left: auto;
   }
 }
 </style>

@@ -1999,6 +1999,8 @@ export interface CreatePreset {
   workshopCoreProjectId?: string | null;
   /** 勾选启用的工坊附加项目 id（不含被选作命定核心的那个）；旧预设缺省读作空 */
   enabledWorkshopProjectIds?: string[];
+  /** 新档的整组 DLC 勾选。仅保存 UID，旧模板缺省时沿用角色选择。 */
+  dlcEntryUids?: string[];
   enabledCharacterEntryUids?: string[];
   enabledCharacterDefinitionIds?: string[];
   /** 玩家自由填写的人设，与开局背景分开保存。 */

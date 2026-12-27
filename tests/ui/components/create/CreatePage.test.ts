@@ -50,11 +50,25 @@ const AsyncStepStub = defineComponent({
   render: () => h('div', { class: 'step-stub' }),
 });
 
-function mountCreatePage(renderStubDefaultSlot = false) {
+function mountCreatePage(renderStubDefaultSlot = false, withShortcut = false) {
   return shallowMount(CreatePage, {
     global: {
       renderStubDefaultSlot,
       stubs: {
+        ...(withShortcut
+          ? {
+              AppModal: {
+                name: 'AppModal',
+                template: '<section><slot/><slot name="footer"/></section>',
+              },
+              TurnPresetPanel: {
+                name: 'TurnPresetPanel',
+                emits: ['staged'],
+                methods: { canClose: () => true, stage: () => true },
+                template: '<button @click="$emit(\'staged\')">恢复跟随默认</button>',
+              },
+            }
+          : {}),
         // 准入页经真实的 CreateReadiness 驱动（其内部的 AppButton / AppCard 仍是浅挂载桩）
         CreateReadiness: false,
         Step0: AsyncStepStub,
@@ -83,6 +97,9 @@ beforeEach(() => {
     stepValid: Array(8).fill(true),
     stepMissing: { 0: [], 1: [], 2: [] },
     missingItems: [],
+    dlcGroups: [],
+    enabledDlc: [],
+    enabledWorkshopProjectIds: new Set(),
     initContent: vi.fn(),
     loadWorldBookEntries: vi.fn(),
     nextStep: vi.fn(),
@@ -110,7 +127,7 @@ describe('原卡创建向导', () => {
       warnings: [],
     });
     create.generationMode = '';
-    create.currentStep = 8;
+    create.currentStep = 0;
     create.startJourney.mockResolvedValue('card-test');
     create.abortPlotGeneration = vi.fn();
     return () => {
@@ -118,7 +135,28 @@ describe('原卡创建向导', () => {
       installRuntimePack(undefined, false);
     };
   });
-  it('支持 beat 的预设在准备页提供本档开关，默认关闭，重新检查保留选择', async () => {
+  it('快捷调整中恢复默认，取消保留原调整，显式保存才替换本档草稿', async () => {
+    const preset = { scope: '本地', patch: { id: '乙' } };
+    create.creationPreset = preset;
+    create.currentStep = 2;
+    const wrapper = mountCreatePage(true, true);
+    await flushPromises();
+    for (const action of ['取消', '保存到本档草稿']) {
+      wrapper.getComponent({ name: 'CreateJourneyFrame' }).vm.$emit('preset');
+      await flushPromises();
+      await wrapper.getComponent({ name: 'TurnPresetPanel' }).trigger('click');
+      expect(create.creationPreset).toEqual(preset);
+      wrapper
+        .findAllComponents({ name: 'AppButton' })
+        .find((b) => b.text() === action)!
+        .vm.$emit('click');
+      await flushPromises();
+      expect(create.creationPreset).toEqual(action === '取消' ? preset : undefined);
+      expect(create.currentStep).toBe(2);
+    }
+    wrapper.unmount();
+  });
+  it('支持 beat 的预设在开局条件提供本档开关，默认关闭，重新检查保留选择', async () => {
     vi.mocked(loadNewGamePreset).mockResolvedValue({
       name: '测试预设',
       mode: 'direct',
@@ -138,10 +176,15 @@ describe('原卡创建向导', () => {
     expect(wrapper.get<HTMLInputElement>('.progression-choice input').element.checked).toBe(true);
     wrapper
       .findAllComponents({ name: 'AppButton' })
-      .find((button) => button.text() === '默认预设')!
+      .find((button) => button.text() === '调整本档预设')!
       .vm.$emit('click');
     await flushPromises();
-    wrapper.getComponent({ name: 'TurnPresetPanel' }).vm.$emit('saved');
+    const shortcut = wrapper.getComponent({ name: 'TurnPresetPanel' });
+    expect(shortcut.props('creation')).toMatchObject({
+      mode: 'direct',
+      interactiveProgression: true,
+    });
+    expect(shortcut.props('saveId')).toBeUndefined();
     await flushPromises();
     expect(wrapper.get<HTMLInputElement>('.progression-choice input').element.checked).toBe(true);
     wrapper.unmount();
@@ -166,7 +209,8 @@ describe('原卡创建向导', () => {
       expect(readiness.props('blocked')).toBe(false);
       expect(readiness.props('generationMode')).toBe('direct_cached');
       expect(wrapper.find('.progression-choice').exists()).toBe(false);
-      readiness.vm.$emit('accept');
+      expect(readiness.props('embedded')).toBe(true);
+      wrapper.getComponent({ name: 'CreateSteps' }).vm.$emit('select', 8);
       await flushPromises();
       expect(wrapper.get('.opening-note').text()).toContain(
         connected ? 'gemini-helium' : '先保存角色',
@@ -183,7 +227,7 @@ describe('原卡创建向导', () => {
   it('从本机目录切到锁定的内容包时，即使两边都没有解锁数据也要重新检查', async () => {
     const wrapper = mountCreatePage(true);
     await flushPromises();
-    wrapper.getComponent({ name: 'CreateReadiness' }).vm.$emit('accept');
+    create.currentStep = 8;
     await flushPromises();
     expect(wrapper.findComponent({ name: 'CreateFooter' }).exists()).toBe(true);
     installRuntimePack(undefined, true);
@@ -243,7 +287,6 @@ describe('原卡创建向导', () => {
     await flushPromises();
     expect(wrapper.text()).toContain('独立乙');
     create.currentStep = 7;
-    readiness.vm.$emit('accept');
     await flushPromises();
     const panel = wrapper.getComponent({ name: 'TurnPresetPanel' });
     expect(panel.props('creation')).toMatchObject({ preset, interactiveProgression: true });
@@ -256,7 +299,7 @@ describe('原卡创建向导', () => {
   it('大纲在生成中时阻止建档与跨步，离开向导时取消', async () => {
     const wrapper = mountCreatePage(true);
     await flushPromises();
-    wrapper.getComponent({ name: 'CreateReadiness' }).vm.$emit('accept');
+    create.currentStep = 8;
     create.isPlotGenerating = true;
     await flushPromises();
     const footer = wrapper.getComponent({ name: 'CreateFooter' });

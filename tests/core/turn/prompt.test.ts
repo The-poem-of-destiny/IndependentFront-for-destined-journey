@@ -90,6 +90,62 @@ const rules: ReplayRules = {
 const history = [{ kind: 'opening' as const, data: parent }];
 
 describe('按原卡约定组装请求', () => {
+  it('按档选择的事件在开局和后续均可触发，保留原输入和带加值的单骰规则', async () => {
+    const uid = 'sample:event/hike';
+    const source: ReplayRules = {
+      ...rules,
+      creationEntries: [
+        {
+          uid,
+          name: '[DLC][事件][远行]山路',
+          enabled: false,
+          order: 20,
+          position: 4,
+          key: ['山路'],
+          keysecondary: [],
+          selectiveLogic: 0,
+          content: '沿途有{{roll 1d2+1}}座驿站',
+        },
+      ],
+    };
+    const creation = {
+      name: '行者',
+      persona: '',
+      characters: [],
+      disabledCharacters: [],
+      extraEntries: [],
+      dlcEntryUids: [uid],
+      openingPrompt: '  沿山路出发。\n保留原样。  ',
+    };
+    const root = { ...parent, raw: '', creation };
+    const start = { kind: 'opening' as const, data: root };
+    const first = await assemblePrompt(source, root, [start], creation.openingPrompt, { seed: 15 });
+    expect(first.messages.find((m) => m.role === 'user')?.content).toBe(creation.openingPrompt);
+    const next = await assemblePrompt(
+      source,
+      parent,
+      [start, { kind: 'story', data: parent }],
+      '继续沿山路走',
+      { seed: 22 },
+    );
+    for (const result of [first, next]) {
+      expect(
+        result.messages
+          .map((m) => m.content)
+          .join('\n')
+          .match(/沿途有[23]座驿站/g),
+      ).toHaveLength(1);
+    }
+    const off = { ...root, creation: { ...creation, dlcEntryUids: [] } };
+    const disabled = await assemblePrompt(
+      source,
+      off,
+      [{ kind: 'opening', data: off }],
+      creation.openingPrompt,
+      { seed: 15 },
+    );
+    expect(disabled.messages.map((m) => m.content).join('\n')).not.toContain('座驿站');
+  });
   it('创角楼只提供角色资料和预设身份，开场单独发送，后续沿当前分支读资料', async () => {
     const creation = {
       name: '甲$&乙{{非法宏}}',

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { creationStepDisabled } from '../../lib/create-options';
+import { JOURNEY_STEPS, creationStepDisabled } from '../../lib/create-options';
 
 const props = defineProps<{
   current: number;
@@ -20,15 +20,48 @@ const labels = computed(() => [
   '装备选择',
   '背景故事',
   '剧情规划',
-  ...(props.withPreset ? ['调整预设'] : []),
   '确认提交',
 ]);
 
+const position = computed(() => JOURNEY_STEPS.findIndex(({ id }) => id === props.current) + 1);
 const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
 </script>
 
 <template>
-  <nav class="create-steps" aria-label="角色创建步骤">
+  <nav v-if="withPreset" class="journey-steps" aria-label="建档步骤">
+    <div class="rail-title">
+      建档步骤 <span class="journey-rule" /><small
+        >0{{ position }} / 0{{ JOURNEY_STEPS.length }}</small
+      >
+    </div>
+    <button
+      v-for="({ id, label, optional }, i) in JOURNEY_STEPS"
+      :key="id"
+      type="button"
+      class="step-dot"
+      :class="{ active: current === id }"
+      :aria-current="current === id ? 'step' : undefined"
+      :disabled="disabled"
+      @click="emit('select', id)"
+    >
+      <span>0{{ i + 1 }}</span
+      >{{ label }}<small v-if="optional && id !== current">选填</small>
+    </button>
+    <label
+      >建档步骤
+      <select
+        aria-label="跳转到建档步骤"
+        :value="current"
+        :disabled="disabled"
+        @change="emit('select', Number(($event.target as HTMLSelectElement).value))"
+      >
+        <option v-for="({ id, label }, i) in JOURNEY_STEPS" :key="id" :value="id">
+          0{{ i + 1 }}　{{ label }}
+        </option>
+      </select>
+    </label>
+  </nav>
+  <nav v-else class="create-steps" aria-label="角色创建步骤">
     <template v-for="(label, i) in labels" :key="i">
       <!-- 章节间丝线 -->
       <div
@@ -209,7 +242,7 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
     padding: 2.5rem var(--theme-spacing-xs) var(--theme-spacing-xs);
     flex-shrink: 0;
   }
-  .step-dot {
+  .create-steps .step-dot {
     min-width: 0;
     flex: 1;
     max-width: 64px;
@@ -233,4 +266,105 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
 
 /* 减动效：全局规则（themes/variables.css）把过渡与一次性动画压成瞬时 —— 光环停在透明终态、
    勾号与丝线直接到位，这里不必再单独写媒体查询 */
+
+.journey-steps {
+  grid-area: steps;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--theme-spacing-xs);
+  padding: var(--theme-spacing-xl) var(--theme-spacing-lg);
+  font-family: var(--theme-font-title);
+  color: var(--journey-rail-ink);
+  background: var(--journey-left);
+}
+.rail-title,
+.journey-steps .step-dot {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-md);
+  padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+  font-weight: 700;
+  color: inherit;
+}
+.rail-title {
+  margin-bottom: var(--theme-spacing-sm);
+  letter-spacing: 0.08em;
+}
+.journey-steps .step-dot {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--theme-radius-sm);
+  min-height: clamp(2.5rem, 6.5vh, 3.5rem);
+  width: 100%;
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--theme-transition-fast);
+  justify-content: flex-start;
+  flex-direction: row;
+}
+.journey-steps .step-dot span,
+.rail-title small {
+  font-size: 0.85rem;
+  color: var(--journey-rail-accent);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.journey-steps .step-dot small {
+  margin-left: auto;
+  font-size: 0.75rem;
+}
+.journey-steps .step-dot:not(:disabled):hover {
+  background: color-mix(in srgb, var(--journey-rail-accent) 12%, transparent);
+}
+.journey-steps .step-dot.active,
+.journey-steps .step-dot.active:hover {
+  background: var(--journey-active);
+  color: var(--journey-active-ink);
+  border-color: var(--journey-rail-accent);
+  box-shadow:
+    inset 0 0 0 3px var(--journey-active),
+    inset 0 0 0 4px color-mix(in srgb, currentColor 28%, transparent);
+  font-weight: 700;
+}
+.journey-steps .active span {
+  color: inherit;
+}
+.journey-steps .active::after {
+  content: '';
+  width: 0.4rem;
+  height: 0.4rem;
+  background: currentColor;
+  transform: rotate(45deg);
+  margin-left: auto;
+}
+.journey-steps label {
+  display: none;
+}
+@media (max-width: 48rem) {
+  .journey-steps {
+    padding: var(--theme-spacing-xs) var(--theme-spacing-md);
+  }
+  .journey-steps label {
+    display: flex;
+    align-items: center;
+    gap: var(--theme-spacing-sm);
+    font-size: 0.875rem;
+  }
+  .journey-steps select {
+    font: inherit;
+    flex: 1;
+    min-width: 0;
+    min-height: 2.25rem;
+    background: var(--theme-card-bg);
+    color: var(--theme-text-primary);
+    border: 1px solid var(--theme-card-border);
+    border-radius: var(--theme-radius-sm);
+    padding-inline: var(--theme-spacing-sm);
+  }
+  .rail-title,
+  .journey-steps .step-dot {
+    display: none;
+  }
+}
 </style>

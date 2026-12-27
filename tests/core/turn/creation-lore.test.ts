@@ -56,6 +56,20 @@ const role: CreatedRole = {
 };
 
 describe('创建时选择的人物与核心', () => {
+  it('本机原卡仅保留目录仍有且本档选择的 DLC，未匹配的默认条目只保留给旧档', () => {
+    const marked = { ...native, pinnedDlc: true };
+    const deleted = { ...marked, keys: ['旧称'], id: 30 };
+    const unrelated = { ...native, id: 20 };
+    const base = [marked, deleted, unrelated];
+    const source = [{ ...actor, name: '[DLC][角色][守门人]向导' }];
+    const picked = { ...role, dlcEntryUids: [actor.uid] };
+    expect(creationLore(base, role, source, {})).toEqual(base);
+    expect(creationLore(base, picked, source, {})).toEqual([marked, unrelated]);
+    expect(creationLore(base, { ...role, dlcEntryUids: [] }, source, {})).toEqual([unrelated]);
+    expect(
+      creationLore(base, { ...picked, disabledCharacters: [reference(actor)] }, source, {}),
+    ).toEqual([unrelated]);
+  });
   it('工坊核心名称只跟随本档已启用的安装版本，不改原始或手写人设', () => {
     const player = { 姓名: '旅人' };
     const persona = JSON.stringify({ 玩家角色: player, 命定核心: '旧核心' });
