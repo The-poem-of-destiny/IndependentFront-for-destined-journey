@@ -2,7 +2,7 @@
  * CgGalleryPanel.test.ts — CG 图鉴的三条界面级性质（§10.3）
  *
  * 1. **只列已经画出来的** —— 排队中 / 失败的记录一格都不出现。
- * 2. **已清理的不渲染成破图** —— 出「字节已清理」占位，`<img>` 一个都没有。
+ * 2. **已清理的不渲染成破图** —— 出「本机无原图」占位，`<img>` 一个都没有。
  * 3. 🔴 **懒加载的兜底真的顶得住** —— jsdom 里没有 `IntersectionObserver`，
  *    这里跑的正是低带宽/弱设备上观察器不触发的那条路: 只靠 500ms 的
  *    `getBoundingClientRect()` 复查，图仍然要装出来。这条断言若红了，
@@ -159,10 +159,10 @@ describe('CgGalleryPanel', () => {
     w.unmount();
   });
 
-  it('已清理的格子出「字节已清理」，不渲染 <img>（不是破图）', async () => {
+  it('已清理的格子出「本机无原图」，不渲染 <img>', async () => {
     records.value = [rec({ id: 'gone', blobDropped: true })];
     const w = await mountPanel();
-    expect(w.find('.cg-thumb-dropped').text()).toBe('字节已清理');
+    expect(w.find('.cg-thumb-dropped').text()).toBe('本机无原图');
     expect(w.find('.cg-thumb-img').exists()).toBe(false);
     // 已清理的连字节都不去要 —— 每次开图鉴都白读一次 Dexie 是没意义的
     expect(mockScene.blobOf).not.toHaveBeenCalled();

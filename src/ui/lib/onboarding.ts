@@ -75,6 +75,8 @@ export interface OnboardingInput {
   saveCount: number;
   /** 云端预览锁：临时隐藏「导入内容包」这一步 */
   hideContentStep?: boolean;
+  /** 严格校验时本地导入也需要账号授权。 */
+  strictPackMode?: boolean;
 }
 
 export type OnboardingPanelState = 'expanded' | 'collapsed' | 'hidden';
@@ -119,6 +121,7 @@ function contentStep(input: OnboardingInput): OnboardingStep {
   }
   if (input.turnSource === 'pinned')
     return { ...base, status: 'done', hint: '已加载本机原卡资料。' };
+  const strictHint = '登录 Discord 后点「检查更新」，或联网导入绑定本账号的官方签名加密包。';
   if (input.turnSource === 'pack' && !input.hasTurnRuntime) {
     if (
       input.activePackId ||
@@ -131,7 +134,13 @@ function contentStep(input: OnboardingInput): OnboardingStep {
         hint: '请在内容包设置中解锁或更新含原卡资料的内容包。',
       };
     }
-    return { ...base, status: 'todo', hint: '导入包含原卡资料和预设的内容包，或登录后检查更新。' };
+    return {
+      ...base,
+      status: 'todo',
+      hint: input.strictPackMode
+        ? strictHint
+        : '可离线导入兼容的明文 JSON 内容包。在线获取时，登录 Discord 后点「检查更新」。',
+    };
   }
   switch (input.contentStatus) {
     case 'pack':
@@ -168,7 +177,9 @@ function contentStep(input: OnboardingInput): OnboardingStep {
   return {
     ...base,
     status: 'todo',
-    hint: '当前只有演示级占位内容。完整的世界书、Agent 提示词、预设与目录通过内容包下发：点「导入 / 升级内容包」选本地文件，或「登录 Discord」后「检查更新」。没有内容包也能运行。',
+    hint: input.strictPackMode
+      ? strictHint
+      : '当前只有演示级占位内容。点「导入 / 升级内容包」选择兼容的明文 JSON 文件，或「登录 Discord」后点「检查更新」。没有内容包也能运行。',
   };
 }
 
@@ -266,7 +277,7 @@ function saveStep(input: OnboardingInput): OnboardingStep {
     ...base,
     status: 'todo',
     hint: input.turnSource
-      ? '点「新建存档」，选择生成模式和难度，创建角色并配置开局。确认后使用当前预设生成开场。'
+      ? '创建角色时，先选「世界与核心」，再到「开局条件」选择生成模式和难度。没有对话连接时可先保存角色。'
       : '点「新建存档」，在「启程前的准备」里选择生成模式并通过本机配置检查。模式随存档固定，创建后不可更改。',
   };
 }

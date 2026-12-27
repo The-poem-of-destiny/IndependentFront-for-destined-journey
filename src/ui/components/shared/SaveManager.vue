@@ -836,8 +836,13 @@ function formatTime(timestamp: number) {
                   {{ turnNarrativeText(filter(selectedTurn.text)).slice(0, 240) }}
                 </p>
                 <p class="text-muted text-sm">
-                  备份包含各分支的私人剧情、原始回复和请求记录。受保护预设不保留请求正文。请另存草稿与预设设置。
-                  插画配方和本档角色外貌随备份恢复，图片文件请另存 ZIP。
+                  「导出备份」只保存所选存档。批量备份请到「设置 →
+                  数据与备份」点「导出全部原卡存档」。存档 JSON
+                  包含各分支的私人剧情、原始回复、请求记录、插画配方和角色外貌。受保护预设不保留请求正文。请另存草稿与预设设置。
+                </p>
+                <p class="text-muted text-sm">
+                  原图请逐档另存
+                  ZIP。压缩包还包含场景描述和提示词，只分享图片时请先解压，检查后单独发送。
                 </p>
               </template>
             </div>

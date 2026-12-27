@@ -61,7 +61,7 @@ narrative-engine-v<版本>-win-x64/
 npm run release:portable -- --pack-server-url https://packs.example.com
 # 或用环境变量
 POEM_PACK_SERVER_URL=https://packs.example.com npm run release:portable
-# 确实不需要内容包功能时（游戏内无法登录取包）
+# 仅使用本地明文 JSON 内容包时（无法在线获取或验证加密包）
 npm run release:portable -- --no-pack-server
 ```
 
@@ -90,7 +90,7 @@ node scripts/smoke-portable.mjs release/narrative-engine-v<版本>-win-x64.zip
 ## 没有自动化的部分（发布前要人工做）
 
 - **在没装 Node 的干净 Windows（虚拟机）上真机双击 `Start.bat`**：冒烟测试只是把 `PATH` 收窄，不等于真实的新机器。
-- **SmartScreen**：zip 内文件带网络来源标记，首次运行可能弹蓝色提示；`使用说明.txt` 写了「更多信息 → 仍要运行」，实际弹窗样子没看过。
+- **SmartScreen**：首次运行可能出现未知发布者提示。检查随包说明是否指向项目官方 Releases，并提醒玩家核对可用的校验值，来源不明或校验不符时停止运行。实际弹窗仍待真机验证。
 - **资源管理器「全部解压缩」**：冒烟用的 `Expand-Archive` 与它同源但不是同一个入口；另外还要看看在压缩软件预览窗口里直接双击时，`Start.bat` 的缺文件提示是否出现。
 - **真实 Discord 登录 + 取包**：依赖中心服部署，见下面「已知限制」。
 

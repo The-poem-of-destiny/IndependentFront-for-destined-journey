@@ -21,6 +21,7 @@ import PackInstallConfirmModal from '../../../../src/ui/components/settings/Pack
 import { useContentStore } from '../../../../src/ui/stores/content-store';
 import { useUIStore } from '../../../../src/ui/stores/ui-store';
 import { checkPackUpdate, downloadLatestPack } from '../../../../src/ui/lib/content-pack-updater';
+import { resetPackPolicyForTests, setPackPolicyForTests } from '@ui/lib/pack-policy';
 import type { ConfirmDialogOptions } from '../../../../src/ui/lib/confirm-dialog';
 import { encryptPrivatePack, makePrivatePack } from '../../../helpers/pack-auth-fixture';
 import type { DevContentSourceResolution } from '../../../../src/ui/lib/dev-content-source';
@@ -105,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   wrapper?.unmount();
+  resetPackPolicyForTests();
 });
 
 function mountSection(card = false) {
@@ -133,6 +135,34 @@ async function checkUpdate() {
 }
 
 describe('ContentPackSection 分区外形', () => {
+  it('严格校验时说明账号与联网要求，并指向原卡预设助手', async () => {
+    setPackPolicyForTests({ strictPackVerification: true });
+    mountSection(true);
+    await flushPromises();
+    const hint = wrapper.get('[data-testid="strict-pack-hint"]').text();
+    expect(hint).toContain('官方签名加密包');
+    expect(hint).toContain('联网验证');
+    expect(hint).toContain('预设助手 → 导入 JSON');
+    expect(hint).toContain('解锁或更新内容包');
+    expect(wrapper.text()).not.toMatch(/可离线导入|Agent 设置/);
+  });
+
+  it('允许明文包时区分离线导入、授权包联网验证和预设偏好的保存范围', async () => {
+    setPackPolicyForTests({ strictPackVerification: false });
+    useContentStore().protectedPack = true;
+    wrapper = mount(ContentPackSection, {
+      global: {
+        provide: { [cardSettingsKey as symbol]: ref(true) },
+        stubs: { PackInstallConfirmModal: true },
+      },
+    });
+    await flushPromises();
+    expect(wrapper.text()).toContain('可离线导入兼容的明文 JSON 内容包');
+    expect(wrapper.text()).toContain('导入加密包需登录绑定的 Discord 账号并联网验证');
+    expect(wrapper.text()).toContain('授权包内的世界书只读');
+    expect(wrapper.text()).toContain('留在本机浏览器，不随存档备份迁移');
+  });
+
   it('原卡分区说明实际需要的资料，卸载前告知分支保留和继续游玩条件', async () => {
     const content = useContentStore();
     content.activePackId = null;

@@ -164,6 +164,8 @@ describe('CommunityExtensionSettings', () => {
     await flushPromises();
     const note = wrapper.get('.wk-note').text();
     expect(note).toContain('按条目开关和关键词');
+    expect(note).toContain('仅含美化规则的项目也能启用');
+    expect(note).toContain('不加载远程图片');
     expect(note).toContain('未勾选的扩展不参与');
     expect(note).toContain('不运行项目脚本');
     expect(note).not.toContain('可见性');

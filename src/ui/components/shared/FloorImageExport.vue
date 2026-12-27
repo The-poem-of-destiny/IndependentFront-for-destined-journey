@@ -41,6 +41,7 @@ async function downloadImages() {
   <AppButton
     variant="ghost"
     size="sm"
+    title="ZIP 内含场景描述、提示词、模型和种子。只分享图片时请先解压并检查文件。"
     :loading="busy"
     :disabled="disabled || busy"
     @click="downloadImages"

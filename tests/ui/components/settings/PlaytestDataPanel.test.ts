@@ -54,6 +54,29 @@ describe('PlaytestDataPanel 历史批次管理与撤回冲突提示（PT-01 / PT
     document.body.innerHTML = '';
   });
 
+  it('首页同意卡与设置页都在参与前说明模型信息和数据关联范围', async () => {
+    const client = await import('../../../../src/ui/lib/playtest-client');
+    const { default: PlaytestConsentCard } =
+      await import('../../../../src/ui/components/home/PlaytestConsentCard.vue');
+    const { default: PlaytestDataPanel } =
+      await import('../../../../src/ui/components/settings/PlaytestDataPanel.vue');
+    client.playtestServerConfig.value = {
+      enabled: true,
+      canUpload: true,
+      cohort: 'alpha',
+      endsAt: null,
+    };
+    for (const wrapper of [mount(PlaytestConsentCard), mount(PlaytestDataPanel)]) {
+      const text = wrapper.text();
+      expect(text).toContain('模型名称、接口协议、请求轮数');
+      expect(text).toContain('应用与内容包版本');
+      expect(text).toContain('会话标识');
+      expect(text).toContain('存档编号的哈希值');
+      expect(text).toContain('自动收集不含 API Key');
+      wrapper.unmount();
+    }
+  });
+
   it('当前批次无记录且测试关闭时，只要本人有历史批次数据或联系授权冲突仍渲染面板并支持导出/清空/重新撤回', async () => {
     const client = await import('../../../../src/ui/lib/playtest-client');
     const { default: PlaytestDataPanel } =

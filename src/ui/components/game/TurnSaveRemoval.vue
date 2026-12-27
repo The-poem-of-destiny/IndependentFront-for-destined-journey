@@ -152,7 +152,8 @@ function remove() {
         <template v-if="preview.storedImages">
           <p>
             包括收藏在内的 {{ preview.storedImages }} 张图片文件将永久删除。JSON
-            只含配方，需要保留原图请先下载并检查 ZIP。
+            无法恢复原图，请先下载并检查插画
+            ZIP。压缩包还包含场景描述和提示词，分享图片时请先解压并单独发送。
           </p>
           <FloorImageExport :save-id="saveId" :disabled="!!busy" @busy="packing = $event" />
         </template>

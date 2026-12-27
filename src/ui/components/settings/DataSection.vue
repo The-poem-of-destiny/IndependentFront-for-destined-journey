@@ -17,6 +17,7 @@ import AppModal from '../shared/AppModal.vue';
 import FormSelect from '../shared/form/FormSelect.vue';
 import PlaytestDataPanel from './PlaytestDataPanel.vue';
 import { turnCardEnabled } from '@ui/lib/turn-route';
+import { isSceneImageGenerationPaused } from '@ui/lib/scene-image-availability';
 import { turnSettingsScope } from './turn-settings-scope';
 import { FloorStore, type Head } from '@engine/turn/floor-store';
 import { activeRole } from '@engine/turn/creation';
@@ -248,10 +249,9 @@ function fmtBytes(b: number) {
  * 分区整个存的是全局 `UiSettings`。把「本存档 20 MB」摆在一屏全局设置里会被读成
  * 「总共 20 MB」。这里本来就有 saveId 上下文（`ui.activeSaveId`）。
  *
- * 🔴 「清理」= 删字节、**留记录**：插画条目、标题说明与提示词一条不动，图鉴里那一格
- * 变成「字节已清理 + 重画」而不是消失。确认文案必须把这件事说清楚 —— 用户以为自己
- * 在删回忆，和用户以为自己只是腾空间，是两种完全不同的心情。
+ * 「清理」保留条目与提示词。配图暂停时不能承诺重画，重新生成也不能恢复原文件。
  */
+const imagesPaused = isSceneImageGenerationPaused();
 const sceneUsage = ref<SceneImageUsage | null>(null);
 const showImageCleanConfirm = ref(false);
 const cleaningImages = ref(false);
@@ -262,7 +262,7 @@ const cleanableCount = computed(() =>
 const cleanableBytes = computed(() =>
   sceneUsage.value ? sceneUsage.value.storedBytes - sceneUsage.value.favoriteBytes : 0,
 );
-/** 记录还在、字节已经没了的那些 —— 图鉴里显示成「可重画」的格子 */
+/** 有记录但没有图片文件的条目，包含从 JSON 恢复的记录。 */
 const droppedCount = computed(() =>
   sceneUsage.value ? sceneUsage.value.records - sceneUsage.value.storedCount : 0,
 );
@@ -444,8 +444,8 @@ async function resetTurnPreferences() {
       <TurnArchivePanel />
     </details>
     <p v-if="turnCardEnabled" class="data-note">
-      存档备份不含内容包、素材和音频。换设备时请安装匹配的内容包，重新配置 API。
-      上传的素材和音频可在「素材」中单独导出。
+      存档备份不含内容包、素材和音频。上传的素材和音频请在「素材」中点「导出素材包」。换设备或浏览器后，请安装匹配的内容包，重新配置
+      API。核对进度和另存的文件后，再清除旧浏览器数据。
     </p>
     <template v-else>
       <h3>旧档与应用数据</h3>
@@ -558,7 +558,9 @@ async function resetTurnPreferences() {
           </p>
           <p class="text-xs text-muted" style="margin: 4px 0 0">
             共 {{ sceneUsage.records }} 条插画记录<template v-if="droppedCount > 0"
-              >，其中 {{ droppedCount }} 条的图片文件已清理（配方还在，可重画）</template
+              >，其中 {{ droppedCount }} 条仅保留记录，没有图片文件<template v-if="imagesPaused"
+                >，当前无法重画</template
+              ></template
             ><template v-if="sceneUsage.favoriteCount > 0"
               >；收藏的 {{ sceneUsage.favoriteCount }} 张不会被清理</template
             >
@@ -576,6 +578,9 @@ async function resetTurnPreferences() {
             :save-id="saveContext"
             :disabled="!sceneUsage.storedCount || cleaningImages"
           />
+          <p v-if="turnCardEnabled && sceneUsage.storedCount" class="text-muted text-xs">
+            插画 ZIP 含场景描述和提示词。只分享图片时，请先解压，检查后单独发送。
+          </p>
         </div>
         <p v-else class="text-muted text-sm">
           未载入存档 —— 插画用量按存档统计，进入游戏后可在此查看与清理。
@@ -680,34 +685,31 @@ async function resetTurnPreferences() {
         ></template
       ></AppModal
     >
-    <!--
-      清理插画字节的确认（D47）。三句话缺一不可：
-        ① 清掉的**只是图片文件** —— 条目/标题说明/提示词都留着，图鉴里那一格变成
-           「字节已清理 + 重画」，不是消失；
-        ② **不可撤销** —— 字节没了就得重新生成，而生成是花钱的；
-        ③ 收藏的不动。
-      少了 ① 用户会以为在删回忆而不敢点，少了 ② 用户会以为随手可恢复而乱点。
-    -->
+    <!-- D47：说明清理范围、原图无法恢复和收藏豁免。 -->
     <AppModal
       :open="showImageCleanConfirm"
-      title="确认清理插画图片"
+      title="确认清理图片文件"
       size="sm"
       @update:open="showImageCleanConfirm = $event"
       ><p>
-        将清理存档「{{ activeSaveLabel }}」中
-        <strong>{{ cleanableCount }}</strong> 张插画的图片文件，释放约
+        将永久删除存档「{{ activeSaveLabel }}」中
+        <strong>{{ cleanableCount }}</strong> 张未收藏的插画文件，释放约
         <strong>{{ fmtBytes(cleanableBytes) }}</strong
         >。
       </p>
       <p class="text-muted text-sm">
-        清掉的只是<strong>图片文件本身</strong>：插画条目、标题说明与提示词全部保留，图鉴里仍会列出它们，随时可以按原配方<strong>重画</strong>。<template
+        图鉴仍会保留插画条目、标题、说明与提示词。<template
           v-if="sceneUsage && sceneUsage.favoriteCount > 0"
           >收藏的 {{ sceneUsage.favoriteCount }} 张不在清理范围内。</template
         >
       </p>
       <p class="text-muted text-sm">
-        但此操作<strong style="color: var(--theme-error)">不可撤销</strong> ——
-        已清理的图片只能重新生成，会再次消耗生成额度。
+        清理<strong style="color: var(--theme-error)">不可撤销</strong>，存档 JSON 无法恢复原图。
+        <template v-if="imagesPaused">当前版本无法重画。</template>
+        <template v-else>重画会再次消耗生成额度，结果可能与原图不同。</template>
+        <template v-if="turnCardEnabled"
+          >如需保留原图，请先取消，点「导出本存档插画 ZIP」并检查文件。</template
+        >
       </p>
       <template #footer
         ><AppButton variant="ghost" size="sm" @click="showImageCleanConfirm = false">取消</AppButton

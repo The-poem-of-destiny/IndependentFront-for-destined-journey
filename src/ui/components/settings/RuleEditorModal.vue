@@ -114,9 +114,13 @@ function handleSave() {
           placeholder='如: &lt;span class="my-class"&gt;$1&lt;/span&gt;'
           style="font-family: monospace; font-size: 0.8rem"
         />
-        <p class="form-hint">
-          支持 $1, $2...
-          捕获组；HTML、CSS、脚本与远程资源在隔离框中运行。所有正则共享专用持久存储并可联网，可发送框内正文与该命名空间数据，但无法访问应用数据或
+        <p v-if="turnCardEnabled" class="form-hint">
+          正文和预览支持 $1、$2 等捕获组与静态 HTML/CSS。规则脚本不会运行，无法使用 fetch 或
+          regexStorage。请内嵌图片，远程资源不会加载。
+        </p>
+        <p v-else class="form-hint">
+          支持 $1、$2
+          等捕获组。规则脚本在隔离框中运行，共享专用存储。允许联网时，脚本可发送框内正文与共享数据，无法直接读取应用数据或
           API Key。
         </p>
       </label>

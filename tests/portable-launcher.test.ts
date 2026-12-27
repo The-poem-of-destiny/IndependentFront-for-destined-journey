@@ -56,4 +56,18 @@ describe('便携版使用说明 README.txt', () => {
     expect(readme).toContain('{{VERSION}}');
     expect(readme).toContain('{{URL}}');
   });
+
+  it('清除浏览器数据前分别备份全部存档、插画和素材，并预检恢复', () => {
+    expect(readme).toContain('导出全部原卡存档');
+    expect(readme).toContain('存档 JSON 不含原图');
+    expect(readme).toContain('导出本存档插画 ZIP');
+    expect(readme).toContain('导出素材包');
+    expect(readme).toContain('预检单档或批量备份');
+  });
+
+  it('提醒检查下载来源，并说明本地明文包可离线安装', () => {
+    expect(readme).toContain('来源不明或校验不符时请停止运行');
+    expect(readme).not.toContain('仍要运行');
+    expect(readme).toContain('可离线安装');
+  });
 });

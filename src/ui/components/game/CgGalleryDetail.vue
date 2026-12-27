@@ -240,8 +240,8 @@ function timeText(ts: number): string {
     <div class="cg-stage" :class="{ 'is-dropped': dropped }">
       <div v-if="dropped" class="cg-dropped">
         <span class="cg-dropped-mark" aria-hidden="true">▨</span>
-        <span class="cg-dropped-text">字节已清理</span>
-        <span class="cg-dropped-hint">提示词、seed 和模型记录仍保留</span>
+        <span class="cg-dropped-text">本机无原图</span>
+        <span class="cg-dropped-hint">提示词、种子和模型记录仍保留。</span>
         <AppButton
           variant="secondary"
           size="sm"
@@ -315,7 +315,7 @@ function timeText(ts: number): string {
         <span>seed</span><b>{{ record.seed ?? '随机' }}</b>
       </div>
       <div class="cg-kv">
-        <span>大小</span><b>{{ dropped ? '已清理' : sizeText(record.bytes) }}</b>
+        <span>大小</span><b>{{ dropped ? '无原图' : sizeText(record.bytes) }}</b>
       </div>
       <div class="cg-kv">
         <span>生成于</span><b>{{ timeText(record.createdAt) }}</b>
@@ -337,11 +337,14 @@ function timeText(ts: number): string {
         aria-label="场景提示词"
         placeholder="编辑这张图的场景提示词"
       ></textarea>
-      <p v-if="!paused" class="cg-note">
+      <p v-if="paused" class="cg-note">可以保存提示词，当前版本无法重画。</p>
+      <p v-else class="cg-note">
         改过之后重画会直接用你写的这份，不再跑一次提示词生成。清空即回到原来那份。
       </p>
       <!-- C14：这份手改是为另一方言写的 —— 提示，不阻断（「保存并重画」照样点得动） -->
-      <p v-if="dialectMismatch" class="cg-dialect-hint">{{ REDRAW_DIALECT_MISMATCH_HINT }}</p>
+      <p v-if="!paused && dialectMismatch" class="cg-dialect-hint">
+        {{ REDRAW_DIALECT_MISMATCH_HINT }}
+      </p>
       <div class="cg-prompt-actions">
         <AppButton
           variant="secondary"
@@ -367,7 +370,9 @@ function timeText(ts: number): string {
     <section class="cg-section">
       <h5 class="cg-label">这一张</h5>
       <!-- C14：这里的「重画」同样会逐字沿用那份手改提示词（D26 跳过侧链），说一声 -->
-      <p v-if="dialectMismatch" class="cg-dialect-hint">{{ REDRAW_DIALECT_MISMATCH_HINT }}</p>
+      <p v-if="!paused && dialectMismatch" class="cg-dialect-hint">
+        {{ REDRAW_DIALECT_MISMATCH_HINT }}
+      </p>
       <div class="cg-actions">
         <AppButton
           variant="secondary"

@@ -291,7 +291,7 @@ describe('SceneImageSegment', () => {
     const wrapper = mountSegment({ marker: MARKER, mode: 'off' });
 
     expect(wrapper.find('img').exists()).toBe(false);
-    expect(wrapper.text()).toContain('字节已清理');
+    expect(wrapper.text()).toContain('本机无原图');
     expect(wrapper.text()).toContain('重画');
   });
 

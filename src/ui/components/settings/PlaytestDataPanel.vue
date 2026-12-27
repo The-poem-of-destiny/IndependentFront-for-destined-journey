@@ -24,9 +24,10 @@ import { useUIStore } from '../../stores/ui-store';
 import AppCard from '../shared/AppCard.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
+import PlaytestCollectionNotice from '../shared/PlaytestCollectionNotice.vue';
 
 /**
- * 「存档数据」分区里的实机测试卡（设计 §5 第 5 条）：参与开关 / 联系授权 / 待上传条数 /
+ * 「数据与备份」分区里的实机测试卡（设计 §5 第 5 条）：参与开关 / 联系授权 / 待上传条数 /
  * 导出反馈包 / 立即上传 / 清空 / 历史批次管理。正式发行（测试未开且未参与、本地也没数据）时整卡不渲染。
  */
 const ui = useUIStore();
@@ -164,11 +165,11 @@ async function confirmClear() {
 <template>
   <AppCard v-if="visible" padding="md" class="playtest-card">
     <h4 class="playtest-title">实机测试</h4>
+    <PlaytestCollectionNotice class="text-muted text-sm" />
     <p class="text-muted text-sm">
-      只记录耗时、用量、操作次数与报错摘要，不含 API Key、接口地址、提示词或模型回复。<template
-        v-if="endsAtText"
-        >测试于 {{ endsAtText }} 结束，</template
-      >数据在测试结束后 30 天内删除。
+      登录 Discord 且有上传资格时，测试数据会自动上传给开发者。
+      <template v-if="endsAtText">测试于 {{ endsAtText }} 结束。</template>
+      已上传的数据在测试结束后 30 天内删除。本机记录可在此单独清空。
     </p>
 
     <label class="toggle-label playtest-toggle" :class="{ 'is-disabled': closed }">

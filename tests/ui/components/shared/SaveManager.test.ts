@@ -564,6 +564,10 @@ describe('SaveManager 原卡存档', () => {
     expect(row(1).getAttribute('aria-pressed')).toBe('true');
     expect(document.querySelector('.save-preview-header')?.textContent).toContain('current');
     expect(document.querySelector('.turn-preview')?.textContent?.trim()).toBe('河岸');
+    const details = document.querySelector('.save-details')?.textContent;
+    expect(details).toContain('只保存所选存档');
+    expect(details).toContain('导出全部原卡存档');
+    expect(details).toContain('场景描述和提示词');
     expect(findButton('删除存档')!.disabled).toBe(true);
     findButton('继续')!.click();
     expect(turn.resume).not.toHaveBeenCalled();

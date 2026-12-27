@@ -493,7 +493,7 @@ function inspect() {
     <p v-else>
       {{
         saveId ? '应用后，此存档将独立使用所选预设。' : '新档和未单独设置的存档将使用此配置。'
-      }}用户预设和方案保存在本机浏览器，原始内容包保持不变。
+      }}已应用的预设设置、个人导入的预设和保存的方案都留在本机浏览器，不随存档备份迁移。原始内容包保持不变。
     </p>
     <input ref="input" type="file" hidden accept=".json,application/json" @change="upload" />
     <fieldset v-if="draft" :disabled="blocked" class="controls">

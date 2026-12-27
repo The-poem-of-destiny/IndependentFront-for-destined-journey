@@ -3,9 +3,8 @@
  *
  * 这张卡上有两处「说错了不会报错、只会让用户吃亏」的地方：
  *
- * 1. **清理的语义**。清掉的只是图片文件，插画条目与提示词都留着、随时能重画；同时
- *    它又是**不可撤销**的（重画要重新花额度）。少说前半句，用户以为在删回忆而不敢
- *    点；少说后半句，用户以为随手可恢复而乱点。所以确认弹窗的这两句话有各自的用例。
+ * 1. **清理的语义**。清理后仍有条目与提示词，原图无法从 JSON 恢复。
+ *    暂停配图时提示先导出原图，允许生成时说明重画成本。
  * 2. **收藏豁免**（D6 / §7.5）。收藏的那些不在清理范围内，于是「可清理张数」不等于
  *    「张数」—— 按前者算错会让确认框承诺一个清不掉的数字。
  *
@@ -122,7 +121,8 @@ describe('DataSection —— 原卡存档', () => {
     onTestFinished(() => branch.mockRestore());
     const wrapper = mount(DataSection, { global: { stubs: { teleport: true } } });
     await flushPromises();
-    expect(wrapper.text()).not.toMatch(/经验档位|本存档插画|清理图片文件/);
+    expect(wrapper.text()).not.toMatch(/经验档位|清理图片文件/);
+    expect(wrapper.findAll('h4').map((h) => h.text())).not.toContain('本存档插画');
     expect(branch).not.toHaveBeenCalled();
     expect(getSceneImageUsage).not.toHaveBeenCalled();
     expect(getSaveProfile).not.toHaveBeenCalled();
@@ -137,12 +137,14 @@ describe('DataSection —— 原卡存档', () => {
     expect(archive.text()).toContain('查阅原卡存档');
     expect(archive.text()).toContain('导出全部原卡存档');
     expect(archive.text()).toContain('预检单档或批量备份');
+    expect(archive.text()).toContain('JSON 不含插画原图');
+    expect(archive.text()).toContain('当前版本无法重画');
+    expect(archive.text()).toContain('逐档点「导出本存档插画 ZIP」');
     expect(w.text()).toContain('存档备份不含内容包、素材和音频');
     expect(w.text()).toContain('前往内容包');
     expect(w.text()).toContain('1.0 KB / 10.0 KB');
-    expect(w.text()).not.toMatch(
-      /旧档|旧版存档|经验档位|本存档插画|导出全部数据|导入数据|清除所有数据/,
-    );
+    expect(w.text()).not.toMatch(/旧档|旧版存档|经验档位|导出全部数据|导入数据|清除所有数据/);
+    expect(w.findAll('h4').map((h) => h.text())).not.toContain('本存档插画');
     expect(w.find('.danger-zone').exists()).toBe(false);
     expect(getSaveProfile).not.toHaveBeenCalled();
     expect(getSceneImageUsage).not.toHaveBeenCalled();
@@ -261,9 +263,9 @@ describe('DataSection —— 本存档插画用量', () => {
     const w = await mountWithSave('save_1');
 
     expect(w.text()).toContain('3 张 / 3.0 MB');
-    // 记录数与「已清理」条数照实说 —— 那一格在图鉴里是可重画的，不是消失了
+    // 清理或从 JSON 恢复后都可能有记录但没有原图。
     expect(w.text()).toContain('共 4 条插画记录');
-    expect(w.text()).toContain('1 条的图片文件已清理');
+    expect(w.text()).toContain('1 条仅保留记录，没有图片文件');
   });
 
   it('未载入存档 → 不查询，照实说「按存档统计」', async () => {
@@ -313,18 +315,45 @@ describe('DataSection —— 清理确认（D47）', () => {
     return w;
   }
 
-  it('确认框同时说清：只删图片文件 / 条目与提示词保留 / 可重画 / 不可撤销 / 收藏豁免', async () => {
+  it('允许配图时，确认框说明清理范围、收藏豁免和重画成本', async () => {
     const w = await openConfirm();
     const text = w.text();
 
-    expect(text).toContain('图片文件本身');
+    expect(text).toContain('未收藏的插画文件');
     expect(text).toContain('提示词');
-    expect(text).toContain('重画');
+    expect(text).toContain('重画会再次消耗生成额度');
     expect(text).toContain('不可撤销');
     expect(text).toContain('收藏的 1 张不在清理范围内');
     // 数字按可清理口径（5 - 1 张收藏），不是总张数
     expect(text).toContain('4');
     expect(text).toContain('3.9 KB');
+  });
+
+  it('暂停配图时，清理前说明 JSON 无法恢复原图、如何另存和分享风险', async ({ onTestFinished }) => {
+    route.turnCardEnabled = true;
+    setActivePinia(createPinia());
+    const ui = useUIStore();
+    ui.navigate('turn', '甲');
+    ui.openSettings('data');
+    const branch = vi.spyOn(FloorStore.prototype, 'branch').mockResolvedValue(undefined);
+    onTestFinished(() => branch.mockRestore());
+    getSceneImageUsage.mockResolvedValue(usage({ records: 2, storedCount: 1, storedBytes: 2048 }));
+    const w = mount(DataSection, { global: { stubs: { teleport: true } } });
+    await flushPromises();
+    expect(w.text()).toContain('没有图片文件，当前无法重画');
+    expect(w.text()).toContain('插画 ZIP 含场景描述和提示词');
+    await w
+      .findAll('button')
+      .find((b) => b.text() === '清理图片文件')!
+      .trigger('click');
+    await flushPromises();
+    const dialog = w.get('[role="dialog"]').text();
+    expect(dialog).toContain('不可撤销');
+    expect(dialog).toContain('存档 JSON 无法恢复原图');
+    expect(dialog).toContain('当前版本无法重画');
+    expect(dialog).toContain('导出本存档插画 ZIP');
+    expect(dialog).not.toContain('重画会再次消耗生成额度');
+    w.unmount();
   });
 
   it('确认 → 名单在点下这一刻重新取，删完刷新用量', async () => {
@@ -379,7 +408,7 @@ describe('DataSection —— 按存档生效的卡片标明作用对象（UIL-20
       .find((b) => b.text() === '清理图片文件')!
       .trigger('click');
     await flushPromises();
-    expect(w.text()).toContain('将清理存档「雪原之旅」中');
+    expect(w.text()).toContain('将永久删除存档「雪原之旅」中');
   });
 
   it('没有活跃存档（从首页进设置）时不标存档名，单存档操作禁用', async () => {

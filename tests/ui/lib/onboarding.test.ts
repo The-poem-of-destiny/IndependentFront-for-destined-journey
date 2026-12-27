@@ -109,6 +109,14 @@ describe('deriveOnboardingSteps', () => {
       expect(hint).toContain('导入 / 升级内容包');
       expect(hint).toContain('登录 Discord');
     });
+
+    it('原卡引导按构建策略区分明文离线安装与账号绑定的加密包', () => {
+      const start = { ...fresh, turnSource: 'pack' as const };
+      expect(step(start, 'content').hint).toContain('离线导入兼容的明文');
+      const strict = step({ ...start, strictPackMode: true }, 'content');
+      expect(strict.hint).toContain('联网导入绑定本账号的官方签名加密包');
+      expect(strict.hint).not.toContain('离线');
+    });
   });
 
   describe('API 步', () => {
@@ -177,6 +185,11 @@ describe('deriveOnboardingSteps', () => {
 
     it('todo 文案提到「启程前的准备」', () => {
       expect(step(fresh, 'save').hint).toContain('启程前的准备');
+    });
+
+    it('原卡建档从世界与核心开始，尚无连接时可以先保存', () => {
+      const hint = step({ ...fresh, turnSource: 'pack' }, 'save').hint;
+      expect(hint).toMatch(/世界与核心.*开局条件.*先保存角色/);
     });
   });
 

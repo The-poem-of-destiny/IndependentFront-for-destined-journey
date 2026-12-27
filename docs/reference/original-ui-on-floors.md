@@ -39,18 +39,18 @@
 | 变量 | 搜索路径，改字段、数组和自定义对象。试算后确认，撤销只切回本次修改的父楼 | StateEditorPanel.floor、session |
 | 战斗 | 行动入口及独立战斗已暂停。本地攻击不可执行，战斗交给原卡回合 | CombatPanel.floor、TurnActions |
 | 正文、美化和更新卡 | 选择带专属对白的核心，核对「输出美化」自动管理规则。整楼与逐节都应保留专属样式。普通对白 `[旅人]("早安。")` 显示头像、名字和细边气泡，换主题时同步变化。缺图显示首字，切档不沿用旧头像。关闭美化或复制时显示 `旅人：「早安。」`，编辑时保留原文 | ChatFlow、BeautifiedNarrative、DialogueCard、DialoguePortrait、StagedNarrative、BeautifierSection、floor-notices、useBeautify |
-| 消息操作、可选行动 | 右键编辑末楼回复，保存后主动重算变量，重复操作不叠加。重新生成先回退再组装提示。替换和直发前保护未发文字与赠礼，追加无需确认 | ChatFlow、turn-narrative、GamePage.turn |
+| 消息操作、可选行动 | 演出结束后，右键编辑没有后续操作或回复的当前剧情楼，保存后点「重新更新变量」，重复操作不叠加。「重新生成」先回退，再按当前连接和预设组装提示。替换和直发前保护未发文字与赠礼，追加无需确认 | ChatFlow、turn-narrative、GamePage.turn |
 | 消息配图、图鉴 | 暂停自动与手动配图。配图设置、重试和重画入口灰显，保留原设置。仍可查看、收藏、导出或定位已有图片。窄屏从工具页跳回故事 | ChatFlow.floor-images、CgGalleryPanel、GamePage.turn、scene-image-seams |
 | 存档 | 预览名称、种族、等级、资源与五维。改名、导出、恢复和重复导入，核对分支和原档。删除前校验备份和最新进度 | FloorLibrary、TurnSaveRemoval、floor-backup、floor-media |
 | 开发者工具 | 打开调试和逐楼记录，核对提示来源、结算、主线及随机事件。统计导出不含正文、密钥或私有预设 | DebugPanel.history、DebugPanel.random-events、TurnInspector、floor-store |
-| 创意工坊 | 首页、设置或游戏菜单打开扩展管理，进入工坊翻页、搜索与安装。返回后按档勾选，或在创角「命定核心」选择。停用、更新、卸载均影响后续请求，不改历史楼层 | WorkshopPage、WorkshopBrowseModal、CommunityExtensionSettings、workshop-store、floor-plugin-prompt |
+| 创意工坊 | 首页、设置或游戏菜单打开扩展管理，进入工坊翻页、搜索与安装。返回后按档勾选，或在创角「世界与核心」选择。停用、更新、卸载均影响后续请求，不改历史楼层 | WorkshopPage、WorkshopBrowseModal、CommunityExtensionSettings、workshop-store、floor-plugin-prompt |
 | 本地插件 | 从当前档授权，检查工具、菜单、覆盖层、回填、分支读写和单次告知。撤销权限后，受保护预设重组消息时不再注入该插件的告知 | plugin-runtime-store、plugin-floor-commands、floor-plugin-prompt、floor-supplements |
 | 预设和设置 | 首页、创角和游戏中均可进入预设助手。对话 API 只配置连接。采样、流式和工具输出归预设，世界书独立管理，剧情和记忆各有设置页 | SettingsPage.section-request、ApiSection.card、TurnPresetPanel、WorldBookEditor.permissions、DataSection |
 
 ## 创意工坊
 
 - 社区源由内容包或本机资料配置。未配置时只管理已安装的内容。工坊登录凭据只对相应的社区源有效，旧版未标明来源的登录需要重新授权。
-- 安装后回到「扩展管理」选择存档并勾选项目。楼层存档保存项目引用，不复制世界书正文。早期楼层档按完整条目 UID 集合或原工坊核心项目 ID 识别，条目不全时需重新勾选。
+- 安装后回到「扩展管理」选择存档并勾选项目。只有美化规则的项目也可直接启用，无需额外添加世界书条目。楼层存档保存项目引用，不复制世界书正文。早期楼层档按完整条目 UID 集合或原工坊核心项目 ID 识别，条目不全时需重新勾选。
 - 每轮只读取已安装且本档启用的项目。启用的常驻条目直接加入，关键词条目按当前输入和最近两轮剧情匹配。楼层使用文本资料和静态美化，不执行工坊 EJS 模板与美化脚本。无单独下载地址时会注明使用详情预览，内容可能不完整。
 - 复验时使用两个隔离存档，将一项带常驻条目的扩展仅在甲档启用。刷新后检查两档的请求，确认仅甲档包含该条目。切回甲档停用、重新启用、卸载后各发送一轮，依次应为无、有、无。检查卸载后原楼层仍可查看。
 
@@ -59,7 +59,7 @@
 1. 先运行 `npm run typecheck`、`npm run typecheck:vue`、`npm run typecheck:tools` 和 `npm run test:run`。有本机原卡与私有包时再运行 `npm run turn:verify`，见[资料准备](turn-replay.md#运行)。
 2. 使用新的浏览器上下文和独立端口运行 `npm run dev:pack`。导入自己的测试包和连接。在 1440 × 900 和 390 × 844 视口逐项打开工具栏，从创建页进入设置再返回。检查显示、键盘操作、草稿和存档名称。
 3. 模拟首轮回复，加入人物、任务、点数、物品和选项。聚焦任务，手动添加一条带关键词的记忆，标记快照，填写加点意图，核对点数和楼层没有改变。发送含关键词的下一轮，核对请求中有记忆。重新生成后检查父楼与行动，切换兄弟分支，恢复快照并刷新。
-4. 另建隔离档，导出单档备份，连续导入两次，列表应只有原档和一个恢复档。在恢复档预览变量、确认、撤销，再打开检查。插画配方及本档角色外貌随 JSON 备份，原图另存 ZIP。导入不会自动启用本地插件。
+4. 另建隔离档，导出单档备份，连续导入两次，列表应只有原档和一个恢复档。在恢复档预览变量、确认、撤销，再打开检查。插画配方及本档角色外貌随 JSON 备份，原图另存 ZIP。检查 ZIP 中的图片和提示词清单，确认清理提示没有承诺可重画。导入不会自动启用本地插件。
 
 5. 要复验本地插件，把仓库自带的 `tests/fixtures/plugins/shop` 复制到仓库外的独立测试插件目录，启动前将 `POEM_PLUGINS_DIR` 设为该目录的绝对路径。进入扩展管理，检查自检结果和权限，再在测试档启用杂货铺。给测试档 29 金币，购买一份 10 金币的干粮。检查余额变为 19、余量从 5 变为 4，下一轮收到告知。回到购买前应恢复 29 金币和 5 件库存，背包中不再有刚购买的干粮。
 

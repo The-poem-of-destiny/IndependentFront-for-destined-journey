@@ -372,7 +372,7 @@ function showSuccessNotes(notes: unknown[]): void {
   <section class="section centered">
     <h3>内容包</h3>
     <p v-if="webPreviewLocked" class="section-desc">
-      游戏的完整内容（世界书、Agent 提示词、预设与目录数据）由云端内容包提供，当前暂未开放导入。
+      当前为公开预览，暂未开放本地内容包导入和新建存档。
     </p>
     <p v-else-if="cardSettings" class="section-desc">
       {{
@@ -403,15 +403,15 @@ function showSuccessNotes(notes: unknown[]): void {
         class="text-muted text-sm"
         data-testid="strict-pack-hint"
       >
-        官方保护区仅接受与当前登录 Discord
-        账号绑定的官方签名加密内容包（拒绝导入明文包文件）。玩家自建世界书与自定义预设请分别前往「世界书」或「Agent
-        设置 → 预设」的自定义区独立导入。<template v-if="activePackVersion"
-          >当前版本：{{ activePackVersion }}。</template
+        已开启严格校验。仅接受绑定当前 Discord 账号的官方签名加密包，导入文件也需联网验证。
+        请在「设置 → 世界书」导入个人世界书。<template v-if="cardSettings"
+          >个人预设请到「设置 → 预设助手 → 导入
+          JSON」。若无法读取预设，请先解锁或更新内容包。</template
         >
       </p>
-      <p v-else-if="!webPreviewLocked && !cardSettings" class="text-muted text-sm">
-        导入内容包以加载完整的世界书、Agent 提示词、预设与目录数据。<template
-          v-if="activePackVersion"
+      <p v-else-if="!webPreviewLocked" class="text-muted text-sm">
+        可离线导入兼容的明文 JSON 内容包。导入加密包需登录绑定的 Discord 账号并联网验证。<template
+          v-if="!cardSettings && activePackVersion"
           >当前：{{ activePackVersion }}。</template
         >
       </p>
