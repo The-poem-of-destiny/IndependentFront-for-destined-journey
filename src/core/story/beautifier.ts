@@ -53,16 +53,41 @@ export const DIALOGUE_CARD_RULE_ID = 'builtin-dialogue-card';
  *
  * 捕获组：1 = 名字，2 = 情绪/动作（可空），3 = 台词。
  * 兼容全角方括号/花括号/圆括号、中英文各式引号与「」『』、名字两侧的 Markdown 粗体星号，
- * 以及名字与括号之间的空格；台词内可含引号与单个换行，但遇到空行（段落边界）即放弃匹配。
+ * 以及名字与括号之间的空格。台词可含引号和换行，遇空行或下一行的对白起始符即停止，
+ * 避免上一人漏写闭合符时吞掉下一人的台词。边界检查不产生捕获组。
  * 名字不可跨行，名字后接冒号或换行再接台词都不算对话卡片。
  *
  * 🔴 私有内容仓 `fated_poem_independent_assets` 的预设美化规则（`builtin-dialogue-card`）
  *    使用同一个 pattern，两处**手工同步**：改这里必须同步改那边，反之亦然。
  */
-export const DIALOGUE_CARD_PATTERN = String.raw`(?<!!)\*{0,2}[\[［](?![0-9０-９\s]+[\]］])\*{0,2}([^\[\]［］*\r\n]{1,40})\*{0,2}[\]］]\*{0,2}[ \t]*(?:[{｛]([^{}｛｝\r\n]{0,60})[}｝])?[ \t]*[(（][ \t]*["“”„「『＂]((?:(?!\r?\n[ \t]*\r?\n)[\s\S])*?)["”“」』＂][ \t]*[)）]`;
+const dialogueStart = String.raw`(?<!!)\*{0,2}[\[［](?![0-9０-９\s]+[\]］])\*{0,2}([^\[\]［］*\r\n]{1,40})\*{0,2}[\]］]\*{0,2}[ \t]*(?:[{｛]([^{}｛｝\r\n]{0,60})[}｝])?[ \t]*[(（][ \t]*["“”„「『＂]`;
+const dialogueBody = String.raw`((?:(?!\r?\n[ \t\u3000]*(?:\r?\n|\*{0,2}[\[［][^\[\]［］\r\n]{1,44}[\]］]\*{0,2}[ \t]*(?:[{｛][^{}｛｝\r\n]{0,60}[}｝])?[ \t]*[(（][ \t]*["“”„「『＂]))[\s\S])*?)`;
+const dialogueEnd = String.raw`["”“」』＂][ \t]*[)）]`;
+export const DIALOGUE_CARD_PATTERN = dialogueStart + dialogueBody + dialogueEnd;
 
 /** 对话卡片规则的正则 flags（与内容仓同步）。 */
 export const DIALOGUE_CARD_FLAGS = 'gm';
+
+const completeDialogue = new RegExp(DIALOGUE_CARD_PATTERN, DIALOGUE_CARD_FLAGS);
+// 不用 m，只有当前流的末尾允许暂缺闭合符，不能把每个换行当作结尾。
+const liveDialogue = new RegExp(
+  dialogueStart + dialogueBody + String.raw`(?:(${dialogueEnd})|["”“」』＂]?[ \t]*$)`,
+  'g',
+);
+
+/** 仅用于显示与复制。分节、编辑和模型历史始终使用原文。 */
+export function plainDialogue(text: string, streaming = false): string {
+  return text.replace(
+    streaming ? liveDialogue : completeDialogue,
+    (_: string, name: string, mood: string | undefined, body: string, ending?: string | number) => {
+      const action = mood?.trim();
+      const closed = !streaming || Boolean(ending);
+      return (
+        name.trim() + (action ? '（' + action + '）' : '') + '：「' + body + (closed ? '」' : '')
+      );
+    },
+  );
+}
 
 /**
  * 返回内置美化规则列表。

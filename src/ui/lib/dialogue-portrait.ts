@@ -1,0 +1,62 @@
+import { computed, effectScope, getCurrentInstance, type ComputedRef } from 'vue';
+import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
+import { characterAssetRows } from '@engine/character/character-definitions';
+import { useAssetStore } from '../stores/asset-store';
+import { useGameStore } from '../stores/game-store';
+import { useFloorUI } from './floor-ui';
+
+type Game = ReturnType<typeof useGameStore>;
+type Portrait = { saveId: string; assetId: ComputedRef<string | undefined> };
+type Portraits = Map<string, Portrait | null>;
+
+const byGame = new WeakMap<Game, ComputedRef<Portraits>>();
+
+/** 同屏台词共用本分支的可见名册。只在有台词时才解析该角色的显式关联。 */
+function portraits(game: Game, library: ReturnType<typeof useAssetStore>) {
+  const cached = byGame.get(game);
+  if (cached) return cached;
+
+  const build = () => {
+    const index: Portraits = new Map();
+    for (const character of game.characters) {
+      const { name, saveId } = character;
+      if (index.has(name)) {
+        // 台词只提供姓名，主角与 NPC 同名时不猜身份。
+        index.set(name, null);
+        continue;
+      }
+      const assetId = computed(() => {
+        if (!character.definition?.assets?.length) return undefined;
+        const rows = characterAssetRows(character.definition, library.assets);
+        for (const type of ASSET_TYPE_AVATAR_CHAIN) {
+          const hit = rows.find((row) => row.type === type);
+          if (hit) return hit.id;
+        }
+        return undefined;
+      });
+      index.set(name, { saveId, assetId });
+    }
+    return index;
+  };
+
+  // 索引不应随着第一条台词离开屏幕而停止更新。
+  const index = effectScope(true).run(() => computed(build)) ?? computed(build);
+  byGame.set(game, index);
+  return index;
+}
+
+export function useDialoguePortrait(name: () => string) {
+  // 独立预览没有注入 Pinia 时只显示首字，不能借用另一个应用的活跃存档。
+  const pinia = getCurrentInstance()?.proxy?.$pinia;
+  if (!pinia) return computed(() => undefined);
+  const game = useGameStore(pinia);
+  const floor = useFloorUI();
+  const index = portraits(game, useAssetStore(pinia));
+  return computed(() => {
+    const saveId = floor ? floor.saveId : game.activeSaveId;
+    if (!saveId || !name()) return undefined;
+    const match = index.value.get(name());
+    if (match?.saveId !== saveId) return undefined;
+    return { saveId, assetId: match.assetId.value };
+  });
+}

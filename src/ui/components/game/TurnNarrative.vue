@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { plainDialogue } from '@engine/story/beautifier';
 import { splitTurnNarrative, type TurnSegment } from '@ui/lib/turn-narrative';
 import ActionPanel from './ActionPanel.vue';
 
@@ -25,7 +26,7 @@ const parts = computed(() =>
         <strong>{{ part.title }}</strong>
         <div class="card-text">{{ part.text }}</div>
       </section>
-      <div v-else class="story-text">{{ part.text }}</div>
+      <div v-else class="story-text">{{ plainDialogue(part.text, streaming) }}</div>
     </template>
   </div>
 </template>

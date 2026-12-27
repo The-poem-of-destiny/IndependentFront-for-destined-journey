@@ -12,6 +12,7 @@ import { setBeautifierHardened } from '../../../../src/ui/lib/beautifier-hardeni
 import { floorProse, floorStory } from '@ui/lib/turn-chat';
 import { splitStageSections } from '@ui/lib/stage-playback';
 import { resolveStoryStage } from '@engine/story/story-beats';
+import { getBuiltinRules } from '@engine/story/beautifier';
 
 const state = vi.hoisted(() => ({
   enabled: true,
@@ -90,6 +91,31 @@ describe('BeautifiedNarrative', () => {
     // 空库即可（`byMessage` 只过滤内存投影，不碰 Dexie）。
     setActivePinia(createPinia());
     setBeautifierHardened(false);
+  });
+
+  it('楼层对白走原生头像和气泡，专属规则独立生效，复制不改变原文', () => {
+    state.rules = [
+      getBuiltinRules()[0],
+      rule({ pattern: '<Voice>(.*?)</Voice>', replacement: '<b>$1</b>' }),
+    ];
+    const story = floorStory('序幕<beat/>[旅伴]("走吧。")\n<Voice>早安</Voice>');
+    const wrapper = mountNarrative(story.content, { floor: true });
+    expect(wrapper.get('.dialogue-name').text()).toBe('旅伴');
+    expect(wrapper.get('.dialogue-frame').text()).toBe('旅');
+    expect(wrapper.get('.dialogue-body').text()).toBe('走吧。');
+    expect(wrapper.get('.frame-stub').text()).toBe('<b>早安</b>');
+    expect(floorProse(story.content)).toBe('序幕\n\n旅伴：「走吧。」\n早安');
+    expect(story.content).toContain('[旅伴]("走吧。")');
+  });
+
+  it('关闭美化和流式阶段都显示可读台词', () => {
+    state.rules = [getBuiltinRules()[0]];
+    const streaming = mountNarrative('[旅伴]("路上', { floor: true, streaming: true });
+    expect(streaming.text()).toBe('旅伴：「路上');
+    state.enabled = false;
+    const disabled = mountNarrative('[旅伴]("路上小心。")', { floor: true });
+    expect(disabled.find('.dialogue-card').exists()).toBe(false);
+    expect(disabled.text()).toBe('旅伴：「路上小心。」');
   });
 
   it('renders unmatched model HTML as text without a parent-DOM sanitizer', () => {

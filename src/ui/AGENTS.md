@@ -1481,7 +1481,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               🔴 共用组件渲染的元素不带样式组件的 scoped 属性，给它们写规则要用 `:deep()`。交错上限与步长只出自
 │   │   │                               `entrance-timing.ts`（`STAGGER_INDEX_MAX` / `STAGGER_STEP_MS` / `BATTLELOG_STAGGER_LINES`）。结算资源标签正则
 │   │   │                               `PRODUCT_LABEL_RE` / `QUALITY_LABEL_RE` / `EXP_LABEL_RE` 只出自 `lib/action-digest.ts`；「经验」算结算类关键格
-│   │   ├── DialogueCard.vue         ← 🆕 [2026-11-19] 内置对话卡片（`DIALOGUE_CARD_RULE_ID`）的原生渲染：
+│   │   ├── DialoguePortrait.vue     ← `lib/dialogue-portrait.ts` 按当前存档名册精确匹配唯一姓名，
+│   │   │                               复用 AssetMedia 脸位链。未知、重名或缺图时显示首字。
+│   │   ├── DialogueCard.vue         ← 内置对话卡片（`DIALOGUE_CARD_RULE_ID`）的原生渲染，头像和气泡跟随主题。
 │   │   │                               props 名字 / 情绪（可空）/ 台词 = pattern 捕获组 1/2/3，文本插值。
 │   │   │                               🔴 `.dialogue-card/-header/-name/-mood/-body` 类名是契约（主题与
 │   │   │                               `styles/integrated-game-surfaces.css` 按全局类名覆盖），别改名
