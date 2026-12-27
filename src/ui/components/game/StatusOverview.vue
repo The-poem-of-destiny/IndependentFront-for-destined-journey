@@ -448,6 +448,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
             :video="portraitIsVideo"
             :framing="portraitRow?.framing ?? null"
           />
+          <slot v-else-if="!portraitUrl && $slots.emblem" name="emblem" />
           <AvatarPanel
             v-else
             :name="player.name || '主角'"

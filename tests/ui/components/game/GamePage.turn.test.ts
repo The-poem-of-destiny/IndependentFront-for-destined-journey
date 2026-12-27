@@ -13,6 +13,7 @@ import GamePage from '@ui/components/game/GamePage.vue';
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import { TURN_LIST } from '@ui/lib/turn-route';
 import { useUIStore } from '@ui/stores/ui-store';
+import { useThemeStore } from '@ui/stores/theme-store';
 import * as playtestClient from '@ui/lib/playtest-client';
 
 const mocks = vi.hoisted(() => ({
@@ -718,6 +719,101 @@ it('回退和分支切换更新同一聊天区，保留兄弟楼层，不调用�
   await vi.waitFor(() => expect(page.get('[data-floor="1"]').text()).toContain('廊下听雨'));
   expect((await store.branch(id))?.head.headId).toBe('story-1');
   expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('「动态」随读档、回退和分支选择读取当前楼的场景，切回原主题时清除覆盖', async ({
+  onTestFinished,
+}) => {
+  const theme = useThemeStore();
+  const previous = theme.current;
+  const root = document.documentElement;
+  const previousAttr = root.getAttribute('data-theme');
+  const saved = localStorage.getItem('fated-poem-theme');
+  onTestFinished(() => {
+    theme.apply(previous);
+    if (previousAttr === null) root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', previousAttr);
+    if (saved === null) localStorage.removeItem('fated-poem-theme');
+    else localStorage.setItem('fated-poem-theme', saved);
+  });
+
+  const id = 'card-wanxiang';
+  const snapshot = (
+    text: string,
+    location: string,
+    clock: string,
+    weather: string,
+    input = '',
+  ) => ({
+    text,
+    raw: input
+      ? `<recorder_body><tp>${clock} @ ${location} | ${weather}</tp><gametxt>${text}</gametxt></recorder_body>`
+      : text,
+    input,
+    contentId: 'test',
+    operations: [],
+    stat: {
+      世界: {
+        地点: location,
+        时间: `测试纪元488年-03月-05日-星期一-${clock}`,
+        ...(!input && { 天气: weather }),
+      },
+    },
+    runtime: {
+      kind: input ? 'story' : 'opening',
+      endpointId: 'first',
+      generationMode: 'direct',
+      ...(input && { report: { location: `${clock} @ ${location} | ${weather}` } }),
+    },
+  });
+  await store.start(id, snapshot('选择岔路', '青松森林', '12:00', '小雨'));
+  await store.commit(
+    id,
+    (await store.branch(id))!.head,
+    '0',
+    'east',
+    snapshot('到达东门', '黄金沙漠', '14:00', '晴', '向东走'),
+  );
+  await store.commit(
+    id,
+    (await store.branch(id))!.head,
+    '0',
+    'west',
+    snapshot('到达西门', '黄金沙漠', '23:30', '小雪', '向西走'),
+  );
+
+  theme.apply('wanxiang');
+  useUIStore().navigate('turn', id);
+  display();
+  const layout = () => page.get<HTMLElement>('.game-page-layout').element;
+  const expectScene = (land: string, paper: string, weather: string, hand: string) =>
+    vi.waitFor(() => {
+      expect(layout().dataset).toMatchObject({
+        wanxiangLand: land,
+        wanxiangPaper: paper,
+        wanxiangWeather: weather,
+      });
+      expect(layout().style.getPropertyValue('--wx-side')).not.toBe('');
+      expect(layout().style.getPropertyValue('--wx-hand')).toBe(hand);
+    });
+  await expectScene('desert', 'dark', 'snow', '352.5deg');
+  await button('回退').trigger('click');
+  await expectScene('forest', 'light', 'rain', '180deg');
+  await page.get('[data-tool="branches"]').trigger('click');
+  await page.get('input[aria-label="搜索存档正文"]').setValue('东门');
+  await page.get('button.branch').trigger('click');
+  await expectScene('desert', 'light', 'clear', '210deg');
+  expect((await store.branch(id))?.head.headId).toBe('east');
+  expect(mocks.generate).not.toHaveBeenCalled();
+
+  theme.apply(previous);
+  await nextTick();
+  expect(
+    layout()
+      .getAttributeNames()
+      .filter((name) => name.startsWith('data-wanxiang-')),
+  ).toEqual([]);
+  expect(layout().style.cssText).not.toContain('--wx-');
 });
 
 it('楼层引擎生成、回退与重新生成分别准确上报实机测试埋点且不重复计入回退', async () => {

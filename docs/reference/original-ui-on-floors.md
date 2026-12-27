@@ -22,6 +22,7 @@
 | 属性点与持有物 | 有自由点时点击加点，仅向行动框追加分配意图，发送前点数与属性不变 | StatusOverview.turn、FloorCast |
 | 地图 | 标记地图可保存标记，势力地图和旅行路线仅填入行动。出发前后核对当前地点和时间未变。缺少图源时提示缺失 | MapPanel |
 | 任务、场景消息 | 设置聚焦、展开目标，尝试完成任务时只填入行动。新闻标记已读，同标题内容更新后再次提示 | StatusOverview.turn、QuestsPanel |
+| 场景资产 | 在「世界」右侧打开「资产」，检查新闻未读标记、品质排序、搜索和类型筛选。桌面打开双栏，手机点按查看详情。编辑内部资产、隐藏、从「已隐藏」恢复、确认删除再回退，核对当前分支数据及金钱 | ScenePanel、SceneAssetList、SceneAssetEditor、scene-asset-edit、StatusOverview.turn |
 | 日历 | 点日期打开月历，核对生日、跨月日程、沉浸模式。创建、导入、年龄与月历采用同一公历规则 | StatusOverview.turn、CreateStepBasic、character-age |
 | 记忆、讨论、总结 | 增删、搜索和筛选手动记忆，查看分支总结。关键词召回不请求额外模型，启用向量服务后按所选连接检索。重新生成会按当前设置重新检索 | FloorStoryPanels、floor-supplements、preset-journal |
 | 剧情 | 查看创角大纲和原卡事件，核对章节、主线、时间线和事件进度，回退后不显示后续进展 | FloorStoryPanels、session、DebugPanel.plot-threads |

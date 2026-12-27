@@ -1,0 +1,390 @@
+/* 「动态」主题 · 非游戏界面采用深色舆图底。游戏页在自身作用域内取当前楼层的环境色。 */
+[data-theme='wanxiang'] {
+  color-scheme: dark;
+  --theme-window-bg: #112632;
+  --theme-content-bg: #10212c;
+  --theme-card-bg: #1b3541;
+  --theme-card-border: #48616b;
+  --theme-window-border: #62787a;
+  --theme-surface-muted: #162d38;
+  --theme-title-bar-bg: #142e3a;
+  --theme-title-bar-text: #fcf8eb;
+  --theme-title-bar-icon: #e9c995;
+  --theme-title-bar-btn-hover: #ead2a51c;
+  --theme-tab-bar-bg: #142b35;
+  --theme-tab-text: #bac8c9;
+  --theme-tab-active-text: #f2d7a2;
+  --theme-tab-indicator: #e7c796;
+  --theme-tab-hover-bg: #eac99318;
+  --theme-text-primary: #fcf8eb;
+  --theme-text-secondary: #d0dcdb;
+  --theme-text-muted: #a6baba;
+  --theme-primary: #edce97;
+  --theme-primary-text: #14222a;
+  --theme-primary-bg: #edce9728;
+}
+
+/* 无存档时沿用主题底色。环境变量只在当前游戏页内有效，弹窗与设置页不依赖上一档。 */
+:root[data-theme='wanxiang'] .game-page-layout[data-wanxiang-land] {
+  --theme-primary: var(--wx-gold);
+  --theme-color-primary: var(--theme-primary);
+  --theme-primary-bg: color-mix(in srgb, var(--wx-gold) 12%, transparent);
+  --theme-text-secondary: color-mix(in srgb, #f4f3ec 85%, var(--wx-side));
+  --theme-text-muted: color-mix(in srgb, #f4f3ec 75%, var(--wx-side));
+  --theme-card-border: color-mix(in srgb, var(--wx-gold) 25%, transparent);
+  --theme-content-bg: var(--wx-side);
+  --theme-card-bg: color-mix(in srgb, var(--wx-side) 82%, var(--wx-deep));
+  --theme-surface-muted: color-mix(in srgb, var(--wx-deep) 55%, var(--wx-side));
+  --theme-tab-bar-bg: var(--wx-deep);
+  --theme-tab-text: var(--theme-text-secondary);
+  --theme-tab-active-text: var(--wx-gold);
+  --theme-tab-indicator: var(--wx-gold);
+  --theme-title-bar-bg: var(--wx-deep);
+  --theme-title-bar-icon: var(--theme-text-primary);
+  --theme-affection-text: #ffc8c5;
+  --theme-quality-rare: #aad6ff;
+  --theme-quality-uncommon: #ade19d;
+  --theme-warning: var(--wx-gold);
+  --theme-currency-gold: var(--wx-gold);
+  background: var(--wx-deep);
+}
+
+:root[data-theme='wanxiang'] .top-bar {
+  background: linear-gradient(100deg, var(--wx-deep), var(--wx-side) 47%, var(--wx-deep));
+}
+:root[data-theme='wanxiang'] .top-save-name::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: var(--theme-spacing-sm);
+  width: 1.65rem;
+  height: 1.65rem;
+  background: url('../assets/themes/parchment/atlas-bearing.svg') center/contain no-repeat;
+}
+:root[data-theme='wanxiang'] .top-title-text {
+  color: var(--theme-text-primary);
+  font: 600 0.94rem var(--theme-font-title);
+}
+:root[data-theme='wanxiang'] .top-title-rule {
+  width: clamp(2rem, 6vw, 8rem);
+  background: linear-gradient(90deg, transparent, var(--theme-primary));
+}
+:root[data-theme='wanxiang'] .top-title-rule:last-child {
+  transform: scaleX(-1);
+}
+:root[data-theme='wanxiang'] .side-toolbar {
+  background: linear-gradient(
+    var(--wx-deep),
+    color-mix(in srgb, var(--wx-deep) 60%, var(--wx-side)),
+    var(--wx-deep)
+  );
+}
+
+:root[data-theme='wanxiang'] :is(.scene-panel, .status-hud) {
+  position: relative;
+  isolation: isolate;
+  background: linear-gradient(170deg, var(--wx-lit), var(--wx-side) 43%, var(--wx-deep));
+}
+:root[data-theme='wanxiang'] .scene-top {
+  gap: var(--theme-spacing-sm);
+  max-height: 52%;
+  overflow-y: auto;
+}
+:root[data-theme='wanxiang'] .scene-top .scene-section-title {
+  color: var(--wx-gold);
+}
+:root[data-theme='wanxiang'] .scene-top :is(.scene-location, .scene-weather) {
+  font: 600 0.91rem/1.6 var(--theme-font-title);
+  color: var(--theme-text-primary);
+  overflow-wrap: anywhere;
+}
+:root[data-theme='wanxiang'] .scene-tod-line {
+  color: var(--wx-gold);
+  margin-block-start: var(--theme-spacing-sm);
+}
+:root[data-theme='wanxiang'] .scene-tod-clock {
+  font: 600 1.31rem/1.3 var(--theme-font-display);
+  opacity: 1;
+}
+:root[data-theme='wanxiang'] .scene-top .scene-title-action {
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  margin-block: calc(-1 * var(--theme-spacing-sm));
+  color: var(--wx-gold);
+}
+:root[data-theme='wanxiang'] .scene-panel .scene-npc-item {
+  background: color-mix(in srgb, var(--wx-side) 84%, transparent);
+  border-color: var(--theme-card-border);
+}
+:root[data-theme='wanxiang'] .scene-panel .scene-npc-item:is(:hover, .hovered) {
+  background: var(--wx-deep);
+  border-color: var(--wx-gold);
+}
+:root[data-theme='wanxiang'] .status-glass {
+  background: color-mix(in srgb, var(--wx-deep) 57%, var(--wx-side) 31%);
+  box-shadow: 0 var(--theme-spacing-xs) var(--theme-spacing-lg)
+    color-mix(in srgb, var(--wx-deep) 44%, transparent);
+}
+:root[data-theme='wanxiang'] .identity-line {
+  text-align: center;
+  font-family: var(--theme-font-title);
+}
+:root[data-theme='wanxiang'] .summary-name {
+  color: var(--theme-text-primary);
+  letter-spacing: 0.12em;
+}
+:root[data-theme='wanxiang'] .portrait-slot:has(.wx-dial) {
+  max-width: clamp(6rem, 18vh, 11rem);
+  border-radius: 50%;
+}
+
+/* 两片景物服从各自的面板尺寸。地图中心永远与金色定位圈对齐。 */
+.wx-scenery,
+.wx-stars,
+.wx-landscape,
+.wx-landscape::before,
+.wx-landscape::after,
+.wx-map,
+.wx-compass {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.wx-scenery {
+  z-index: -1;
+}
+.wx-stars {
+  opacity: var(--wx-stars);
+  background: url('../assets/themes/misty-lilac/sky.webp') center top/cover;
+  mix-blend-mode: screen;
+}
+.wx-map,
+.wx-compass {
+  top: auto;
+  height: 39%;
+  mask-image: linear-gradient(transparent, black 35%, black 77%, #0009);
+}
+.wx-compass {
+  background: url('../assets/themes/parchment/navigator-azimuth-v2.webp') center/contain no-repeat;
+  mix-blend-mode: screen;
+  opacity: 0.45;
+}
+.wx-map canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.72;
+  filter: var(--wx-filter);
+}
+[data-wanxiang-paper='dark'] .wx-map canvas {
+  opacity: 0.5;
+}
+.wx-pin {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 0.88rem;
+  aspect-ratio: 1;
+  background: #b3462b;
+  border: 2px solid #fff3c6;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 3px #513321,
+    0 0 0 4px #f0ce92,
+    0 0 0 8px #39211166,
+    0 0 0 9px #fff3c6;
+}
+.wx-landscape {
+  top: 47%;
+  mask-image: linear-gradient(transparent, black 56%);
+  background:
+    radial-gradient(ellipse at var(--wx-azimuth) 70%, var(--wx-light), transparent 58%),
+    linear-gradient(
+      var(--wx-side),
+      color-mix(in srgb, var(--wx-horizon) 77%, var(--wx-side)) 76%,
+      var(--wx-deep)
+    );
+}
+.wx-landscape::before,
+.wx-landscape::after {
+  content: '';
+  filter: var(--wx-filter);
+  background-repeat: no-repeat;
+}
+.wx-landscape::before {
+  background: url('../assets/themes/indigo/porcelain-left-shanshui-alpha-v4.png') left bottom/106%
+    auto no-repeat;
+  mix-blend-mode: screen;
+  transform: scaleX(-1);
+}
+.wx-landscape::after {
+  background: url('../assets/themes/indigo/porcelain-right-birds-alpha-v5.png') right bottom/88%
+    auto no-repeat;
+  transform: scaleX(-1);
+}
+:is([data-wanxiang-land='forest'], [data-wanxiang-land='hill']) .wx-landscape::before {
+  background: url('../assets/themes/sakura/raden-sakura-branch.png') right bottom/auto 108%
+    no-repeat;
+  mix-blend-mode: normal;
+}
+:is([data-wanxiang-land='plain'], [data-wanxiang-land='marsh'], [data-wanxiang-land='field'])
+  .wx-landscape::before {
+  transform: none;
+  background-size: 91% auto;
+}
+[data-wanxiang-land='ice'] .wx-landscape::before {
+  background: url('../assets/themes/misty-lilac/polar-range.webp') center 88% / cover no-repeat;
+  mix-blend-mode: normal;
+  transform: none;
+}
+[data-wanxiang-land='ice'] .wx-landscape::after {
+  background: none;
+}
+[data-wanxiang-land='desert'] .wx-landscape::before {
+  background: url('../assets/themes/obsidian/gilded-orrery-field-v3.webp') right bottom/auto 159%
+    no-repeat;
+  transform: none;
+}
+[data-wanxiang-land='sea'] .wx-landscape::before {
+  background: url('../assets/themes/ocean/abyssal-cathedral-chassis-16x9-v1.webp') 1.3% 97.6% / 455%
+    auto no-repeat;
+  transform: none;
+  filter: brightness(1.8);
+}
+:is([data-wanxiang-land='sea'], [data-wanxiang-land='desert']) .wx-landscape::after {
+  background: url('../assets/themes/parchment/atlas-bearing.svg') 8% 79%/55% auto no-repeat;
+  opacity: 0.7;
+  transform: none;
+}
+[data-wanxiang-weather='fog'] .wx-landscape {
+  opacity: 0.64;
+}
+
+/* 无个人画像时使用钟盘。昼夜指针以午夜为正上方。 */
+.wx-dial,
+.wx-engraving {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  aspect-ratio: 1;
+}
+.wx-dial {
+  position: relative;
+  margin: 8%;
+  color: var(--wx-gold);
+  background:
+    repeating-conic-gradient(currentColor 0 0.55deg, transparent 0.55deg 3.75deg), var(--wx-deep);
+  border: 1px solid currentColor;
+  box-shadow:
+    inset 0 0 0 3px var(--wx-deep),
+    0 0 0 4px var(--wx-deep),
+    0 0 0 5px var(--theme-card-border);
+}
+.wx-engraving {
+  width: 85%;
+  border: 1px solid currentColor;
+  overflow: hidden;
+  background: radial-gradient(
+    circle at 38% 31%,
+    color-mix(in srgb, var(--wx-horizon) 28%, var(--wx-side)),
+    var(--wx-deep) 80%
+  );
+}
+.wx-engraving canvas {
+  width: 84%;
+}
+.wx-engraving i {
+  font-size: clamp(1.8rem, 5vh, 3.5rem);
+}
+.wx-engraving.wx-sun canvas {
+  width: 94%;
+  border-radius: 50%;
+  background: var(--wx-gold);
+}
+.wx-hand {
+  position: absolute;
+  inset: 0;
+  transform: rotate(var(--wx-hand));
+}
+.wx-hand::before {
+  content: '';
+  position: absolute;
+  width: 8%;
+  aspect-ratio: 1;
+  top: -4%;
+  left: 46%;
+  border-radius: 50%;
+  background: currentColor;
+  border: 2px solid var(--wx-deep);
+  box-shadow: 0 0 0 1px currentColor;
+}
+
+/* 正文、选项与输入共用一张随日照变色的纸。不要改用户的字体选择。 */
+:root[data-theme='wanxiang'] [data-wanxiang-paper] .chat-flow {
+  --theme-window-bg: var(--wx-page);
+  --theme-content-bg: var(--wx-page);
+  --theme-card-bg: var(--wx-bubble);
+  --theme-card-border: color-mix(in srgb, var(--wx-accent) 29%, var(--wx-page));
+  --theme-surface-muted: color-mix(in srgb, var(--wx-accent) 6%, var(--wx-page));
+  --theme-title-bar-bg: var(--wx-page);
+  --theme-primary: var(--wx-accent);
+  --theme-color-primary: var(--theme-primary);
+  --theme-primary-bg: color-mix(in srgb, var(--wx-accent) 12%, transparent);
+  --theme-primary-text: var(--wx-page);
+  --theme-text-primary: var(--wx-ink);
+  --theme-text-secondary: var(--wx-secondary);
+  --theme-text-muted: color-mix(in srgb, var(--wx-secondary) 86%, var(--wx-page));
+  position: relative;
+  isolation: isolate;
+  color: var(--wx-ink);
+  background: var(--wx-page);
+  border-inline: 1px solid var(--wx-gold);
+  box-shadow: 0 0 20px #0003;
+}
+:root[data-theme='wanxiang'] [data-wanxiang-paper='light'] .chat-flow {
+  color-scheme: light;
+  --theme-error: #a53e3c;
+  --theme-success: #2d6a4a;
+  --theme-warning: #835614;
+  --theme-hue-info: #305d82;
+  --theme-hue-check: #6d4c87;
+  --theme-hue-strike: #8c3c34;
+}
+:root[data-theme='wanxiang'] .chat-flow::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 25px solid transparent;
+  border-image: url('../assets/themes/misty-lilac/star-page.webp') 9% fill / 34px / 0 stretch;
+  mix-blend-mode: multiply;
+  filter: grayscale(1);
+  opacity: 0.6;
+  z-index: -1;
+}
+:root[data-theme='wanxiang'] [data-wanxiang-paper='dark'] .chat-flow::before {
+  mix-blend-mode: screen;
+  filter: grayscale(1) invert(1);
+  opacity: 0.42;
+}
+:root[data-theme='wanxiang'] .chat-flow .dialogue-card {
+  --surface: var(--wx-bubble);
+  --bubble: var(--wx-bubble);
+  --frame: color-mix(in srgb, var(--wx-accent) 80%, var(--wx-gold));
+  --shadow: rgb(15 10 8 / 9%);
+}
+:root[data-theme='wanxiang'] .chat-flow .floor-heading {
+  color: var(--wx-accent);
+  font: 600 0.95rem/1.6 var(--theme-font-title);
+}
+:root[data-theme='wanxiang'] .input-bar {
+  background: color-mix(in srgb, var(--wx-page) 83%, transparent);
+  border-top: 1px solid var(--theme-card-border);
+}
+:root[data-theme='wanxiang'] .input-field {
+  min-height: 2.5rem;
+  color: var(--theme-text-primary);
+  background: var(--wx-bubble);
+}

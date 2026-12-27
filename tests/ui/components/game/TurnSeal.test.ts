@@ -55,6 +55,7 @@ describe('主题 → 印记形制（唯一一张表）', () => {
       obsidian: 'star',
       ocean: 'star',
       'misty-lilac': 'star',
+      wanxiang: 'star',
       'unknown-theme': 'square',
     };
     for (const [theme, shape] of Object.entries(expected)) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 外观主题分区 —— 10 套主题 + 字体 / 字号 / 首页背景 / 悬停延迟 / 减少动态效果
+ * 外观主题分区 —— 主题选择 + 字体 / 字号 / 首页背景 / 悬停延迟 / 减少动态效果
  * （Q-25 从 SettingsPage.vue 抽出）
  *
  * 🔴 字体是**两格独立设置**（正文 / 标题），不是一个三档单选。旧的「字体风格」
@@ -17,6 +17,7 @@ import { useSettingsStore } from '../../stores/settings-store';
 const theme = useThemeStore();
 const ui = useUIStore();
 const s = useSettingsStore().settings;
+const paletteNames = { dark: '深色系', warm: '暖色系', light: '浅色系' };
 
 // 在设置分区内解析随包截图，主题列表只负责提供稳定的主题 ID。
 const previews = import.meta.glob<string>('../../assets/themes/previews/*.webp', {
@@ -42,12 +43,8 @@ function asFontChoice(e: Event): FontFamilyChoice {
     <p class="section-desc">
       当前：<strong>{{ theme.currentTheme?.nameZh }}</strong
       >（{{
-        theme.currentTheme?.type === 'dark'
-          ? '深色'
-          : theme.currentTheme?.type === 'warm'
-            ? '暖色'
-            : '浅色'
-      }}系）
+        theme.currentTheme?.description ?? paletteNames[theme.currentTheme?.type ?? 'light']
+      }}）
     </p>
     <div class="theme-grid">
       <button
@@ -55,6 +52,7 @@ function asFontChoice(e: Event): FontFamilyChoice {
         :key="t.id"
         type="button"
         class="theme-option"
+        :title="t.description"
         :aria-pressed="t.id === theme.current"
         @click="selectTheme(t.id)"
       >

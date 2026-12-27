@@ -118,6 +118,85 @@ describe('原卡快照复用游戏侧栏', () => {
     expect(again.find('.news-dot').exists()).toBe(true);
   });
 
+  it('资产栏只列主角的可见资产，展开查看结算和内部资产，不改新闻或楼层', async () => {
+    const turnFloor = floor({
+      新闻: { 通报: { 航线: '渡船复航' } },
+      主角: {
+        背包: { 行囊: {} },
+        资产: {
+          渡口商行: {
+            类型: '店铺',
+            品质: '稀有',
+            位置: '港口-西街',
+            标签: ['上级资产:商会', masked, {}],
+            描述: masked,
+            总空间: '二层',
+            结算: '预计每月收益 30Z | 尚未结算',
+            内部资产: {
+              货架: { 数量: 0, 总占用空间: '三格', 效果: { 储存: masked, _草稿: '隐藏' } },
+              货柜: {},
+              密门: hidden,
+            },
+          },
+          船屋: { 结算: '无固定收支' },
+          地窖: hidden,
+          _草稿: {},
+        },
+      },
+      关系列表: { 商人: { 资产: { 货船: {} } } },
+    });
+    const before = JSON.stringify(turnFloor);
+    const scene = mount(ScenePanel, { props: { turnFloor } });
+    const tabs = scene.findAll('.tab-item');
+    await tabs[3].trigger('click');
+    const summaries = scene.findAll('.asset-summary');
+    expect(summaries).toHaveLength(2);
+    expect(summaries[0].text()).toContain('渡口商行');
+    expect(summaries[0].text()).toContain('港口-西街');
+    expect(summaries[0].text()).toContain('稀有');
+    expect(summaries[0].text()).toContain('店铺');
+    expect(scene.find('.asset-detail').exists()).toBe(false);
+    await summaries[0].trigger('click');
+    expect(summaries[0].attributes('aria-expanded')).toBe('true');
+    const details = scene.get('.asset-detail');
+    expect(details.text()).toContain('预计每月收益 30Z | 尚未结算');
+    expect(details.text()).toContain('上级资产:商会');
+    expect(details.text()).toContain('二层');
+    expect(details.get('summary').text()).toContain('× 0');
+    expect(details.get('.asset-plain').text()).toBe('货柜');
+    expect(details.get('details dl').text()).toContain('储存公开');
+    expect(scene.get('.asset-hidden').text()).toBe('已隐藏（1）');
+    expect(scene.text()).not.toMatch(/行囊|货船|密门|地窖|草稿|不应展示|\[object Object\]/);
+    expect(details.text()).not.toContain('隐藏');
+    await summaries[1].trigger('click');
+    expect(summaries[0].attributes('aria-expanded')).toBe('false');
+    expect(scene.get('.asset-detail').text()).toContain('无固定收支');
+    expect(tabs[2].get('.tab-badge').text()).toBe('1');
+    await tabs[2].trigger('click');
+    expect(scene.find('.news-dot').exists()).toBe(true);
+    expect(JSON.stringify(turnFloor)).toBe(before);
+  });
+
+  it('资产跟随当前楼层切换，不保留旧分支的内容和隐藏资产', async () => {
+    const scene = mount(ScenePanel, {
+      props: { turnFloor: floor({ 主角: { 资产: { 旅舍: { 描述: '旧分支' } } } }) },
+    });
+    await scene.findAll('.tab-item')[3].trigger('click');
+    await scene.get('.asset-summary').trigger('click');
+    expect(scene.text()).toContain('旧分支');
+    const ship = { 内部资产: { _隐藏: true, 船舱: { 数量: 1 } }, 结算: '并入商会统一结算' };
+    await scene.setProps({ turnFloor: floor({ 主角: { 资产: { 商船: ship } } }) });
+    expect(scene.get('.asset-heading strong').text()).toBe('商船');
+    expect(scene.get('.asset-kind').text()).toBe('未分类');
+    await scene.get('.asset-summary').trigger('click');
+    expect(scene.text()).toContain('并入商会统一结算');
+    expect(scene.text()).not.toMatch(/旅舍|旧分支|船舱/);
+    await scene.setProps({ turnFloor: floor({ 主角: { 资产: { _隐藏: true, 商船: ship } } }) });
+    expect(scene.get('.empty-tab').text()).toBe('暂无资产');
+    await scene.setProps({ turnFloor: floor({}) });
+    expect(scene.get('.empty-tab').text()).toBe('暂无资产');
+  });
+
   it('角色状态条读取快照上限和经验，指令只交回原卡宿主', async () => {
     const props = {
       turnUser: '旅客',

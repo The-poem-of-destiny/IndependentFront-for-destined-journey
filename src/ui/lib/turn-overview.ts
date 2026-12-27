@@ -1,5 +1,5 @@
 import { TIER_CONFIGS } from '@engine/character/tier-constants';
-import { normalizeItemType } from '@engine/content/field-enums';
+import { normalizeItemType, RARITY_LEVELS } from '@engine/content/field-enums';
 import { floorTime } from '@engine/turn/floor-context';
 import { row, safeKey, visible } from '@engine/turn/actions/shared';
 import type { FloorData } from '@engine/turn/floor-store';
@@ -85,6 +85,74 @@ export function turnScene({ stat, runtime }: FloorData, filter: Filter, readNews
     quests,
     news,
   };
+}
+
+export interface SceneAsset {
+  id: string;
+  name: string;
+  hidden: boolean;
+  type: string;
+  quality: string;
+  location: string;
+  settlement: string;
+  space: string;
+  description: string;
+  tags: string[];
+  contents: {
+    id: string;
+    name: string;
+    quality: string;
+    quantity?: number;
+    space: string;
+    description: string;
+    tags: string[];
+    effects: (readonly [string, string])[];
+  }[];
+}
+export type AssetEditDraft = SceneAsset;
+
+/** 原卡持有物页允许玩家找回主动隐藏的独立资产，内部资产仍按可见性过滤。 */
+export function turnAssets({ stat }: Pick<FloorData, 'stat'>, filter: Filter): SceneAsset[] {
+  const text = textOf(filter);
+  const hero = row(stat.主角);
+  const assets = row(hero.资产);
+  if (hero._隐藏 || assets._隐藏) return [];
+  const tags = (value: unknown) => (Array.isArray(value) ? value.map(text).filter(Boolean) : []);
+  const rank = (quality: string) => RARITY_LEVELS.findIndex((q) => q === quality);
+  return Object.entries(assets)
+    .flatMap(([name, value]) => {
+      if (!safeKey(name) || !value || typeof value !== 'object' || Array.isArray(value)) return [];
+      const item = row(value);
+      if (item._隐藏 && item._隐藏 !== true) return [];
+      return [
+        {
+          id: name,
+          name: text(name),
+          hidden: item._隐藏 === true,
+          type: text(item.类型),
+          quality: text(item.品质),
+          location: text(item.位置),
+          settlement: text(item.结算),
+          space: text(item.总空间),
+          description: text(item.描述),
+          tags: tags(item.标签),
+          contents: entries(item.内部资产).map(({ name, item }) => ({
+            id: name,
+            name: text(name),
+            quality: text(item.品质),
+            quantity: numeric(item.数量),
+            space: text(item.总占用空间),
+            description: text(item.描述),
+            tags: tags(item.标签),
+            effects: strings(item.效果, text),
+          })),
+        },
+      ];
+    })
+    .sort(
+      (a, b) =>
+        rank(b.quality) - rank(a.quality) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+    );
 }
 
 function resource(value: unknown) {

@@ -8,7 +8,7 @@ import { useUIStore } from '../../stores/ui-store';
 import { useAssetStore } from '../../stores/asset-store';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { characterAssetRows } from '@engine/character/character-definitions';
-import { turnScene } from '../../lib/turn-overview';
+import { turnAssets, turnScene } from '../../lib/turn-overview';
 import { useGameStore } from '../../stores/game-store';
 import { tierVarByName } from '../../lib/quality-colors';
 import { useHoverPopup } from '../../composables/useHoverPopup';
@@ -19,9 +19,10 @@ import { getAffectionLabel } from '@engine/character/affection-system';
 import { MONTH_NAMES, WEEKDAY_NAMES, getTimeOfDay } from '@engine/time/time-system';
 import { nameColorVar, initialsOf } from '../../utils/name-color';
 import AppTabs from '../shared/AppTabs.vue';
+import SceneAssetList from './SceneAssetList.vue';
 import CharacterViewerModal from './CharacterViewerModal.vue';
 
-const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean }>();
+const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean; weatherLabel?: string }>();
 const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
 const floor = useFloorUI();
@@ -82,7 +83,7 @@ const locationDisplay = computed(() => {
 
 // ═══ 天气 —— 变量真源 SaveProfile.variables（M5 §12；dispatcher 的 天气 变量落 sys 命名空间），worldFlags 兜底旧数据 ═══
 const weather = computed(() => {
-  if (scene.value) return scene.value.weather;
+  if (scene.value) return props.weatherLabel ?? scene.value.weather;
   const sys = (game.saveProfile?.variables as any)?.sys;
   const wf = game.saveProfile?.worldFlags;
   return (sys?.['天气'] as string) ?? (wf?.['天气'] as string) ?? (wf?.['weather'] as string) ?? '';
@@ -101,18 +102,20 @@ const presentChars = computed(() => {
 });
 
 // ═══ 页签 ═══
-type SceneTab = 'chars' | 'quests' | 'world';
+type SceneTab = 'chars' | 'quests' | 'world' | 'assets';
 /** 默认落在「角色」—— 在场者是场景栏最即时的信息，不该藏在页签后面 */
 const activeTab = ref<SceneTab>('chars');
 
 /** 未读世界消息数 —— 只有它配得上 AppTabs 的红色 badge（真提醒，不是纯计数） */
 const news = computed(() => scene.value?.news ?? game.news);
 const unreadNews = computed(() => news.value.filter((n) => !n.read).length);
+const assets = computed(() => (props.turnFloor ? turnAssets(props.turnFloor, filter) : []));
 
 const sceneTabs = computed(() => [
   { key: 'chars' as SceneTab, label: '角色' },
   { key: 'quests' as SceneTab, label: '任务' },
   { key: 'world' as SceneTab, label: '世界', badge: unreadNews.value || undefined },
+  { key: 'assets' as SceneTab, label: '资产' },
 ]);
 
 // ═══ 任务（原在右侧状态栏「任务追踪」，M6 起改挂左栏页签） ═══
@@ -260,6 +263,7 @@ const viewingName = ref<string | null>(null);
 
 <template>
   <div v-if="scene || game.activeSaveId" class="scene-panel">
+    <slot />
     <!-- ═══════ 上段：场景 (时间 + 位置 + 天气) ═══════ -->
     <div class="scene-top">
       <!-- 时间 —— 无标题：纪元年 + 月日周合并一行，时段/时刻置于其下 -->
@@ -312,10 +316,15 @@ const viewingName = ref<string | null>(null);
       </div>
     </div>
 
-    <!-- ═══════ 页签：角色 / 任务 / 世界 ═══════ -->
-    <AppTabs :tabs="sceneTabs" :active="activeTab" @select="activeTab = $event" />
+    <!-- ═══════ 页签：角色 / 任务 / 世界 / 资产 ═══════ -->
+    <AppTabs
+      class="scene-tabs"
+      :tabs="sceneTabs"
+      :active="activeTab"
+      @select="activeTab = $event"
+    />
 
-    <div class="scene-tab-body">
+    <div :key="activeTab" class="scene-tab-body">
       <!-- ─── 任务 ─── -->
       <template v-if="activeTab === 'quests'">
         <div class="scene-section-title scene-pane-title">
@@ -466,9 +475,18 @@ const viewingName = ref<string | null>(null);
         <div v-else class="empty-tab">此处别无他人…</div>
       </template>
 
+      <!-- ─── 资产 ─── -->
+      <template v-else-if="activeTab === 'assets'">
+        <SceneAssetList
+          v-if="assets.length"
+          :key="floor?.saveId"
+          :assets="assets"
+          :busy="turnBusy"
+        />
+        <div v-else class="empty-tab">暂无资产</div>
+      </template>
+
       <!-- ─── 世界 ─── -->
-      <!-- 「万象」占位页签已移除（UIL-16）：开发占位文案不该给玩家看；
-           world 用兜底 v-else，任何意外的 activeTab 值都不会让面板空白 -->
       <template v-else>
         <div class="scene-section-title">
           世界消息 · {{ timeInfo?.date || '' }} {{ timeInfo?.time || '' }}
@@ -568,6 +586,34 @@ const viewingName = ref<string | null>(null);
   flex-direction: column;
   gap: 10px;
 }
+/* 四个入口在窄栏里同排显示。空间不足时世界消息只显示红点，读屏仍能读到未读数。 */
+.scene-tabs {
+  flex-shrink: 0;
+  container-type: inline-size;
+}
+.scene-tabs :deep(.tab-item) {
+  min-width: 0;
+  padding-inline: var(--theme-spacing-xs);
+  gap: var(--theme-spacing-xs);
+}
+@container (max-width: 15.5rem) {
+  .scene-tabs :deep(.tab-label) {
+    font-size: min(1em, 9cqi);
+  }
+  .scene-tabs :deep(.tab-badge) {
+    /* 血色玫瑰窗将角标定位为 relative，此处统一脱离行内排版。 */
+    position: absolute !important;
+    inset-block-start: var(--theme-spacing-xs);
+    inset-inline-end: var(--theme-spacing-xs);
+    min-width: 0;
+    width: 0.35rem;
+    height: 0.35rem;
+    padding: 0;
+    overflow: hidden;
+    font-size: 0;
+  }
+}
+
 /* 页签内容区独占剩余高度并自行滚动，外层不滚 */
 .scene-tab-body {
   flex: 1;
