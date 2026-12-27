@@ -382,6 +382,16 @@
     box-shadow 170ms ease-out;
 }
 
+/* 花枝保留在空白处，名单滚动到花枝上方时，姓名和好感度仍有稳定的漆底。 */
+:root[data-theme='sakura'] body .game-page-layout .scene-npc-item {
+  background-image: linear-gradient(
+    90deg,
+    rgba(13, 9, 15, 0.64),
+    rgba(13, 9, 15, 0.88) 65%,
+    rgba(13, 9, 15, 0.5)
+  );
+}
+
 :root[data-theme='sakura'] body .game-page-layout .quest-item:hover,
 :root[data-theme='sakura'] body .game-page-layout .quest-item:focus-visible,
 :root[data-theme='sakura'] body .game-page-layout .quest-item.open,

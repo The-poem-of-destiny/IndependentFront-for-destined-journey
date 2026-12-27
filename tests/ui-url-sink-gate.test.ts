@@ -144,6 +144,13 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: 'Discord 会话里服务端下发的邀请链接，经 new URL 解析且只放行 https:',
   },
 
+  // ═══ :src —— 随包静态资源 ═══
+  {
+    file: 'src/ui/components/settings/ThemeSection.vue',
+    snippet: ':src="previews[`../../assets/themes/previews/${t.id}.webp`]"',
+    note: '内置主题 ID 仅索引 Vite 构建时收集的本地游戏截图，不直接用作 URL',
+  },
+
   // ═══ :src —— 素材库 / 插画表 object URL ═══
   {
     file: 'src/ui/components/create/CreateStepConfirm.vue',

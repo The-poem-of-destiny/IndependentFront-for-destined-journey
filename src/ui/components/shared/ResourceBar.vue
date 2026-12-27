@@ -157,8 +157,6 @@ const { display: shownCurrent } = useTweenedNumber(() => props.current);
   justify-content: center;
   font-size: 0.7rem;
   font-weight: 700;
-  /* 固定白字 + 双层暗影：
-     无论叠在深色血条上还是浅色空轨上、无论深色主题还是亮色主题，都能看清 */
   color: #fff;
   text-shadow:
     0 0 4px rgba(0, 0, 0, 0.8),
@@ -166,5 +164,28 @@ const { display: shownCurrent } = useTweenedNumber(() => props.current);
   /* 等宽数字：滚动时位数不变的读数不左右抖 */
   font-variant-numeric: tabular-nums;
   z-index: 1;
+}
+/* 数值可能横跨填充和浅色空轨。只给数字范围衬上主题墨色，两端淡出，保留进度边界。 */
+:is(
+    [data-theme='parchment'],
+    [data-theme='indigo'],
+    [data-theme='ivory'],
+    [data-theme='misty-lilac'],
+    [data-theme='forest']
+  )
+  .res-values {
+  --readout-ink: color-mix(in srgb, var(--theme-text-primary) 76%, transparent);
+  width: max-content;
+  max-width: 100%;
+  margin-inline: auto;
+  padding-inline: var(--theme-spacing-sm);
+  white-space: nowrap;
+  color: var(--theme-primary-text);
+  background: linear-gradient(
+    to right,
+    transparent,
+    var(--readout-ink) var(--theme-spacing-sm) calc(100% - var(--theme-spacing-sm)),
+    transparent
+  );
 }
 </style>

@@ -423,8 +423,9 @@ const viewingName = ref<string | null>(null);
                 :name="rawNameOf(char)"
                 :asset-id="assetIdOf(char)"
                 :type="ASSET_TYPE_FALLBACK_CHAIN"
-                >{{ initialsOf(char.name) }}</AssetMedia
               >
+                <span class="npc-initials">{{ initialsOf(char.name) }}</span>
+              </AssetMedia>
             </span>
 
             <span class="npc-main">
@@ -847,6 +848,17 @@ const viewingName = ref<string | null>(null);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   overflow: hidden;
   white-space: nowrap;
+}
+/* 只给缺少立绘的署名染色。以不透明的主题底色托字，避免姓名色和文字明度接近。 */
+.npc-initials {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--theme-text-primary);
+  background: color-mix(in srgb, var(--npc-avatar-color) 15%, var(--theme-window-bg));
+  text-shadow: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 32%, transparent);
 }
 .npc-main {
   flex: 1;

@@ -174,16 +174,16 @@ Status: owner-approved directions; all eight themes implemented and reference-ve
 Scope: the eight themes outside Qinghua porcelain and Crimson rose window
 Flexibility: selected references are visual truth; responsive frame ownership remains mandatory
 
-| Theme                         | Mode  | Structural palette                               | Primary accent          |
-| ----------------------------- | ----- | ------------------------------------------------ | ----------------------- |
-| Wayfarer's Atlas / 远行者舆图 | Light | warm ivory `#e9e6dd` · folio `#f5f2e9`           | brass `#755924`         |
-| Moonwhite Brocade / 月白云锦  | Light | moonwhite `#e9e6df` · silk `#f5f3ed`             | woven gold `#887142`    |
-| Jade Conservatory / 翡翠温室  | Light | sage glass `#dce5d7` · botanical paper `#edf2e9` | verdigris `#4c755f`     |
-| Aurora Frostglass / 极光霜晶  | Light | frost `#e6ebf2` · crystal `#f1f4f8`              | aurora violet `#725b9b` |
-| Gilded Orrery / 玄金星盘      | Dark  | obsidian `#0e1015` · night slate `#090b10`       | antique gold `#c9a85f`  |
-| Bronze Mechanism / 古铜机巧   | Dark  | leather `#1b1510` · hammered bronze `#2a2118`    | warm brass `#c48c4b`    |
-| Nocturne Sakura / 夜樱漆匣    | Dark  | black lacquer `#120d12` · plum lacquer `#21151f` | pearl pink `#c67998`    |
-| Abyssal Cathedral / 深海圣堂  | Dark  | abyss `#07131b` · submerged stone `#0d202b`      | sea glass `#55a7b7`     |
+| Theme                         | Mode  | Structural palette                               | Primary accent         |
+| ----------------------------- | ----- | ------------------------------------------------ | ---------------------- |
+| Wayfarer's Atlas / 远行者舆图 | Light | warm ivory `#e9e6dd` · folio `#f5f2e9`           | brass `#755924`        |
+| Moonwhite Brocade / 月白云锦  | Light | moonwhite `#e9e6df` · silk `#f5f3ed`             | woven gold `#887142`   |
+| Jade Conservatory / 翡翠温室  | Light | sage glass `#dce5d7` · botanical paper `#edf2e9` | verdigris `#4c755f`    |
+| Aurora Frostglass / 极光霜晶  | Light | 极夜 `#0a193b` · 霜白书页 `#f8f9fd`              | 靛蓝 `#5060a4`         |
+| Gilded Orrery / 玄金星盘      | Dark  | obsidian `#0e1015` · night slate `#090b10`       | antique gold `#c9a85f` |
+| Bronze Mechanism / 古铜机巧   | Dark  | leather `#1b1510` · hammered bronze `#2a2118`    | warm brass `#c48c4b`   |
+| Nocturne Sakura / 夜樱漆匣    | Dark  | black lacquer `#120d12` · plum lacquer `#21151f` | pearl pink `#c67998`   |
+| Abyssal Cathedral / 深海圣堂  | Dark  | abyss `#07131b` · submerged stone `#0d202b`      | sea glass `#55a7b7`    |
 
 #### Locked implementation directions
 
@@ -192,7 +192,7 @@ Flexibility: selected references are visual truth; responsive frame ownership re
 | Wayfarer's Atlas / 远行者舆图 | Printed atlas checkpoint; refinement deferred | `artifacts/atlas-refinement-2026-10-03/after-game-wide.jpg`                                         |
 | Moonwhite Brocade / 月白云锦  | Minimal moonwhite brocade relief              | `artifacts/theme-looks/moonwhite-brocade/look-4.png`                                                |
 | Jade Conservatory / 翡翠温室  | Full theme: jade-framed herbarium cabinet     | `artifacts/theme-looks/jade-conservatory/prototype-4-herbarium-archive.png`                         |
-| Aurora Frostglass / 极光霜晶  | Full theme: boreal aurora wash                | `artifacts/theme-looks/aurora-frostglass/look-2.png`                                                |
+| Aurora Frostglass / 极光霜晶  | 极光雪山侧栏、银色星盘与浅色星纹书页          | `src/ui/assets/themes/previews/misty-lilac.webp`                                                    |
 | Gilded Orrery / 玄金星盘      | Full theme: armillary brass mechanism         | `artifacts/theme-looks/gilded-orrery/look-2.png`                                                    |
 | Bronze Mechanism / 古铜机巧   | Full theme: precision guild instrument        | `artifacts/theme-looks/bronze-mechanism/look-3.png`                                                 |
 | Nocturne Sakura / 夜樱漆匣    | Full theme: maki-e night garden + raden inlay | `artifacts/theme-looks/nocturne-sakura/refinement-2026-08-10/hybrid-makie-raden-polished-final.png` |
