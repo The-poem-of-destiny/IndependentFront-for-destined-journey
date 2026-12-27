@@ -1,3 +1,4 @@
+import { plainDialogue } from '@engine/story/beautifier';
 import { splitActionInfo } from './action-panel';
 
 const labels = new Map([
@@ -178,6 +179,6 @@ function project(
 
 export function turnNarrativeText(text: string): string {
   return splitTurnNarrative(text)
-    .map((part) => part.text)
+    .map((part) => (part.kind === 'story' ? plainDialogue(part.text) : part.text))
     .join('\n');
 }

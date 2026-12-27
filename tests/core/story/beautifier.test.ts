@@ -17,6 +17,7 @@ import {
   DIALOGUE_CARD_RULE_ID,
   DIALOGUE_CARD_PATTERN,
   DIALOGUE_CARD_FLAGS,
+  plainDialogue,
 } from '../../../src/core/story/beautifier';
 import type { BeautifierRule } from '../../../src/core/types/types';
 
@@ -423,6 +424,16 @@ describe('processRules — item_info/task_info 卡片', () => {
 // ========== 对话卡片 pattern ==========
 
 describe('对话卡片 pattern（DIALOGUE_CARD_PATTERN）', () => {
+  it('纯文本保留动作和换行，流式尾部只在收到闭合符后补上右引号', () => {
+    const text = '[甲]{轻声}("看，\n是他。")\n[乙]("嗯（点头）';
+    const expected = '甲（轻声）：「看，\n是他。」\n乙：「嗯（点头）';
+    expect(plainDialogue(text, true)).toBe(expected);
+    expect(plainDialogue(text + '"', true)).toBe(expected);
+    expect(plainDialogue(text + '")', true)).toBe(expected + '」');
+    expect(plainDialogue(text + '")')).toBe(expected + '」');
+    expect(plainDialogue('![图]("路径") [1]("注释")')).toBe('![图]("路径") [1]("注释")');
+  });
+
   const dialogueRegex = () => new RegExp(DIALOGUE_CARD_PATTERN, DIALOGUE_CARD_FLAGS);
 
   it('内置规则引用同一组常量', () => {
@@ -480,6 +491,16 @@ describe('对话卡片 pattern（DIALOGUE_CARD_PATTERN）', () => {
     expect(m[0]![1]).toBe('约翰');
     expect(m[0]![3]).toBe('第一行\r\n第二行');
   });
+
+  it.each(['\n[诺亚]("好。")', '\n\u3000[诺亚]("好。")', '\r\n  **［诺亚］**｛点头｝（「好。」）'])(
+    '遗漏闭合符时保留下一位的独立对白 %j',
+    (next) => {
+      const matches = [...('[伊芙琳]("断句' + next).matchAll(dialogueRegex())];
+      expect(matches).toHaveLength(1);
+      expect(matches[0]![1]).toBe('诺亚');
+      expect(matches[0]![3]).toBe('好。');
+    },
+  );
 
   it('名字里有数字但不全是数字照样命中', () => {
     const m = [...'[卫兵2]("站住")'.matchAll(dialogueRegex())];

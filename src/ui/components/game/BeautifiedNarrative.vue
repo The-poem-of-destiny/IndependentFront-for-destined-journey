@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import {
   compileBeautifierSegments,
   DIALOGUE_CARD_RULE_ID,
+  plainDialogue,
   type BeautifierMatchSegment,
   type BeautifierSegment,
 } from '@engine/story/beautifier';
@@ -230,9 +231,13 @@ const parts = computed<RenderPart[]>(() => {
           const body =
             part.kind === 'action' ? '<action_info>' + part.text + '</action_info>' : part.text;
           const segments = beautify(body);
-          if (ruleTags && part.kind === 'story') {
+          if (part.kind === 'story') {
             for (const segment of segments) {
-              if (segment.kind === 'text') segment.text = turnNarrativeText(segment.text);
+              if (segment.kind !== 'text') continue;
+              // 保留给规则的标签尚未解码。其余文本只转对白，不能再把字面量当标签解析。
+              segment.text = ruleTags
+                ? turnNarrativeText(segment.text)
+                : plainDialogue(segment.text, props.streaming);
             }
           }
           out.push({ kind: 'prose', segments });
