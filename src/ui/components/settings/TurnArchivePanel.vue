@@ -5,6 +5,7 @@ import { exportTurnArchive, previewTurnArchive, type ArchivePreview } from '@eng
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { turnNarrativeText } from '@ui/lib/turn-narrative';
 import { isWebPreviewLocked, notifyWebPreviewClosed } from '@ui/lib/web-preview-lock';
+import { isSceneImageGenerationPaused } from '@ui/lib/scene-image-availability';
 import TurnArchiveReader from '../game/TurnArchiveReader.vue';
 import AppButton from '../shared/AppButton.vue';
 import AppCard from '../shared/AppCard.vue';
@@ -170,10 +171,16 @@ function cancel() {
   <AppCard class="turn-archive" padding="md">
     <h4>原卡存档备份</h4>
     <p>
-      导出所有原卡存档及其分支、原始回复和请求记录，受保护预设不保留请求正文。草稿、API
-      设置与预设助手偏好需另行保存。首次恢复跟随默认预设，重复导入保留本机已有进度和偏好。只恢复可信来源的备份。
-      备份含插画配方与本档角色外貌。图片文件请在存档管理中另存 ZIP，导入 JSON 后可在图鉴中重画。
+      换浏览器或清除站点数据前，请点「导出全部原卡存档」，检查是否有漏导的存档。草稿、API
+      设置与预设助手偏好需另行保存。
     </p>
+    <p>
+      JSON 包含各分支的私人剧情、原始回复、请求记录、插画配方和角色外貌。受保护预设不保留请求正文。
+      <strong>JSON 不含插画原图。</strong
+      ><template v-if="isSceneImageGenerationPaused()">当前版本无法重画。</template
+      >请在「存档管理」中逐档点「导出本存档插画 ZIP」并检查文件。
+    </p>
+    <p>只恢复可信来源的备份。首次恢复跟随默认预设，重复导入保留本机已有进度和偏好。</p>
     <div v-if="!preview" class="actions">
       <AppButton size="sm" :disabled="working" @click="browse">查阅原卡存档</AppButton>
       <AppButton size="sm" variant="secondary" :disabled="working" @click="download"

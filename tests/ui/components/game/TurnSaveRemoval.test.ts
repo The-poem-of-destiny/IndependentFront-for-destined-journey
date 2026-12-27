@@ -88,6 +88,7 @@ it('非当前档只读预检，下载后需读回正确的文件并另行确认�
   expect(page.text()).toContain('4 楼，共 2 条分支');
   expect(page.text()).toContain('2 条插画记录和 3 份角色外貌');
   expect(page.text()).toContain('1 张图片文件将永久删除');
+  expect(page.text()).toContain('场景描述和提示词');
   expect(button('导出本存档插画 ZIP').exists()).toBe(true);
   expect(page.find('input[type="file"]').exists()).toBe(false);
   await click('下载单档备份');

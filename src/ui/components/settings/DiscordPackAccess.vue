@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue';
 import AppButton from '../shared/AppButton.vue';
 import { useContentStore } from '../../stores/content-store';
-import { isWebPreviewLocked } from '../../lib/web-preview-lock';
 import {
   discordSession,
   loginDiscord,
@@ -11,7 +10,6 @@ import {
 } from '../../lib/discord-auth-client';
 
 const content = useContentStore();
-const webPreviewLocked = computed(() => isWebPreviewLocked());
 const busy = ref(false);
 const error = ref('');
 const expiry = computed(() =>
@@ -49,7 +47,7 @@ async function revalidate() {
       Discord：{{ discordSession.user.displayName }}（{{ discordSession.user.id }}）
       <span> · {{ discordSession.access.message }}</span>
     </p>
-    <p v-else>在线内容包需要登录 Discord 并通过社区资格验证。</p>
+    <p v-else>如已配置内容中心服，请登录 Discord，通过社区资格验证后点「检查更新」。</p>
     <p v-if="content.protectedPack" role="status">
       {{ content.leaseMessage }}<br />
       绑定账号：{{ content.boundUserId ?? '旧包未绑定' }} · 有效期至：{{ expiry }}
@@ -84,11 +82,9 @@ async function revalidate() {
     <p v-if="error || content.leaseError" class="access-error" role="alert">
       {{ error || content.leaseError }}
     </p>
-    <p class="text-muted text-sm">
-      授权有效期内可离线使用；联网时自动复验并续期。退出、切换账号或资格撤销会立即锁定。授权内容的编辑仅在本次会话保留，不写入备份<template
-        v-if="!webPreviewLocked"
-        >；本地 JSON 导入仍是离线模式</template
-      >。
+    <p v-if="content.protectedPack" class="text-muted text-sm">
+      授权有效且浏览器已保存离线凭据时可离线加载内容包，联网时自动验证并续期。退出、换号、到期或资格撤销后，授权包会锁定。
+      授权包内的世界书只读。预设助手中已应用的设置和保存的方案留在本机浏览器，不随存档备份迁移。
     </p>
   </div>
 </template>

@@ -25,6 +25,7 @@ import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
 import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
+import { isStrictPackVerificationEnabled } from '../../lib/pack-policy';
 import { activePlaytestSurvey, hasSubmittedPlaytestSurvey } from '../../lib/playtest-client';
 import { getActivePackPayload } from '@engine/content/pack-runtime';
 import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
@@ -101,6 +102,7 @@ const onboardingModel = computed(() =>
     savesLoaded: savesLoaded.value,
     saveCount: turnCardEnabled ? turnSaves.value.length : game.saves.length,
     hideContentStep: isWebPreviewLocked(),
+    strictPackMode: isStrictPackVerificationEnabled(),
   }),
 );
 const onboardingState = computed(() =>
@@ -171,7 +173,7 @@ onUnmounted(() => {
   document.body.classList.remove('home-entered');
 });
 
-/** 首页和存档管理共用八步创建向导。 */
+/** 首页和存档管理共用创建向导。 */
 function newGame() {
   if (isWebPreviewLocked()) {
     notifyWebPreviewClosed();

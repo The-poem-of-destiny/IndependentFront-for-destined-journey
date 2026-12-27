@@ -181,7 +181,14 @@ function runPlugin(entry: PluginContributionEntry) {
   pluginMenu.open(entry);
 }
 
-/** 帮助内容与代码逐条对齐（改键位/交互时两处一起改）。 */
+/** 输入与演出快捷键在两种入口共用，焦点规则见 ChatFlow 的 stageYields。 */
+const readingShortcuts = [
+  { keys: ['Enter'], text: '在输入框内发送行动' },
+  { keys: ['Shift', 'Enter'], text: '在输入框内换行' },
+  { keys: ['空格 / Enter'], text: '正文演出时推进一节。请先移开输入框或按钮上的焦点。' },
+  { keys: ['按住 Ctrl'], text: '快进正文演出，松开即停' },
+  { keys: ['End'], text: '显示本楼全部正文' },
+];
 const helpGroups = [
   {
     title: '操作',
@@ -210,11 +217,7 @@ const helpGroups = [
   {
     title: '快捷键',
     rows: [
-      { keys: ['Enter'], text: '发送输入的行动' },
-      { keys: ['Shift', 'Enter'], text: '输入框内换行' },
-      { keys: ['Space / Enter'], text: '正文演出时推进下一节（焦点在输入框里时仍是输入）' },
-      { keys: ['按住 Ctrl'], text: '正文演出快进，松开即停' },
-      { keys: ['End'], text: '正文演出全部显示' },
+      ...readingShortcuts,
       { keys: ['Esc'], text: '呼出 / 关闭本菜单（有弹窗或浮动卡片时先关掉它们）' },
       { keys: ['Ctrl / ⌘', 'Enter'], text: '战斗中提交行动指令' },
       { keys: ['←', '→'], text: '迷你播放器聚焦进度条或音量条时：快退快进 / 调节音量' },
@@ -231,20 +234,27 @@ const turnHelp = [
         text: '查看角色、背包、地图、分支和回合记录，或调整预设。手机上点「工具」打开。',
       },
       {
-        keys: ['最新回复'],
-        text: '右键编辑回复，保存后可手动更新变量。',
+        keys: ['重新生成'],
+        text: '用原行动、当前连接和预设重新生成。想改行动，先点「回退」。旧回复可从「分支」找回。',
+      },
+      {
+        keys: ['编辑回复'],
+        text: '等正文演出结束，右键没有后续回复或操作的当前剧情楼，点「编辑回复」。保存后如需重算状态，再点「重新更新变量」。',
+      },
+      {
+        keys: ['未提交的回复'],
+        text: '可编辑的草稿会显示「手动补全」或「检查并修正」。仅保存失败时，点「重试保存」。',
       },
       { keys: ['场外讨论'], text: '提问、总结或查找记录。讨论不推进剧情。' },
-      { keys: ['存档管理'], text: '继续游戏、新建存档、导出或恢复备份。' },
+      {
+        keys: ['存档管理'],
+        text: '管理单个存档，插画原图另存 ZIP。批量备份请到「设置 → 数据与备份」。',
+      },
     ],
   },
   {
     title: '快捷键',
-    rows: [
-      { keys: ['Enter'], text: '发送行动' },
-      { keys: ['Shift', 'Enter'], text: '换行' },
-      { keys: ['Esc'], text: '先关闭当前窗口，或呼出游戏菜单' },
-    ],
+    rows: [...readingShortcuts, { keys: ['Esc'], text: '先关闭当前窗口，或呼出游戏菜单' }],
   },
 ];
 </script>

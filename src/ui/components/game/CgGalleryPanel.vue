@@ -13,7 +13,7 @@
  *
  * 🔴 **图鉴只列已经画出来的**: 未生成的标记与失败的记录都不进（判据在 `cg-gallery.ts`
  * 的 `isGalleryVisible`）。塞灰格子会让它从战利品陈列变成待办清单，补画 / 重试的入口
- * 都在正文里。已清理（`blobDropped`）的**要列**，但显示成「字节已清理」而不是破图。
+ * 都在正文里。缺失原图（`blobDropped`）的记录也要列出，避免显示破图。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useGameStore } from '../../stores/game-store';
@@ -26,6 +26,7 @@ import { useSceneImageUrls } from '../../composables/useSceneImageUrls';
 import { useManualSceneImage } from '../../composables/useManualSceneImage';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { stripPngTextMetadata } from '../../lib/floor-image-zip';
+import { isSceneImageGenerationPaused } from '../../lib/scene-image-availability';
 import {
   buildGalleryCells,
   isNearViewport,
@@ -397,7 +398,10 @@ async function onJump(): Promise<void> {
   <div class="cg-gallery">
     <div class="panel-header">
       <span class="panel-title">CG 图鉴（{{ cells.length }}）</span>
-      <span class="panel-hint">按剧情顺序排列；同一处的多次重画折在一格里</span>
+      <span v-if="isSceneImageGenerationPaused()" class="panel-hint"
+        >当前暂停配图和重画，仍可查看和导出已有插画。</span
+      >
+      <span v-else class="panel-hint">按剧情顺序排列，同一处的多次重画折在一格里</span>
     </div>
 
     <div v-if="cells.length > 0" class="gallery-body">
@@ -413,7 +417,7 @@ async function onJump(): Promise<void> {
         >
           <span class="cg-thumb">
             <span v-if="cell.displayed.blobDropped === true" class="cg-thumb-dropped">
-              字节已清理
+              本机无原图
             </span>
             <img
               v-else-if="urls.urlFor(cell.displayed.id)"
@@ -461,7 +465,7 @@ async function onJump(): Promise<void> {
       />
     </div>
 
-    <div v-else class="empty-tab">画卷尚空 —— 故事里出现值得配图的时刻，画好的插画会收在这里</div>
+    <div v-else class="empty-tab">画卷尚空，本存档还没有插画记录。</div>
   </div>
 </template>
 

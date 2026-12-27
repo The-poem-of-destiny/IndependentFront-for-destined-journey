@@ -163,6 +163,22 @@ describe('GameMenu — 帮助说明（二级面板）', () => {
     expect(text).toContain('右键');
   });
 
+  it('原卡帮助区分重新生成、原位编辑与草稿修正，并列出演出快捷键', async () => {
+    const game = menu();
+    await game.setProps({ turn: true });
+    item('help')!.click();
+    await game.vm.$nextTick();
+    const help = document.querySelector('.help-panel')!;
+    const text = help.textContent ?? '';
+    expect(text).toContain('当前连接和预设');
+    expect(text).toContain('没有后续回复或操作');
+    expect(text).toContain('重新更新变量');
+    expect(text).toContain('检查并修正');
+    expect([...help.querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(
+      expect.arrayContaining(['空格 / Enter', '按住 Ctrl', 'End']),
+    );
+  });
+
   it('「← 返回菜单」→ 回到五项', async () => {
     menu();
     item('help')!.click();

@@ -2,11 +2,12 @@
 import { computed, ref } from 'vue';
 import { setPlaytestConsent, shouldAskPlaytestConsent } from '../../lib/playtest-client';
 import AppButton from '../shared/AppButton.vue';
+import PlaytestCollectionNotice from '../shared/PlaytestCollectionNotice.vue';
 
 /**
  * 实机测试的一次性知情同意卡（设计 §5 第 1 条）。
  *
- * 只在「中心服说测试开着、且本机还没表态」时出现；表态后不再出现，之后在设置页「存档数据」里改。
+ * 只在「中心服说测试开着、且本机还没表态」时出现；之后在设置页「数据与备份」里改。
  * 「允许通过 Discord 联系我」默认不勾 —— 身份默认匿名是裁定（§9 第 2 条）。
  */
 const visible = computed(() => shouldAskPlaytestConsent());
@@ -26,16 +27,12 @@ function decide(participate: boolean) {
   >
     <h3 id="playtest-consent-title" class="consent-title">参与实机测试</h3>
     <p class="consent-lead">
-      测试期间，开启后会在本机记录以下数据，并在你登录 Discord 时上传给开发者：
+      参与后，测试数据会保存在本机。登录 Discord 且有上传资格时，数据会自动上传给开发者。
     </p>
-    <ul class="consent-list">
-      <li>每回合各 Agent 的耗时、token 用量与成败</li>
-      <li>回退、重新生成、润色等操作的次数</li>
-      <li>界面报错的摘要（已去除地址与密钥）</li>
-    </ul>
+    <PlaytestCollectionNotice class="consent-lead" />
     <p class="consent-lead">
-      不会收集 API Key、接口地址、提示词、模型回复或世界书内容。反馈只在你点「提交」时记录，
-      正文片段只在你逐条勾选时附带。全部数据在测试结束后 30 天内删除。
+      反馈只在你点「提交」时记录，正文片段只在你逐条勾选时附带。已上传的数据在测试结束后 30
+      天内删除。可在「设置 → 数据与备份」退出自动收集或清空本机记录。
     </p>
     <label class="consent-contact">
       <input v-model="contactable" type="checkbox" />
@@ -58,6 +55,8 @@ function decide(participate: boolean) {
   flex-direction: column;
   gap: var(--theme-spacing-sm);
   width: min(34rem, calc(100% - 2 * var(--theme-spacing-lg)));
+  max-height: calc(100dvh - 2 * var(--theme-spacing-xl));
+  overflow-y: auto;
   padding: var(--theme-spacing-lg);
   transform: translateX(-50%);
   background: var(--theme-card-bg);
@@ -86,13 +85,6 @@ function decide(participate: boolean) {
 }
 .consent-lead {
   margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.6;
-  color: var(--theme-text-secondary);
-}
-.consent-list {
-  margin: 0;
-  padding-left: var(--theme-spacing-xl);
   font-size: 0.8125rem;
   line-height: 1.6;
   color: var(--theme-text-secondary);

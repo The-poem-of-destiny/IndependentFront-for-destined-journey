@@ -61,7 +61,7 @@ function goBack() {
 
     <main class="extension-main">
       <p class="extension-intro">
-        在创意工坊安装社区扩展后，返回这里选择存档并启用。新建存档时也可以在「命定核心」中选择扩展。
+        在创意工坊安装社区扩展后，返回这里选择存档并启用。新建存档时也可以在「世界与核心」中选择扩展。
       </p>
 
       <section class="extension-section" aria-labelledby="community-extension-title">
@@ -72,7 +72,8 @@ function goBack() {
           </div>
           <div class="extension-copy">
             <h4>创意工坊</h4>
-            <p>浏览和更新社区项目，或投稿自己的作品。</p>
+            <p v-if="webPreviewLocked">公开预览期间暂未开放创意工坊。</p>
+            <p v-else>安装提供社区源的内容包后，即可浏览和更新社区项目，或投稿自己的作品。</p>
             <span class="extension-meta">{{ installedSummary }}</span>
           </div>
           <AppButton variant="primary" :disabled="webPreviewLocked" @click="openWorkshop">

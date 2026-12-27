@@ -61,7 +61,8 @@
           <span>参与正文（{{ storyCount }} / {{ entries.length }} 条）</span>
         </label>
         <p class="audience-hint">
-          勾选后，已启用且满足触发条件的条目可进入正文。也可在编辑条目时单独选择。
+          可整书勾选，也可单独选择条目。已启用且满足触发条件的条目按纯文本读取，不执行 EJS
+          模板或宏。
         </p>
       </template>
       <p v-else-if="creationCatalog" class="audience-hint">
@@ -71,8 +72,8 @@
       <p v-else class="audience-hint">
         {{
           book.partition === 'creative_workshop'
-            ? '工坊资料由各存档单独选择。'
-            : '读取范围由内容包声明。'
+            ? '工坊资料按存档启用，按纯文本读取，不执行 EJS 模板或宏。'
+            : '读取范围由内容包声明。改写后的条目按纯文本读取，不执行 EJS 模板或宏。'
         }}
       </p>
     </fieldset>

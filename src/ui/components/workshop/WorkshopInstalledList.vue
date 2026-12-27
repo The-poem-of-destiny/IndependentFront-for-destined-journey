@@ -5,7 +5,7 @@
  * ★ **`droppedNotes` 是本组件的重点，不是脚注。**
  *
  * 安装从来不是无损的：AI-output placement 与消息深度已经接线；`promptOnly`、user-only
- * placement、`trimStrings` 与提示词侧改写仍会丢失。楼层正文禁用脚本，静态资源仍可能联网加载。
+ * placement、`trimStrings` 与提示词侧改写仍会丢失。楼层美化框禁用作者脚本与远程资源。
  * 载荷缺失时条目取自详情预览……每一条都写进了 `WorkshopProject.droppedNotes`。
  *
  * **丢弃必须 loud**（D16 原话）: 折叠态就把数字摆在行上，一次点击即可看全文。

@@ -51,6 +51,8 @@ describe('ExtensionManagementPage', () => {
     h.workshop.projects = h.workshop.projects.slice(0, count);
     const wrapper = mount(ExtensionManagementPage, { global });
     const card = wrapper.get('[data-testid="workshop-entry"]');
+    expect(wrapper.text()).toContain('世界与核心');
+    expect(card.text()).toContain('社区源');
     expect(card.text()).toContain(`已安装 ${count} 项`);
     expect(card.text()).not.toContain('暂未开放');
     const enter = card.get('button');

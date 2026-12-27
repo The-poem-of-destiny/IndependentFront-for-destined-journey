@@ -53,6 +53,7 @@ describe('原卡独立世界书', () => {
       expect(builtIn.find('.batch-btn').exists()).toBe(false);
       expect(builtIn.find('input[aria-label="启用 约定"]').exists()).toBe(false);
       const custom = editor(book({ partition }), false, true);
+      expect(custom.text()).toContain('不执行 EJS 模板或宏');
       expect(custom.find('input[aria-label="本书参与正文"]').exists()).toBe(true);
       expect(custom.find('input[aria-label="启用 约定"]').exists()).toBe(true);
     },
@@ -79,7 +80,7 @@ describe('原卡独立世界书', () => {
     }
   });
 
-  function lore(saved: WorldBook) {
+  function lore(saved: WorldBook, recentText = '') {
     return userLore(
       [saved],
       [],
@@ -94,10 +95,29 @@ describe('原卡独立世界书', () => {
         regex: [],
         projection: 1,
       },
-      { recentText: '', location: '' },
+      { recentText, location: '' },
       new Set(),
     ).lore;
   }
+  it('指南中的常驻资料和关键词资料按条件加入，模板保留为文本', () => {
+    const source = book();
+    const entry = source.entries[0];
+    entry.extra = { lore: { audiences: ['story'] } };
+    entry.name = '港口历法';
+    entry.content = '每月初一，港口所有渡船停航一天。';
+    source.entries.push({
+      ...entry,
+      uid: 'user:world_setting/port',
+      name: '雾灯港',
+      key: ['雾灯港'],
+      content: '蓝色引航灯 <%= 1 + 1 %>',
+      order: 2,
+    });
+    expect(lore(source, '我在城中散步')).toEqual([expect.stringContaining('停航一天')]);
+    const lines = lore(source, '我准备从雾灯港乘船');
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[1]).资料).toBe('蓝色引航灯 <%= 1 + 1 %>');
+  });
   it('整书参与正文按条保留原读取范围，关闭和重新开启均改变实际提示', async () => {
     const source = book();
     source.entries.push({

@@ -7,6 +7,14 @@ import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import type { BeautifierRule } from '@engine/types/types';
 import RuleEditorModal from '../../../../src/ui/components/settings/RuleEditorModal.vue';
+import BeautifierFrame from '../../../../src/ui/components/game/BeautifierFrame.vue';
+
+const route = vi.hoisted(() => ({ turnCardEnabled: false }));
+vi.mock('@ui/lib/turn-route', () => ({
+  get turnCardEnabled() {
+    return route.turnCardEnabled;
+  },
+}));
 
 vi.mock('../../../../src/ui/lib/beautifier-storage', () => ({
   openBeautifierStorageSession: async () => ({
@@ -17,11 +25,38 @@ vi.mock('../../../../src/ui/lib/beautifier-storage', () => ({
 }));
 
 afterEach(() => {
+  route.turnCardEnabled = false;
   document.body.replaceChildren();
   document.body.style.overflow = '';
 });
 
 describe('RuleEditorModal', () => {
+  it('原卡预览按正文限制运行，指南中的静态示例可直接使用', async () => {
+    route.turnCardEnabled = true;
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const wrapper = mount(RuleEditorModal, {
+      attachTo: document.body,
+      props: { rule: null },
+      global: { plugins: [pinia], stubs: { teleport: true } },
+    });
+    expect(wrapper.text()).toContain('静态 HTML/CSS');
+    expect(wrapper.text()).toContain('规则脚本不会运行');
+    expect(wrapper.text()).not.toContain('脚本可发送');
+
+    const [pattern, replacement] = wrapper.findAll('textarea');
+    await pattern.setValue('【地点：([^】]+)】');
+    await replacement.setValue('<strong style="letter-spacing:0.1em">$1</strong>');
+    await wrapper.get('input[placeholder^="测试文本"]').setValue('【地点：雾灯港】');
+    await flushPromises();
+    expect(wrapper.getComponent(BeautifierFrame).props()).toMatchObject({
+      scripts: 'block',
+      hardened: true,
+      markup: '<strong style="letter-spacing:0.1em">雾灯港</strong>',
+    });
+    wrapper.unmount();
+  });
+
   it('previews authored HTML intact inside an opaque network-enabled iframe', async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

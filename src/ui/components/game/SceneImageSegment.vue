@@ -588,13 +588,15 @@ async function goPresets(): Promise<void> {
       </p>
     </figure>
 
-    <!-- 字节被清理过（D47）：配方还在，随时能重画。绝不渲染成一张破图 -->
+    <!-- 清理图片或从 JSON 恢复后只显示记录，不渲染破图。 -->
     <div v-else-if="view.kind === 'dropped'" class="si-frame">
       <span class="si-title">{{ view.title }}</span>
       <span class="si-intent">{{ view.description }}</span>
-      <span class="si-status">字节已清理</span>
+      <span class="si-status">本机无原图<template v-if="paused">，当前版本无法重画</template></span>
       <!-- C14：手改提示词是为另一方言写的 —— 提示，不阻断（重画照样点得动） -->
-      <span v-if="dialectMismatch" class="si-dialect-hint">{{ REDRAW_DIALECT_MISMATCH_HINT }}</span>
+      <span v-if="!paused && dialectMismatch" class="si-dialect-hint">{{
+        REDRAW_DIALECT_MISMATCH_HINT
+      }}</span>
       <AppButton variant="secondary" size="sm" :disabled="paused" :loading="busy" @click="redraw"
         >重画</AppButton
       >
@@ -605,7 +607,9 @@ async function goPresets(): Promise<void> {
       <span class="si-title">{{ view.title }}</span>
       <span class="si-status si-error">{{ view.message }}</span>
       <!-- C14：同上 —— 重试会逐字沿用那份手改提示词（D26 跳过侧链），说一声 -->
-      <span v-if="dialectMismatch" class="si-dialect-hint">{{ REDRAW_DIALECT_MISMATCH_HINT }}</span>
+      <span v-if="!paused && dialectMismatch" class="si-dialect-hint">{{
+        REDRAW_DIALECT_MISMATCH_HINT
+      }}</span>
       <div class="si-actions">
         <AppButton
           v-if="view.retryable"

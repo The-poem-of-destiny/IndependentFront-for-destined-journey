@@ -359,7 +359,7 @@ async function importRulesFile(f: File) {
   <section class="section centered">
     <h3>输出美化</h3>
     <p class="section-desc">
-      用正则表达式美化 AI 输出内容。自动管理规则由世界书/角色自动激活，自定义规则完全可控。
+      用正则表达式为正文添加卡片或样式。工坊规则跟随存档选择，只有美化规则的项目也可以单独启用。
     </p>
 
     <!-- 加载态 -->
@@ -381,7 +381,7 @@ async function importRulesFile(f: File) {
       <!-- 自动管理 -->
       <AppCard v-if="autoManagedRules.length > 0" padding="md">
         <h4>自动管理</h4>
-        <p class="card-desc">由世界书或角色自动激活，不可手动操作。</p>
+        <p class="card-desc">这些规则随存档启用的内容自动生效，无法在这里手动切换。</p>
         <div v-for="rule in autoManagedRules" :key="rule.id" class="rule-item rule-locked">
           <div class="rule-header">
             <span class="rule-lock-icon">—</span>

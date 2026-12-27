@@ -187,6 +187,7 @@ describe('原卡预设助手', () => {
 
   it('按包内页面和互斥组显示，预览与应用分开，应用仅写当前档', async () => {
     await display('档甲');
+    expect(view.text()).toContain('留在本机浏览器，不随存档备份迁移');
     await view.findAll('input[type=radio]')[1].setValue(true);
     await button('工具').trigger('click');
     expect(view.text()).toContain('gemini-3.8-flash · 组合甲');

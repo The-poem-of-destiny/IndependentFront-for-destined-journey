@@ -169,7 +169,8 @@ describe('云端预览锁（VITE_WEB_PREVIEW_LOCK）与首字节品牌引导', (
     });
     expect(packSection.text()).not.toContain('导入 / 升级内容包');
     expect(packSection.text()).not.toContain('演示级占位内容');
-    expect(packSection.text()).not.toContain('本地 JSON 导入仍是离线模式');
+    expect(packSection.text()).toContain('暂未开放本地内容包导入');
+    expect(packSection.text()).not.toMatch(/可离线导入|导入加密包|导入 JSON/);
     packSection.unmount();
 
     const model = deriveOnboardingSteps({

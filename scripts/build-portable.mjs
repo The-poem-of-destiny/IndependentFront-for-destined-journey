@@ -18,7 +18,7 @@
  * 用法：
  *   node scripts/build-portable.mjs --pack-server-url https://packs.example.com
  *   POEM_PACK_SERVER_URL=https://packs.example.com node scripts/build-portable.mjs
- *   node scripts/build-portable.mjs --no-pack-server      不配置内容中心服（内容包功能不可用）
+ *   node scripts/build-portable.mjs --no-pack-server      不配置内容中心服（仍可导入本地明文包）
  *
  * 🔴 只在 Windows x64 上跑：zip 里的 node.exe 就是本机这个 node，跨平台打出来的包不能用。
  * 🔴 前端产物里绝不能烧进 VITE_PACK_SERVER_URL：便携版的中心服地址只走 app/config.json，
