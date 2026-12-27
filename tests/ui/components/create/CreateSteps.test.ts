@@ -7,16 +7,22 @@ import { mount } from '@vue/test-utils';
 import CreateSteps from '../../../../src/ui/components/create/CreateSteps.vue';
 
 describe('CreateSteps', () => {
-  it('原卡向导在确认之前增加调整预设，剧情规划仍禁用', async () => {
+  it('九步向导按展示顺序导航，保留存档的原步骤编号', async () => {
     const wrapper = mount(CreateSteps, { props: { current: 7, withPreset: true } });
     const steps = wrapper.findAll('.step-dot');
     expect(steps).toHaveLength(9);
-    expect(steps[6].attributes('disabled')).toBeDefined();
+    expect(steps.slice(0, 4).map((step) => step.text())).toEqual([
+      '01世界与核心',
+      '02开局条件',
+      '03角色资料',
+      '04属性分配',
+    ]);
+    expect(wrapper.text()).not.toContain('剧情规划');
     expect(steps[7].attributes('aria-current')).toBe('step');
     expect(steps[7].text()).toContain('调整预设');
-    expect(steps[8].text()).toContain('九确认提交');
-    await steps[8].trigger('click');
-    expect(wrapper.emitted('select')).toEqual([[8]]);
+    expect(steps[8].text()).toContain('09启程确认');
+    for (const step of steps) await step.trigger('click');
+    expect(wrapper.emitted('select')).toEqual([[2], [0], [1], [9], [3], [4], [5], [7], [8]]);
   });
 
   it('渲染 8 个步骤按钮', () => {

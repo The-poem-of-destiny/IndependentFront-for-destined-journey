@@ -18,6 +18,10 @@ import CreateStepDestinyCore from '../../../../src/ui/components/create/CreateSt
 import type { WorkshopEnableOption } from '../../../../src/ui/lib/workshop-enable';
 
 let mockCreate: any;
+vi.mock('../../../../src/ui/lib/turn-route', () => ({
+  turnCardEnabled: true,
+  turnSource: 'pinned',
+}));
 
 vi.mock('../../../../src/ui/stores/create-store', () => ({
   useCreateStore: () => mockCreate,
@@ -38,6 +42,8 @@ function makeOption(over: Partial<WorkshopEnableOption> = {}): WorkshopEnableOpt
 
 beforeEach(() => {
   mockCreate = reactive({
+    dlcGroups: [{ type: '角色' }, { type: '事件' }],
+    enabledDlc: [{ type: '事件' }],
     systemCoreEntries: [
       { uid: 'fated:system_core/sword', name: '剑之魂', content: '一柄剑的低语。' },
       { uid: 'fated:system_core/book', name: '书之灵', content: '无尽书库的守门人。' },
@@ -91,6 +97,33 @@ beforeEach(() => {
 });
 
 describe('CreateStepDestinyCore — 工坊项目与命定核心同屏', () => {
+  it('按建档草稿汇总 DLC，两个入口各自打开对应弹窗', async () => {
+    const wrapper = mount(CreateStepDestinyCore);
+    expect(wrapper.get('.world-card').text()).toMatch(/角色 0.*事件 1.*扩展 0/);
+    await wrapper.get('.world-card').trigger('click');
+    await wrapper.get('.workshop-link').trigger('click');
+    expect(wrapper.emitted('open-dlc')).toHaveLength(1);
+    expect(wrapper.emitted('open-workshop')).toHaveLength(1);
+  });
+
+  it('只预览实际文本，折叠后保留第六项以外的已选核心和焦点入口', async () => {
+    mockCreate.systemCoreEntries = Array.from({ length: 8 }, (_, i) => ({
+      uid: 'item' + i,
+      name: '命定系统-旅人' + i + '(作者)',
+      content: '<% const hidden = 1 > 0; %>\n定义: 旧旅人',
+    }));
+    const wrapper = mount(CreateStepDestinyCore);
+    expect(wrapper.findAll('.core-grid .core-row')).toHaveLength(6);
+    expect(wrapper.text()).not.toContain('hidden');
+    expect(wrapper.text()).toContain('旧旅人');
+    await wrapper.get('.list-toggle').trigger('click');
+    await wrapper.get('[data-core-key="b:item7"]').trigger('click');
+    await wrapper.get('.list-toggle').trigger('click');
+    expect(wrapper.findAll('.core-grid .core-row')).toHaveLength(7);
+    expect(wrapper.get('[data-core-key="b:item7"]').attributes('tabindex')).toBe('0');
+    expect(mockCreate.selectedSystemCoreEntry.name).toBe('命定系统-旅人7(作者)');
+  });
+
   it('工坊项目区在命定核心步骤可见', () => {
     const wrapper = mount(CreateStepDestinyCore);
     expect(wrapper.findComponent({ name: 'WorkshopEnableList' }).exists()).toBe(true);

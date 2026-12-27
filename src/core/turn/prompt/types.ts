@@ -4,6 +4,8 @@ export interface LoreEntry {
   id: number;
   /** 正式包以条目 UID 为准确身份。数字仅用于激活记录和黏性索引。 */
   uid?: string;
+  /** 本机原卡的初始 DLC 可能已在当前目录改名或删除。 */
+  pinnedDlc?: boolean;
   nsfw?: boolean;
   dependsOn?: string[];
   activation?: import('../../types/types').LoreActivation;

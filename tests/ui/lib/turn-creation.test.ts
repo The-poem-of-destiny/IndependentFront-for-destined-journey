@@ -162,7 +162,17 @@ describe('从原创建向导交接楼层存档', () => {
     const floors = new FloorStore(db);
     try {
       const rules = fixture();
-      const root = createStartingFloor(rules, { ...input(), interactiveProgression: true });
+      const dlcEntryUids = ['sample:event/harbor'];
+      const root = createStartingFloor(rules, {
+        ...input(),
+        dlcEntryUids,
+        interactiveProgression: true,
+      });
+      expect(root.creation?.dlcEntryUids).toEqual(dlcEntryUids);
+      expect(
+        createStartingFloor(rules, { ...input(), dlcEntryUids: [] }).creation?.dlcEntryUids,
+      ).toEqual([]);
+      expect(createStartingFloor(rules, input()).creation).not.toHaveProperty('dlcEntryUids');
       expect(root.creation?.interactiveProgression).toBe(true);
       await floors.start('原档', root);
       const first = replay(

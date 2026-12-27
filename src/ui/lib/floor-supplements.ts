@@ -81,6 +81,7 @@ export function floorSupplements(
       { location: scene.location, gameTime: scene.time ?? undefined, recentText },
       selected,
       workshopBooks,
+      creation?.dlcEntryUids !== undefined,
     );
     const records = floorMemories(meta, floor.saveId);
     const recall = recallSettings();

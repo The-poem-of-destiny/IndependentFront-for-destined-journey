@@ -109,6 +109,8 @@ async function handleLoad(preset: CreatePresetRecord) {
       '已选装备、道具、技能与背景故事',
       '命定核心、工坊与角色启用、剧情设置',
     ];
+    if (Array.isArray(data.dlcEntryUids)) details.push('DLC 选择');
+    if (store.openingPromptEdited) details.push('开局提示词改写将恢复为默认');
     const carriesOutline = data.plotOutline !== undefined || data.plotOutlineChapters !== undefined;
     if (carriesOutline && store.plotOutline) {
       details.push('当前剧情大纲');
@@ -149,7 +151,7 @@ async function handleLoadPersona(preset: CreatePresetRecord) {
         '替换：姓名、性别、年龄、生日、种族、身份、等级与属性分配',
         '替换：人设及已选装备、道具与技能',
         '保留：难度、金钱与命运点数、起始地点、背景',
-        '保留：命定核心、剧情设置与大纲、开局提示词改写',
+        '保留：命定核心、DLC、工坊、剧情设置与大纲、开局提示词改写',
       ],
       confirmLabel: '载入主角',
       danger: true,
@@ -346,6 +348,7 @@ function sanitizeImportedPreset(raw: unknown): CreatePreset | null {
   const items = sanitizePresetCatalogItems(payload.items, 'item');
   const skills = sanitizePresetCatalogItems(payload.skills, 'skill');
   const enabledWorkshopProjectIds = sanitizeOptionalStringArray(payload.enabledWorkshopProjectIds);
+  const dlcEntryUids = sanitizeOptionalStringArray(payload.dlcEntryUids);
   const enabledCharacterEntryUids = sanitizeOptionalStringArray(payload.enabledCharacterEntryUids);
   const enabledCharacterDefinitionIds = sanitizeOptionalStringArray(
     payload.enabledCharacterDefinitionIds,
@@ -355,6 +358,7 @@ function sanitizeImportedPreset(raw: unknown): CreatePreset | null {
     items === null ||
     skills === null ||
     enabledWorkshopProjectIds === null ||
+    dlcEntryUids === null ||
     enabledCharacterEntryUids === null ||
     enabledCharacterDefinitionIds === null
   ) {
@@ -367,6 +371,7 @@ function sanitizeImportedPreset(raw: unknown): CreatePreset | null {
     items,
     skills,
     ...(enabledWorkshopProjectIds !== undefined ? { enabledWorkshopProjectIds } : {}),
+    ...(dlcEntryUids !== undefined ? { dlcEntryUids } : {}),
     ...(enabledCharacterEntryUids !== undefined ? { enabledCharacterEntryUids } : {}),
     ...(enabledCharacterDefinitionIds !== undefined ? { enabledCharacterDefinitionIds } : {}),
   };
@@ -628,14 +633,16 @@ const busy = ref(false);
             }}</span>
           </template>
           <template v-else>
-            <AppButton size="sm" :disabled="busy" @click="handleLoad(p)">加载</AppButton>
             <AppButton
               size="sm"
-              variant="ghost"
+              variant="primary"
               :disabled="busy"
-              title="只替换主角本人，其余设置保留"
+              title="只替换主角本人，保留 DLC、工坊和开局提示词改写"
               @click="handleLoadPersona(p)"
               >仅载入主角</AppButton
+            >
+            <AppButton size="sm" :disabled="busy" title="载入完整角色模板" @click="handleLoad(p)"
+              >加载</AppButton
             >
             <AppButton size="sm" variant="ghost" :disabled="busy" @click="startRename(p)"
               >重命名</AppButton

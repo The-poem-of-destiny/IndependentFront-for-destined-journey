@@ -2,7 +2,7 @@ import { applyNsfwMode, filterNsfwText, isNsfwEntry, nsfwEnabled } from '../../c
 import { uidPartition } from '../../content/worldbook-uid';
 import type { WorldBookEntry } from '../../types/types';
 import { row } from '../actions/shared';
-import type { CreatedRole } from '../creation';
+import { isDlcEntry, type CreatedRole } from '../creation';
 import type { LoreEntry } from './types';
 
 /** 仅编辑过的目录项。缺省正文时仍由受信目录提供模板，null 表示删除或当前不可见。 */
@@ -56,30 +56,42 @@ export function creationLore(
 ): LoreEntry[] {
   const enabled = new Set(role.characters.map((e) => e.uid));
   const disabled = new Set(role.disabledCharacters.map((e) => e.uid));
-  const removed = new Set<number>();
+  const dlc = role.dlcEntryUids && new Set(role.dlcEntryUids);
+  const pinned = dlc ? base.filter((e) => e.pinnedDlc) : [];
+  const removed = new Set(pinned.map((e) => e.id));
   const added: LoreEntry[] = [];
   const maxId = base.reduce((value, e) => Math.max(value, e.id), 0);
   const explicit = nsfwEnabled();
-  const fromPack = base.some((item) => item.uid);
+  const byUid = new Map(base.filter((item) => item.uid).map((item) => [item.uid, item]));
+  const fromPack = byUid.size > 0;
   for (const [index, e] of entries.entries()) {
     if (e.extra?.workshop) continue;
     const partition = uidPartition(e.uid);
     const core = partition === 'system_core';
-    // 人物目录的首尾标签没有关键词，不属于创角候选。
-    if (!core && (partition !== 'character' || !e.key.some((k) => k.trim()))) continue;
+    const character = partition === 'character' && e.key.some((k) => k.trim());
+    const expansion = !core && dlc && isDlcEntry(e);
+    // 旧档仍由原目录决定扩展的启用状态，人物目录的首尾标签不属于创角候选。
+    if (!core && !character && !expansion) continue;
     const companions = e.extra?.turn?.withCores;
     const selected = core
       ? role.core?.uid === e.uid || !!companions?.includes(role.core?.uid ?? '')
-      : enabled.has(e.uid) && !disabled.has(e.uid);
+      : expansion
+        ? dlc.has(e.uid) && !(character && disabled.has(e.uid))
+        : enabled.has(e.uid) && !disabled.has(e.uid);
     // 包目录中的人物与核心仅在这里按档加入，不能按关键词误删同名的其他条目。
-    const native = fromPack ? undefined : nativeEntry(base, e);
+    const native = fromPack
+      ? byUid.get(e.uid)
+      : nativeEntry(expansion && pinned.length ? pinned : base, e);
     if (native === null) continue;
     const override = overrides?.[e.uid];
     if (!selected || (!explicit && isNsfwEntry(e)) || override === null) {
       if (native) removed.add(native.id);
       continue;
     }
-    if (native && !override) continue;
+    if (native && !override) {
+      removed.delete(native.id);
+      continue;
+    }
     if (native) removed.add(native.id);
     const id = native?.id ?? maxId + index + 1;
     if (override?.text !== undefined) {
@@ -89,6 +101,8 @@ export function creationLore(
     }
 
     const source = filterNsfwText(e.content).replace(/\r\n?/g, '\n');
+    const depth = expansion ? e.extra?.turn?.depth : undefined;
+    const position = e.position === 0 || e.position === 4 ? e.position : 1;
     const content =
       override?.text !== undefined
         ? ''
@@ -97,13 +111,16 @@ export function creationLore(
       // 按目录位置分配，切换勾选不会使其余条目复用别人的编号。
       id,
       ...(fromPack ? { uid: e.uid, dependsOn: e.extra?.lore?.dependsOn } : {}),
+      ...(expansion && { activation: e.extra?.lore?.activation }),
       order: override?.order ?? e.order,
-      constant: (core && !companions) || !!native?.constant,
+      constant:
+        (core && !companions) ||
+        (native?.constant ?? (!!expansion && (e.constant ?? !e.key.length))),
       keys: override?.keys ?? e.key,
       secondary: override?.secondary ?? e.keysecondary,
       all: override?.all ?? e.selectiveLogic === 3,
-      position: native?.position ?? (e.position === 0 || e.position === 4 ? e.position : 1),
-      depth: native?.depth ?? 4,
+      position: native?.position ?? (depth !== undefined ? 4 : position),
+      depth: native?.depth ?? depth ?? 4,
       sticky: native?.sticky ?? 0,
       exclude: native?.exclude ?? true,
       prevent: native?.prevent ?? true,

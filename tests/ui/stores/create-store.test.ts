@@ -1597,7 +1597,7 @@ describe('预设系统', () => {
     store.level = 5;
   });
 
-  it('旧预设已转换的人物勾选映射到原生角色，并可正常取消', () => {
+  it('旧预设已转换的人物勾选映射到原生角色，并可正常取消', async () => {
     store.characterDefinitions = [
       {
         id: 'guide',
@@ -1619,14 +1619,14 @@ describe('预设系统', () => {
     });
     expect([...store.enabledCharacterDefinitionIds]).toEqual(['guide']);
     expect(store.enabledCharacterEntryUids.size).toBe(0);
-    store.toggleCharacterDefinition('guide');
+    await store.toggleCharacterDefinition('guide');
     expect(store.getCurrentPresetData().enabledCharacterDefinitionIds).toEqual([]);
     expect(store.buildEnabledWorldBookEntries()).not.toContain('fated:character/guide');
     store.resetAll();
     expect(store.characterDefinitions).toEqual([]);
   });
 
-  it('选中角色定义会把它链接的人设条目带进存档白名单', () => {
+  it('选中角色定义会把它链接的人设条目带进存档白名单', async () => {
     store.characterDefinitions = [
       {
         id: 'hassan',
@@ -1638,7 +1638,7 @@ describe('预设系统', () => {
       },
     ];
     expect(store.buildEnabledWorldBookEntries()).not.toContain('fated:character/hassan');
-    store.toggleCharacterDefinition('hassan');
+    await store.toggleCharacterDefinition('hassan');
     expect(store.buildEnabledWorldBookEntries()).toContain('fated:character/hassan');
     store.resetAll();
   });
@@ -2018,18 +2018,76 @@ describe('原卡楼层建档', () => {
   it('与旧建档共用缺项、点数和空白开场校验，并跳转到首个问题', () => {
     const store = makeStore();
     store.currentStep = 8;
-    expect(() => store.buildTurnCreation('new')).toThrow(/难度.*角色名.*命定核心/);
-    expect(store.currentStep).toBe(0);
+    expect(() => store.buildTurnCreation('new')).toThrow(/命定核心.*难度.*角色名/);
+    expect(store.currentStep).toBe(2);
     fillRequiredChoices(store);
     allocateBasePoints(store);
     store.name = '旅人';
     store.destinyPoints = 9999;
     expect(() => store.buildTurnCreation('new')).toThrow(/超支/);
-    expect(store.currentStep).toBe(1);
+    expect(store.currentStep).toBe(9);
     store.destinyPoints = 1;
     store.setOpeningPromptText('   ');
     expect(() => store.buildTurnCreation('new')).toThrow(/开场/);
     expect(store.currentStep).toBe(8);
+  });
+
+  it('载入模板时丢弃已卸载的附加项目和空核心，保留纯美化项目', () => {
+    const store = makeStore();
+    const base = {
+      projectId: 'none',
+      name: '空核心',
+      authorName: '',
+      version: '1',
+      description: '',
+      tags: ['系统'],
+      entryUids: [],
+    };
+    store.workshopOptions = [base, { ...base, projectId: 'beauty', tags: [], hasRules: true }];
+    store.coreCatalogStatus = 'loaded';
+    store.applyPresetData({
+      ...store.getCurrentPresetData(),
+      id: 'test',
+      name: '旅人',
+      createdAt: 1,
+      updatedAt: 1,
+      enabledWorkshopProjectIds: ['gone', 'beauty'],
+      workshopCoreProjectId: 'none',
+    });
+    expect(store.selectedWorkshopCoreProjectId).toBeNull();
+    expect(store.workshopSystemOptions).toEqual([]);
+    expect([...store.enabledWorkshopProjectIds]).toEqual(['beauty']);
+    expect(store.stepMissing[2]).toEqual(['命定核心']);
+  });
+
+  it('按九步顺序前进和返回，角色资料与属性分开校验，刷新保留属性页', () => {
+    const store = makeStore();
+    expect(store.currentStep).toBe(2);
+    store.nextStep();
+    expect(store.currentStep).toBe(2);
+    fillRequiredChoices(store);
+    store.name = '旅人';
+    for (const step of [0, 1, 9]) {
+      store.nextStep();
+      expect(store.currentStep).toBe(step);
+    }
+    expect(store.stepMissing[9]).toContain('基础属性点');
+    store.nextStep();
+    expect(store.currentStep).toBe(9);
+    store.autoSaveDraft();
+    const restored = makeStore();
+    expect(restored.currentStep).toBe(9);
+    allocateBasePoints(restored);
+    for (const step of [3, 4, 5, 7, 8]) {
+      restored.nextStep();
+      expect(restored.currentStep).toBe(step);
+    }
+    for (const step of [7, 5, 4, 3, 9, 1, 0, 2, 2]) {
+      restored.prevStep();
+      expect(restored.currentStep).toBe(step);
+    }
+    restored.resetAll();
+    expect(restored.currentStep).toBe(2);
   });
 
   it('背景后跳过剧情规划，调整预设后才进入确认，重新开始会清空调整', () => {
@@ -2254,6 +2312,98 @@ describe('原卡楼层建档', () => {
       { uid: 'npc2', name: '船长', order: 12, keys: ['船长'] },
     ]);
     expect(JSON.stringify(data)).not.toContain('正文');
+  });
+
+  it('DLC 与原生角色、旧条目双向联动，草稿和模板只保存 UID，开场原文保持不变', async () => {
+    const { getContentRegistry, ensureContentRegistryLoaded } =
+      await import('../../../src/ui/stores/content-store');
+    const { useWorkshopStore } = await import('../../../src/ui/stores/workshop-store');
+    await ensureContentRegistryLoaded();
+    const store = makeStore();
+    await useSettingsStore().loadAgentProjectDefaults();
+    await useWorkshopStore().init();
+    const native = {
+      id: 'npc',
+      name: '向导',
+      profile: {},
+      past: [],
+      assets: [],
+      loreEntry: FIXTURE_CHARACTER_UID,
+    };
+    const character = {
+      uid: FIXTURE_CHARACTER_UID,
+      name: '[DLC][角色][引路人]引路人',
+      enabled: true,
+      content: '包内角色正文',
+      key: ['引路人'],
+      order: 3,
+    };
+    const actor = {
+      ...character,
+      uid: 'fated:character/helper',
+      name: '[DLC][角色][引路人]助手',
+      enabled: false,
+    };
+    const location = { ...character, uid: 'fated:dlc/harbor', name: '[DLC][角色][引路人]港口' };
+    const event = { ...character, uid: 'fated:event/arrival', name: '[DLC][事件][入港]主线' };
+    const books = [
+      { id: 'character', builtIn: true, partition: 'character', entries: [character, actor] },
+      { id: 'dlc', builtIn: true, partition: 'dlc', entries: [location] },
+      { id: 'event', builtIn: true, partition: 'event', entries: [event] },
+    ];
+    setContentRegistry({ ...getContentRegistry(), characters: [native] });
+    installRuntimePack({ worldBooks: books, characters: [native] } as unknown as ContentPack, true);
+    await store.loadWorldBookEntries();
+    expect(store.enabledDlc.map((item) => item.name)).toEqual(['入港']);
+    fillRequiredChoices(store);
+    allocateBasePoints(store);
+    store.name = '旅人';
+    const original = store.defaultOpeningPrompt;
+    await store.toggleCharacterDefinition('npc');
+    expect(store.enabledCharacterEntryUids.has(actor.uid)).toBe(true);
+    expect(store.defaultOpeningPrompt).toBe(original);
+    store.setOpeningPromptText('  手写开场。\n');
+    const result = store.buildTurnCreation('new');
+    expect(result.dlcEntryUids?.sort()).toEqual(
+      [character.uid, actor.uid, location.uid, event.uid].sort(),
+    );
+    expect(result.characters.map((item) => item.uid)).toEqual([character.uid, actor.uid]);
+    expect(result.disabledCharacters).toEqual([]);
+    expect(result.openingPrompt).toBe('  手写开场。\n');
+    expect(actor.enabled).toBe(false);
+    const preset = store.getCurrentPresetData();
+    await store.toggleCharacterEntry(actor.uid);
+    expect(store.enabledCharacterDefinitionIds.size).toBe(0);
+    store.applyDlc(new Set());
+    store.autoSaveDraft();
+    const raw = localStorage.getItem(WIZARD_DRAFT_KEY)!;
+    expect(JSON.parse(raw).dlcEntryUids).toEqual([]);
+    expect(raw).not.toContain('包内角色正文');
+    store.applyPresetData({ id: 'preset', name: '模板', createdAt: 1, updatedAt: 1, ...preset });
+    expect(store.enabledDlc).toHaveLength(2);
+    localStorage.setItem(WIZARD_DRAFT_KEY, raw);
+    expect(store.tryRestoreDraft()).toBe(true);
+    await store.loadWorldBookEntries();
+    expect(store.enabledDlc).toHaveLength(0);
+    expect(store.enabledCharacterDefinitionIds.size).toBe(0);
+    expect(store.openingPromptText).toBe('  手写开场。\n');
+    // 旧模板只存人设条目 UID，未勾选的非角色 DLC 仍沿用当前选择。
+    store.applyPresetData({
+      ...preset,
+      id: 'old',
+      name: '旧模板',
+      createdAt: 1,
+      updatedAt: 1,
+      dlcEntryUids: undefined,
+      enabledCharacterDefinitionIds: undefined,
+      enabledCharacterEntryUids: [character.uid],
+    });
+    expect(store.enabledDlc.map((group) => group.name)).toEqual(['引路人']);
+    expect(store.enabledCharacterDefinitionIds.has('npc')).toBe(true);
+    expect(store.enabledCharacterEntryUids.has(actor.uid)).toBe(true);
+    store.dlcGroups = [];
+    store.applyPresetData({ id: 'p', name: '其他内容源', createdAt: 1, updatedAt: 1, ...preset });
+    expect(store.getCurrentPresetData().dlcEntryUids).toBeUndefined();
   });
 
   it('固定原卡只读替换同 id 的旧占位书，建档和大纲共享本机条目并保留自建书与工坊', async () => {
@@ -3402,9 +3552,9 @@ describe('buildEnabledWorldBookEntries 三条启用轴', () => {
     expect(store.buildEnabledWorldBookEntries()).toEqual([]);
   });
 
-  it('★ 与 system_core / character 两轴互不干扰', () => {
+  it('★ 与 system_core / character 两轴互不干扰', async () => {
     store.selectSystemCoreEntry(FIXTURE_CORE_UID);
-    store.toggleCharacterEntry(FIXTURE_CHARACTER_UID);
+    await store.toggleCharacterEntry(FIXTURE_CHARACTER_UID);
     store.toggleWorkshopProject('p1');
     const ids = store.buildEnabledWorldBookEntries();
     expect(ids).toContain(FIXTURE_CORE_UID);

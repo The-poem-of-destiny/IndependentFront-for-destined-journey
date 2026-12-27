@@ -13,6 +13,7 @@ import AttributeEditor from './AttributeEditor.vue';
 import AppButton from '../shared/AppButton.vue';
 import { MAX_START_LEVEL } from '@engine/content/start-catalog-mechanics';
 
+defineProps<{ section?: 'profile' | 'attributes' }>();
 const store = useCreateStore();
 
 /** 三条资源条的最大值，用于统一比例尺 */
@@ -55,10 +56,10 @@ const birthdayDay = computed<number>({
 <template>
   <section class="step-basic">
     <!-- ====== 表单区: 两列 Grid ====== -->
-    <div class="basic-grid">
+    <div class="basic-grid" :class="{ split: section }">
       <!-- 左列: 角色信息 -->
-      <div class="form-left">
-        <h3 class="section-label">角色信息</h3>
+      <div v-if="section !== 'attributes'" class="form-left">
+        <h3 v-if="!section" class="section-label">角色信息</h3>
         <FormInput v-model="store.name" label="角色名" placeholder="输入角色名称" />
         <FormSelect
           v-model="store.gender"
@@ -119,6 +120,7 @@ const birthdayDay = computed<number>({
         />
         <FormSelect
           v-model="store.startLocation"
+          class="location-field"
           label="起始地点"
           :options="
             store.flatLocationOptions.length > 0
@@ -160,7 +162,7 @@ const birthdayDay = computed<number>({
       </div>
 
       <!-- 右列: 等级 + 属性面板 -->
-      <div class="form-right">
+      <div v-if="section !== 'profile'" class="form-right">
         <!-- 等级 + 层级徽章 -->
         <div class="level-section">
           <FormStepper
@@ -400,6 +402,22 @@ const birthdayDay = computed<number>({
   grid-template-columns: 1fr 1fr;
   gap: var(--theme-spacing-xl);
   align-items: start;
+}
+.basic-grid.split {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container journey (min-width: 34rem) {
+  .split .form-left {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--theme-spacing-lg);
+  }
+  .split .form-left :is(.location-field, .custom-field, .form-hint, .persona-field) {
+    grid-column: 1/-1;
+  }
+  .split .form-hint {
+    color: var(--theme-text-secondary);
+  }
 }
 @media (max-width: 768px) {
   .basic-grid {

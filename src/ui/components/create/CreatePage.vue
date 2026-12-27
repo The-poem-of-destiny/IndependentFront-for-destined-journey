@@ -6,10 +6,12 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
 } from 'vue';
 import { useCreateStore } from '../../stores/create-store';
 import { useUIStore } from '../../stores/ui-store';
+import CreateJourneyFrame from './CreateJourneyFrame.vue';
 import CreateSteps from './CreateSteps.vue';
 import CreateFooter from './CreateFooter.vue';
 import PointsBar from './PointsBar.vue';
@@ -20,6 +22,8 @@ import { checkJourneyReadiness } from '../../lib/journey-readiness';
 import PresetModal from './PresetModal.vue';
 import { initializeCachedDirectSettings } from '../../lib/direct-settings';
 import {
+  ATTRIBUTES_STEP,
+  JOURNEY_STEPS,
   confirmStep,
   creationStepDisabled,
   PRESET_STEP,
@@ -56,6 +60,12 @@ const presetEditor = ref<InstanceType<typeof TurnPresetPanel>>();
 const lastStep = confirmStep(!!turn);
 const adjustingPreset = computed(() => !!turn && store.currentStep === PRESET_STEP);
 const staging = ref(false);
+const overlay = ref<'dlc' | 'workshop' | 'preset'>();
+const shortcutEditor = ref<InstanceType<typeof TurnPresetPanel>>();
+const chapterIndex = computed(() => JOURNEY_STEPS.findIndex(({ id }) => id === store.currentStep));
+const chapter = computed(() => JOURNEY_STEPS[chapterIndex.value]);
+const CreateDlcDialog = defineAsyncComponent(() => import('./CreateDlcDialog.vue'));
+const CreateWorkshopDialog = defineAsyncComponent(() => import('./CreateWorkshopDialog.vue'));
 const packLocked = ref(isProtectedContentInstalled() && !getActivePackPayload());
 const unsubscribePackRuntime = subscribePackRuntime(() => {
   const locked = isProtectedContentInstalled() && !getActivePackPayload();
@@ -94,7 +104,11 @@ const blocked = computed(
     store.contentStatus !== 'ready' ||
     issues.value.some((issue) => issue.blocking),
 );
-const ready = computed(() => accepted.value && !blocked.value);
+// 原卡入口在「开局条件」内确认连接、模式和难度。只有检查不通过才单列修复页。
+const ready = computed(() => (!!turn || accepted.value) && !blocked.value);
+watch(ready, (visible) => {
+  if (!visible) overlay.value = undefined;
+});
 const stepBusy = computed(
   () => staging.value || store.isCreating || !!(turn && store.isPlotGenerating),
 );
@@ -206,7 +220,9 @@ const nextLabel = computed(() =>
   store.isCreating
     ? '正在创建…'
     : store.currentStep !== lastStep
-      ? '下一步 →'
+      ? turn
+        ? JOURNEY_STEPS[chapterIndex.value + 1]?.label + '  →'
+        : '下一步 →'
       : turn && !turn.connection.model
         ? '先保存角色'
         : '✦ 开始命运之旅 ✦',
@@ -225,6 +241,32 @@ async function leavePreset(action: () => void) {
   action();
 }
 
+// 暂存“恢复跟随默认”这一操作，取消弹窗时仍保留之前的本档设置。
+type PresetChange = Parameters<ReturnType<typeof useTurnCreation>['stage']>[0];
+const pendingPreset = shallowRef<{ result: PresetChange }>();
+function previewPreset(result?: PresetChange) {
+  pendingPreset.value = { result };
+}
+function openPresetShortcut() {
+  if (adjustingPreset.value) return resetContentScroll();
+  pendingPreset.value = undefined;
+  overlay.value = 'preset';
+}
+async function closePresetShortcut(keep: boolean) {
+  if (staging.value || !shortcutEditor.value) return;
+  staging.value = true;
+  try {
+    if (!(await (keep ? shortcutEditor.value.stage() : shortcutEditor.value.canClose()))) return;
+    if (keep && ready.value && pendingPreset.value) turn?.stage(pendingPreset.value.result);
+    pendingPreset.value = undefined;
+    overlay.value = undefined;
+  } finally {
+    staging.value = false;
+  }
+}
+function openThemeSettings() {
+  void leavePreset(() => ui.openSettings('theme'));
+}
 function goBack() {
   void leavePreset(() => ui.back('home'));
 }
@@ -296,7 +338,7 @@ async function handleRestart() {
       '难度、生成模式、角色信息与属性分配',
       '已选装备、道具、技能与背景',
       '命定核心与剧情设置、已生成的大纲',
-      ...(turn ? ['本次新档的预设调整'] : []),
+      ...(turn ? ['本次新档的预设调整、DLC 和工坊选择'] : []),
     ],
     confirmLabel: '清空并重新开始',
     danger: true,
@@ -314,7 +356,7 @@ function handleStepSelect(step: number) {
   if (
     stepBusy.value ||
     step < 0 ||
-    step > lastStep ||
+    (turn ? !JOURNEY_STEPS.some(({ id }) => id === step) : step > lastStep) ||
     step === store.currentStep ||
     creationStepDisabled(step)
   )
@@ -330,9 +372,23 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="create-page">
+  <div class="create-page" :class="{ 'journey-wizard': turn && ready }">
+    <CreateJourneyFrame
+      v-if="turn && ready"
+      :disabled="stepBusy"
+      :preset-name="turn.presetName"
+      @back="goBack"
+      @theme="openThemeSettings"
+      @dlc="overlay = 'dlc'"
+      @workshop="overlay = 'workshop'"
+      @preset="openPresetShortcut"
+      @restart="handleRestart"
+      @template="openRolePreset"
+      @jump="handleStepSelect"
+    />
     <!-- 原路返回：从游戏内开新档时取消应回到游戏页，而不是首页（UIL-05） -->
     <button
+      v-if="!turn || !ready"
       class="back-btn"
       title="返回上一页"
       :disabled="store.isCreating || staging"
@@ -350,16 +406,23 @@ onMounted(() => {
     />
 
     <PointsBar
-      v-if="ready"
+      v-if="ready && !turn"
       :total="store.reincarnationPoints"
       :used="store.totalCost"
       :difficulty-label="store.difficulty?.label"
     />
 
     <main ref="contentRef" class="create-content" :aria-busy="checking || store.isCreating">
+      <div v-if="turn && ready && chapter" class="folio-heading">
+        <span>0{{ chapterIndex + 1 }}</span>
+        <h1>{{ chapter.label }}</h1>
+        <span class="journey-rule" /><small>{{ chapter.chapter }}</small>
+      </div>
+      <div v-if="turn && checking" class="content-gate" role="status">正在读取建档资料…</div>
       <CreateReadiness
-        v-if="!ready"
+        v-else-if="!ready || (turn && store.currentStep === 0)"
         v-model:generation-mode="store.generationMode"
+        :embedded="!!turn && ready"
         :issues="issues"
         :checking="checking"
         :check-error="checkError"
@@ -380,13 +443,14 @@ onMounted(() => {
           <div class="turn-preset">
             <span>开场预设 · {{ turn.presetName || (checking ? '读取中…' : '尚未就绪') }}</span>
             <AppButton
-              v-if="turn.presetAvailable"
+              v-if="turn.presetAvailable && !ready"
               size="sm"
               :disabled="checking"
               @click="editingDefaults = true"
             >
               {{ turn.presetName ? '默认预设' : '检查预设' }}
             </AppButton>
+            <AppButton v-if="ready" size="sm" @click="openPresetShortcut">调整本档预设</AppButton>
             <AppButton v-if="checkError" size="sm" @click="ui.openSettings('content-pack')"
               >管理内容包</AppButton
             >
@@ -404,6 +468,20 @@ onMounted(() => {
         </div>
       </CreateReadiness>
       <p v-if="creationError" class="creation-error" role="alert">{{ creationError }}</p>
+      <div v-if="turn && ready && store.currentStep === lastStep" class="confirmation-links">
+        <AppButton size="sm" :disabled="stepBusy" @click="overlay = 'dlc'"
+          >DLC · {{ store.enabledDlc.length }} / {{ store.dlcGroups.length }}</AppButton
+        >
+        <AppButton size="sm" :disabled="stepBusy" @click="overlay = 'workshop'"
+          >工坊 ·
+          {{
+            store.enabledWorkshopProjectIds.size + Number(!!store.selectedWorkshopCore)
+          }}</AppButton
+        >
+        <AppButton size="sm" :disabled="stepBusy" @click="openPresetShortcut"
+          >{{ turn.presetName }} · {{ store.creationPreset ? '仅此新档' : '跟随默认' }}</AppButton
+        >
+      </div>
       <p v-if="turn && ready && store.currentStep === lastStep" class="opening-note" role="status">
         {{
           turn.connection.model
@@ -442,6 +520,16 @@ onMounted(() => {
           :disabled="stepBusy"
           @staged="turn.stage"
         />
+        <Step2
+          v-else-if="store.currentStep === 2"
+          @open-workshop="overlay = 'workshop'"
+          @open-dlc="overlay = 'dlc'"
+        />
+        <Step1
+          v-else-if="turn && (store.currentStep === 1 || store.currentStep === ATTRIBUTES_STEP)"
+          :key="store.currentStep"
+          :section="store.currentStep === 1 ? 'profile' : 'attributes'"
+        />
         <component :is="currentComponent" v-else :key="store.currentStep" />
       </Transition>
     </main>
@@ -449,7 +537,8 @@ onMounted(() => {
     <CreateFooter
       v-if="ready"
       :busy="stepBusy"
-      :can-prev="!stepBusy && store.currentStep > 0"
+      :journey="!!turn"
+      :can-prev="!stepBusy && (turn ? chapterIndex > 0 : store.currentStep > 0)"
       :can-next="!stepBusy && (store.stepValid[store.currentStep] ?? true)"
       :next-label="nextLabel"
       :blocked="blockedHint"
@@ -460,6 +549,35 @@ onMounted(() => {
       @restart="handleRestart"
     />
 
+    <CreateDlcDialog v-if="turn && ready && overlay === 'dlc'" @close="overlay = undefined" />
+    <CreateWorkshopDialog v-if="ready && overlay === 'workshop'" @close="overlay = undefined" />
+    <AppModal
+      v-if="turn && ready && overlay === 'preset' && isDirectMode(store.generationMode)"
+      open
+      title="调整预设 · 仅此新档"
+      size="xxl"
+      :closable="!staging"
+      @close="closePresetShortcut(false)"
+    >
+      <TurnPresetPanel
+        ref="shortcutEditor"
+        :creation="{
+          mode: store.generationMode,
+          preset: pendingPreset ? pendingPreset.result?.preset : store.creationPreset,
+          interactiveProgression: store.interactiveProgression,
+        }"
+        :current-model="turn.connection.model"
+        :endpoint-id="ui.creationEndpointId"
+        :disabled="stepBusy"
+        @staged="previewPreset"
+      />
+      <template #footer
+        ><AppButton :disabled="staging" @click="closePresetShortcut(false)">取消</AppButton
+        ><AppButton variant="primary" :disabled="staging" @click="closePresetShortcut(true)"
+          >保存到本档草稿</AppButton
+        ></template
+      >
+    </AppModal>
     <PresetModal :visible="store.showPresetModal" @close="store.showPresetModal = false" />
     <AppModal
       v-if="turn && editingDefaults"
@@ -507,9 +625,15 @@ onMounted(() => {
   align-items: center;
 }
 .opening-note {
-  text-align: center;
   line-height: 1.6;
   color: var(--theme-text-secondary);
+  margin-block: var(--theme-spacing-md);
+  font-size: 0.875rem;
+}
+.confirmation-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--theme-spacing-sm);
 }
 .creation-error {
   color: var(--theme-error);
@@ -517,12 +641,14 @@ onMounted(() => {
 
 .create-page {
   position: relative;
-  display: flex;
-  flex-direction: column;
   height: 100vh;
   height: 100dvh;
   min-width: 0;
   background: var(--theme-window-bg);
+}
+.create-page:not(.journey-wizard) {
+  display: flex;
+  flex-direction: column;
 }
 .back-btn {
   position: absolute;
@@ -555,7 +681,7 @@ onMounted(() => {
   padding-bottom: calc(var(--theme-spacing-lg) + env(safe-area-inset-bottom, 20px));
 }
 @media (max-width: 960px) {
-  .create-content:has(.readiness) {
+  .create-page:not(.journey-wizard) .create-content:has(.readiness) {
     margin-top: 2.5rem;
   }
 }
@@ -602,3 +728,4 @@ onMounted(() => {
   transform: translateY(-8px);
 }
 </style>
+<style src="./journey.css"></style>

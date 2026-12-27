@@ -12,6 +12,8 @@
 
 ## Story v2 / 内容路由速览
 
+- 2026-12-27 起，原卡建档由 `lib/create-options.ts` 的 `JOURNEY_STEPS` 决定展示顺序，草稿保留原步骤编号。`CreatePage.vue` 进入时检查配置，在「开局条件」里编辑连接和生成模式。`CreateJourneyFrame.vue` 提供本档预设、工坊和 DLC 入口。`lib/create-dlc.ts` 按当前目录分组，`create-store.ts` 将选择同步到角色和本档 `dlcEntryUids`。详见[新建存档](../../docs/reference/original-ui-on-floors.md#新建存档)。
+
 - 2026-12-21 原卡模式从首页和存档管理进入同一个 `CreatePage.vue`。准备页用 `lib/use-turn-creation.ts` 检查当前包、连接和默认预设。`create-store.ts` 校验创角结果，`lib/turn-creation.ts` 建立第 0 楼，`lib/use-turn-game.ts` 消费本次确认的一次性开场请求。下述旧存档管线只供旧入口使用。
 
 - 直出：准备页（`CreateReadiness.vue`，状态由 `CreatePage.vue` 持有）明确选择存档模式，`create-store.ts` 必填校验并持久化；`game-store.ts` 从存档解析模式与战斗投影，`lib/game-pipeline.ts` 独立直出分支复用原有记忆。`lib/direct-settings.ts` 初始化独立模型配置，设置页不提供档内模式切换。📌 2026-11-17：新增全局设置 `directStructuredCombat`（`UiSettings`，默认 false，经引擎 `runtime/engine-settings.ts` 注入缝读取）。「Agent 配置 → 直出主生成」与「直出主生成（缓存优化）」两页各有一张「战斗」卡，开关「结构化战斗」置灰不可点，提示「暂未开放」，功能锁定为关。关闭时 `lib/game-pipeline.ts` 的 `acceptDirectTurn` 跳过 `buildDirectCombat`（📌 2026-11-25 审查 R2：按 `draft.structuredCombat`，生成时口径，不在接纳时重读开关），`isInCombat` 恒为 false，正文战斗期间随机事件与人设编辑锁不再拦截。契约见 [直出模式 · 正文战斗](../../docs/reference/direct-generation.md#正文战斗2026-11-17)。📌 2026-11-22（`fix/direct-tail-and-opening`，未真机验证）：`lib/game-pipeline.ts` 的 `buildContext` 在直出模式（`isDirectMode`）、`metadata.openingPromptConsumed === true` 且过滤后的历史里已有被接纳的 assistant 正文时不再供 `openingPrompt`（首轮中断、开局回合从未被接纳的档仍供原文），旧直出档不再每轮随 `direct_state` 重发开局提示词；Agent 模式照旧供值（`{{SKILL_STATE}}` 要读）。见 [直出模式 · 尾部格式提醒与开局提示词不再重发](../../docs/reference/direct-generation.md#尾部格式提醒与开局提示词不再重发2026-11-22)。

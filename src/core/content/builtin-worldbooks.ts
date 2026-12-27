@@ -63,6 +63,25 @@ export async function loadBuiltInWorldBooks(): Promise<WorldBook[]> {
   return books;
 }
 
+// 固定原卡会在内存中持有编译后的规则。建档与编译共用同一次读取，
+// 避免某个分区暂时不可用时界面显示的 DLC 与实际可注入的条目不同。
+let pinnedBooks: Promise<WorldBook[]> | undefined;
+export function loadPinnedCreationBooks() {
+  pinnedBooks ??= loadBuiltInWorldBooks()
+    .then((books) => {
+      for (const partition of ['system_core', 'character']) {
+        if (!books.some((book) => book.partition === partition && Array.isArray(book.entries)))
+          throw new Error('无法读取创角世界书：' + partition);
+      }
+      return books;
+    })
+    .catch((error: unknown) => {
+      pinnedBooks = undefined;
+      throw error;
+    });
+  return pinnedBooks;
+}
+
 /**
  * 统一世界书数据源（所有 agent 共用）：Pinia store 优先（含用户在 WorldBookEditor 的
  * enabled 修改 + 自建书），store 尚未填充时兜底 fetch 本地 JSON。

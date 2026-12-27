@@ -10,11 +10,33 @@ import {
 } from '../workshop/workshop-types';
 import { uidPartition } from '../content/worldbook-uid';
 
-/** 只有当前内容源的核心和角色分区可以解析创建时保存的原书引用。 */
+/** 工坊按项目选择，系统核心单选，两者都不能被 DLC 目录绕过。 */
+export function isDlcBook(book: WorldBook) {
+  return (
+    !!book.builtIn && book.partition !== 'creative_workshop' && book.partition !== 'system_core'
+  );
+}
+
+export function dlcLabel(entry: WorldBookEntry) {
+  return entry.extra?.workshop
+    ? null
+    : entry.name.match(/^\[DLC\]\[(角色|事件|扩展)\]\[([^\]]+)\](.*)$/s);
+}
+
+export function isDlcEntry(entry: WorldBookEntry) {
+  return !!dlcLabel(entry);
+}
+
+/** 先保留原核心和角色的顺序，防止旧档的激活编号因新增目录而漂移。 */
 export function creationEntries(books: readonly WorldBook[] = []) {
-  return books
+  const original = books
     .filter((book) => book.partition === 'system_core' || book.partition === 'character')
     .flatMap((book) => book.entries);
+  return original.concat(
+    books
+      .filter((book) => book.partition !== 'character' && isDlcBook(book))
+      .flatMap((book) => book.entries.filter(isDlcEntry)),
+  );
 }
 
 const entry = z.strictObject({
@@ -48,6 +70,8 @@ export const createdRole = z.strictObject({
   core: entry.optional(),
   characters: z.array(entry),
   disabledCharacters: z.array(entry),
+  // 旧档按目录原有启用状态运行。显式空数组表示本档不启用任何 DLC。
+  dlcEntryUids: z.array(z.string().min(1)).optional(),
   extraEntries: z.array(entry),
 });
 export type CreatedRole = z.infer<typeof createdRole>;

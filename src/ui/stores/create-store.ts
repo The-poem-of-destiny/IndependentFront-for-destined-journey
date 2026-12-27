@@ -84,7 +84,7 @@ import {
 import { ensureContentRegistryLoaded, getContentRegistry } from './content-store';
 import { getBranding } from '../branding-defaults';
 import {
-  loadBuiltInWorldBooks,
+  loadPinnedCreationBooks,
   loadWorldBooksWithFallback,
 } from '@engine/content/builtin-worldbooks';
 import {
@@ -109,12 +109,15 @@ import {
 } from '../lib/workshop-enable';
 import { useBeautifierStore } from './beautifier-store';
 import {
+  ATTRIBUTES_STEP,
+  JOURNEY_STEPS,
   confirmStep,
   creationStepDisabled,
   MISSING_FIELDS_PREFIX,
   PRESET_STEP,
 } from '../lib/create-options';
 import type { CreationPreset } from '../lib/turn-presets';
+import { collectDlcGroups, resolveDlc, toggleDlc, type DlcGroup } from '../lib/create-dlc';
 
 // ===== 类型 =====
 
@@ -148,6 +151,7 @@ export interface TurnCreationData {
   characters: TurnCreationEntry[];
   disabledCharacters: TurnCreationEntry[];
   extraEntries: TurnCreationEntry[];
+  dlcEntryUids?: string[];
 }
 
 /** 选择步骤里「玩家自制条目全局库」那一组的分组名；有条目时排在子分类最前 */
@@ -212,6 +216,7 @@ interface WizardDraft {
   systemCoreEntryUid: unknown;
   workshopCoreProjectId: unknown;
   enabledWorkshopProjectIds: unknown;
+  dlcEntryUids?: unknown;
   enabledCharacterEntryUids: unknown;
   enabledCharacterDefinitionIds: unknown;
   plot: Record<string, unknown>;
@@ -310,27 +315,35 @@ export const useCreateStore = defineStore('create', () => {
   // ═══════════════════════════════════════════════════════
   // 步骤控制
   // ═══════════════════════════════════════════════════════
-  const currentStep = ref(0);
+  const stepOrder = turnCardEnabled
+    ? JOURNEY_STEPS.map(({ id }) => id)
+    : Array.from({ length: lastStep + 1 }, (_, id) => id).filter((id) => !creationStepDisabled(id));
+  const currentStep = ref(stepOrder[0]);
+  const attributeStep = turnCardEnabled ? ATTRIBUTES_STEP : 1;
 
   /**
    * 各必填步骤仍缺的项（中文短语，供页脚提示与最终提交报错共用）。
    *
-   * 只有 Step 0~2 有必填项；3~6 是可选内容。🔴 这里是「缺什么」的**唯一真源**：
+   * 角色资料和属性在楼层建档中分两步，旧入口仍在同一步。这里是「缺什么」的唯一真源：
    * `stepValid` 与 `persistJourney` 的最终边界都从它派生，避免两处校验各写一份后漂移。
    */
   const stepMissing = computed<Record<number, string[]>>(() => {
     const basic: string[] = [];
-    if (!isDirectMode(generationMode.value)) basic.push('生成模式');
+    const conditions = difficulty.value === null ? ['难度'] : [];
+    if (!isDirectMode(generationMode.value))
+      (turnCardEnabled ? conditions : basic).push('生成模式');
     if (name.value.trim().length === 0) basic.push('角色名');
     if (race.value === '' || (race.value === '自定义' && customRace.value.trim() === '')) {
       basic.push('种族');
     }
     if (startLocation.value.trim() === '' || isCustomStartLocationEmpty()) basic.push('起始地点');
-    if (remainingBP.value !== 0) basic.push('基础属性点');
-    if (remainingAP.value !== 0) basic.push('额外属性点');
+    const attributes = turnCardEnabled ? ([] as string[]) : basic;
+    if (remainingBP.value !== 0) attributes.push('基础属性点');
+    if (remainingAP.value !== 0) attributes.push('额外属性点');
     return {
-      0: difficulty.value === null ? ['难度'] : [],
+      0: conditions,
       1: basic,
+      [ATTRIBUTES_STEP]: attributes,
       // 命定核心：内置条目**或**工坊系统项目，二者择一即可放行。
       // 只认前者时，选了工坊核心的用户会卡死在这一步（按钮永远不亮，且没有任何提示）。
       // 🔴 必须按**解析后**的条目判定：只看 id 非空时，预设里残留的、已卸载工坊项目或
@@ -358,18 +371,18 @@ export const useCreateStore = defineStore('create', () => {
    * 归到「基础信息」步骤：那里的消耗明细列全了所有开销项，是最直接的调整处。
    */
   const missingItems = computed<Array<{ label: string; step: number }>>(() => {
-    const items = [0, 1, 2].flatMap((step) =>
+    const items = stepOrder.flatMap((step) =>
       (stepMissing.value[step] ?? []).map((label) => ({ label, step })),
     );
     if (overspentPoints.value > 0) {
-      items.push({ label: `转生点数超支 ${overspentPoints.value} 点`, step: 1 });
+      items.push({ label: `转生点数超支 ${overspentPoints.value} 点`, step: attributeStep });
     }
     // 建档入口 createJourney 拒收超过上限的初始等级（创造模式同样受限），这里提前拦下并说明；
     // 非整数 / 低于 1 的等级（理论上只可能来自外部写入）同样挡在落库之前
     if (level.value > MAX_START_LEVEL) {
-      items.push({ label: `初始等级超过上限 ${MAX_START_LEVEL} 级`, step: 1 });
+      items.push({ label: `初始等级超过上限 ${MAX_START_LEVEL} 级`, step: attributeStep });
     } else if (!Number.isInteger(level.value) || level.value < 1) {
-      items.push({ label: `初始等级必须是 1–${MAX_START_LEVEL} 的整数`, step: 1 });
+      items.push({ label: `初始等级必须是 1–${MAX_START_LEVEL} 的整数`, step: attributeStep });
     }
     // 玩家把开场提示词清空：首条用户消息不能是空的。默认提示词恒非空，所以只看改写稿
     if (openingPromptDraft.value !== null && openingPromptDraft.value.trim() === '') {
@@ -380,14 +393,14 @@ export const useCreateStore = defineStore('create', () => {
 
   /** 第一个仍有缺项的步骤（含超支归属的步骤）；全部齐备时为 null */
   const firstIncompleteStep = computed<number | null>(() => {
-    const steps = missingItems.value.map((item) => item.step);
-    return steps.length > 0 ? Math.min(...steps) : null;
+    return stepOrder.find((id) => missingItems.value.some((item) => item.step === id)) ?? null;
   });
 
   const stepValid = computed<Record<number, boolean>>(() => ({
     0: stepMissing.value[0].length === 0,
     1: stepMissing.value[1].length === 0,
     2: stepMissing.value[2].length === 0,
+    [ATTRIBUTES_STEP]: stepMissing.value[ATTRIBUTES_STEP].length === 0,
     3: true, // 角色启用（可选）
     4: true, // 装备选择
     5: true, // 背景故事
@@ -399,12 +412,12 @@ export const useCreateStore = defineStore('create', () => {
   }));
 
   function nextStep() {
-    if (currentStep.value < lastStep && stepValid.value[currentStep.value])
-      currentStep.value += creationStepDisabled(currentStep.value + 1) ? 2 : 1;
+    const next = stepOrder[stepOrder.indexOf(currentStep.value) + 1];
+    if (next !== undefined && stepValid.value[currentStep.value]) currentStep.value = next;
   }
   function prevStep() {
-    if (currentStep.value > 0)
-      currentStep.value -= creationStepDisabled(currentStep.value - 1) ? 2 : 1;
+    const prev = stepOrder[stepOrder.indexOf(currentStep.value) - 1];
+    if (prev !== undefined) currentStep.value = prev;
   }
 
   // ═══════════════════════════════════════════════════════
@@ -758,6 +771,86 @@ export const useCreateStore = defineStore('create', () => {
   /** 勾选的 character entry uids */
   const enabledCharacterEntryUids = ref<Set<string>>(new Set());
 
+  // DLC 使用内容源的真实 UID；旧草稿的角色勾选要等角色定义映射完毕才可迁移。
+  const dlcGroups = ref<DlcGroup[]>([]);
+  const dlcEntryUids = ref<string[]>();
+  let migrateDlcCharacters = false;
+  const enabledDlc = computed(() => {
+    const enabled = new Set(dlcEntryUids.value);
+    return dlcGroups.value.filter((group) => group.uids.some((uid) => enabled.has(uid)));
+  });
+  const dlcChanged = computed(() => {
+    if (!dlcEntryUids.value) return false;
+    if (coreCatalogStatus.value !== 'loaded') return true;
+    const enabled = new Set(enabledDlc.value.map((group) => group.name));
+    return dlcGroups.value.some((group) => group.defaultEnabled !== enabled.has(group.name));
+  });
+
+  function dlcForCharacter(uid?: string) {
+    return uid ? dlcGroups.value.find((group) => group.uids.includes(uid)) : undefined;
+  }
+
+  /** 从同一份组选择同步原生角色和未迁移的条目，保留不属于 DLC 的勾选。 */
+  function applyDlc(names: ReadonlySet<string>) {
+    if (!dlcGroups.value.length) return;
+    const selected = resolveDlc(dlcGroups.value, names);
+    dlcEntryUids.value = dlcGroups.value
+      .filter((group) => selected.has(group.name))
+      .flatMap((group) => group.uids);
+    function sync(uid: string | undefined, set: Set<string>, id: string) {
+      const group = dlcForCharacter(uid);
+      if (!group) return;
+      if (selected.has(group.name)) set.add(id);
+      else set.delete(id);
+    }
+    for (const d of characterDefinitions.value)
+      sync(characterLoreEntryUid(d), enabledCharacterDefinitionIds.value, d.id);
+    for (const entry of characterEntries.value)
+      sync(entry.uid, enabledCharacterEntryUids.value, entry.uid);
+  }
+
+  function reconcileDlc() {
+    if (coreCatalogStatus.value !== 'loaded') return;
+    if (!dlcGroups.value.length) {
+      dlcEntryUids.value = undefined;
+      migrateDlcCharacters = false;
+      return;
+    }
+    const selected = new Set(
+      (dlcEntryUids.value === undefined
+        ? dlcGroups.value.filter((group) => group.defaultEnabled)
+        : enabledDlc.value
+      ).map((group) => group.name),
+    );
+    if (migrateDlcCharacters) {
+      const legacy = new Map(
+        characterEntries.value.map((entry) => [
+          entry.uid,
+          enabledCharacterEntryUids.value.has(entry.uid),
+        ]),
+      );
+      for (const d of characterDefinitions.value) {
+        const uid = characterLoreEntryUid(d);
+        if (uid) legacy.set(uid, enabledCharacterDefinitionIds.value.has(d.id));
+      }
+      for (const group of dlcGroups.value) {
+        if (group.uids.some((uid) => legacy.get(uid))) selected.add(group.name);
+        else if (group.uids.some((uid) => legacy.has(uid))) selected.delete(group.name);
+      }
+      migrateDlcCharacters = false;
+    }
+    applyDlc(selected);
+  }
+
+  async function toggleCharacterDlc(group: DlcGroup) {
+    const next = await toggleDlc(
+      dlcGroups.value,
+      new Set(enabledDlc.value.map((item) => item.name)),
+      group,
+    );
+    if (next) applyDlc(next);
+  }
+
   // ── P1-5: 第三条轴 —— 启用的工坊项目（项目级多选，D10/D12）──────────
   //
   // 工坊核心与内置核心互斥，附加项目可多选。楼层存档保留项目引用，
@@ -779,13 +872,16 @@ export const useCreateStore = defineStore('create', () => {
    * 核心的必选闸门（用户卡在这一步过不去），语义上也说不通 —— 两个命定核心同时
    * 生效，世界观直接打架。
    */
+  const availableProjects = computed(() =>
+    workshopOptions.value.filter((o) => !turnCardEnabled || o.entryUids.length || o.hasRules),
+  );
   const workshopSystemOptions = computed(() =>
-    workshopOptions.value.filter((o) => o.tags.includes('系统')),
+    availableProjects.value.filter((o) => o.tags.includes('系统')),
   );
 
   /** 其余工坊项目（角色/事件/扩展…）—— 附加内容，多选 */
   const workshopExtraOptions = computed(() =>
-    workshopOptions.value.filter((o) => !o.tags.includes('系统')),
+    availableProjects.value.filter((o) => !o.tags.includes('系统')),
   );
 
   /**
@@ -819,6 +915,32 @@ export const useCreateStore = defineStore('create', () => {
     enabledWorkshopProjectIds.value = next;
   }
 
+  /** 只刷新已安装项目，不重新载入创角表单。以工坊事务成功后的本地目录为准。 */
+  function refreshWorkshopOptions(books?: WorldBook[]) {
+    const ws = useWorkshopStore();
+    if (!books && (!ws.ready || coreCatalogStatus.value !== 'loaded')) return;
+    workshopOptions.value = buildWorkshopEnableOptions(
+      ws.projects,
+      books ??
+        filterNsfwBooks(
+          useWorldBookStore().books.filter((book) => book.partition === 'creative_workshop'),
+          nsfwEnabled(),
+        ),
+      useBeautifierStore().userRules,
+    );
+    pruneWorkshopExtras();
+    pruneUnresolvedCoreSelection();
+  }
+
+  function pruneWorkshopExtras() {
+    // 更新可能改变「系统」标签。已卸载或转成核心的项目不能继续占用附加项目槽。
+    const extras = new Set(workshopExtraOptions.value.map((option) => option.projectId));
+    const selected = [...enabledWorkshopProjectIds.value].filter((id) => extras.has(id));
+    if (selected.length !== enabledWorkshopProjectIds.value.size) {
+      enabledWorkshopProjectIds.value = new Set(selected);
+    }
+  }
+
   /** 本机原卡可能与占位版共用浏览器库，同 id 的内置书只在本次读取中替换。 */
   async function loadCreationBooks(): Promise<WorldBook[]> {
     const wb = useWorldBookStore();
@@ -827,8 +949,7 @@ export const useCreateStore = defineStore('create', () => {
     if (pack) return wb.books.length ? wb.books : [...(pack.worldBooks ?? [])];
     if (isProtectedContentInstalled()) throw new Error('请先解锁内容包');
     if (turnSource !== 'pinned') return loadWorldBooksWithFallback(wb.books);
-    const local = await loadBuiltInWorldBooks();
-    if (!local.length) throw new Error('本机原卡的世界书加载失败，请重试');
+    const local = await loadPinnedCreationBooks();
     return [
       ...local,
       ...wb.books.filter((book) => !book.builtIn || book.partition === 'creative_workshop'),
@@ -845,6 +966,7 @@ export const useCreateStore = defineStore('create', () => {
       // 角色候选要看原书判断「链接到整条露骨人设条目」；列表展示用开关投影后的书
       characterDefinitions.value = availableCharacterDefinitions(rawBooks, turnCardEnabled);
       const books = filterNsfwBooks(rawBooks, nsfwEnabled());
+      dlcGroups.value = turnCardEnabled ? collectDlcGroups(books) : [];
       const linked = new Set(characterDefinitions.value.map(characterLoreEntryUid));
       migrateCharacterSelections();
       systemCoreEntries.value = books
@@ -864,11 +986,7 @@ export const useCreateStore = defineStore('create', () => {
       // P1-5: 工坊项目走自己的项目级列表（未安装的不出现）
       const ws = useWorkshopStore();
       await ws.init();
-      workshopOptions.value = buildWorkshopEnableOptions(
-        ws.projects,
-        books,
-        useBeautifierStore().userRules,
-      );
+      refreshWorkshopOptions(books);
       creationEntries.clear();
       for (const book of books) {
         for (const entry of book.entries) {
@@ -879,6 +997,7 @@ export const useCreateStore = defineStore('create', () => {
       // 名单到了才能判断预设/草稿里的核心与角色 id 是否仍有效
       pruneUnresolvedCoreSelection();
       pruneUnresolvedCharacterSelections();
+      reconcileDlc();
     } catch (err) {
       // 加载失败要让命定核心步骤显示错误 + 重试，而不是永远停在「正在加载」
       console.warn('[create-store] 世界书条目加载失败:', err);
@@ -886,6 +1005,7 @@ export const useCreateStore = defineStore('create', () => {
       systemCoreEntries.value = [];
       characterEntries.value = [];
       characterDefinitions.value = [];
+      dlcGroups.value = [];
       workshopOptions.value = [];
       coreCatalogStatus.value = 'failed';
     }
@@ -991,6 +1111,9 @@ export const useCreateStore = defineStore('create', () => {
   }
 
   function toggleCharacterDefinition(id: string) {
+    const definition = characterDefinitions.value.find((item) => item.id === id);
+    const group = definition && dlcForCharacter(characterLoreEntryUid(definition));
+    if (group) return toggleCharacterDlc(group);
     const next = new Set(enabledCharacterDefinitionIds.value);
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -999,6 +1122,8 @@ export const useCreateStore = defineStore('create', () => {
 
   /** toggle 勾选旧资料条目 */
   function toggleCharacterEntry(uid: string) {
+    const group = dlcForCharacter(uid);
+    if (group) return toggleCharacterDlc(group);
     const next = new Set(enabledCharacterEntryUids.value);
     if (next.has(uid)) {
       next.delete(uid);
@@ -2497,6 +2622,7 @@ export const useCreateStore = defineStore('create', () => {
       characters,
       disabledCharacters,
       extraEntries,
+      dlcEntryUids: dlcEntryUids.value,
     };
     // 目录、章节和嵌套物品都可能含 Vue Proxy，不能直接交给 structuredClone / IndexedDB。
     return JSON.parse(JSON.stringify(result));
@@ -2609,6 +2735,9 @@ export const useCreateStore = defineStore('create', () => {
       difficulty.value !== null ||
       name.value.trim() !== '' ||
       persona.value.trim() !== '' ||
+      dlcChanged.value ||
+      enabledWorkshopProjectIds.value.size > 0 ||
+      openingPromptDraft.value !== null ||
       usedBP.value > 0 ||
       selectedSystemCoreEntryUid.value !== null ||
       selectedWorkshopCoreProjectId.value !== null ||
@@ -2683,6 +2812,7 @@ export const useCreateStore = defineStore('create', () => {
       systemCoreEntryUid: selectedSystemCoreEntryUid.value,
       workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
       enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
+      dlcEntryUids: dlcEntryUids.value,
       enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
       enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
       plot: {
@@ -2864,6 +2994,14 @@ export const useCreateStore = defineStore('create', () => {
     enabledWorkshopProjectIds.value = new Set(strArray(d.enabledWorkshopProjectIds));
     enabledCharacterEntryUids.value = new Set(strArray(d.enabledCharacterEntryUids));
     enabledCharacterDefinitionIds.value = new Set(strArray(d.enabledCharacterDefinitionIds));
+    dlcEntryUids.value =
+      turnCardEnabled && Array.isArray(d.dlcEntryUids) ? strArray(d.dlcEntryUids) : undefined;
+    migrateDlcCharacters = dlcEntryUids.value === undefined;
+    if (coreCatalogStatus.value === 'loaded') {
+      migrateCharacterSelections();
+      pruneUnresolvedCharacterSelections();
+      reconcileDlc();
+    }
 
     const pl = asRecord(d.plot);
     if (pl.mode === 'off' || pl.mode === 'side' || pl.mode === 'main') plotMode.value = pl.mode;
@@ -2919,7 +3057,10 @@ export const useCreateStore = defineStore('create', () => {
       openingPromptDraftBase.value = null;
     }
 
-    const step = int(d.currentStep, 0, 0, lastStep);
+    const step =
+      d.currentStep === attributeStep
+        ? attributeStep
+        : int(d.currentStep, stepOrder[0], 0, lastStep);
     currentStep.value = creationStepDisabled(step) ? step - 1 : step;
   }
 
@@ -3042,6 +3183,7 @@ export const useCreateStore = defineStore('create', () => {
       // 工坊命定核心与扩展勾选：此前漏存，保存预设后再加载就丢了这两项
       workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
       enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
+      dlcEntryUids: dlcEntryUids.value?.slice(),
       enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
       enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
       persona: persona.value,
@@ -3130,7 +3272,7 @@ export const useCreateStore = defineStore('create', () => {
     }
     persona.value = str(data.persona, '');
     if (!full) {
-      if (!attributesFullyAllocated.value && currentStep.value > 1) currentStep.value = 1;
+      returnToAttributesIfNeeded();
       return levelClamped ? presetLevel : null;
     }
 
@@ -3163,6 +3305,7 @@ export const useCreateStore = defineStore('create', () => {
       enabledWorkshopProjectIds.value = new Set(
         data.enabledWorkshopProjectIds.filter((id): id is string => typeof id === 'string'),
       );
+      if (turnCardEnabled && coreCatalogStatus.value === 'loaded') pruneWorkshopExtras();
     }
     if (Array.isArray(data.enabledCharacterEntryUids)) {
       enabledCharacterEntryUids.value = new Set(
@@ -3176,6 +3319,11 @@ export const useCreateStore = defineStore('create', () => {
     );
     migrateCharacterSelections();
     pruneUnresolvedCharacterSelections();
+    if (turnCardEnabled) {
+      migrateDlcCharacters = !Array.isArray(data.dlcEntryUids);
+      if (Array.isArray(data.dlcEntryUids)) dlcEntryUids.value = strArray(data.dlcEntryUids);
+      reconcileDlc();
+    }
     if (data.plotSettings) {
       plotMode.value = data.plotSettings.mode;
       plotTabooContent.value = data.plotSettings.tabooContent ?? '';
@@ -3213,8 +3361,16 @@ export const useCreateStore = defineStore('create', () => {
     }
 
     // 预设入口在全部步骤都可用；晚加载的旧预设若没有完整分配属性，立即返回基础信息页。
-    if (!attributesFullyAllocated.value && currentStep.value > 1) currentStep.value = 1;
+    returnToAttributesIfNeeded();
     return levelClamped ? presetLevel : null;
+  }
+
+  function returnToAttributesIfNeeded() {
+    if (
+      !attributesFullyAllocated.value &&
+      stepOrder.indexOf(currentStep.value) > stepOrder.indexOf(attributeStep)
+    )
+      currentStep.value = attributeStep;
   }
 
   // ═══════════════════════════════════════════════════════
@@ -3225,7 +3381,7 @@ export const useCreateStore = defineStore('create', () => {
     draftId.value = newDraftId();
     restoredCatalogSelectionsPending = false;
     restoredBackgroundPending = false;
-    currentStep.value = 0;
+    currentStep.value = stepOrder[0];
     difficulty.value = null;
     reincarnationPoints.value = 1000;
     name.value = '';
@@ -3285,6 +3441,9 @@ export const useCreateStore = defineStore('create', () => {
     selectedWorkshopCoreProjectId.value = null;
     enabledCharacterEntryUids.value = new Set();
     enabledCharacterDefinitionIds.value = new Set();
+    dlcGroups.value = [];
+    dlcEntryUids.value = undefined;
+    migrateDlcCharacters = false;
     enabledWorkshopProjectIds.value = new Set();
     creationEntries.clear();
     systemCoreEntries.value = [];
@@ -3406,6 +3565,10 @@ export const useCreateStore = defineStore('create', () => {
     systemCoreEntries,
     characterEntries,
     characterDefinitions,
+    dlcGroups,
+    enabledDlc,
+    applyDlc,
+    dlcForCharacter,
     enabledCharacterDefinitionIds,
     toggleCharacterDefinition,
     selectedSystemCoreEntryUid,
@@ -3422,6 +3585,7 @@ export const useCreateStore = defineStore('create', () => {
     buildEnabledWorldBookEntries,
     // P1-5: 工坊项目启用轴（项目级多选）
     workshopOptions,
+    refreshWorkshopOptions,
     enabledWorkshopProjectIds,
     toggleWorkshopProject,
     // 选择 (→ 开场提示词)

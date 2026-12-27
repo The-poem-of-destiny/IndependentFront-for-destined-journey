@@ -20,6 +20,8 @@ import type { WorkshopProject } from '@engine/types/types';
 import type { InstallConflict, InstallPlan } from '@engine/workshop/workshop-types';
 import type { WorkshopUpdateDiff } from '@engine/workshop/workshop-diff';
 import WorkshopPage from '../../../../src/ui/components/workshop/WorkshopPage.vue';
+import CreateWorkshopDialog from '../../../../src/ui/components/create/CreateWorkshopDialog.vue';
+import { useCreateStore } from '../../../../src/ui/stores/create-store';
 import {
   fetchProject,
   listMyProjects,
@@ -234,6 +236,58 @@ function findBodyButton(text: string): HTMLButtonElement | undefined {
     b.textContent?.includes(text),
   ) as HTMLButtonElement | undefined;
 }
+
+describe('创角中的工坊', () => {
+  it('嵌入原页，设为核心与附加启用只写草稿，确认卸载时立即清理对应选择', async () => {
+    const draft = useCreateStore();
+    draft.coreCatalogStatus = 'loaded';
+    draft.name = '草稿名';
+    const projects = [makeProject(), makeProject({ id: 'p2', name: '风物志', tags: ['补充'] })];
+    state.projects = projects;
+    draft.refreshWorkshopOptions(
+      projects.map((project) => ({
+        id: 'workshop:' + project.id,
+        name: project.name,
+        partition: 'creative_workshop',
+        description: '',
+        builtIn: false,
+        entries: makePlan().entries.map((entry) => ({
+          ...entry,
+          uid: entry.uid.replace('p1:', project.id + ':'),
+        })),
+      })),
+    );
+    draft.selectSystemCoreEntry('local:system_core/book');
+    const wrapper = mount(CreateWorkshopDialog, { attachTo: document.body });
+    try {
+      await flushPromises();
+      expect(document.querySelector('.wk-topbar')).toBeNull();
+      expect(findBodyButton('浏览工坊')).toBeTruthy();
+      findBodyButton('设为核心')!.click();
+      findBodyButton('新档启用')!.click();
+      await flushPromises();
+      expect(draft.selectedWorkshopCoreProjectId).toBe('p1');
+      expect(draft.selectedSystemCoreEntryUid).toBeNull();
+      expect([...draft.enabledWorkshopProjectIds]).toEqual(['p2']);
+      h.fns.uninstall.mockImplementationOnce(async () => {
+        state.projects = projects.slice(1);
+        return true;
+      });
+      findBodyButton('卸载')!.click();
+      await flushPromises();
+      expect(draft.selectedWorkshopCoreProjectId).toBe('p1');
+      document.querySelector<HTMLButtonElement>('.modal-footer .btn-danger')!.click();
+      await flushPromises();
+      expect(draft.selectedWorkshopCoreProjectId).toBeNull();
+      expect([...draft.enabledWorkshopProjectIds]).toEqual(['p2']);
+      findBodyButton('返回建档')!.click();
+      expect(wrapper.emitted('close')).toHaveLength(1);
+      expect(draft.name).toBe('草稿名');
+    } finally {
+      wrapper.unmount();
+    }
+  });
+});
 
 describe('WorkshopPage — 未配置社区源（D41）', () => {
   beforeEach(() => setWorkshopConfig({ apiBase: '', loginHint: '' }));

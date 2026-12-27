@@ -1,19 +1,45 @@
 <script setup lang="ts">
-import { useNsfwText } from '../../composables/useNsfwText';
 import { computed, nextTick, ref } from 'vue';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { turnCardEnabled } from '../../lib/turn-route';
 import { useCreateStore } from '../../stores/create-store';
-import WorkshopEnableList from '../shared/WorkshopEnableList.vue';
 import AppButton from '../shared/AppButton.vue';
-const nsfw = useNsfwText();
+import WorkshopEnableList from '../shared/WorkshopEnableList.vue';
+import CreateCoreCrest from './CreateCoreCrest.vue';
 
+const emit = defineEmits<{ 'open-workshop': []; 'open-dlc': [] }>();
 const store = useCreateStore();
-
-/** 展开/折叠的条目 uid */
+const nsfw = useNsfwText();
+const showAll = ref(false);
 const expandedUid = ref<string | null>(null);
+const dlcSummary = computed(() =>
+  ['角色', '事件', '扩展']
+    .map((type) => `${type} ${store.enabledDlc.filter((g) => g.type === type).length}`)
+    .join('　·　'),
+);
 
-function toggleExpand(uid: string) {
-  expandedUid.value = expandedUid.value === uid ? null : uid;
+// 只处理展示副本。原始条目名、文本和标识仍由建档逻辑原样使用。
+function summary(content: string): string {
+  const clean = nsfw(content)
+    .replace(/<%[\s\S]*?(?:%>|$)/g, '')
+    .replace(/<user>/gi, '你')
+    .replace(/<[^>]+>|\{\{[^}]+\}\}/g, '')
+    .trim();
+  const description = clean.match(/(?:^|\n)\s*定义[：:]\s*([^\n]+)/)?.[1] ?? clean;
+  const text = description.replace(/\s+/g, ' ').trim();
+  return text.length > 400 ? text.slice(0, 400) + '…' : text;
 }
+
+const visibleEntries = computed(() =>
+  store.systemCoreEntries.flatMap((entry, index) => {
+    if (!showAll.value && index >= 6 && entry.uid !== store.selectedSystemCoreEntryUid) return [];
+    const author = entry.name.match(/[（(]([^()（）]+)[）)]$/)?.[1];
+    const title = entry.name.replace(/^命定系统[-－]/, '').replace(/[（(][^()（）]+[）)]$/, '');
+    return [
+      { uid: entry.uid, index, title: title || entry.name, author, text: summary(entry.content) },
+    ];
+  }),
+);
 
 // ── C-19：命定核心单选组的键盘可达性（radiogroup + roving tabindex） ──
 const groupEl = ref<HTMLElement | null>(null);
@@ -23,7 +49,7 @@ const workshopKey = (projectId: string) => `w:${projectId}`;
 
 /** 组内全部候选，顺序与渲染顺序一致（内置在前、工坊在后） */
 const radioKeys = computed(() => [
-  ...store.systemCoreEntries.map((e) => builtinKey(e.uid)),
+  ...visibleEntries.value.map((e) => builtinKey(e.uid)),
   ...store.workshopSystemOptions.map((o) => workshopKey(o.projectId)),
 ]);
 
@@ -84,469 +110,469 @@ function onRadioKeydown(event: KeyboardEvent, key: string) {
   selectByKey(target);
   void nextTick(() => focusKey(target));
 }
-
-/** 提取条目内容的纯文本摘要（去掉 HTML/EJS 标签） */
-function summary(content: string, maxLen = 200): string {
-  // 先按露骨内容开关过滤：下面那步剥 HTML 标签会把 <nsfw> 标记剥掉、留下被包裹的内容
-  const cleaned = nsfw(content)
-    .replace(/<[^>]+>/g, '')
-    .replace(/\{\{[^}]+\}\}/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) + '…' : cleaned;
-}
 </script>
-
 <template>
   <section class="step-core">
-    <h2 class="step-title">命定核心与工坊内容</h2>
-    <p class="step-desc">
-      <b>命定核心</b>只能选一枚 —— 内置的与工坊标了「系统」的项目在同一份名单里挑。
-      其余<b>工坊项目</b>是附加内容，可以勾多个。
+    <button
+      v-if="turnCardEnabled"
+      class="world-card"
+      type="button"
+      :disabled="!store.dlcGroups.length"
+      @click="emit('open-dlc')"
+    >
+      <span class="world-seal" aria-hidden="true"><i class="fa-solid fa-layer-group" /></span>
+      <span class="world-label"
+        ><b>DLC 选择</b>
+        <small v-if="store.dlcGroups.length">{{ dlcSummary }}</small>
+        <small v-else>{{
+          store.coreCatalogStatus === 'loaded' ? '当前内容没有可选 DLC' : '目录未就绪'
+        }}</small>
+      </span>
+      <span v-if="store.dlcGroups.length" class="tally"
+        ><strong>{{ store.enabledDlc.length }}</strong> / {{ store.dlcGroups.length }} 组</span
+      >
+      <i class="fa-solid fa-angle-right" aria-hidden="true" />
+    </button>
+
+    <header class="subheading">
+      <h3 class="axis-label">
+        命定核心 <span class="axis-badge">单选 · {{ store.coreRequired ? '必选' : '可跳过' }}</span>
+      </h3>
+      <button
+        v-if="store.systemCoreEntries.length > 6"
+        type="button"
+        class="quiet list-toggle"
+        :aria-expanded="showAll"
+        @click="showAll = !showAll"
+      >
+        {{ showAll ? '收起列表' : `全部 ${store.systemCoreEntries.length} 个核心` }}
+        <i
+          :class="['fa-solid', showAll ? 'fa-chevron-up' : 'fa-chevron-down']"
+          aria-hidden="true"
+        />
+      </button>
+    </header>
+    <p
+      v-if="store.coreCatalogStatus === 'idle' || store.coreCatalogStatus === 'loading'"
+      class="core-loading"
+      role="status"
+    >
+      正在加载命定核心…
+    </p>
+    <div
+      v-else-if="store.coreCatalogStatus === 'failed'"
+      class="core-loading core-failed"
+      role="alert"
+    >
+      <p>命定核心加载失败，请重试。</p>
+      <AppButton variant="secondary" size="sm" @click="store.loadWorldBookEntries()"
+        >重试</AppButton
+      >
+    </div>
+    <p v-else-if="store.coreCandidateCount === 0" class="core-loading core-empty">
+      当前内容包未提供命定核心，可直接进入下一步。
     </p>
 
-    <!-- ═══ 轴一：命定核心（单选） ═══ -->
-    <div class="axis">
-      <h3 class="axis-label">
-        <span class="axis-name">一 · 命定核心</span>
-        <span class="axis-badge badge-single">{{
-          store.coreRequired ? '单选 · 必选' : '单选 · 可跳过'
-        }}</span>
-      </h3>
-      <p class="axis-desc">
-        命定之灵是寄宿于你灵魂中的存在，它将伴随整个命运之旅，影响叙事风格和特殊机制。请慎重选择。
-      </p>
-
-      <!-- 名单加载三态：加载中 / 失败可重试 / 成功但内容未提供任何核心（豁免必选） -->
-      <div
-        v-if="store.coreCatalogStatus === 'idle' || store.coreCatalogStatus === 'loading'"
-        class="core-loading"
-        role="status"
-      >
-        正在加载命定核心列表…
-      </div>
-      <div v-else-if="store.coreCatalogStatus === 'failed'" class="core-loading core-failed">
-        <p role="alert">命定核心列表加载失败，暂时无法选择。</p>
-        <AppButton variant="secondary" size="sm" @click="store.loadWorldBookEntries()">
-          重试
-        </AppButton>
-      </div>
-      <div v-else-if="store.coreCandidateCount === 0" class="core-loading core-empty">
-        当前内容包未提供命定核心，可直接进入下一步。
-      </div>
-
-      <!-- 选中条目的详情卡片 -->
-      <div v-if="store.selectedSystemCoreEntry" class="selected-detail">
-        <div class="sd-header">
-          <span class="sd-dot" />
-          <h3>{{ store.selectedSystemCoreEntry.name }}</h3>
-          <button
-            class="sd-deselect"
-            title="取消选择"
-            @click="store.selectSystemCoreEntry(null as any)"
-          >
-            ✕
-          </button>
-        </div>
-        <div class="sd-desc">{{ summary(store.selectedSystemCoreEntry.content, 500) }}</div>
-      </div>
-
-      <!-- 紧凑单选列表（始终显示所有条目） -->
-      <!-- C-19：可聚焦的是 role="radio" 行本身，点击/回车/空格都挂在它上面；
-           整个名单是一个 radiogroup（内置与工坊核心共用一个单选槽），方向键在组内移动，
-           roving tabindex 保证 Tab 只停在一行上。 -->
-      <div ref="groupEl" class="core-list" role="radiogroup" aria-label="命定核心">
+    <div ref="groupEl" class="core-list" role="radiogroup" aria-label="命定核心">
+      <div v-if="visibleEntries.length" class="core-grid">
         <div
-          v-for="entry in store.systemCoreEntries"
+          v-for="entry in visibleEntries"
           :key="entry.uid"
-          class="core-row"
+          class="tile"
           :class="{ selected: store.selectedSystemCoreEntryUid === entry.uid }"
-          role="radio"
-          :aria-checked="store.selectedSystemCoreEntryUid === entry.uid ? 'true' : 'false'"
-          :tabindex="tabIndexFor(builtinKey(entry.uid))"
-          :data-core-key="builtinKey(entry.uid)"
-          @click="store.selectSystemCoreEntry(entry.uid)"
-          @keydown="onRadioKeydown($event, builtinKey(entry.uid))"
         >
-          <!-- 行主体：点击即选中（事件挂在外层 radio 上） -->
-          <div class="core-row-body">
-            <span
-              class="core-radio"
-              :class="{ checked: store.selectedSystemCoreEntryUid === entry.uid }"
-            />
-            <span class="core-name">{{ entry.name }}</span>
-          </div>
-
-          <!-- 展开/折叠按钮 -->
-          <button
-            class="core-chevron"
-            :class="{ expanded: expandedUid === entry.uid }"
-            aria-label="展开内容预览"
-            type="button"
-            @click.stop="toggleExpand(entry.uid)"
+          <div
+            class="core-row"
+            role="radio"
+            :aria-checked="store.selectedSystemCoreEntryUid === entry.uid"
+            :tabindex="tabIndexFor(builtinKey(entry.uid))"
+            :data-core-key="builtinKey(entry.uid)"
+            @click="store.selectSystemCoreEntry(entry.uid)"
+            @keydown="onRadioKeydown($event, builtinKey(entry.uid))"
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <path
-                d="M4 2l4 4-4 4"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <span class="crest"><CreateCoreCrest :index="entry.index" /></span>
+            <span class="core-row-body"
+              ><b>{{ entry.title }}</b
+              ><small>{{ entry.text || entry.author }}</small></span
+            >
+            <span class="core-radio" aria-hidden="true" />
+          </div>
+          <button
+            type="button"
+            class="core-chevron"
+            :aria-label="`预览${entry.title}`"
+            :aria-expanded="expandedUid === entry.uid"
+            @click="expandedUid = expandedUid === entry.uid ? null : entry.uid"
+          >
+            <i class="fa-solid fa-angle-down" aria-hidden="true" />
           </button>
-
-          <!-- 可展开的内容预览 -->
-          <div class="core-preview" :class="{ open: expandedUid === entry.uid }">
-            <div class="core-preview-inner">
-              {{ summary(entry.content, 400) }}
-            </div>
+          <div v-if="expandedUid === entry.uid" class="core-preview">
+            <b v-if="entry.author">{{ entry.author }}</b>
+            {{ entry.text || '暂无简介' }}
           </div>
         </div>
-
-        <!-- ═══ 工坊命定核心：与内置的**同一份名单、同一个单选槽** ═══
-             标了「系统」的工坊项目就是命定核心候选，不是附加内容。它们此前混在下方
-             多选区里，于是选中一个既过不了本步的必选闸门（按钮永远不亮），语义上
-             也说不通 —— 两个命定核心同时生效，设定直接打架。 -->
+      </div>
+      <header class="subheading">
+        <h3>工坊系统</h3>
+        <button class="quiet workshop-link" type="button" @click="emit('open-workshop')">
+          <i class="fa-solid fa-store" aria-hidden="true" /> 前往工坊
+          <i class="fa-solid fa-angle-right" aria-hidden="true" />
+        </button>
+      </header>
+      <div
+        v-for="opt in store.workshopSystemOptions"
+        :key="opt.projectId"
+        class="tile"
+        :class="{ selected: store.selectedWorkshopCoreProjectId === opt.projectId }"
+      >
         <div
-          v-for="opt in store.workshopSystemOptions"
-          :key="opt.projectId"
-          class="core-row core-row-workshop"
-          :class="{ selected: store.selectedWorkshopCoreProjectId === opt.projectId }"
           role="radio"
-          :aria-checked="store.selectedWorkshopCoreProjectId === opt.projectId ? 'true' : 'false'"
+          class="core-row core-row-workshop"
+          :aria-checked="store.selectedWorkshopCoreProjectId === opt.projectId"
           :tabindex="tabIndexFor(workshopKey(opt.projectId))"
           :data-core-key="workshopKey(opt.projectId)"
           @click="store.selectWorkshopCore(opt.projectId)"
           @keydown="onRadioKeydown($event, workshopKey(opt.projectId))"
         >
-          <div class="core-row-body">
-            <span
-              class="core-radio"
-              :class="{ checked: store.selectedWorkshopCoreProjectId === opt.projectId }"
-            />
-            <span class="core-name">{{ opt.name }}</span>
-            <span class="core-src">工坊 · {{ opt.authorName || '佚名' }}</span>
-          </div>
-          <div class="core-preview open">
-            <div class="core-preview-inner">
-              {{ opt.description || '作者未填写简介。' }}
-              <span v-if="opt.entryUids.length === 0" class="core-warn">
-                （这个项目没有世界书条目 —— 选它不会带来任何设定内容）
-              </span>
-            </div>
-          </div>
+          <span class="crest"><CreateCoreCrest :index="16" /></span>
+          <span class="core-row-body">
+            <b>{{ opt.name }}</b>
+            <small>工坊 · {{ opt.authorName || '佚名' }} · {{ opt.tags.join(' / ') }}</small>
+            <small>{{ opt.description || '作者未填写简介。' }}</small>
+            <small v-if="!opt.entryUids.length" class="core-warn">此项目没有世界书条目。</small>
+          </span>
+          <span class="core-radio" aria-hidden="true" />
         </div>
       </div>
+      <p
+        v-if="
+          !store.workshopSystemOptions.length &&
+          store.workshopExtraOptions.length &&
+          store.coreCatalogStatus === 'loaded'
+        "
+        class="empty-system"
+      >
+        尚未安装工坊系统
+      </p>
     </div>
 
-    <!-- ═══ 轴二：工坊项目（多选，D10/D12） ═══
-         刻意与命定核心同屏并列：一个工坊项目是 N 条条目，塞不进单个 uid 的单选槽；
-         项目可能自带自己的命定核心，与上方内置单选撞车 —— 不做冲突拦截（tags 是
-         上游自由文本，猜必误伤），而是把两边摆在同一屏，由用户对照标签与简介判断。 -->
-    <div class="axis">
-      <h3 class="axis-label">
-        <span class="axis-name">二 · 工坊项目</span>
-        <span class="axis-badge badge-multi">多选 · 可选</span>
-      </h3>
-      <p class="axis-desc">
-        勾选后，工坊内容随本存档启用。 标了「系统」的项目不在这里 ——
-        它们是命定核心候选，已并入上方单选名单。
-      </p>
-      <WorkshopEnableList
-        :options="store.workshopExtraOptions"
-        :selected="store.enabledWorkshopProjectIds"
-        empty-text="没有可作为附加内容的工坊项目 —— 可在首页「扩展管理 → 创意工坊」中安装"
-        @toggle="store.toggleWorkshopProject"
-      />
+    <div v-if="store.selectedSystemCoreEntry || store.selectedWorkshopCore" class="selected-detail">
+      <span
+        >已选 · {{ store.selectedSystemCoreEntry?.name || store.selectedWorkshopCore?.name }}</span
+      >
+      <button
+        type="button"
+        class="quiet"
+        @click="
+          store.selectedWorkshopCore
+            ? store.selectWorkshopCore(null)
+            : store.selectSystemCoreEntry(null)
+        "
+      >
+        取消选择
+      </button>
     </div>
+
+    <template v-if="store.workshopExtraOptions.length">
+      <header class="subheading">
+        <h3 class="axis-label">工坊项目 <span class="axis-badge">多选 · 可选</span></h3>
+      </header>
+    </template>
+    <WorkshopEnableList
+      v-if="
+        store.workshopExtraOptions.length ||
+        (!store.workshopSystemOptions.length && store.coreCatalogStatus === 'loaded')
+      "
+      :options="store.workshopExtraOptions"
+      :selected="store.enabledWorkshopProjectIds"
+      empty-text="尚未安装工坊项目"
+      @toggle="store.toggleWorkshopProject"
+    />
   </section>
 </template>
-
 <style scoped>
 .step-core {
-  max-width: 800px;
-  margin: 0 auto;
-}
-
-.step-title {
-  font-family: var(--theme-font-title, serif);
-  color: var(--theme-text-primary);
-  font-size: 1.3rem;
-  margin-bottom: var(--theme-spacing-xs);
-}
-
-.step-desc {
-  color: var(--theme-text-secondary);
-  font-size: 0.85rem;
-  line-height: 1.6;
-  margin-bottom: var(--theme-spacing-lg);
-}
-.step-desc b {
-  color: var(--theme-text-primary);
-  font-weight: 700;
-}
-
-/* ── 两条并列的轴（命定核心单选 / 工坊项目多选） ── */
-.axis + .axis {
-  margin-top: var(--theme-spacing-xl);
-  padding-top: var(--theme-spacing-lg);
-  border-top: 1px solid var(--theme-card-border);
-}
-
-/* Section 标题装饰线 — design.md §5.1 */
-.axis-label {
-  display: flex;
-  align-items: center;
-  gap: var(--theme-spacing-sm);
-  margin: 0 0 var(--theme-spacing-xs);
-  font-family: var(--theme-font-title, serif);
-  font-size: 0.95rem;
-  font-weight: 700;
+  --accent: var(--journey-accent, var(--theme-primary));
+  container-type: inline-size;
   color: var(--theme-text-primary);
 }
-.axis-label::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: linear-gradient(to right, var(--theme-card-border), transparent);
-}
-.axis-name {
-  flex-shrink: 0;
-}
-.axis-badge {
-  flex-shrink: 0;
-  padding: 1px var(--theme-spacing-sm);
-  border: 1px solid var(--theme-card-border);
+.world-card,
+.tile {
   border-radius: var(--theme-radius-sm);
-  background: var(--theme-surface-muted);
-  font-family: var(--theme-font-body, sans-serif);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  line-height: 1.6;
-  letter-spacing: 0.02em;
+  border: 1px solid var(--theme-card-border);
+  background: var(--theme-card-bg);
+  color: inherit;
+  box-shadow: var(--paper-stack);
+  transition:
+    border-color var(--theme-transition-fast),
+    background-color var(--theme-transition-fast);
 }
-/* 单选 / 多选用两种颜色区分，避免误以为是同一条轴 */
-.badge-single {
-  color: var(--theme-quality-epic);
-  border-color: color-mix(in srgb, var(--theme-quality-epic) 45%, var(--theme-card-border));
-  background: color-mix(in srgb, var(--theme-quality-epic) 8%, var(--theme-card-bg));
-}
-.badge-multi {
-  color: var(--theme-primary);
-  border-color: color-mix(in srgb, var(--theme-primary) 45%, var(--theme-card-border));
-  background: color-mix(in srgb, var(--theme-primary) 8%, var(--theme-card-bg));
-}
-
-.axis-desc {
-  color: var(--theme-text-secondary);
-  font-size: 0.8rem;
-  line-height: 1.5;
-  margin: 0 0 var(--theme-spacing-md);
-}
-
-.core-loading {
-  text-align: center;
-  padding: 2rem;
-  color: var(--theme-text-muted);
-  font-size: 0.875rem;
-}
-.core-failed {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--theme-spacing-sm);
-}
-.core-failed p {
-  margin: 0;
-  color: var(--theme-error);
-}
-
-/* ── 详情卡片 ── */
-.selected-detail {
-  margin-bottom: var(--theme-spacing-lg);
-  padding: var(--theme-spacing-md);
-  background: color-mix(in srgb, var(--theme-quality-epic) 6%, var(--theme-card-bg));
-  border: 1px solid color-mix(in srgb, var(--theme-quality-epic) 45%, var(--theme-card-border));
-  border-radius: var(--theme-radius-md);
-}
-.sd-header {
+.world-card {
   display: flex;
   align-items: center;
-  gap: var(--theme-spacing-sm);
-  margin-bottom: var(--theme-spacing-xs);
+  width: 100%;
+  gap: var(--theme-spacing-md);
+  min-height: 4.625rem;
+  padding: var(--theme-spacing-sm) var(--theme-spacing-lg);
+  text-align: left;
+  isolation: isolate;
+  position: relative;
+  background: color-mix(in srgb, var(--theme-primary) 10%, var(--theme-card-bg));
+  cursor: pointer;
 }
-.sd-dot {
-  width: var(--theme-spacing-sm);
-  height: var(--theme-spacing-sm);
-  border-radius: 50%;
-  background: var(--theme-quality-epic);
-  flex-shrink: 0;
+.world-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: var(--journey-banner, none);
+  background-size: cover;
+  background-position: center;
+  opacity: 0.28;
+  mask-image: linear-gradient(90deg, transparent 25%, black 60%, transparent 93%);
 }
-.sd-header h3 {
-  color: var(--theme-quality-epic);
-  margin: 0;
-  font-size: 0.95rem;
+.world-card:disabled {
+  cursor: default;
+}
+.world-seal {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin: 0 var(--theme-spacing-sm);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid var(--theme-card-border);
+  transform: rotate(45deg);
+  color: var(--accent);
+}
+.world-seal i {
+  transform: rotate(-45deg);
+}
+.world-label,
+.core-row-body {
+  display: grid;
+  gap: var(--theme-spacing-xs);
+  min-width: 0;
   flex: 1;
 }
-.sd-deselect {
-  background: none;
-  border: 1px solid var(--theme-card-border);
-  color: var(--theme-text-muted);
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  font-size: 0.75rem;
-  transition:
-    color var(--theme-transition-fast),
-    border-color var(--theme-transition-fast);
+.world-label b,
+.core-row-body b,
+.subheading h3,
+.tally strong {
+  font: 700 1.05rem/1.4 var(--theme-font-title);
 }
-.sd-deselect:hover {
-  color: var(--theme-text-primary);
-  border-color: var(--theme-text-muted);
-}
-.sd-desc {
-  font-size: 0.8rem;
-  color: var(--theme-text-secondary);
+.world-label small,
+.core-row-body small,
+.tally,
+.axis-badge,
+.core-preview {
+  font-size: 0.8125rem;
   line-height: 1.5;
-  margin: var(--theme-spacing-xs) 0 0;
+  color: var(--theme-text-secondary);
 }
-
-/* ── 列表容器 ── */
-/* 工坊来源的核心行：同一份名单，但标明出处 —— 社区内容与内置内容信任域不同 */
-.core-row-workshop .core-src {
-  margin-left: auto;
-  padding-left: var(--theme-spacing-sm);
-  font-size: 0.6875rem;
-  color: var(--theme-text-muted);
+.tally strong {
+  font-size: 1.625rem;
+  color: var(--accent);
+  margin-right: var(--theme-spacing-xs);
+}
+.tally {
   white-space: nowrap;
 }
-.core-warn {
-  color: var(--theme-warning);
-}
-
-.core-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--theme-spacing-xs);
-}
-
-/* ── 单行 ── */
-.core-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  padding: var(--theme-spacing-sm) var(--theme-spacing-md);
-  border: 1px solid var(--theme-card-border);
-  border-radius: var(--theme-radius-sm, 6px);
-  background: var(--theme-card-bg);
-  cursor: pointer;
-  transition: border-color 0.2s ease;
-}
-.core-row:focus-visible {
-  outline: 2px solid var(--theme-primary);
-  outline-offset: 2px;
-}
-.core-row:hover {
-  border-color: var(--theme-text-muted);
-}
-.core-row.selected {
-  border-color: var(--theme-quality-epic);
-  box-shadow: 0 0 0 1px var(--theme-quality-epic);
-}
-
-/* ── 行主体（radio + name） ── */
-.core-row-body {
+.subheading,
+.selected-detail {
   display: flex;
   align-items: center;
   gap: var(--theme-spacing-sm);
-  flex: 1;
-  min-width: 0;
-  cursor: pointer;
-  padding: var(--theme-spacing-xs) 0;
+  min-height: 2.5rem;
+  margin-top: var(--theme-spacing-sm);
 }
-
-/* ── 自定义 radio 圆圈 ── */
-.core-radio {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 2px solid var(--theme-text-muted);
-  flex-shrink: 0;
+.subheading h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-sm);
+  margin: 0;
+  flex: 1;
+}
+.subheading h3::before {
+  content: '◈';
+  font-size: 0.75rem;
+  color: var(--accent);
+}
+.subheading h3::after {
+  content: '';
+  height: 1px;
+  flex: 1;
+  background: linear-gradient(to right, var(--theme-card-border), transparent);
+}
+.axis-badge {
+  font-weight: 400;
+  font-size: 0.75rem;
+}
+.quiet,
+.core-chevron {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease;
-}
-.core-radio.checked {
-  border-color: var(--theme-quality-epic);
-  background-color: var(--theme-quality-epic);
-}
-.core-radio.checked::after {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--theme-card-bg);
-}
-
-.core-name {
-  font-weight: 700;
-  font-size: 0.95rem;
-  color: var(--theme-text-primary);
-  font-family: var(--theme-font-title, serif);
-}
-
-/* ── 展开/折叠按钮 ── */
-.core-chevron {
-  flex-shrink: 0;
-  background: none;
-  border: none;
+  gap: var(--theme-spacing-sm);
+  min-height: 2.25rem;
+  padding: 0 var(--theme-spacing-xs);
+  border: 0;
+  border-radius: var(--theme-radius-sm);
+  background: transparent;
+  color: var(--accent);
   cursor: pointer;
-  padding: var(--theme-spacing-xs);
-  color: var(--theme-text-muted);
-  transition:
-    transform 0.2s ease,
-    color 0.2s ease;
-  margin-top: 2px;
+  font-size: 0.8125rem;
+  transition: background-color var(--theme-transition-fast);
 }
+.quiet:hover,
 .core-chevron:hover {
-  color: var(--theme-text-primary);
+  background: var(--theme-surface-muted);
 }
-.core-chevron.expanded {
-  transform: rotate(90deg);
+.quiet i {
+  font-size: 0.7rem;
 }
-
-/* ── 可展开预览（grid-rows 展开，不动 max-height） ── */
-.core-preview {
-  width: 100%;
-  display: grid;
-  grid-template-rows: 0fr;
-  transition: grid-template-rows 0.25s ease;
-}
-.core-preview.open {
-  grid-template-rows: 1fr;
-}
-.core-preview-inner {
-  overflow: hidden;
-  min-height: 0;
-  font-size: 0.78rem;
+.core-loading,
+.empty-system {
+  padding: var(--theme-spacing-md);
+  margin: 0;
   color: var(--theme-text-secondary);
-  line-height: 1.6;
+  font-size: 0.875rem;
+  text-align: center;
 }
-.core-preview.open .core-preview-inner {
-  padding-top: var(--theme-spacing-sm);
+.empty-system {
+  font-style: italic;
+}
+.core-failed,
+.core-row-body .core-warn {
+  color: var(--theme-warning);
+}
+.core-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--theme-spacing-sm) var(--theme-spacing-md);
+  align-items: start;
+}
+.tile {
+  position: relative;
+  overflow-wrap: anywhere;
+}
+.tile + .tile:not(.core-grid > *) {
+  margin-top: var(--theme-spacing-sm);
+}
+.tile:hover,
+.world-card:enabled:hover,
+.tile:focus-within {
+  border-color: var(--accent);
+}
+.tile.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--theme-card-bg));
+}
+.core-row {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-md);
+  padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+  min-height: 5.25rem;
+  cursor: pointer;
+  border-radius: inherit;
+}
+.core-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.core-row-body b {
+  font-size: 1rem;
+}
+.core-grid .core-row-body small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.crest {
+  display: grid;
+  place-items: center;
+  width: 2.875rem;
+  height: 2.875rem;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--theme-card-border);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  outline: 1px solid var(--theme-card-border);
+  outline-offset: -4px;
+}
+.crest svg {
+  width: 70%;
+  height: 70%;
+}
+.core-radio {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  border: 1px solid var(--theme-card-border);
+  flex: none;
+}
+.selected .core-radio {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--accent) 45%, transparent 50%);
+}
+.core-chevron {
+  position: absolute;
+  width: 2.25rem;
+  right: 0.125rem;
+  bottom: 0;
+  font-size: 0.75rem;
+  color: var(--theme-text-secondary);
+}
+.core-chevron[aria-expanded='true'] i {
+  transform: rotate(180deg);
+}
+.core-preview {
   border-top: 1px solid var(--theme-card-border);
+  padding: var(--theme-spacing-md) 2.5rem var(--theme-spacing-md) var(--theme-spacing-md);
 }
-@media (prefers-reduced-motion: reduce) {
-  .core-preview {
-    transition: none;
+.core-preview b {
+  display: block;
+  margin-bottom: var(--theme-spacing-xs);
+}
+.selected-detail {
+  justify-content: space-between;
+  color: var(--theme-text-secondary);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.selected-detail .quiet {
+  flex: none;
+}
+.step-core :deep(.empty-tab) {
+  padding: var(--theme-spacing-md);
+  font-style: italic;
+}
+.step-core :deep(.wk-grid) {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+}
+@container (max-width:34rem) {
+  .core-grid {
+    grid-template-columns: 1fr;
+  }
+  .world-card {
+    padding-inline: var(--theme-spacing-md);
+    gap: var(--theme-spacing-sm);
+  }
+  .tally strong {
+    font-size: 1.2rem;
+  }
+}
+@container (max-width:24rem) {
+  .world-seal,
+  .axis-badge {
+    display: none;
+  }
+  .world-label small {
+    font-size: 0.6875rem;
+    white-space: nowrap;
   }
 }
 </style>

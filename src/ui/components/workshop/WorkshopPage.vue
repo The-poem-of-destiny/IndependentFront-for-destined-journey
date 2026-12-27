@@ -49,6 +49,8 @@ import {
   summarizeNoteGroups,
 } from './format';
 
+defineProps<{ embedded?: boolean }>();
+const emit = defineEmits<{ changed: []; busy: [value: boolean] }>();
 const ui = useUIStore();
 const workshop = useWorkshopStore();
 const social = useWorkshopSocialStore();
@@ -130,10 +132,12 @@ const busyAction = ref<BusyAction>('');
 function beginBusy(id: string, action: BusyAction): void {
   busyId.value = id;
   busyAction.value = action;
+  emit('busy', true);
 }
 
 function endBusy(): void {
   busyId.value = '';
+  emit('busy', false);
   busyAction.value = '';
 }
 
@@ -176,6 +180,7 @@ async function commit(prepared: WorkshopPrepared): Promise<void> {
   beginBusy(prepared.projectId, workshop.getProject(prepared.projectId) ? 'update' : 'install');
   try {
     const { project, plan } = await workshop.commitInstall(prepared);
+    emit('changed');
     const groups = groupWorkshopNotes(project.droppedNotes);
     const parts = [`世界书 ${plan.entries.length} 条`, `美化规则 ${plan.rules.length} 条`];
     const noteSummary = summarizeNoteGroups(groups);
@@ -293,6 +298,7 @@ async function confirmUninstall(): Promise<void> {
   beginBusy(target.id, 'uninstall');
   try {
     const ok = await workshop.uninstall(target.id);
+    emit('changed');
     announce(
       ok ? `「${target.name}」已卸载。` : `「${target.name}」不在库里，无需卸载。`,
       ok ? 'success' : 'info',
@@ -406,14 +412,14 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
 </script>
 
 <template>
-  <div class="workshop-page">
+  <div class="workshop-page" :class="{ embedded }">
     <!--
       ═══ 顶栏 ═══
       只留导航与标题。动作按钮曾经全挤在这一条右侧，窄屏下会折行把标题顶掉，
       而且「浏览工坊」这个主动作藏在页面最边角 —— 它其实是这一页的主要入口。
       2026-08-01 全部下沉进页面本体。
     -->
-    <header class="wk-topbar">
+    <header v-if="!embedded" class="wk-topbar">
       <!-- 工坊是扩展管理的子页面，返回时弹出一层历史，不把当前页重新压栈。 -->
       <AppButton variant="ghost" size="sm" @click="ui.back('extensions')">← 返回</AppButton>
       <h2 class="wk-title">创意工坊</h2>
@@ -437,7 +443,8 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
       <p v-else class="wk-intro">
         创意工坊的项目由社区投稿，未经本引擎审核。装上之后，它的世界书条目会进入
         <strong>创意工坊</strong> 分区（与内置内容彼此隔离），正则会进入「输出美化」规则库。
-        返回「扩展管理」可按存档启用项目。世界书作为文本资料使用，不执行其中的模板脚本。
+        <template v-if="!embedded">返回「扩展管理」可按存档启用项目。</template>
+        世界书作为文本资料使用，不执行其中的模板脚本。
       </p>
 
       <!--
@@ -510,7 +517,9 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
           @update="installFromNetwork"
           @check="checkUpdate"
           @uninstall="askUninstall"
-        />
+        >
+          <template #selection="{ project }"><slot name="selection" :project="project" /></template>
+        </WorkshopInstalledList>
       </section>
 
       <p class="sr-only" role="status" aria-live="polite">{{ liveMessage }}</p>
@@ -601,6 +610,18 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
   height: 100vh;
   height: 100dvh;
   background: var(--theme-window-bg);
+}
+.workshop-page.embedded {
+  height: auto;
+  background: transparent;
+}
+.embedded .wk-main {
+  overflow: visible;
+  padding: 0;
+  gap: var(--theme-spacing-md);
+}
+.embedded .wk-actionbar {
+  margin-bottom: 0;
 }
 
 /* ── 顶栏 ── */
