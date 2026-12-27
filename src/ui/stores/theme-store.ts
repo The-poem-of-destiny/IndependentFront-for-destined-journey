@@ -6,6 +6,8 @@ export interface ThemeDefinition {
   name: string;
   nameZh: string;
   type: 'warm' | 'dark' | 'light';
+  /** 有场景联动的主题在外观设置中优先展示这条说明。 */
+  description?: string;
 }
 
 export const THEME_LIST: ThemeDefinition[] = [
@@ -68,6 +70,13 @@ export const THEME_LIST: ThemeDefinition[] = [
     name: 'Abyssal Cathedral',
     nameZh: '深海圣堂',
     type: 'dark',
+  },
+  {
+    id: 'wanxiang',
+    name: 'Dynamic',
+    nameZh: '动态',
+    type: 'dark',
+    description: '随游戏内的地点、时间和天气变化',
   },
 ];
 

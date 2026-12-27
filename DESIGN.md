@@ -151,6 +151,7 @@ not a theme; it also carries the `:root` default, which is the same palette as `
 | Bronze Mechanism / 古铜机巧      | `bronze`          | `src/ui/themes/bronze.css`      |
 | Nocturne Sakura / 夜樱漆匣       | `sakura`          | `src/ui/themes/sakura.css`      |
 | Abyssal Cathedral / 深海圣堂     | `ocean`           | `src/ui/themes/ocean.css`       |
+| Dynamic / 动态                   | `wanxiang`        | `src/ui/themes/wanxiang.css`    |
 
 ## Theme-specific decisions
 

@@ -41,6 +41,11 @@
 </template>
 
 <style scoped>
+/* 「动态」主题按当前楼层在两栏内单独绘制天色和天气，战斗暗角仍共用。 */
+:root[data-fx='on'][data-theme='wanxiang'] .fx-atmosphere {
+  display: none;
+}
+
 /*
  * 根：从 fx-core.css 的「垫底」(z -1) 拉到内容之上。特异度 0,5,1 稳压 fx-core 的 0,4,1。
  * 原因见文件头：侧栏底色不透明，垫底的染色根本看不见。

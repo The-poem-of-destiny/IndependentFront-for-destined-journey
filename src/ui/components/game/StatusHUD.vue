@@ -8,12 +8,15 @@ const emit = defineEmits<{ toolClick: [id: string] }>();
 
 <template>
   <aside class="status-hud">
+    <slot />
     <StatusOverview
       :turn-floor="turnFloor"
       :turn-busy="turnBusy"
       :turn-user="turnUser"
       @tool-click="emit('toolClick', $event)"
-    />
+    >
+      <template v-if="$slots.emblem" #emblem><slot name="emblem" /></template>
+    </StatusOverview>
   </aside>
 </template>
 

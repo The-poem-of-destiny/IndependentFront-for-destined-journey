@@ -516,9 +516,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   └── quality-colors.ts
 │
 ├── themes/                          ← 🔴 主题 CSS **住在这里，不在 lib/**：
-│                                       variables.css + 10 主题
+│                                       variables.css + 11 主题（2026-12-26 实测）
 │                                       （parchment/obsidian/crimson/indigo/bronze/sakura/
-│                                       ivory/misty-lilac/forest/ocean），由 main.ts 逐个 import
+│                                       ivory/misty-lilac/forest/ocean/wanxiang），由 main.ts 逐个 import
 │
 ├── stores/
 │   ├── theme-store.ts / ui-store.ts / create-store.ts
@@ -1244,6 +1244,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                                  切换活动存档时不重挂 GamePage，也不调用旧库的 loadSaves
 │   │   │                               🔴 帮助说明里的键位与交互**逐条对着代码写**（改键位时两处一起改）
 │   │   ├── MapPanel.vue / TopBar.vue / SideToolbar.vue / ScenePanel.vue / ChatFlow.vue / InputBar.vue
+│   │   ├── SceneAssetList.vue / SceneAssetIndex.vue ← 「世界」旁的资产页签，按当前楼层展示、搜索和筛选主角资产
+│   │   ├── SceneAssetDetail.vue / SceneAssetEditor.vue ← 查看和编辑主资产、内部资产
+│   │   │                               lib/turn-overview.ts 提取可显示字段，lib/scene-asset-edit.ts 通过楼层编辑写入改动
 │   │   │                               [游戏菜单 2026-09-13] TopBar 只剩存档名 + 轮数 + 那颗入口按钮
 │   │   │                               （只 `emit('openMenu')`，**不 import ui-store** —— 有 `?raw`
 │   │   │                                  源码断言钉着）；SideToolbar 10 项工具（debug 仍要开发者模式），
@@ -1341,6 +1344,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               （MAP-03），「设为当前位置」先确认「旧 → 新」（MAP-02）；
 │   │   │                               InputBar 回车忽略 `isComposing` / keyCode 229（GAME-11）
 │   │   ├── StatusHUD.vue / StatusOverview.vue / ItemsPanel.vue / CharacterListPanel.vue
+│   │   ├── WanxiangScenery.vue / WanxiangEmblem.vue ← 「动态」主题侧景与纹章，场景由 composables/useWanxiang.ts 提供
 │   │   ├── CharacterViewerModal.vue ← 非玩家角色的**通栏档案**（左画像 + 右信息面 6 页签：
 │   │   │                               档案/状态/装备/技能/背包/相册）。入口是场景栏「在场」那一行
 │   │   │                               📌 2026-11-14（CHR-01）：不再是唯一入口 —— 角色列表弹窗
@@ -1612,6 +1616,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   ├── FxThemeAmbient.vue       ← 主题氛围（ocean 焦散 / misty-lilac 极光 / forest 凝露 / ivory 金线），
 │   │   │                               只住左右侧条与顶带，绝不垫在正文阅读栏背后
 │   │   ├── FxAtmosphere.vue         ← 时段 / 天气染色（`.game-page-layout` 内 z 2，侧栏不透明）+ 战斗暗角
+│   │   ├── FxWanxiangWeather.vue / wanxiang-weather.ts ← 「动态」主题的两侧天气，共用 fx-ticker
 │   │   │                               （Teleport 到 body，z 1002）与接缝 `border-color` 一次性过渡
 │   │   └── FxTurnOrnament.vue       ← 顶栏轮数旁纹饰（TopBar 挂）：obsidian 刻度环 600s 一圈 + 指针每回合 6°；
 │   │                                   bronze 擒纵轮每回合一齿。挂载不动画
@@ -1689,7 +1694,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 | 📚 世界书      | **早已不是占位**：书列表 + 导入/新建/删除/恢复（`WorldBookSection.vue`，约 368 行）+ 条目编辑器（`WorldBookEditor.vue`，约 909 行：条目 CRUD / 关键词 / 插入位置与深度 / 触发策略 / EJS 正文）。数据在 Dexie（工坊 P0 起 `settings.worldBooks` 已不存在） |
 | 📖 剧情系统    | 8 种剧情偏向、模式/年份/难度/外部NPC/自定义偏好、大纲预览                                                                                                                                                                                                 |
 | 🧠 记忆 & 缓存 | 显式 LLM/Embedding 召回模式、Embedding 与可选 Reranker 绑定、候选数/最终召回数、压缩阈值（📌 2026-11-12：未接入运行流程，控件已禁用并标「暂未接入」）/快照上限/缓存策略                                                                                   |
-| 🎨 外观主题    | 10 主题网格、字体风格、字体大小、悬停延迟、减少动态效果；📌 2026-11-16（实验分支）+「界面特效」开关（`visualEffects`，默认开）                                                                                                                            |
+| 🎨 外观主题    | 按 `THEME_LIST` 展示主题网格、字体风格、字体大小、悬停延迟、减少动态效果；📌 2026-11-16（实验分支）+「界面特效」开关（`visualEffects`，默认开）                                                                                                           |
 | 💬 消息显示    | 系统通知开关 + 7 种事件类型过滤；📌 2026-11-23 +「行动面板样式」下拉框（`actionPanelStyle`，五选一，缺省对决条）                                                                                                                                          |
 | ✨ 输出美化    | 预设规则库 (22条) + auto-enable 绑定 + 三段式 UI + CRUD                                                                                                                                                                                                   |
 | 🎵 音频        | 混音台 + 播放列表 + 音轨库（音乐文件夹条/上传/搜索/场景配乐开关）                                                                                                                                                                                         |

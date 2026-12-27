@@ -9,7 +9,7 @@ type SealShape = 'square' | 'wax' | 'star';
  * 主题 → 印记形制的**唯一一张表**。
  * - 朱文方印：纸墨、漆器、圣物匣一路（parchment / indigo / sakura / crimson）
  * - 火漆圆封：金属、织锦、林野一路（bronze / ivory / forest）
- * - 星芒符印：夜空、深海、雾紫一路（obsidian / ocean / misty-lilac）
+ * - 星芒符印：夜空、深海、雾紫与「动态」（obsidian / ocean / misty-lilac / wanxiang）
  * 表外的主题落到方印。
  */
 const SEAL_SHAPE_BY_THEME: Readonly<Record<string, SealShape>> = Object.freeze({
@@ -23,6 +23,7 @@ const SEAL_SHAPE_BY_THEME: Readonly<Record<string, SealShape>> = Object.freeze({
   obsidian: 'star',
   ocean: 'star',
   'misty-lilac': 'star',
+  wanxiang: 'star',
 });
 
 function sealShapeFor(theme: string | null | undefined): SealShape {

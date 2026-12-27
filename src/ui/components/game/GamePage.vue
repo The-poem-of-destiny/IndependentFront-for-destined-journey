@@ -9,6 +9,9 @@ import TurnChoices from './TurnChoices.vue';
 import { useGameStore } from '../../stores/game-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useFloorSurface } from '../../lib/use-floor-surface';
+import { useWanxiang } from '../../composables/useWanxiang';
+import WanxiangScenery from './WanxiangScenery.vue';
+import WanxiangEmblem from './WanxiangEmblem.vue';
 import TopBar from './TopBar.vue';
 import SideToolbar from './SideToolbar.vue';
 import ChatFlow from './ChatFlow.vue';
@@ -57,7 +60,8 @@ function showStory() {
 
 const session = useTurnControls(chatFlowRef, showStory);
 const turn = proxyRefs(session);
-const { floor, music: showMiniPlayer } = useFloorSurface(session);
+const { floor, scene, music: showMiniPlayer } = useFloorSurface(session);
+const { wanxiang, atlas } = useWanxiang(scene, floor);
 const menuOpen = ref(false);
 const surveyOpen = ref(false);
 /**
@@ -201,7 +205,13 @@ function onModalOpenChange(open: boolean) {
 </script>
 
 <template>
-  <div class="game-page-layout">
+  <div
+    class="game-page-layout"
+    :style="wanxiang?.style"
+    :data-wanxiang-land="wanxiang?.land"
+    :data-wanxiang-paper="wanxiang?.paper"
+    :data-wanxiang-weather="wanxiang?.weather"
+  >
     <!-- 界面特效（闸门关时整段不渲染，布局与今天一致）；fixed 覆盖层，不是 flex 项 -->
     <FxGameLayer v-if="fxEnabled" />
     <TopBar :turn="turnTitle" @open-menu="menuOpen = true" />
@@ -228,9 +238,12 @@ function onModalOpenChange(open: boolean) {
         <SideToolbar :busy="!turn.canLeave" :blocked="turn.blocked" @tool-click="floor.open" />
         <ScenePanel
           :turn-floor="turn.active?.data"
+          :weather-label="wanxiang?.weatherLabel"
           :turn-busy="turn.busy"
           @tool-click="floor.open"
-        />
+        >
+          <WanxiangScenery v-if="wanxiang" side="left" :scene="wanxiang" :atlas="atlas" />
+        </ScenePanel>
         <ChatFlow
           ref="chatFlowRef"
           :turn="turn.chat"
@@ -293,7 +306,12 @@ function onModalOpenChange(open: boolean) {
           :turn-user="turn.view?.history[0]?.data.creation?.name ?? turn.rules?.prompt?.user"
           :turn-busy="turn.busy"
           @tool-click="floor.open"
-        />
+        >
+          <WanxiangScenery v-if="wanxiang" side="right" :scene="wanxiang" />
+          <template v-if="wanxiang" #emblem>
+            <WanxiangEmblem :scene="wanxiang" :atlas="atlas" />
+          </template>
+        </StatusHUD>
         <PluginSurfaceLayer />
       </div>
     </template>

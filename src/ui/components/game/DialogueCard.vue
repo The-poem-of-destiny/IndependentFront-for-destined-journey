@@ -303,4 +303,9 @@ const displayMood = computed(() => props.mood?.trim() ?? '');
 [data-theme='ocean'] .dialogue-motif {
   d: path('M-8 2Q-5 5 -1 1T7 0Q1 -9 -5 -2Q-7 2 -3 1Q-1 0 -2 -2 M-6 5Q-3 7 1 4T7 3');
 }
+[data-theme='wanxiang'] .dialogue-motif {
+  d: path(
+    'M-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0 M4 -4L1 1L-4 4L-1 -1Z M0 -8V-6M0 6V8M-8 0H-6M6 0H8'
+  );
+}
 </style>

@@ -5,8 +5,8 @@ import { describe, expect, it } from 'vitest';
 const ROOT = resolve(__dirname, '..', '..');
 const read = (rel: string) => readFileSync(resolve(ROOT, rel), 'utf8');
 
-describe('10 套外观主题与组件 CSS 变量兼容性回归（P2-2/P2-3/P2-4/P3-1）', () => {
-  it('5 套深色主题声明 color-scheme: dark，5 套浅色主题声明 color-scheme: light 且补齐浅色 tag 变量', () => {
+describe('外观主题与组件 CSS 变量兼容性回归（P2-2/P2-3/P2-4/P3-1）', () => {
+  it('深色主题声明 color-scheme: dark，浅色主题声明 color-scheme: light 且补齐浅色 tag 变量', () => {
     for (const dark of [
       'variables.css',
       'obsidian.css',
@@ -14,6 +14,7 @@ describe('10 套外观主题与组件 CSS 变量兼容性回归（P2-2/P2-3/P2-4
       'crimson.css',
       'ocean.css',
       'sakura.css',
+      'wanxiang.css',
     ]) {
       expect(read(`src/ui/themes/${dark}`), dark).toMatch(/color-scheme:\s*dark;/);
     }

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { THEME_LIST } from '../src/ui/stores/theme-store';
 
 /**
  * 字体不变式闸门 —— 主题 CSS 里**不许出现 `--theme-font-*` 声明**（design.md §1 / §7.4）。
@@ -43,8 +44,8 @@ function fontDeclarations(css: string): string[] {
 const themeFiles = readdirSync(THEME_DIR).filter((f) => f.endsWith('.css') && f !== ALLOWED);
 
 describe('主题 CSS 不定义字体', () => {
-  it('确实扫到了 10 套主题（防止 glob/路径写错让闸门空转）', () => {
-    expect(themeFiles.length).toBe(10);
+  it('扫描到的主题样式与可选主题一一对应', () => {
+    expect([...themeFiles].sort()).toEqual(THEME_LIST.map(({ id }) => `${id}.css`).sort());
   });
 
   it('读到的确实是非空内容（初版栽在这：?raw 读 CSS 返回空串，闸门整个是死的）', () => {
