@@ -3,7 +3,7 @@
  * THESIS: A compact guild precision instrument; disciplined chassis engineering, never loose steampunk clutter.
  * OWN-WORLD: Espresso tooled leather, machined antique brass, recessed dark channels, credible fasteners, amber indicator seams.
  * STORY: The player reads and acts inside one tactile workshop-built console whose aligned rails make every ledger feel calibrated.
- * FIRST VIEWPORT: Brass-rimmed top and side ledgers surround a quiet leather narrative well with one centered precision dial.
+ * FIRST VIEWPORT: Brass-rimmed top and side ledgers surround a quiet leather narrative well. The precision dial crowns the toolbar.
  * FORM: Owner-selected look 3; exact reference artifacts/theme-looks/bronze-mechanism/look-3.png.
  * FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
  */
@@ -230,7 +230,7 @@
   padding-top: 66px;
   border: 3px solid var(--bronze-brass-mid);
   border-radius: 0 0 0 3px;
-  overflow: hidden;
+  overflow-x: hidden;
 }
 
 :root[data-theme='bronze'] body .game-page-layout .side-toolbar::before {
@@ -470,25 +470,6 @@
     inset 0 0 0 4px rgba(222, 169, 98, 0.28),
     0 0 0 1px #100a06,
     inset 0 0 22px rgba(0, 0, 0, 0.62);
-}
-
-/* The calibration dial owns one persistent raster layer below populated story
-   cards. Its leather surround blends into the writing well while the metal
-   remains legible at normal and high-DPR sizes. */
-:root[data-theme='bronze'] body .game-page-layout .chat-flow::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 73%;
-  z-index: 0;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: var(--bronze-reticle) center / cover no-repeat;
-  filter: contrast(1.14) brightness(1.12) saturate(0.88);
-  opacity: 0.94;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
 }
 
 :root[data-theme='bronze'] body .game-page-layout .chat-messages {
@@ -752,11 +733,6 @@
     padding-inline: 14px;
   }
 
-  :root[data-theme='bronze'] body .game-page-layout .chat-flow::before {
-    width: 44px;
-    height: 44px;
-  }
-
   :root[data-theme='bronze'] body .game-page-layout .input-bar {
     margin-inline: 5px;
   }
@@ -874,15 +850,6 @@
   box-shadow:
     inset 0 1px 0 rgba(225, 172, 101, 0.1),
     0 10px 24px rgba(0, 0, 0, 0.26);
-}
-
-:root[data-theme='bronze'] body .game-page-layout .chat-flow::before {
-  top: 52%;
-  width: 56px;
-  height: 56px;
-  opacity: 0.92;
-  background: var(--bronze-reticle) center / cover no-repeat;
-  filter: contrast(1.08) brightness(1.08);
 }
 
 :root[data-theme='bronze'] body .game-page-layout .top-btn,

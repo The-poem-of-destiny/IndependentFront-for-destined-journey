@@ -18,6 +18,13 @@ const theme = useThemeStore();
 const ui = useUIStore();
 const s = useSettingsStore().settings;
 
+// 在设置分区内解析随包截图，主题列表只负责提供稳定的主题 ID。
+const previews = import.meta.glob<string>('../../assets/themes/previews/*.webp', {
+  eager: true,
+  import: 'default',
+  query: '?url',
+});
+
 function selectTheme(id: string) {
   theme.apply(id);
   ui.toast(`主题：${theme.currentTheme?.nameZh}`, 'success');
@@ -30,7 +37,7 @@ function asFontChoice(e: Event): FontFamilyChoice {
 </script>
 
 <template>
-  <section class="section centered">
+  <section class="section centered theme-section">
     <h3>外观主题</h3>
     <p class="section-desc">
       当前：<strong>{{ theme.currentTheme?.nameZh }}</strong
@@ -46,15 +53,21 @@ function asFontChoice(e: Event): FontFamilyChoice {
       <button
         v-for="t in theme.THEME_LIST"
         :key="t.id"
+        type="button"
         class="theme-option"
-        :class="{ 'theme-selected': t.id === theme.current }"
-        :style="{ background: t.preview }"
+        :aria-pressed="t.id === theme.current"
         @click="selectTheme(t.id)"
       >
-        <span class="theme-name" :style="{ color: t.type === 'dark' ? '#fff' : '#1a1a1a' }">{{
-          t.nameZh
-        }}</span
-        ><span v-if="t.id === theme.current" class="theme-check">✓</span>
+        <img
+          class="theme-preview"
+          :src="previews[`../../assets/themes/previews/${t.id}.webp`]"
+          alt=""
+          loading="lazy"
+        />
+        <span class="theme-name">
+          {{ t.nameZh }}
+          <i v-if="t.id === theme.current" class="fa-solid fa-check" aria-hidden="true"></i>
+        </span>
       </button>
     </div>
     <AppCard padding="md"
@@ -159,53 +172,55 @@ function asFontChoice(e: Event): FontFamilyChoice {
 <style scoped src="./settings-chrome.css"></style>
 
 <style scoped>
-/* Theme */
+.theme-section.centered {
+  max-width: 1000px;
+}
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(184px, 1fr));
+  gap: var(--theme-spacing-md);
 }
 .theme-option {
-  position: relative;
-  aspect-ratio: 16/10;
-  border: 2px solid var(--theme-card-border);
-  border-radius: var(--theme-radius-lg);
-  cursor: pointer;
-  transition: all var(--theme-transition-fast);
+  min-width: 0;
   overflow: hidden;
-  display: flex;
-  align-items: flex-end;
-  padding: 10px;
+  border: 2px solid var(--theme-card-border);
+  border-radius: var(--theme-radius-md);
+  background: var(--theme-card-bg);
+  color: var(--theme-text-primary);
+  transition:
+    background-color var(--theme-transition-fast),
+    border-color var(--theme-transition-fast);
 }
 .theme-option:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 6px 20px color-mix(in srgb, #000 25%, transparent);
-  border-color: color-mix(in srgb, var(--theme-primary) 30%, var(--theme-card-border));
+  background: color-mix(in srgb, var(--theme-primary) 8%, var(--theme-card-bg));
+  border-color: color-mix(in srgb, var(--theme-primary) 55%, var(--theme-card-border));
 }
-.theme-selected {
-  border-color: var(--theme-primary) !important;
-  box-shadow: 0 0 16px color-mix(in srgb, var(--theme-primary) 25%, transparent);
-}
-.theme-name {
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-  letter-spacing: 0.5px;
-}
-.theme-check {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
+.theme-option[aria-pressed='true'] {
   background: var(--theme-primary);
   color: var(--theme-primary-text);
+  border-color: var(--theme-primary);
+}
+.theme-preview {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+}
+.theme-name {
   display: flex;
   align-items: center;
-  justify-content: center;
-  font-size: 0.7rem;
-  font-weight: 700;
-  box-shadow: 0 0 8px color-mix(in srgb, var(--theme-primary) 40%, transparent);
+  justify-content: space-between;
+  gap: var(--theme-spacing-xs);
+  padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  .theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--theme-spacing-sm);
+  }
+  .theme-name {
+    padding-inline: var(--theme-spacing-sm);
+  }
 }
 </style>

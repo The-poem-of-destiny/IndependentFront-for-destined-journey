@@ -6,9 +6,24 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { nextTick } from 'vue';
 import { mount } from '@vue/test-utils';
 import ResourceBar from '../../../../src/ui/components/shared/ResourceBar.vue';
+import source from '../../../../src/ui/components/shared/ResourceBar.vue?raw';
 import { syncFxGate, useFxEnabled } from '../../../../src/ui/lib/fx-gate';
+import { THEME_LIST } from '../../../../src/ui/stores/theme-store';
 
 describe('ResourceBar', () => {
+  it('读数衬底覆盖所有浅色主题，且不改变深色主题的轨道', () => {
+    const rule = source.match(/:is\(([^)]+)\)\s*\.res-values\s*\{([^}]+)\}/);
+    expect(rule).toBeTruthy();
+    const themes = Array.from(rule![1].matchAll(/data-theme='([^']+)'/g), (m) => m[1]);
+    expect(themes.sort()).toEqual(
+      THEME_LIST.filter((theme) => theme.type === 'light')
+        .map((theme) => theme.id)
+        .sort(),
+    );
+    expect(rule![2]).toContain('background: linear-gradient(');
+    expect(rule![2]).toContain('var(--theme-text-primary)');
+  });
+
   it('渲染 label 标签', () => {
     const wrapper = mount(ResourceBar, {
       props: { label: 'HP', current: 150, max: 200 },

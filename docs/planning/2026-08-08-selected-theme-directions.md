@@ -98,6 +98,8 @@ Accept only if the interface reads as one archival cabinet, the paper remains wa
 
 Theme ID: `misty-lilac`
 
+> 2026-12-26 更新。当前版本以[游戏截图](../../src/ui/assets/themes/previews/misty-lilac.webp)和 [DESIGN.md](../../DESIGN.md) 为准。深蓝星空覆盖顶栏和两侧，极光雪山分别跟随场景栏与状态栏。正文和输入区共用浅色星纹书页，银色星盘仅在主角缺少头像与立绘时承载署名。下方保留最初的冰玻璃方案供追溯。
+
 Selected reference: `artifacts/theme-looks/aurora-frostglass/look-2.png`
 
 ### Visual thesis
@@ -175,7 +177,7 @@ The interface is a precision guild instrument built from dark tooled leather, wa
 
 - Base: near-black brown leather with fine grain and subtle wear at contact edges.
 - Structure: machined warm brass with narrow ridges, recessed dark channels, screws only at credible joints, and no orange glow.
-- Central motif: one understated precision dial/reticle in the narrative well.
+- 2026-12-26 更新。精密仪表固定在工具栏上方，窄屏隐藏并释放占位，正文区保持空白。
 - Controls: inset leather plates and brass housings with rounded-square mechanical corners.
 - Depth: panels feel screwed into one chassis. Seams align across top bar, ledgers, input, and status.
 

@@ -6,7 +6,6 @@ export interface ThemeDefinition {
   name: string;
   nameZh: string;
   type: 'warm' | 'dark' | 'light';
-  preview: string; // CSS gradient for preview swatch
 }
 
 export const THEME_LIST: ThemeDefinition[] = [
@@ -15,70 +14,60 @@ export const THEME_LIST: ThemeDefinition[] = [
     name: "Wayfarer's Atlas",
     nameZh: '远行者舆图',
     type: 'light',
-    preview: 'linear-gradient(135deg, #f4ead8, #b99f76)',
   },
   {
     id: 'obsidian',
     name: 'Gilded Orrery',
     nameZh: '玄金星盘',
     type: 'dark',
-    preview: 'linear-gradient(135deg, #090b10, #c9a85f)',
   },
   {
     id: 'crimson',
     name: 'Crimson Rose Window',
     nameZh: '血色玫瑰窗',
     type: 'dark',
-    preview: 'linear-gradient(135deg, #0d0b0c, #7b1927)',
   },
   {
     id: 'indigo',
     name: 'Qinghua Porcelain',
     nameZh: '青花瓷',
     type: 'light',
-    preview: 'linear-gradient(135deg, #f5f8f8, #275f9d)',
   },
   {
     id: 'bronze',
     name: 'Bronze Mechanism',
     nameZh: '古铜机巧',
     type: 'dark',
-    preview: 'linear-gradient(135deg, #17100b, #8a5d34)',
   },
   {
     id: 'sakura',
     name: 'Nocturne Sakura',
     nameZh: '夜樱漆匣',
     type: 'dark',
-    preview: 'linear-gradient(135deg, #0c080d, #713c58)',
   },
   {
     id: 'ivory',
     name: 'Moonwhite Brocade',
     nameZh: '月白云锦',
     type: 'light',
-    preview: 'linear-gradient(135deg, #fbfaf6, #c8c2b6)',
   },
   {
     id: 'misty-lilac',
     name: 'Aurora Frostglass',
     nameZh: '极光霜晶',
     type: 'light',
-    preview: 'linear-gradient(135deg, #eef3f8, #b8a9d1)',
   },
   {
     id: 'forest',
     name: 'Jade Conservatory',
     nameZh: '翡翠温室',
     type: 'light',
-    preview: 'linear-gradient(135deg, #eff4ea, #9daf98)',
   },
   {
     id: 'ocean',
     name: 'Abyssal Cathedral',
     nameZh: '深海圣堂',
     type: 'dark',
-    preview: 'linear-gradient(135deg, #061019, #246174)',
   },
 ];
 

@@ -64,6 +64,18 @@ describe('play-area theme surface ownership', () => {
     expect(ownershipCss).toContain(`[data-theme='${theme}']`);
   });
 
+  it('极光霜晶的书页跟随正文栏，星盘只用于缺少头像的署名', () => {
+    const theme = readFileSync(join(UI_ROOT, 'themes', 'misty-lilac.css'), 'utf8');
+    const surfaces = readFileSync(join(UI_ROOT, 'styles', 'integrated-game-surfaces.css'), 'utf8');
+    const game = ":root[data-theme='misty-lilac'] body .game-page-layout";
+    const page = readRule(surfaces, game + ' .chat-flow {');
+    expect(page).toContain('border-image: var(--aurora-page)');
+    expect(page).not.toContain('--aurora-scene');
+    expect(readRule(theme, game + ' .portrait-slot:has(.avatar-text) {')).toContain(
+      'planisphere.webp',
+    );
+  });
+
   it('ocean keeps its framed narrative raster uniformly scaled', () => {
     const integrationCss = readFileSync(
       join(UI_ROOT, 'styles', 'integrated-game-surfaces.css'),
@@ -77,6 +89,16 @@ describe('play-area theme surface ownership', () => {
 
     expect(rule).toContain('var(--abyssal-chassis)');
     expect(rule).toMatch(/background-size:\s*100% 100%,\s*200% auto;/);
+  });
+
+  it('古铜仪表只装在工具栏，正文区不再悬浮圆盘', () => {
+    const theme = readFileSync(join(UI_ROOT, 'themes', 'bronze.css'), 'utf8');
+    const surfaces = readFileSync(join(UI_ROOT, 'styles', 'integrated-game-surfaces.css'), 'utf8');
+    const bronze = ":root[data-theme='bronze'] body .game-page-layout";
+    expect(readRule(surfaces, bronze + ' .side-toolbar::before {')).toContain(
+      'var(--bronze-reticle)',
+    );
+    expect(theme + surfaces).not.toContain(bronze + ' .chat-flow::before');
   });
 
   it('forest uses live herbarium paper instead of a framed viewport raster', () => {

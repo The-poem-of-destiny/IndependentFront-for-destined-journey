@@ -71,7 +71,7 @@ describe('ScenePanel — 在场角色立牌素材', () => {
 
     const portrait = wrapper.find('.npc-portrait');
     expect(portrait.exists()).toBe(true);
-    expect(portrait.text()).toBe('苏婉');
+    expect(portrait.get('.npc-initials').text()).toBe('苏婉');
     expect(portrait.find('img').exists()).toBe(false);
     expect(portrait.attributes('style')).toContain('--npc-avatar-color');
   });
@@ -89,6 +89,7 @@ describe('ScenePanel — 在场角色立牌素材', () => {
     expect(img.exists()).toBe(true);
     expect(img.attributes('src')).toBe('blob:standee');
     // 图片顶掉了首字母
+    expect(portrait.find('.npc-initials').exists()).toBe(false);
     expect(portrait.text()).toBe('');
   });
 
