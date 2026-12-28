@@ -548,7 +548,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │         ②`buildCharacterState` 经引擎 `content/start-loadout.ts` 的 `buildStartLoadout` 把选中的装备 / 道具 /
 │   │           技能**直接写进** `inventory` / `skills`（推翻 2026-07-23「开局留空、走 item_gen」的决定），
 │   │           并在 `metadata.startLoadoutPersisted: true`
-│   │         ③`buildOpeningPrompt` 只把捏人页选择解析成引擎 `prompts/opening-prompt.ts` 的输入，正文由引擎构造：
+│   │         ③`buildOpeningPrompt` 在原卡模式用 `buildTurnOpeningPrompt` 生成直接注入版开局，旧入口仍走引擎 `prompts/opening-prompt.ts`。
 │   │           不再列装备 / 技能 / 背包清单、金钱与天赋水平。玩家可在确认页改写：`openingPromptDraft`（null = 跟随
 │   │           默认）/ `openingPromptText`（建档实际写入的文本）/ `openingPromptEdited` / `openingPromptStale`
 │   │           （改写后建档输入又变了）/ `setOpeningPromptText` / `restoreDefaultOpeningPrompt`；清空改写稿进缺失项。

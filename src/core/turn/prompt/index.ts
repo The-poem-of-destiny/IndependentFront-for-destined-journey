@@ -27,6 +27,7 @@ import { creationLore } from './creation-lore';
 import {
   activeRole,
   creationContext,
+  CUSTOM_START_GREETING,
   scopedCardPrompt,
   withoutWorkshopSnapshots,
 } from '../creation';
@@ -79,6 +80,10 @@ function historyMessages(
       throw new Error('历史消息含未处理的更新块');
     return content;
   };
+  // 自建问候没有更新块，不走回复解析。旧档的空白创角楼仍跳过，也不将建档摘要发给模型。
+  const root = history[0];
+  if (root?.kind === 'opening' && root.data.creation && root.data.raw === CUSTOM_START_GREETING)
+    entries.push({ role: 'assistant', content: CUSTOM_START_GREETING, ids: ['history.0'] });
   const chat = history.filter((row) => row.kind !== 'local' && !row.data.creation);
   const cached = cache?.history.project(cache.scope, chat, render);
   if (cached) trace.cachedHistory = cached.hits;

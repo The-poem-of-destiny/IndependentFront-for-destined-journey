@@ -10,6 +10,9 @@ import {
 } from '../workshop/workshop-types';
 import { uidPartition } from '../content/worldbook-uid';
 
+/** 原卡第一条备选问候。它只标记自建开局，不含剧情或变量操作。 */
+export const CUSTOM_START_GREETING = '<customized>\n自定义开局开始\n</customized>';
+
 /** 工坊按项目选择，系统核心单选，两者都不能被 DLC 目录绕过。 */
 export function isDlcBook(book: WorldBook) {
   return (

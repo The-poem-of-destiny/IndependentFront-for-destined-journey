@@ -114,7 +114,14 @@ describe('正式原卡入口', () => {
     installRuntimePack(source, false);
     const other = await loadReferenceRules();
     expect(other).not.toBe(one);
-    expect(openReference(other).data).toEqual(opening);
+    // 两次开场的内容应相同，保护标记则必须跟随各自的包。
+    expect(opening.runtime.protectedContent).toBe(true);
+    const unprotected = openReference(other).data;
+    expect(unprotected.runtime).not.toHaveProperty('protectedContent');
+    expect({
+      ...unprotected,
+      runtime: { ...unprotected.runtime, protectedContent: true },
+    }).toEqual(opening);
     installRuntimePack(pack({ ...runtime, sample: runtime.sample + ' ' }), false);
     expect(() => other.normalize(opening.stat)).toThrow('切换');
     await expect(loadReferenceRules()).rejects.toThrow('不匹配');
