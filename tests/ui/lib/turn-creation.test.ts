@@ -121,7 +121,7 @@ describe('从原创建向导交接楼层存档', () => {
     expect(current).not.toBe(previous);
     expect(floor).toMatchObject({
       input: '',
-      raw: '',
+      raw: '<customized>\n自定义开局开始\n</customized>',
       operations: [],
       creation: { name: '纸舟', remainingPoints: 35, openingPrompt: data.openingPrompt },
       runtime: {

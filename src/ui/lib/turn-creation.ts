@@ -1,7 +1,7 @@
 import { changesBetween } from '@engine/turn/changes';
 import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import { parseAgeHint } from '@engine/character/character-age';
-import { createdRole, type CreationEntry } from '@engine/turn/creation';
+import { createdRole, CUSTOM_START_GREETING, type CreationEntry } from '@engine/turn/creation';
 import type { FloorData } from '@engine/turn/floor-store';
 import type { ReplayRules } from '@engine/turn/replay';
 import { buildStartingStat } from '@engine/turn/starting-stat';
@@ -95,7 +95,7 @@ export function createStartingFloor(
       warnings: after.warnings,
     },
     input: '',
-    raw: '',
+    raw: CUSTOM_START_GREETING,
     text: [
       character.name,
       'Lv.' + character.level,

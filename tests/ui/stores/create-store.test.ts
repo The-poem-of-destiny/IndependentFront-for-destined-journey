@@ -2015,6 +2015,77 @@ describe('原卡楼层建档', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['direct', 'direct_cached'] as const)(
+    '%s 的预览与建档使用原卡 1.9.26 直接注入开场',
+    (mode) => {
+      const store = makeStore();
+      fillRequiredChoices(store);
+      allocateBasePoints(store);
+      store.generationMode = mode;
+      store.name = '旅人';
+      store.identity = '自定义';
+      store.customIdentity = '向导';
+      store.gender = '自定义';
+      store.customGender = '女';
+      store.age = 22;
+      store.birthday = { month: 1, day: 31 };
+      store.startLocation = '自定义';
+      store.customStartLocation = '渡口';
+      store.selectedEquipments = [FIXTURE_EQUIPMENT_POOL[0]];
+      store.customBackgroundText = '旧草稿';
+      store.selectBackground({
+        ...FIXTURE_BACKGROUNDS[0],
+        name: '渡船',
+        fullText: '<user>登船。<sfw>起雾了。</sfw><nsfw>隐藏内容</nsfw>',
+      });
+      useSettingsStore().settings.nsfwContent = false;
+      const expected = `【剧情生成上下文】
+角色、属性、金钱、装备、背包、资产、技能、伙伴等结构化数据已写入 <status_current_variables>。
+以下只提供需要创作的开局。
+
+姓名: 旅人
+身份: 向导
+性别: 女
+年龄: 22岁
+起始地点: 渡口
+
+【第一轮变量更新要求】
+第一轮 AI 回复必须同步更新 <status_current_variables> 中的以下字段：
+- 世界.时间
+- 世界.地点
+- 主角.装备.*.位置
+- 资源（HP/MP/SP）额外上限: 上限.额外 记录装备/状态/临时增益
+
+【初始开局剧情】
+渡船
+描述: 旅人登船。起雾了。
+
+---
+根据<status_current_variables>和以上内容，生成一个符合描述和情景的初始剧情！
+（注意：生成初始剧情时，先检查上述内容是否完整，如不完整，必须参考相关设定进行完善。）`;
+      expect(store.openingPromptText).toBe(expected);
+      expect(store.buildTurnCreation('new').openingPrompt).toBe(expected);
+    },
+  );
+
+  it('原卡自由开局省略剧情段，自定义开局保留标题和多行描述', () => {
+    const store = makeStore();
+    store.name = '旅人';
+    store.identity = '自定义';
+    store.customIdentity = '';
+    const free = store.defaultOpeningPrompt;
+    expect(free).toContain('身份: 未设置');
+    expect(store.buildCharacterState('new').identity).toEqual(['未设置']);
+    expect(free).toContain('记录装备/状态/临时增益\n\n---\n根据<status_current_variables>');
+    store.customBackgroundText = '<user>靠岸。\n四下无人。';
+    expect(store.defaultOpeningPrompt).toBe(
+      free.replace(
+        '\n\n---',
+        '\n\n【初始开局剧情】\n【自定义开局】\n描述: 旅人靠岸。\n四下无人。\n\n---',
+      ),
+    );
+  });
+
   it('与旧建档共用缺项、点数和空白开场校验，并跳转到首个问题', () => {
     const store = makeStore();
     store.currentStep = 8;
@@ -4083,7 +4154,7 @@ function asPreset(data: ReturnType<ReturnType<typeof useCreateStore>['getCurrent
 }
 
 describe('主角生日 birthday', () => {
-  it('原卡草稿和预设保留 31 日与闰日，非法月日不写进开场或角色', ({ onTestFinished }) => {
+  it('原卡草稿和预设保留 31 日与闰日，生日只写入角色资料', ({ onTestFinished }) => {
     const route = vi.spyOn(turnRoute, 'turnCardEnabled', 'get').mockReturnValue(true);
     onTestFinished(() => route.mockRestore());
     const store = makeStore();
@@ -4092,13 +4163,14 @@ describe('主角生日 birthday', () => {
     store.autoSaveDraft();
     const loaded = makeStore();
     expect(loaded.birthday).toEqual({ month: 1, day: 31 });
-    expect(loaded.buildOpeningPrompt()).toContain('1月31日');
+    expect(loaded.buildOpeningPrompt()).not.toContain('生日');
     expect(loaded.buildCharacterState('s').customFields.birthday).toEqual({ month: 1, day: 31 });
     const preset = store.getCurrentPresetData();
     preset.character.birthday = { month: 2, day: 29 };
     loaded.applyPresetData(asPreset(preset), 'persona');
     expect(loaded.birthday).toEqual({ month: 2, day: 29 });
-    expect(loaded.buildOpeningPrompt()).toContain('2月29日');
+    expect(loaded.buildOpeningPrompt()).not.toContain('生日');
+    expect(loaded.buildCharacterState('s').customFields.birthday).toEqual({ month: 2, day: 29 });
     preset.character.birthday = { month: 2, day: 30 };
     loaded.applyPresetData(asPreset(preset));
     expect(loaded.birthday).toBeNull();

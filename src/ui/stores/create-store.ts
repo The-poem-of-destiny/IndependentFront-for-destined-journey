@@ -2339,6 +2339,11 @@ export const useCreateStore = defineStore('create', () => {
     };
   }
 
+  function resolvedIdentity() {
+    const value = identity.value === '自定义' ? customIdentity.value : identity.value;
+    return value || (turnCardEnabled ? '未设置' : '非贵族平民');
+  }
+
   function buildCharacterState(saveId: string): CharacterState {
     const charId = crypto.randomUUID();
     const englishAttrs: Record<string, number> = {};
@@ -2363,9 +2368,7 @@ export const useCreateStore = defineStore('create', () => {
       type: 'player',
       name: name.value.trim(),
       race: race.value === '自定义' ? customRace.value || '人类' : race.value,
-      identity: [
-        identity.value === '自定义' ? customIdentity.value || '非贵族平民' : identity.value,
-      ],
+      identity: [resolvedIdentity()],
       occupation: [],
       tier: tier.value,
       tierName: tierName.value,
@@ -2417,39 +2420,58 @@ export const useCreateStore = defineStore('create', () => {
   // 提交: 开场提示词 — 首条用户消息（📌 2026-11-20 精简）
   // ═══════════════════════════════════════════════════════
   // 角色、属性、金钱、装备、背包、技能都已结构化落库，经各模式的状态区块注入；
+  function openingScenario() {
+    const background = selectedBackground.value;
+    if (background) return { title: background.name, text: background.fullText };
+    const text = customBackgroundText.value;
+    if (!text.trim()) return null;
+    return turnCardEnabled
+      ? { title: '【自定义开局】', text }
+      : { title: '自定义开局', text: text.trim() };
+  }
+
   function openingInput() {
-    const scenario = selectedBackground.value
-      ? { title: selectedBackground.value.name, text: selectedBackground.value.fullText }
-      : customBackgroundText.value.trim()
-        ? { title: '自定义开局', text: customBackgroundText.value.trim() }
-        : null;
     const coreName = selectedSystemCoreEntry.value?.name || selectedWorkshopCore.value?.name || '';
     return {
       name: name.value,
-      identity: identity.value === '自定义' ? customIdentity.value || '非贵族平民' : identity.value,
+      identity: resolvedIdentity(),
       gender: gender.value === '自定义' ? customGender.value : gender.value,
       age: age.value,
       birthday: birthday.value,
       startLocation: startLocationLabel.value,
       ...(coreName ? { coreName } : {}),
-      scenario,
+      scenario: openingScenario(),
     };
   }
 
-  /** 原卡的输出协议由卡和预设决定，开场只描述当前角色与开局。 */
+  /** 原卡 custom_start 1.9.26。向导已将初始物品等直接写进第 0 楼，无需模型重新生成。 */
   function buildTurnOpeningPrompt(): string {
     const input = openingInput();
-    const player = input.name.trim() || '未命名者';
+    const { scenario } = input;
     return [
-      '请结合当前角色资料、世界设定与以下开局信息，展开第一幕。',
-      `姓名：${player}`,
-      `身份：${input.identity}`,
-      `性别：${input.gender}`,
-      `年龄：${input.age}岁`,
-      ...(input.birthday ? [`生日：${input.birthday.month}月${input.birthday.day}日`] : []),
-      `起始地点：${input.startLocation}`,
-      ...(input.coreName ? [`命定核心：${input.coreName}`] : []),
-      ...(input.scenario ? ['', input.scenario.title, substituteUser(input.scenario.text)] : []),
+      '【剧情生成上下文】',
+      '角色、属性、金钱、装备、背包、资产、技能、伙伴等结构化数据已写入 <status_current_variables>。',
+      '以下只提供需要创作的开局。',
+      '',
+      `姓名: ${input.name.trim() || '未命名'}`,
+      `身份: ${input.identity}`,
+      `性别: ${input.gender || '未设置'}`,
+      `年龄: ${input.age}岁`,
+      `起始地点: ${input.startLocation || '未设置'}`,
+      '',
+      '【第一轮变量更新要求】',
+      '第一轮 AI 回复必须同步更新 <status_current_variables> 中的以下字段：',
+      '- 世界.时间',
+      '- 世界.地点',
+      '- 主角.装备.*.位置',
+      '- 资源（HP/MP/SP）额外上限: 上限.额外 记录装备/状态/临时增益',
+      ...(scenario
+        ? ['', '【初始开局剧情】', scenario.title, `描述: ${substituteUser(scenario.text)}`]
+        : []),
+      '',
+      '---',
+      '根据<status_current_variables>和以上内容，生成一个符合描述和情景的初始剧情！',
+      '（注意：生成初始剧情时，先检查上述内容是否完整，如不完整，必须参考相关设定进行完善。）',
     ].join('\n');
   }
 
@@ -2614,7 +2636,7 @@ export const useCreateStore = defineStore('create', () => {
       remainingPoints: remainingPoints.value,
       era: era.value,
       loadout: selectedLoadout(),
-      openingPrompt: openingPromptDraft.value ?? buildTurnOpeningPrompt(),
+      openingPrompt: openingPromptText.value,
       plotSettings: plotSettings.value,
       outline,
       outlineChapters: outline ? plotOutlineChapters.value : [],
