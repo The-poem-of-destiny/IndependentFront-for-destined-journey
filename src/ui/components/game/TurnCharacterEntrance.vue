@@ -65,7 +65,7 @@ const palette = computed(() => ({
   ),
 }));
 const failed = ref(false);
-const portrait = computed(() => (failed.value ? null : props.portraitUrl));
+const hasPortrait = computed(() => !!props.portraitUrl && !failed.value);
 watch(
   () => props.portraitUrl,
   () => {
@@ -135,12 +135,16 @@ const flecks = Array.from({ length: 31 }, (_, j) => {
     :style="palette"
     @contextmenu.stop
   >
-    <figure class="ill-shell" :class="{ 'text-only': !portrait }" :aria-label="card.name + '登场'">
+    <figure
+      class="ill-shell"
+      :class="{ 'text-only': !hasPortrait }"
+      :aria-label="card.name + '登场'"
+    >
       <div class="entrance-portrait" @error.capture="mediaError">
         <CharacterPortrait
-          v-if="portrait"
+          v-if="hasPortrait"
           :name="card.name"
-          :src="portrait"
+          :src="portraitUrl"
           :video="portraitIsVideo"
           :framing="framing"
           fill
@@ -177,9 +181,9 @@ const flecks = Array.from({ length: 31 }, (_, j) => {
               ><i v-if="i" aria-hidden="true">◆</i>{{ label }}</template
             >
           </div>
-          <div v-if="(portrait && card.level != null) || tierText" class="ill-level">
-            <span v-if="portrait && card.level != null">LV. {{ card.level }}</span>
-            <i v-if="portrait && card.level != null && tierText" aria-hidden="true">✦</i>
+          <div v-if="(hasPortrait && card.level != null) || tierText" class="ill-level">
+            <span v-if="hasPortrait && card.level != null">LV. {{ card.level }}</span>
+            <i v-if="hasPortrait && card.level != null && tierText" aria-hidden="true">✦</i>
             <span v-if="tierText">{{ tierText }}</span>
           </div>
         </div>
