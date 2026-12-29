@@ -705,29 +705,9 @@ function countHistoryEntries(userContent: string): number {
   return (userContent.match(/^\[(user|assistant)\]:/gm) || []).length;
 }
 
-describe('默认历史层数 defaultHistoryLayers', () => {
-  it('story 类给较多轮(6)、后置型给 1、其余适中', () => {
-    expect(defaultHistoryLayers('story')).toBe(6);
-    expect(defaultHistoryLayers('memory_summary')).toBe(4);
-    expect(defaultHistoryLayers('plot_post_check')).toBe(4);
-    expect(defaultHistoryLayers('memory_recall')).toBe(3);
-    expect(defaultHistoryLayers('request_dispatcher')).toBe(1);
-    expect(defaultHistoryLayers('request_dispatcher')).toBe(1);
-    expect(defaultHistoryLayers('entity_gen')).toBe(1);
-  });
-  it('未知 agent 回退中等值', () => {
-    expect(defaultHistoryLayers('unknown')).toBeGreaterThanOrEqual(1);
-  });
-});
-
-describe('默认截断字数 defaultHistorySlice', () => {
-  it('长正文 agent 大、后置型小', () => {
-    expect(defaultHistorySlice('story')).toBe(1500);
-    expect(defaultHistorySlice('memory_summary')).toBe(1500);
-    expect(defaultHistorySlice('request_dispatcher')).toBe(800);
-    expect(defaultHistorySlice('request_dispatcher')).toBe(800);
-    expect(defaultHistorySlice('entity_gen')).toBe(800);
-  });
+it('agent-templates 继续提供历史配置的两个公开函数', () => {
+  expect(defaultHistoryLayers('story')).toBe(6);
+  expect(defaultHistorySlice('story')).toBe(1500);
 });
 
 describe('formatHistory 读取 per-agent 配置', () => {

@@ -27,7 +27,7 @@ import {
   type StoryTurn,
 } from '@engine/memory/memory-context';
 import { normalizeStoryWindowTurns } from '@engine/story/story-context-mode';
-import { defaultHistoryLayers } from '@engine/prompts/agent-templates';
+import { defaultHistoryLayers } from '@engine/prompts/history-defaults';
 import { storyArchiveOutcomeLabel } from '@engine/memory/story-archive';
 import { collectArchiveSourceTurns } from '@engine/memory/story-archive-detail';
 import { formatGameTime } from '@engine/time/time-system';

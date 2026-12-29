@@ -10,7 +10,7 @@
 | 修改一个占位符**被解析成什么内容**      | `src/core/prompts/placeholder-registry.ts` → 对应 resolver                                              |
 | 新增一个占位符                          | registry + resolver 函数 + `getDefaultTemplate()` 里加                                                  |
 | 修改 Story Agent 的**预设注入顺序**     | 预设面板 → 拖拽 `📥 动态注入` 条目，或在预设条目里直接编辑 content                                      |
-| 修改某个 Agent 的 `NARRATIVE` 层数/截断 | 模板中用 `{{NARRATIVE:layers=N:slice=N}}` 参数，或 `agent-config.json` → `historyLayers`/`historySlice` |
+| 修改某个 Agent 的 `NARRATIVE` 层数      | 模板中用 `{{NARRATIVE:layers=N}}` 指定轮数。省略时使用 `history-defaults.ts`。已废弃 `:slice` 参数。   |
 | 查看**运行时实际发出的 prompt**         | 设置页 → 对应 Agent → 🔍模板预览                                                                        |
 
 ---
@@ -39,6 +39,7 @@
 | `src/core/prompts/placeholder-registry.ts`       | **31 个 resolver**（复核 2026-08-18；17 全局 + 6 Agent 通信 + 8 链） + `getDefaultTemplate()` + `setPlaceholderGlobals()`                                      |
 | `src/core/prompts/template-resolver.ts`          | **解析引擎** — `resolveTemplate()` + `resolveTemplateWithGlobals()`                                                                                            |
 | `src/core/prompts/agent-templates.ts`            | **入口** — `buildAgentMessages()` 选模板 → 调 resolver                                                                                                         |
+| `src/core/prompts/history-defaults.ts`           | 历史窗口的默认轮数与旧版截断值。仅查询默认值时直接导入此文件。                                                                                               |
 | `src/core/prompts/preset-loader.ts`              | **预设适配** — `assemblePresetContent()` + 自动补 `📥动态注入`                                                                                                 |
 | `public/data/defaults/agent-config.json`         | **配置** — 14 Agent（2026-09-14 实测）的 `systemPrompt` + `template` + LLM 参数（🔴 磁盘路径带 `public/`，运行期 URL 仍是 `/data/defaults/agent-config.json`） |
 | `src/ui/components/settings/SettingsPage.vue`    | **UI** — 模板编辑器 + Story 预设面板 + 预览                                                                                                                    |

@@ -47,9 +47,9 @@ import {
   buildAgentMessages,
   buildEjsPassContext,
   prerenderScopedWorldBookEntries,
-  defaultHistoryLayers,
   reportEjsFallback,
 } from './agent-templates';
+import { defaultHistoryLayers } from './history-defaults';
 import {
   getEntriesForAgent,
   loreRecentText,

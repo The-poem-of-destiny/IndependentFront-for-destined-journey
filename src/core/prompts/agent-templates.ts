@@ -64,61 +64,10 @@ import { getMapPack } from '../map/map-runtime';
 import { buildMapSnapshot, buildRuntimeGeoData } from '../map/map-context';
 import { getLocationNodes } from '../map/location-db';
 import { isEngineLogEnabled, logEngine } from '../runtime/engine-logger';
+import { defaultHistoryLayers } from './history-defaults';
 
-// ========== 通用工具 ==========
-
-/**
- * Phase 8.6: 各 Agent 历史注入（最近几轮 user+ai 对）的默认值。
- * 由 buildAgentMessages 调用 formatHistory 时，优先读 ctx.agentConfig.historyLayers；
- * AgentConfig 未设该字段则回退到这里。层数 N → 注入最近 N*2 条消息（user/ai 一对）。
- */
-export function defaultHistoryLayers(agentId: string): number {
-  switch (agentId) {
-    case 'direct_main':
-    case 'story':
-      return 6; // 正文 AI, 主上下文, 注入较多轮
-    case 'memory_summary':
-      return 4; // 记忆总结需看连续剧情
-    case 'plot_post_check':
-      return 4; // 剧情/世界线需连续上下文
-    case 'plot_outline':
-      return 3;
-    case 'memory_recall':
-      return 3;
-    // 后置抽取型: 原本不看历史, 8.6 默认给 1 轮上轮辅助上文, 可配 0 关闭
-    case 'request_dispatcher':
-    case 'vars_update':
-    case 'entity_gen':
-    case 'craft_gen':
-      return 1;
-    default:
-      return 2;
-  }
-}
-
-/**
- * Phase 8.6: 各 Agent 每条历史正文截断字数的默认值。
- * 长正文 agent (story/memory_summary) 给较大值, 后置抽取型给中等值。
- */
-export function defaultHistorySlice(agentId: string): number {
-  switch (agentId) {
-    case 'story':
-    case 'memory_summary':
-      return 1500;
-    case 'plot_post_check':
-    case 'plot_outline':
-    case 'memory_recall':
-      return 1000;
-    // 后置型历史是辅助上文, 不必太长
-    case 'request_dispatcher':
-    case 'vars_update':
-    case 'entity_gen':
-    case 'craft_gen':
-      return 800;
-    default:
-      return 800;
-  }
-}
+// 保留原有模板 API，历史默认值不依赖模板解析器和注册表。
+export { defaultHistoryLayers, defaultHistorySlice } from './history-defaults';
 
 // ========== 工坊 Phase 2 / ADR-30: EJS 求值 pass 上下文 ==========
 

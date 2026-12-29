@@ -13,7 +13,7 @@
  * - 模板解析由 template-resolver.ts 的 resolveTemplate() 负责（支持 localParams 注入链占位符）
  *
  * 可见性规则:
- * - NARRATIVE 使用 defaultHistoryLayers / defaultHistorySlice（从 agent-templates 导入）
+ * - NARRATIVE 使用 history-defaults 的 defaultHistoryLayers，保留每条完整正文
  * - CHARACTER_STATE 使用 buildZoneContext + filterZoneContent（从 context-visibility 导入）
  * - LORE_BOOK 使用 worldbook-loader 的 getEntriesForAgent / filterActiveEntries / renderWorldBookEntries
  * - formatHistory / formatMemories / formatPlotEvents 是本模块私有实现（Q-05 起不再是镜像）
@@ -48,7 +48,7 @@ import {
   formatVarsUpdateSkillState,
   getAgentZoneVisibility,
 } from './context-visibility';
-import { defaultHistoryLayers } from './agent-templates';
+import { defaultHistoryLayers } from './history-defaults';
 import { parseStoryTurnSummaryOutput } from '../memory/story-turn-summary';
 import { formatGameTime, getSeason, toGameDay, type GameTime } from '../time/time-system';
 import { buildMapSnapshot, developmentLevelName } from '../map/map-context';

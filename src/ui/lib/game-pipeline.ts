@@ -245,7 +245,7 @@ import type {
   StoryContextV2Diagnostics,
   StoryRecallReport,
 } from '@engine/types/types';
-import { defaultHistoryLayers } from '@engine/prompts/agent-templates';
+import { defaultHistoryLayers } from '@engine/prompts/history-defaults';
 import {
   storyContextArchiveRejectedMessage,
   storyContextBackfillFailedMessage,
