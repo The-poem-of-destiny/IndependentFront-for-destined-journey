@@ -18,6 +18,8 @@
  *    一个都没有时 5 个依次追加到末尾。
  */
 
+import { findLastIndex } from '../utils/find-last';
+
 export type StoryZoneNumber = 1 | 2 | 3 | 4 | 5;
 
 const STORY_ZONE_NUMBERS: readonly StoryZoneNumber[] = [1, 2, 3, 4, 5];
@@ -173,11 +175,6 @@ export function ensureStoryZonePlaceholders<T extends PresetEntryLike>(
     })) as T[],
     changed: true,
   };
-}
-
-function findLastIndex<T>(list: readonly T[], predicate: (item: T) => boolean): number {
-  for (let i = list.length - 1; i >= 0; i--) if (predicate(list[i])) return i;
-  return -1;
 }
 
 /** 按占位条目切分后的预设结构：普通条目段与分区位置交替出现。 */
