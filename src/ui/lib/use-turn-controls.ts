@@ -95,6 +95,8 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   const inputKey = computed(
     () => active.value?.saveId + '/' + active.value?.id + '/' + view.value?.head.revision,
   );
+  // row 在未润色的档里会返回新对象。让它只跟随笔记变化，避免每次输入都重算历史。
+  const rewrites = computed(() => row(view.value?.notes?.rewrites) as Record<string, string>);
   const chat = computed<TurnChatBinding | undefined>(() => {
     if (!ready.value || !view.value) return;
     return {
@@ -107,7 +109,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
         active.value?.id === game.generatedFloorId.value
           ? game.generatedFloorId.value
           : undefined,
-      rewrites: row(view.value.notes?.rewrites) as Record<string, string>,
+      rewrites: rewrites.value,
       input: input.value,
       blocked: blocked.value,
       canSend: canSend.value,

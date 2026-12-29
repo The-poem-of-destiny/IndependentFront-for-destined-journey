@@ -194,6 +194,23 @@ describe('useBeautify rule resolution', () => {
     expect(rules[0]).toMatchObject({ id: 'dup', pattern: 'user', isBuiltin: false });
   });
 
+  it('用户覆盖留在原槽位，保留未覆盖的字段和后续用户规则顺序', () => {
+    stores.beautifier.presetRules = [
+      rule({ id: '1', name: '预设', minDepth: 2 }),
+      rule({ id: '2', name: '锁定', locked: true }),
+    ];
+    stores.beautifier.userRules = [
+      rule({ id: '3', name: '甲' }),
+      rule({ id: '1', name: '覆盖' }),
+      rule({ id: '2', name: '忽略' }),
+      rule({ id: '4', name: '乙' }),
+    ];
+    const rules = useBeautify().getBeautifierRules();
+    expect(rules.map((item) => item.name)).toEqual(['覆盖', '锁定', '甲', '乙']);
+    expect(rules[0].minDepth).toBe(2);
+    expect(stores.beautifier.presetRules[0].name).toBe('预设');
+  });
+
   it('locked 预设不可被同 ID 用户规则替换（F15 受保护）', () => {
     stores.beautifier.presetRules = [
       rule({ id: 'sys', pattern: 'preset', isBuiltin: true, locked: true }),

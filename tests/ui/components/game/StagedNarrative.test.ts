@@ -11,6 +11,8 @@ import { defineComponent, h } from 'vue';
 import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import StagedNarrative from '../../../../src/ui/components/game/StagedNarrative.vue';
+import BeautifiedNarrative from '../../../../src/ui/components/game/BeautifiedNarrative.vue';
+import * as imageSegments from '@engine/image/image-segments';
 import {
   createStagePlayback,
   deriveStagePlayback,
@@ -70,6 +72,48 @@ function mountStaged(advanced: boolean, messageId?: string) {
 }
 
 describe('StagedNarrative 插画计数', () => {
+  it('推进时复用整楼插画分段，空标记不占序号', async ({ onTestFinished }) => {
+    const split = vi.spyOn(imageSegments, 'splitSceneImageSegments');
+    onTestFinished(() => {
+      split.mockRestore();
+    });
+    const content = [
+      '甲<scene_image>1</scene_image>',
+      '乙<scene_image/>',
+      '丙<scene_image>2</scene_image>',
+      '丁',
+    ].join('\n\n');
+    const state = createStagePlayback({ content, breaks: [], enters: [], closed: true });
+    const wrapper = mount(StagedNarrative, {
+      props: { floor: true, content, view: deriveStagePlayback(state), messageId: 'm' },
+      global: { stubs: { BeautifiedNarrative: true } },
+    });
+    await wrapper.setProps({
+      view: deriveStagePlayback(stepStagePlayback(state, { type: 'skipAll' })),
+    });
+    const slices = wrapper
+      .findAllComponents(BeautifiedNarrative)
+      .map((part) => part.props('imageSlice'));
+    expect(slices.map((slice) => slice?.base)).toEqual([0, 1, 1, 2]);
+    expect(slices[slices.length - 1]).toMatchObject({
+      tail: true,
+      narrative: '甲\n\n乙\n\n丙\n\n丁',
+    });
+    expect(split).toHaveBeenCalledTimes(1);
+  });
+
+  it('截断在未闭合的插画标记内，沿用原有前缀分段计数', () => {
+    const content = '甲<scene_image>1\n\n乙\n\n丙';
+    const state = createStagePlayback({ content, breaks: [], enters: [], closed: true });
+    const view = deriveStagePlayback(stepStagePlayback(state, { type: 'skipAll' }));
+    const wrapper = mount(StagedNarrative, {
+      props: { content, view, messageId: 'm' },
+      global: { stubs: { BeautifiedNarrative: true } },
+    });
+    const parts = wrapper.findAllComponents(BeautifiedNarrative);
+    expect(parts.map((part) => part.props('imageSlice')?.base)).toEqual([0, 1, 1]);
+  });
+
   it('楼层分节配图不把核心标签属性带给侧链', () => {
     const content = '<voice name="未展示">你好</voice><scene_image>图意</scene_image>';
     const view = deriveStagePlayback(

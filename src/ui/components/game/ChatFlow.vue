@@ -1,9 +1,21 @@
 <script setup lang="ts">
 import { clampRating, effectiveMaxRating } from '@engine/image/image-prompt';
-import { ref, shallowRef, provide, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import {
+  ref,
+  shallowRef,
+  provide,
+  computed,
+  watch,
+  nextTick,
+  onBeforeUpdate,
+  onMounted,
+  onUnmounted,
+  useSlots,
+} from 'vue';
 import { turnEntranceKey, type EntranceSelection } from '@ui/lib/turn-entrance';
 import { lookupVisualProfile } from '@engine/turn/visual-profile';
 import CharacterViewerModal from './CharacterViewerModal.vue';
+import ChatHistoryRows from './ChatHistoryRows.vue';
 import InputBar from './InputBar.vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { floorRenderableRules, useBeautify } from '@ui/composables/useBeautify';
@@ -11,10 +23,13 @@ import {
   floorProse,
   floorStory,
   turnChatMessages,
+  turnChatRulesKey,
   noticeLabel,
+  type ChatLine,
   type TurnChatBinding,
 } from '@ui/lib/turn-chat';
 import { useFloorUI } from '@ui/lib/floor-ui';
+import { formatClockTime } from '@ui/utils/time-format';
 import { floorCharacters } from '@ui/lib/floor-characters';
 import type { AgentActivityRun, ChatMessage, SystemEvent } from '@engine/types/types';
 import { isDirectMode } from '@engine/story/generation-mode';
@@ -26,6 +41,7 @@ import { useSettingsStore } from '../../stores/settings-store';
 import { useGameStore, type TimelineRestoreResult } from '../../stores/game-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { activityRunSideTaskLabel } from '../../lib/agent-activity';
+import { findLast } from '@engine/utils/find-last';
 import {
   findUnfinishedTurn,
   groupDiscardedAttempts,
@@ -107,8 +123,9 @@ const settings = useSettingsStore();
 const s = settings.settings;
 const game = useGameStore();
 const floor = useFloorUI();
+const floorMode = computed(() => !!props.turn);
 const roster = computed(() =>
-  props.turn
+  floorMode.value
     ? floor?.active
       ? floorCharacters(floor.active, floor.creation, undefined, floor.notes).characters
       : []
@@ -120,6 +137,14 @@ const sceneImages = useSceneImageStore();
 const container = ref<HTMLDivElement>();
 const inputBar = ref<InstanceType<typeof InputBar>>();
 const filter = useNsfwText();
+// 游戏页的操作栏是动态插槽。单独更新末楼的按钮，避免转发插槽让整段历史随父组件刷新。
+const slots = useSlots();
+const turnActions = shallowRef(slots['turn-actions']);
+onBeforeUpdate(() => {
+  turnActions.value = slots['turn-actions'];
+});
+const TurnActionsSlot = () => turnActions.value?.();
+
 // 单独依赖 history，原卡的按键、赠礼、流式帧均不重新投影整段历史。
 const history = computed(() => props.turn?.history);
 const selectedEntrance = shallowRef<EntranceSelection>();
@@ -155,17 +180,19 @@ watch(
   },
 );
 const rewrites = computed(() => props.turn?.rewrites);
-const renderMessages = computed<ReturnType<typeof turnChatMessages>>(() =>
+const renderMessages = computed<ChatLine[]>(() =>
   history.value
     ? turnChatMessages(history.value, filter, rewrites.value, floor?.notes?.pluginNotices)
     : (props.messages ?? []),
 );
 const draftStory = computed(() =>
-  props.turn && props.streamingText ? floorStory(filter(props.streamingText), true) : undefined,
+  floorMode.value && props.streamingText
+    ? floorStory(filter(props.streamingText), true)
+    : undefined,
 );
-const preview = computed(() => (props.turn ? draftStory.value?.content : props.streamingText));
+const preview = computed(() => (floorMode.value ? draftStory.value?.content : props.streamingText));
 const previewStage = computed(() => {
-  if (!props.turn) return props.streamingStage;
+  if (!floorMode.value) return props.streamingStage;
   const story = draftStory.value;
   return story ? { breaks: story.breaks, enters: story.enters, closed: false } : undefined;
 });
@@ -174,7 +201,7 @@ const pinnedToBottom = ref(true);
 const messageDepths = computed(() => computeConversationalDepths(renderMessages.value));
 const activityRunsByMessage = computed(() => {
   const grouped = new Map<string, AgentActivityRun[]>();
-  if (props.turn) return grouped;
+  if (floorMode.value) return grouped;
   for (const run of game.agentActivityRuns ?? []) {
     if (!run.sourceMessageId) continue;
     const runs = grouped.get(run.sourceMessageId);
@@ -249,12 +276,6 @@ watch(
   },
 );
 
-function formatTime(ts?: number): string {
-  if (!ts) return '';
-  const d = new Date(ts);
-  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-}
-
 function messageDepth(id: string): number {
   return messageDepths.value.get(id) ?? 0;
 }
@@ -282,7 +303,8 @@ function isComplexEvent(type: string): boolean {
 
 /** 该系统事件是否应该显示 */
 function isEventVisible(ev: Pick<SystemEvent, 'type'>): boolean {
-  if (props.turn ? props.systemEventsVisible === false : !props.systemEventsVisible) return false;
+  if (floorMode.value ? props.systemEventsVisible === false : !props.systemEventsVisible)
+    return false;
   if (props.systemEventFilters && ev.type in props.systemEventFilters) {
     return props.systemEventFilters[ev.type];
   }
@@ -390,14 +412,16 @@ function mentionsFor(msg: ChatMessage): { names: readonly string[]; index: NameI
  * 楼层模式跟随本轮预设的 beat 条目。旧版直出自带分节协议。
  * 进度簿在 useStagedPlayback，只演本次会话新到的正文。
  */
-const stagedEnabled = () =>
-  props.turn ? props.turn.interactiveProgression === true : isDirectMode(game.generationMode);
+const stagedEnabled = computed(() =>
+  props.turn ? props.turn.interactiveProgression === true : isDirectMode(game.generationMode),
+);
 const { getBeautifierRules, isBeautifierEnabled } = useBeautify(floor);
 const stageRules = computed(() =>
   isBeautifierEnabled() ? floorRenderableRules(getBeautifierRules()) : undefined,
 );
+provide(turnChatRulesKey, stageRules);
 const staged = useStagedPlayback({
-  enabled: stagedEnabled,
+  enabled: () => stagedEnabled.value,
   floorRules: () => stageRules.value,
   messageDepth,
   messages: () => renderMessages.value,
@@ -411,7 +435,7 @@ const { draftView, draftEpoch, holdOptions: holdStageOptions } = staged;
 /** 草稿行走演出：开关开、正在生成、草稿里有正文（流结束清预览后仍保留，直到正式消息领走） */
 const stagedDraft = computed<PlaybackRecord | null>(() => {
   const record = staged.draft.value;
-  if (!stagedEnabled() || !props.isGenerating || record === null) return null;
+  if (!stagedEnabled.value || !props.isGenerating || record === null) return null;
   return record.state.input.content.trim().length > 0 ? record : null;
 });
 
@@ -552,7 +576,7 @@ const entranceCache = new WeakMap<
 >();
 
 function messageEntrances(msg: ChatMessage): StageEntrances {
-  if (props.turn) return NO_ENTRANCES;
+  if (floorMode.value) return NO_ENTRANCES;
   const record = staged.recordFor(msg);
   const view = staged.viewFor(msg);
   if (!record || !view) return NO_ENTRANCES;
@@ -568,7 +592,7 @@ function messageEntrances(msg: ChatMessage): StageEntrances {
 }
 
 const draftEntrances = computed<StageEntrances>(() => {
-  if (props.turn) return NO_ENTRANCES;
+  if (floorMode.value) return NO_ENTRANCES;
   const record = stagedDraft.value;
   const view = draftView.value;
   return record && view ? entrancesFor(record, view, null) : NO_ENTRANCES;
@@ -828,32 +852,24 @@ const toolsLocked = computed(() => !!props.turn?.blocked || !!props.isGenerating
 watch([() => head.value?.saveId, () => head.value?.id], closeCtxMenu);
 
 /** 最新一条 assistant 消息（「回退本轮」仅对它生效）；已废弃的尝试不算（GAME-10） */
-const latestAssistantMsg = computed<ChatMessage | undefined>(() => {
-  const list = renderMessages.value;
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === 'assistant' && !isDiscardedAttempt(list[i])) return list[i];
-  }
-  return undefined;
-});
+const latestAssistantMsg = computed(() =>
+  findLast(renderMessages.value, (msg) => msg.role === 'assistant' && !isDiscardedAttempt(msg)),
+);
 
 /**
  * 已废弃的尝试（GAME-10）：重试后旧输出被标成 failed 但仍在列表里。连续的几条折成
  * 一行「已废弃的尝试（N）」，默认收起；它们没有操作条、没有右键、不画插画。
  */
-const discarded = computed(() => groupDiscardedAttempts(props.turn ? [] : (props.messages ?? [])));
+const discarded = computed(() =>
+  groupDiscardedAttempts(floorMode.value ? [] : (props.messages ?? [])),
+);
 const discardedOpen = ref<Record<string, boolean>>({});
 function toggleDiscarded(id: string) {
   discardedOpen.value = { ...discardedOpen.value, [id]: !discardedOpen.value[id] };
 }
 
 /** 最新一条 user 消息（user 消息上「回退到这条输入」仅对它生效） */
-const latestUserMsg = computed<ChatMessage | undefined>(() => {
-  const list = renderMessages.value;
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === 'user') return list[i];
-  }
-  return undefined;
-});
+const latestUserMsg = computed(() => findLast(renderMessages.value, (msg) => msg.role === 'user'));
 
 function activityRunsForMessage(messageId: string) {
   return activityRunsByMessage.value.get(messageId) ?? [];
@@ -880,7 +896,7 @@ const thinkingText = computed(() => {
   if (!run) return '正在构思…';
   // 最新 running step（没有则取整个 run 的最后一个 step）
   const step =
-    [...run.steps].reverse().find((s) => s.status === 'running') ?? run.steps[run.steps.length - 1];
+    findLast(run.steps, (s) => s.status === 'running') ?? run.steps[run.steps.length - 1];
   if (!step) return '正在构思…';
   const tool = step.tools[step.tools.length - 1];
   if (tool) return `${step.label} · ${tool.label}`;
@@ -899,11 +915,10 @@ function canRetryRun(run: AgentActivityRun): boolean {
   ) {
     return false;
   }
-  const messageRuns = activityRunsForMessage(messageId).filter(
-    (entry) => activityRunSideTaskLabel(entry) === null,
-  );
+  if (latestUserMsg.value?.id !== messageId) return false;
   return (
-    latestUserMsg.value?.id === messageId && messageRuns[messageRuns.length - 1]?.id === run.id
+    findLast(activityRunsForMessage(messageId), (entry) => activityRunSideTaskLabel(entry) === null)
+      ?.id === run.id
   );
 }
 
@@ -913,7 +928,7 @@ function canRetryRun(run: AgentActivityRun): boolean {
  * 并在操作条上写明原因（GAME-15：此前是先给出入口、点了再 toast 拒绝）。
  */
 const latestTurnRollbackable = computed(() =>
-  props.turn ? !!head.value?.parentId : (latestUserMsg.value?.turn ?? 0) >= 2,
+  floorMode.value ? !!head.value?.parentId : (latestUserMsg.value?.turn ?? 0) >= 2,
 );
 const OPENING_TURN_NOTE = '开场回合不能回退或重新生成';
 
@@ -936,7 +951,7 @@ const latestTurnMsg = computed<ChatMessage | undefined>(() => {
  * 从持久化状态推导出来，在那条输入下面立一条「上一回合未完成」横幅。
  */
 const unfinishedTurn = computed(() =>
-  props.turn
+  floorMode.value
     ? undefined
     : findUnfinishedTurn(props.messages ?? [], {
         isGenerating: !!props.isGenerating,
@@ -953,10 +968,8 @@ const UNFINISHED_MESSAGES = {
 
 /** 操作条显示在这条消息下面吗（生成中 / 战斗中整条收起，那时一个都点不了） */
 function showTurnActions(msg: ChatMessage): boolean {
-  if (props.turn) return msg.id === head.value?.id && !holdStageOptions.value;
-  return (
-    !props.turn && latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat
-  );
+  if (floorMode.value) return msg.id === head.value?.id && !holdStageOptions.value;
+  return latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat;
 }
 
 function menuFor(msg: ChatMessage) {
@@ -987,7 +1000,7 @@ function menuFor(msg: ChatMessage) {
 
 /** 这条消息上右键有没有事可做（也决定要不要把美化框里的右键转发上来） */
 function canOpenMenu(msg: ChatMessage): boolean {
-  if (props.turn) return !toolsLocked.value && !holdStageOptions.value;
+  if (floorMode.value) return !toolsLocked.value && !holdStageOptions.value;
   if (game.isAgentCombat || props.isGenerating) return false;
   const can = menuFor(msg);
   return can.canRollback || can.canImage || can.canFeedback;
@@ -1297,13 +1310,13 @@ defineExpose({
         <p class="chat-empty-hint">在下方输入你的行动来推进故事</p>
       </div>
 
-      <template v-for="msg in renderMessages" :key="turn ? msg.role + ':' + msg.id : msg.id">
+      <ChatHistoryRows v-slot="{ msg }" :messages="renderMessages" :floor="floorMode">
         <!-- 用户消息 -->
         <template v-if="msg.role === 'user'">
           <!-- 不挂原生 title：右键提示反复弹在正文上（GAME-22），可见入口改为下方操作条 -->
           <div
             class="bubble-row bubble-row-player"
-            :data-floor-input="turn ? msg.turn : undefined"
+            :data-floor-input="floorMode ? msg.turn : undefined"
             @contextmenu="onContextMenu($event, msg)"
           >
             <div class="bubble bubble-player">
@@ -1311,7 +1324,9 @@ defineExpose({
               <!-- 内容先过 escapeHtml()，再只把换行还原成 <br>。别把 escapeHtml 摘掉 -->
               <!-- eslint-disable-next-line vue/no-v-html -->
               <span class="bubble-text" v-html="escapeHtml(msg.content).replace(/\n/g, '<br>')" />
-              <span v-if="msg.timestamp" class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
+              <span v-if="msg.timestamp" class="bubble-time">{{
+                formatClockTime(msg.timestamp)
+              }}</span>
             </div>
           </div>
 
@@ -1392,7 +1407,7 @@ defineExpose({
               <BeautifiedNarrative
                 v-for="attempt in discarded.groups.get(msg.id)"
                 :key="attempt.id"
-                :floor="!!turn"
+                :floor="floorMode"
                 class="narrative-body discarded-narrative"
                 :text="attempt.content"
                 image-mode="off"
@@ -1407,7 +1422,7 @@ defineExpose({
         <div
           v-else-if="msg.role === 'assistant' && !discarded.memberIds.has(msg.id)"
           :data-message-id="msg.id"
-          :data-floor="turn ? msg.turn : undefined"
+          :data-floor="floorMode ? msg.turn : undefined"
           class="bubble-row bubble-row-narrative"
           :class="{ 'bubble-row-settled': skipsEnter(msg) }"
           @contextmenu="onContextMenu($event, msg)"
@@ -1420,7 +1435,7 @@ defineExpose({
             <!-- 逐节演出（交互式推进）：只给本次会话新到的直出正文；其余与引入前一致 -->
             <StagedNarrative
               v-if="stagedViewOf(msg)"
-              :floor="!!turn"
+              :floor="floorMode"
               class="narrative-body"
               :view="stagedViewOf(msg)!"
               :content="msg.content"
@@ -1442,7 +1457,7 @@ defineExpose({
             />
             <BeautifiedNarrative
               v-else
-              :floor="!!turn"
+              :floor="floorMode"
               class="narrative-body"
               :text="msg.content"
               :depth="messageDepth(msg.id)"
@@ -1458,7 +1473,9 @@ defineExpose({
               :seal="sealFor(msg)"
               @resize="handleNarrativeResize"
             />
-            <span v-if="msg.timestamp" class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
+            <span v-if="msg.timestamp" class="bubble-time">{{
+              formatClockTime(msg.timestamp)
+            }}</span>
             <template v-if="msg.floor && (!stagedViewOf(msg) || stagedViewOf(msg)?.finished)">
               <details v-if="msg.floor.summary" class="floor-summary">
                 <summary>本楼摘要</summary>
@@ -1476,7 +1493,7 @@ defineExpose({
                     aria-hidden="true"
                   />
                   <span class="system-notif-text">{{ noticeLabel(notice) }}</span>
-                  <time v-if="notice.timestamp">{{ formatTime(notice.timestamp) }}</time>
+                  <time v-if="notice.timestamp">{{ formatClockTime(notice.timestamp) }}</time>
                   <span class="system-notif-chevron" aria-hidden="true">▸</span>
                 </summary>
                 <div class="floor-notice-content">
@@ -1497,7 +1514,7 @@ defineExpose({
             </template>
 
             <!-- 本楼状态更新（状态树协议 §12）：已接纳、带记录、逐节演出放完才出现；默认收起 -->
-            <StateUpdateBlock v-if="!turn && showsUpdateBlock(msg)" :message="msg" />
+            <StateUpdateBlock v-if="!floorMode && showsUpdateBlock(msg)" :message="msg" />
 
             <!--
               最新一回合的可见操作条（GAME-04）：常显但压低，悬停 / 聚焦时才提亮 ——
@@ -1506,12 +1523,12 @@ defineExpose({
             <div
               v-if="showTurnActions(msg)"
               class="turn-actions"
-              :class="{ 'current-actions': !!turn }"
+              :class="{ 'current-actions': floorMode }"
               role="group"
               aria-label="这一回合的操作"
             >
-              <slot v-if="turn" name="turn-actions" />
-              <template v-else-if="!turn && latestTurnRollbackable">
+              <TurnActionsSlot v-if="floorMode" />
+              <template v-else-if="latestTurnRollbackable">
                 <button
                   type="button"
                   class="turn-action"
@@ -1535,7 +1552,7 @@ defineExpose({
               <button type="button" class="turn-action" @click="copyMessage(msg)">
                 <i class="fa-solid fa-copy" aria-hidden="true" /> 复制
               </button>
-              <span v-if="!turn && !latestTurnRollbackable" class="turn-actions-note">
+              <span v-if="!floorMode && !latestTurnRollbackable" class="turn-actions-note">
                 {{ OPENING_TURN_NOTE }}
               </span>
             </div>
@@ -1590,7 +1607,7 @@ defineExpose({
             </div>
           </Transition>
         </div>
-      </template>
+      </ChatHistoryRows>
 
       <!-- 🆕 思考中指示（2026-08-12）：生成态、正文未出时显示当前 Agent 活动 -->
       <div

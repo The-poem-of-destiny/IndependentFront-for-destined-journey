@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, inject, onBeforeUnmount, ref } from 'vue';
 import {
   compileBeautifierSegments,
   DIALOGUE_CARD_RULE_ID,
@@ -12,7 +12,7 @@ import type { BeautifierRule } from '@engine/types/types';
 import type { ImageGenMode, ImageRating, SceneImageMarker } from '@engine/types/types-image';
 import { floorRenderableRules, useBeautify } from '../../composables/useBeautify';
 import { useFloorUI } from '../../lib/floor-ui';
-import { floorProse } from '../../lib/turn-chat';
+import { sceneImageProse, turnChatRulesKey } from '../../lib/turn-chat';
 import { beautifierHardened } from '../../lib/beautifier-hardening';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import BeautifierFrame from './BeautifierFrame.vue';
@@ -125,6 +125,7 @@ const emit = defineEmits<{
 }>();
 
 const { getBeautifierRules, isBeautifierEnabled } = useBeautify(useFloorUI());
+const chatRules = inject(turnChatRulesKey, undefined);
 
 /**
  * 🔴 **分段在美化之前，且 always-on、不看美化开关**（D3 / §10.1）。
@@ -164,6 +165,7 @@ function beautify(text: string): BeautifierSegment[] {
 }
 
 const currentRules = computed(() => {
+  if (props.floor && !props.rules && chatRules?.value) return chatRules.value;
   const rules = props.rules ?? getBeautifierRules();
   return props.floor ? floorRenderableRules(rules) : rules;
 });
@@ -273,16 +275,7 @@ const parts = computed<RenderPart[]>(() => {
 });
 
 /** 喂给侧链的「所属消息正文」—— 已剥掉全部标记（§8.5 要的就是这个） */
-const strippedNarrative = computed(() => {
-  if (props.floor) return floorProse(props.text);
-  return narrativeSegments.value
-    .filter(
-      (segment): segment is Extract<typeof segment, { kind: 'text' }> => segment.kind === 'text',
-    )
-    .map((segment) => segment.text)
-    .join('')
-    .trim();
-});
+const strippedNarrative = computed(() => sceneImageProse(narrativeSegments.value, props.floor));
 
 /**
  * 消息末尾那条图带（D33 / §10.2b）。

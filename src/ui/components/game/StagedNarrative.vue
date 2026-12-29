@@ -15,7 +15,7 @@
  */
 import { computed } from 'vue';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
-import { floorProse } from '../../lib/turn-chat';
+import { sceneImageProse } from '../../lib/turn-chat';
 import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import type { NameIndex } from '../../lib/narrative-names';
 import type { StagePlaybackView, StageSection } from '../../lib/stage-playback';
@@ -78,34 +78,35 @@ function textOf(section: StageSection): string {
   return props.content.slice(section.start, props.view.visibleEnd).replace(/\s+$/, '');
 }
 
-const imageCounts = computed(() => {
-  if (props.messageId === undefined) return new Map<number, number>();
-  const counts = new Map<number, number>();
-  for (const section of props.view.sections) {
-    const before = splitSceneImageSegments(props.content.slice(0, section.start)).filter(
-      (segment) => segment.kind === 'image',
-    ).length;
-    counts.set(section.index, before);
-  }
-  return counts;
-});
-
-const strippedNarrative = computed(() => {
-  if (props.floor) return floorProse(props.content);
-  return splitSceneImageSegments(props.content)
-    .map((segment) => (segment.kind === 'text' ? segment.text : ''))
-    .join('')
-    .trim();
-});
-
-function imageSliceOf(section: StageSection) {
-  if (props.messageId === undefined) return undefined;
+// 推进只改游标，整楼配图序号和侧链正文都来自同一次分段。
+const messageImages = computed(() => {
+  const segments = splitSceneImageSegments(props.content);
   return {
-    base: imageCounts.value.get(section.index) ?? 0,
-    narrative: strippedNarrative.value,
-    tail: section.index === props.view.sections.length - 1,
+    narrative: sceneImageProse(segments, props.floor),
+    markers: segments.filter((part) => part.kind === 'image').map((part) => part.marker),
   };
-}
+});
+
+const imageSlices = computed(() => {
+  if (props.messageId === undefined) return undefined;
+  const { markers, narrative } = messageImages.value;
+  let count = 0;
+  return props.view.sections.map(({ start, index }) => {
+    while (
+      count < markers.length &&
+      markers[count].position + markers[count].rawContent.length <= start
+    )
+      count++;
+    // 断点若切进标记，未闭合的图片也可能已占号。保留原分段器对该前缀的判定。
+    const base =
+      markers[count] && markers[count].position < start
+        ? splitSceneImageSegments(props.content.slice(0, start)).filter(
+            (part) => part.kind === 'image',
+          ).length
+        : count;
+    return { base, narrative, tail: index === props.view.sections.length - 1 };
+  });
+});
 
 /** 名字 → 首次出现的节序号 */
 const mentionSections = computed(() => {
@@ -158,7 +159,7 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
         :image-max-rating="imageMaxRating"
         :image-blur-by-default="imageBlurByDefault"
         :image-dialect-id="imageDialectId"
-        :image-slice="imageSliceOf(section)"
+        :image-slice="imageSlices?.[section.index]"
         :staged-floor="floor"
         :reveal="
           isSettled(section) || (floor && (instant || section.index !== view.revealedCount - 1))

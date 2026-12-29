@@ -156,11 +156,18 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
    * 🔴 已经读完的消息正文再变（润色变长、还原润色前）时保持全部显示，不重新折起来演 ——
    *    否则游标停在旧长度，后文重新收起、finished 变回 false，行动选项又被暂扣。
    */
-  function syncedState(record: PlaybackRecord, msg: ChatMessage): StagePlaybackState {
+  const syncCache = new WeakMap<StagePlaybackState, StagePlaybackState>();
+  function stateFor(record: PlaybackRecord, msg: ChatMessage): StagePlaybackState {
     const input = inputOf(msg);
     if (record.state.input === input) return record.state;
+    const cached = syncCache.get(record.state);
+    if (cached?.input === input) return cached;
     const synced = stepStagePlayback(record.state, { type: 'sync', input });
-    return viewOf(record.state).finished ? stepStagePlayback(synced, { type: 'skipAll' }) : synced;
+    const state = viewOf(record.state).finished
+      ? stepStagePlayback(synced, { type: 'skipAll' })
+      : synced;
+    syncCache.set(record.state, state);
+    return state;
   }
 
   const viewCache = new WeakMap<StagePlaybackState, StagePlaybackView>();
@@ -171,16 +178,6 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
       viewCache.set(state, view);
     }
     return view;
-  }
-
-  /** 同一份 synced state 在一次渲染里被问很多遍：按 (record.state, input) 记一份 */
-  const syncCache = new WeakMap<StagePlaybackState, StagePlaybackState>();
-  function stateFor(record: PlaybackRecord, msg: ChatMessage): StagePlaybackState {
-    const cached = syncCache.get(record.state);
-    if (cached && cached.input === inputOf(msg)) return cached;
-    const state = syncedState(record, msg);
-    syncCache.set(record.state, state);
-    return state;
   }
 
   function recordFor(msg: ChatMessage): PlaybackRecord | null {
@@ -310,7 +307,7 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
     const record = records.value.get(target.id);
     const msg = (options.messages() ?? []).find((m) => m.id === target.id);
     if (!record || !msg) return;
-    const state = stepStagePlayback(syncedState(record, msg), event);
+    const state = stepStagePlayback(stateFor(record, msg), event);
     records.value = new Map(records.value).set(target.id, { ...record, state });
   }
 
@@ -328,7 +325,17 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
 
   function skipEverything(): void {
     if (draft.value) apply({ kind: 'draft' }, { type: 'skipAll' });
-    for (const id of records.value.keys()) apply({ kind: 'message', id }, { type: 'skipAll' });
+    if (!records.value.size) return;
+    // 一次扫描、一次提交，避免每条消息都重新查找和复制整张进度表。
+    let next: Map<string, PlaybackRecord> | undefined;
+    for (const msg of options.messages() ?? []) {
+      const record = records.value.get(msg.id);
+      if (!record || record.state.showAll) continue;
+      const state = stepStagePlayback(stateFor(record, msg), { type: 'skipAll' });
+      next ??= new Map(records.value);
+      next.set(msg.id, { ...record, state });
+    }
+    if (next) records.value = next;
   }
 
   const holdOptions = computed(() => {

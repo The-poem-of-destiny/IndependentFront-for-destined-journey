@@ -2,7 +2,9 @@ import type { TurnVisualProfile } from '@engine/turn/visual-profile';
 import type { TurnView } from '@engine/turn/session';
 import type { FloorNotice } from '@engine/turn/floor-notices';
 import { row } from '@engine/turn/actions/shared';
-import type { ChatMessage } from '@engine/types/types';
+import type { BeautifierRule, ChatMessage } from '@engine/types/types';
+import type { NarrativeSegment } from '@engine/types/types-image';
+import type { ComputedRef, InjectionKey } from 'vue';
 import { extractStoryBeats } from '@engine/story/story-beats';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import { turnNarrativeMarkup, turnNarrativeText } from './turn-narrative';
@@ -24,7 +26,11 @@ export interface TurnChatBinding {
   draftProfiles?: Record<string, TurnVisualProfile>;
 }
 
-type ChatLine = ChatMessage & {
+/** 同一会话的分节与楼层正文共用过滤后的美化规则。 */
+export const turnChatRulesKey: InjectionKey<ComputedRef<BeautifierRule[] | undefined>> =
+  Symbol('turn-chat-rules');
+
+export type ChatLine = ChatMessage & {
   floor?: {
     label: string;
     location: string;
@@ -89,11 +95,13 @@ export function floorStory(text: string, streaming = false) {
 
 /** 复制和配图只拿读者能看到的文字，不带插画意图或内部标记。 */
 export function floorProse(content: string): string {
-  return turnNarrativeText(
-    splitSceneImageSegments(content)
-      .map((part) => (part.kind === 'text' ? part.text : ''))
-      .join(''),
-  );
+  return sceneImageProse(splitSceneImageSegments(content), true);
+}
+
+/** 正文组件已经做过插画分段，直接从同一组分段提取侧链文本。 */
+export function sceneImageProse(segments: readonly NarrativeSegment[], floor: boolean): string {
+  const text = segments.map((part) => (part.kind === 'text' ? part.text : '')).join('');
+  return floor ? turnNarrativeText(text) : text.trim();
 }
 
 /** 仅提取显示字段。楼层原文、请求和操作明细都不交给旧档的消息工具。 */

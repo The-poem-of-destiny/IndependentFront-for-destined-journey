@@ -3,10 +3,18 @@
  * 通过注入 `now` 锁定参考时刻，覆盖全部分支。
  */
 import { describe, it, expect } from 'vitest';
-import { formatRel } from '../../../src/ui/utils/time-format';
+import { formatClockTime, formatRel } from '../../../src/ui/utils/time-format';
 
 // 固定参考时刻: 2026-07-12 14:30 (本地时间)
 const NOW = new Date(2026, 6, 12, 14, 30, 0).getTime();
+
+it('聊天本地时间按 24 小时补零，缺失和越界时间留空', () => {
+  expect(formatClockTime(new Date(2026, 6, 12, 0, 7).getTime())).toBe('00:07');
+  expect(formatClockTime(NOW)).toBe('14:30');
+  expect(formatClockTime()).toBe('');
+  expect(formatClockTime(0)).toBe('');
+  expect(formatClockTime(Infinity)).toBe('');
+});
 
 describe('formatRel 守护', () => {
   it('undefined → 空串', () => {

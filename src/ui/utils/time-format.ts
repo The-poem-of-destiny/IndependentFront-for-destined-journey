@@ -1,5 +1,5 @@
 /**
- * 相对时间格式化工具，纯函数。
+ * 本地时分和相对时间格式化工具，纯函数。
  * 支持通过注入 `now` 参数便于测试，按差值分级降级显示。
  */
 
@@ -15,9 +15,11 @@ function startOfDay(ts: number): number {
   return d.getTime();
 }
 
-/** 取 HH:MM（24h 补零） */
-function hhmm(ts: number): string {
+/** 取当前本地时区的 HH:MM。楼层把 0 作为缺失时间，和相对时间一样留空。 */
+export function formatClockTime(ts?: number): string {
+  if (!ts) return '';
   const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
   const h = String(d.getHours()).padStart(2, '0');
   const m = String(d.getMinutes()).padStart(2, '0');
   return `${h}:${m}`;
@@ -58,12 +60,12 @@ export function formatRel(ts: number | undefined | null, now: number = Date.now(
   const dayOfTarget = startOfDay(targetTs);
 
   if (dayOfTarget === dayOfNow) {
-    return `今天 ${hhmm(targetTs)}`;
+    return `今天 ${formatClockTime(targetTs)}`;
   }
 
   // 日历昨天
   if (dayOfTarget === dayOfNow - 86_400_000) {
-    return `昨天 ${hhmm(targetTs)}`;
+    return `昨天 ${formatClockTime(targetTs)}`;
   }
 
   // 更早或更远未来 → M-D（不补零），未来时间也用此降级显示
