@@ -2,9 +2,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
 import { TurnSession } from '@engine/turn/session';
-import * as prompt from '@engine/turn/prompt';
 import { useSceneImageStore } from '@ui/stores/scene-image-store';
-import { floorPage, opening } from './floor-page';
+import { floorPage, mockFloorPrompt, opening } from './floor-page';
 
 function delay() {
   let finish!: () => void;
@@ -54,24 +53,7 @@ describe('游戏页读取、取消和离开时的资源释放', () => {
     const { open, transport, store, id } = await floorPage();
     const page = await open();
     const wait = delay();
-    // 不依赖私有内容包的模板，保留真实的会话、草稿检查和发送路径。
-    vi.spyOn(prompt, 'assemblePrompt').mockImplementation(
-      async (_rules, _base, _history, input, options) => ({
-        messages: [{ role: 'user', content: input }],
-        trace: {
-          preset: '测试',
-          active: [],
-          sources: [],
-          estimatedTokens: 12,
-          omittedMessages: 0,
-          seed: options.seed,
-          reads: [],
-          writes: [],
-          random: [],
-        },
-        state: { macros: {}, locals: {}, sticky: {} },
-      }),
-    );
+    mockFloorPrompt();
     const generate = vi.spyOn(TurnSession.prototype, 'generate');
     transport.mockImplementationOnce(async () => {
       await wait.promise;

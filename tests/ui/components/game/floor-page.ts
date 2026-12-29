@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import * as prompt from '@engine/turn/prompt';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, expect, vi } from 'vitest';
@@ -136,6 +137,7 @@ export async function floorPage(seed: Partial<FloorData> = {}) {
     return page;
   }
   return {
+    pinia,
     id,
     ui,
     game,
@@ -159,3 +161,24 @@ export const opening = {
   disabledCharacters: [],
   extraEntries: [],
 };
+
+export function mockFloorPrompt() {
+  // 不依赖私有内容包的模板，保留真实的会话、草稿检查和发送路径。
+  vi.spyOn(prompt, 'assemblePrompt').mockImplementation(
+    async (_rules, _base, _history, input, options) => ({
+      messages: [{ role: 'user', content: input }],
+      trace: {
+        preset: '测试',
+        active: [],
+        sources: [],
+        estimatedTokens: 12,
+        omittedMessages: 0,
+        seed: options.seed,
+        reads: [],
+        writes: [],
+        random: [],
+      },
+      state: { macros: {}, locals: {}, sticky: {} },
+    }),
+  );
+}
