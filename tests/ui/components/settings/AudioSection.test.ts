@@ -237,7 +237,7 @@ describe('AudioSection', () => {
     expect(row.findAll('button').some((b) => b.attributes('aria-label') === '编辑曲目')).toBe(true);
   });
 
-  // ===== 弹窗接线（AudioDialogs 经 provide/inject 下发给各 band 子组件） =====
+  // ===== 弹窗接线（SectionDialogs 经 provide/inject 下发给各子组件） =====
   // 模板里的 props/emit 拼写没有任何工具能拦，这两条守住拆分后的跨组件接缝。
 
   it('新建播放列表弹出输入弹窗（曲目段 → 弹窗助手）', async () => {

@@ -27,7 +27,7 @@ import type { AssetMetaRecord } from '@engine/types/types';
 import type { CropRect } from '../../../../src/ui/lib/image-crop';
 import AssetCropEditor from '../../../../src/ui/components/shared/AssetCropEditor.vue';
 import AssetCharacterDrawer from '../../../../src/ui/components/settings/assets/AssetCharacterDrawer.vue';
-import { assetDialogsKey } from '../../../../src/ui/components/settings/assets/dialogs';
+import { assetDialogsKey } from '../../../../src/ui/components/settings/section-dialogs';
 import {
   clampRect,
   defaultAvatarRect,

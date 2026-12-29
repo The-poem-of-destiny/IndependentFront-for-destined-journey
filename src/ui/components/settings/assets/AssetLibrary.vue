@@ -20,7 +20,7 @@ import { isVideoExtension } from '@engine/assets/asset-types';
 import { useAssetStore, type AssetGroup } from '../../../stores/asset-store';
 import AppButton from '../../shared/AppButton.vue';
 import AssetCharacterDrawer from './AssetCharacterDrawer.vue';
-import { assetDialogsKey } from './dialogs';
+import { assetDialogsKey } from '../section-dialogs';
 import { useAssetThumbs } from './thumbs';
 import { fmtBytes } from '../audio/format';
 

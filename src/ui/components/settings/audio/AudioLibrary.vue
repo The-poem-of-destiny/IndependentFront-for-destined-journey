@@ -15,7 +15,7 @@ import { useUIStore } from '../../../stores/ui-store';
 import type { AudioTrack, AudioTrackKind } from '@engine/types/types';
 import AppButton from '../../shared/AppButton.vue';
 import AudioFolderStrip from './AudioFolderStrip.vue';
-import { audioDialogsKey } from './dialogs';
+import { audioDialogsKey } from '../section-dialogs';
 import { fmtBytes, fmtDuration, sourceLabel, sourceHint, isHiddenBuiltin } from './format';
 
 const props = defineProps<{

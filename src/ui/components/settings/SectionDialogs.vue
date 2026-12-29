@@ -1,16 +1,9 @@
 <script setup lang="ts">
-/**
- * 素材分区的确认 / 输入弹窗（取代 window.confirm / window.prompt）
- *
- * 与 audio/AudioDialogs.vue 同构 —— 一次只有一个弹窗在场，由 AssetSection 挂
- * 一份并把 askConfirm / askPrompt provide 下去（契约见 ./dialogs.ts），各子组件
- * inject 后直接 await。Esc / 遮罩 / × 三条路都由 AppModal 兜到 update:open，
- * 统一收进 closeXxx 的唯一出口，保证 Promise 只兑现一次。
- */
+/** 音频和素材共用弹窗实现。各分区分别挂载，卸载时取消本区尚未完成的请求。 */
 import { ref, computed, nextTick, onUnmounted } from 'vue';
-import AppButton from '../../shared/AppButton.vue';
-import AppModal from '../../shared/AppModal.vue';
-import type { AssetConfirmOptions, AssetPromptOptions } from './dialogs';
+import AppButton from '../shared/AppButton.vue';
+import AppModal from '../shared/AppModal.vue';
+import type { SectionConfirmOptions, SectionPromptOptions } from './section-dialogs';
 
 // ===== 确认 =====
 
@@ -23,7 +16,7 @@ const confirmDialog = ref({
 });
 let confirmResolve: ((ok: boolean) => void) | null = null;
 
-function askConfirm(opts: AssetConfirmOptions): Promise<boolean> {
+function askConfirm(opts: SectionConfirmOptions): Promise<boolean> {
   closeConfirm(false); // 保险：清掉任何残留的上一轮
   return new Promise<boolean>((resolve) => {
     confirmResolve = resolve;
@@ -52,7 +45,7 @@ const promptInput = ref<HTMLInputElement | null>(null);
 let promptResolve: ((value: string | null) => void) | null = null;
 
 /** 解析为 trim 后的非空字符串；取消返回 null（对齐 window.prompt 的语义） */
-function askPrompt(opts: AssetPromptOptions): Promise<string | null> {
+function askPrompt(opts: SectionPromptOptions): Promise<string | null> {
   closePrompt(null);
   return new Promise<string | null>((resolve) => {
     promptResolve = resolve;
@@ -134,13 +127,13 @@ defineExpose({ askConfirm, askPrompt });
 </template>
 
 <style scoped>
-/* ═══ 确认 / 输入弹窗（与音频分区同一副视觉） ═══ */
+/* ═══ 确认 / 输入弹窗 ═══ */
 .dialog-text {
   margin: 0;
   font-size: 0.8125rem;
   line-height: 1.6;
   color: var(--theme-text-secondary);
-  /* 删除确认的爆炸半径分几句写，用 \n 断句，这里保留原文换行 */
+  /* 保留确认文案的换行 */
   white-space: pre-line;
 }
 .dialog-label {
@@ -150,7 +143,7 @@ defineExpose({ askConfirm, askPrompt });
   font-size: 0.8125rem;
   color: var(--theme-text-secondary);
 }
-/* 输入框沿用素材库那套 mini 外壳（同一副视觉），故本组件也带一份 */
+/* 输入框沿用曲库那套 mini 外壳（同一副视觉），故本组件也带一份 */
 .mini-input {
   height: 36px;
   padding: 0 var(--theme-spacing-sm);

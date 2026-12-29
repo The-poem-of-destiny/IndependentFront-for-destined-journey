@@ -25,7 +25,7 @@ import { useUIStore } from '../../../stores/ui-store';
 import AppButton from '../../shared/AppButton.vue';
 import AppModal from '../../shared/AppModal.vue';
 import AssetCropEditor from '../../shared/AssetCropEditor.vue';
-import { assetDialogsKey } from './dialogs';
+import { assetDialogsKey } from '../section-dialogs';
 import { useAssetThumbs } from './thumbs';
 import { fmtBytes } from '../audio/format';
 

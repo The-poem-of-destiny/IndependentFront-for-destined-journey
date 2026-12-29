@@ -7,7 +7,7 @@
  *   ① 导入导出 AssetImportStrip     —— 一键导入 / 导出 / 进度取消 / 回执 / 配额
  *   ② 远程素材 AssetRemoteSyncStrip —— 总开关 / 立即同步 / 上次同步结果（远程素材 v1）
  *   ③ 素材库   AssetLibrary         —— 按角色 / 全部素材两个视图（内含角色抽屉）
- * 外加 AssetDialogs（确认 / 输入弹窗，provide 给各子组件用）。
+ * 外加 SectionDialogs（确认 / 输入弹窗，provide 给各子组件用）。
  *
  * 本壳只做三件事：分区级生命周期（init）、唯一的 aria-live 播报区、以及把弹窗
  * 能力下发。跨段派生这里一份都没有 —— 两个视图都从 store 的 `flat` / `groups`
@@ -20,31 +20,18 @@
  * 于是这里的每一次删除/改名/设为主图**都会当场改变游戏内的画面** —— 改本组件树时
  * 别再按"反正看不见"来判断影响面。
  */
-import { computed, onMounted, provide, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useAssetStore } from '../../stores/asset-store';
 import AppCard from '../shared/AppCard.vue';
 import AssetImportStrip from './assets/AssetImportStrip.vue';
 import AssetRemoteSyncStrip from './assets/AssetRemoteSyncStrip.vue';
 import AssetLibrary from './assets/AssetLibrary.vue';
-import AssetDialogs from './assets/AssetDialogs.vue';
-import {
-  assetDialogsKey,
-  type AssetConfirmOptions,
-  type AssetPromptOptions,
-} from './assets/dialogs';
+import SectionDialogs from './SectionDialogs.vue';
+import { assetDialogsKey, provideSectionDialogs } from './section-dialogs';
 
 const assets = useAssetStore();
 
-// ===== 弹窗能力下发 =====
-// 弹窗本体挂在本壳里（一次只有一个在场），子组件通过 inject 拿到这两个方法。
-// 这里包一层闭包而不是直接 provide 实例：provide 发生在挂载之前，那时 ref 还是空的。
-
-const dialogsRef = ref<InstanceType<typeof AssetDialogs> | null>(null);
-
-provide(assetDialogsKey, {
-  askConfirm: (opts: AssetConfirmOptions) => dialogsRef.value!.askConfirm(opts),
-  askPrompt: (opts: AssetPromptOptions) => dialogsRef.value!.askPrompt(opts),
-});
+const dialogsRef = provideSectionDialogs(assetDialogsKey);
 
 // ===== 生命周期 =====
 
@@ -122,7 +109,7 @@ watch(
     </AppCard>
 
     <!-- ═══ 确认 / 输入弹窗（取代 window.confirm / window.prompt） ═══ -->
-    <AssetDialogs ref="dialogsRef" />
+    <SectionDialogs ref="dialogsRef" />
   </section>
 </template>
 

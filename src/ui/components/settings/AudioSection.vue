@@ -7,7 +7,7 @@
  *   ① 混音台 AudioMixer     —— 主/音乐/音效 音量与静音 + 传输控制
  *   ② 播放列表 AudioPlaylists —— 左选择器 / 右曲目排序
  *   ③ 曲库 AudioLibrary      —— 音乐文件夹条 / 上传 / 筛选 / 行内编辑
- * 外加 AudioDialogs（确认 / 输入弹窗，provide 给各子组件用）。
+ * 外加 SectionDialogs（确认 / 输入弹窗，provide 给各子组件用）。
  *
  * 本壳只做三件事：分区级生命周期（init / 曲库装载 / 进度轮询起停）、
  * 跨段共享的可见曲目派生、以及唯一的 aria-live 播报区。
@@ -16,7 +16,7 @@
  * 内置曲目不可改名/改标签/删除（store 拒绝），只能隐藏 —— 隐藏名单存
  * settings.audioHiddenBuiltinIds（对齐 beautifierBuiltinDisabled 先例）。
  */
-import { ref, computed, watch, onMounted, onUnmounted, provide } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useAudioStore } from '../../stores/audio-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import type { AudioTrack } from '@engine/types/types';
@@ -24,28 +24,15 @@ import AppCard from '../shared/AppCard.vue';
 import AudioMixer from './audio/AudioMixer.vue';
 import AudioPlaylists from './audio/AudioPlaylists.vue';
 import AudioLibrary from './audio/AudioLibrary.vue';
-import AudioDialogs from './audio/AudioDialogs.vue';
-import {
-  audioDialogsKey,
-  type AudioConfirmOptions,
-  type AudioPromptOptions,
-} from './audio/dialogs';
+import SectionDialogs from './SectionDialogs.vue';
+import { audioDialogsKey, provideSectionDialogs } from './section-dialogs';
 import { isHiddenBuiltin } from './audio/format';
 
 const audio = useAudioStore();
 const cfg = useSettingsStore();
 const s = cfg.settings;
 
-// ===== 弹窗能力下发 =====
-// 弹窗本体挂在本壳里（一次只有一个在场），子组件通过 inject 拿到这两个方法。
-// 这里包一层闭包而不是直接 provide 实例：provide 发生在挂载之前，那时 ref 还是空的。
-
-const dialogsRef = ref<InstanceType<typeof AudioDialogs> | null>(null);
-
-provide(audioDialogsKey, {
-  askConfirm: (opts: AudioConfirmOptions) => dialogsRef.value!.askConfirm(opts),
-  askPrompt: (opts: AudioPromptOptions) => dialogsRef.value!.askPrompt(opts),
-});
+const dialogsRef = provideSectionDialogs(audioDialogsKey);
 
 // ===== 生命周期 =====
 
@@ -160,7 +147,7 @@ watch(
     </AppCard>
 
     <!-- ═══ 确认 / 输入弹窗（取代 window.confirm / window.prompt） ═══ -->
-    <AudioDialogs ref="dialogsRef" />
+    <SectionDialogs ref="dialogsRef" />
   </section>
 </template>
 

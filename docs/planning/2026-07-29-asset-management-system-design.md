@@ -590,7 +590,7 @@ src/ui/components/settings/
   assets/AssetImportStrip.vue      one-click zip import + summary
   assets/AssetLibrary.vue          grid, search, type filter, multi-select
   assets/AssetCharacterDrawer.vue  per-name variants, 设为主图, rename, delete
-  assets/AssetDialogs.vue          confirms
+  SectionDialogs.vue               确认与输入（2026-12-29 与音频分区共用实现，按分区独立挂载）
 ```
 
 **Type placement follows the audio precedent, not intuition.** `field-enums.ts` holds _only_ AI-nominated game-data

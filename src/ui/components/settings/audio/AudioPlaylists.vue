@@ -10,7 +10,7 @@ import { useAudioStore } from '../../../stores/audio-store';
 import { useUIStore } from '../../../stores/ui-store';
 import type { AudioTrack } from '@engine/types/types';
 import AppButton from '../../shared/AppButton.vue';
-import { audioDialogsKey } from './dialogs';
+import { audioDialogsKey } from '../section-dialogs';
 
 defineProps<{
   /** 可加入播放列表的曲目（外层已按隐藏名单 + kind 过滤） */

@@ -35,10 +35,10 @@ v1.0 交付的能力边界：
 
 ```
 界面层     AudioSection.vue  编排壳（生命周期 / 跨段派生 / 唯一 aria-live 播报区）
-             └── settings/audio/  AudioMixer（混音台） / AudioPlaylists（播放列表）
+             ├── settings/audio/  AudioMixer（混音台） / AudioPlaylists（播放列表）
                                   AudioLibrary（曲库） / AudioFolderStrip（文件夹条）
-                                  AudioDialogs（确认与输入弹窗，provide 下发）
-                                  format.ts（展示格式化） / dialogs.ts（inject key）
+                                  format.ts（展示格式化）
+             └── settings/SectionDialogs.vue（2026-12-29 与素材共用实现，section-dialogs.ts 分区注入）
            MiniPlayer.vue (游戏页迷你播放器)
              │  只调 store，不认识 AudioManager
 UI 桥接层  audio-store.ts (Pinia)  ← 应用的唯一入口
@@ -729,6 +729,6 @@ vitest 的 `environment: 'node'` 里**没有** `AudioContext`、`Audio`、`URL.c
 | `src/ui/lib/audio-folder.ts`                  | File System Access 唯一接触点：选择 / 持久化 / 权限 / 扫描 / 取文件                                                                                                                |
 | `src/ui/stores/audio-store.ts`                | Pinia 薄壳，**应用的唯一入口**                                                                                                                                                     |
 | `src/ui/components/settings/AudioSection.vue` | 设置页音频分区的**编排壳**：生命周期 / 跨段派生 / 唯一 aria-live 播报区                                                                                                            |
-| `src/ui/components/settings/audio/`           | `AudioMixer`（混音台） / `AudioPlaylists`（播放列表 + 拖拽排序） / `AudioLibrary`（曲库 + 文件夹条 + 多选批量） / `AudioFolderStrip` / `AudioDialogs` + `format.ts` / `dialogs.ts` |
+| `src/ui/components/settings/audio/`           | `AudioMixer`（混音台） / `AudioPlaylists`（播放列表 + 拖拽排序） / `AudioLibrary`（曲库 + 文件夹条 + 多选批量） / `AudioFolderStrip` / `format.ts` |
 | `src/ui/components/game/MiniPlayer.vue`       | 游戏页浮动迷你播放器                                                                                                                                                               |
 | `public/audio/manifest.json`                  | 内置曲库清单（v1 为 `[]`）                                                                                                                                                         |

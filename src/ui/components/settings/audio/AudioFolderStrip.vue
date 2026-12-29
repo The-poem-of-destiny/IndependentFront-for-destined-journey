@@ -10,7 +10,7 @@ import { computed, inject } from 'vue';
 import { useAudioStore } from '../../../stores/audio-store';
 import { useUIStore } from '../../../stores/ui-store';
 import AppButton from '../../shared/AppButton.vue';
-import { audioDialogsKey } from './dialogs';
+import { audioDialogsKey } from '../section-dialogs';
 
 const audio = useAudioStore();
 const ui = useUIStore();
