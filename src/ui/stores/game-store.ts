@@ -1,5 +1,4 @@
-import { isDirectMode } from '@engine/story/generation-mode';
-import { resolveGenerationMode } from '@engine/story/generation-mode';
+import { isDirectMode, resolveGenerationMode } from '@engine/story/generation-mode';
 import { projectDirectCombatCharacters, readDirectCombat } from '@engine/combat/direct-combat';
 import { defineStore } from 'pinia';
 import { ref, computed, onScopeDispose } from 'vue';
@@ -22,6 +21,7 @@ import type {
   AgentActivityStep,
   DebugAgentEntry,
   DebugTurnRecord,
+  StatePatch,
 } from '@engine/types/types';
 export type { DebugAgentEntry, DebugTurnRecord } from '@engine/types/types';
 import type { CombatOutcome, CombatState } from '@engine/combat/sandbox/types';
@@ -37,18 +37,17 @@ import {
   getSnapshots,
   getDebugTurns,
   saveDebugTurn,
+  saveMessage,
+  getMessages,
+  saveSaveSlot,
+  getDatabase,
+  normalizePlayerProgression,
 } from '@engine/persistence/database';
-import { saveMessage, getMessages, saveSaveSlot } from '@engine/persistence/database';
-import { getDatabase } from '@engine/persistence/database';
 import { withSaveWriteLock } from '@engine/state/state-write-queue';
-// 旧档经验保底归一化（方案 A，2026-08-24）：加载时对主角自愈「等级与累计经验矛盾」
-//（旧档 totalExp 是层级内语义，新系统是全程累计）。幂等，正常存档零影响。
-import { normalizePlayerProgression } from '@engine/persistence/database';
-import { createStateManager, type PlayerPersonaUpdateResult } from '@engine/state/state-manager';
+import type { PlayerPersonaUpdateResult } from '@engine/state/state-manager';
 import { getExperienceMode } from '@engine/state/save-profile';
 import { invalidatePromptSession } from '@engine/prompts/prompt-session-assembler';
 import { logEngine } from '@engine/runtime/engine-logger';
-import { allocateAttributePoint } from '@engine/character/attribute-allocation';
 import type { AllocatableAttr } from '@engine/character/attribute-allocation';
 import { detach } from './db-write';
 import { agentActivityLabel, presentToolActivity } from '../lib/agent-activity';
@@ -58,6 +57,12 @@ import {
 } from '../lib/story-archive-status';
 import { buildTurnFailure, sanitizeFailureDetail } from '../lib/turn-failure';
 import { recordCombatEnd, recordPlayerAction, recordTurnEnd } from '../lib/playtest-client';
+
+// 首页导航也会创建这个 store。仅旧档命令需要状态写入器，存档身份在异步加载前固定。
+async function loadStateManager(saveId: string) {
+  const { createStateManager } = await import('@engine/state/state-manager');
+  return createStateManager(saveId);
+}
 
 export type TimelineRestoreResult =
   | { status: 'rejected'; error: string }
@@ -151,6 +156,11 @@ export const useGameStore = defineStore('game', () => {
   function invalidatePendingLoads() {
     loadGeneration++;
   }
+  // 同一个 id 也可能已离开又重开。旧请求不能覆盖新会话的输入、生成状态或投影。
+  function isCurrentSave(saveId: string, generation: number) {
+    return activeSaveId.value === saveId && generation === loadGeneration;
+  }
+
   const activeSave = computed(
     () => saves.value.find((s: SaveSlot) => s.id === activeSaveId.value) || null,
   );
@@ -1148,7 +1158,7 @@ export const useGameStore = defineStore('game', () => {
         });
       });
       if (!restored) return false;
-      if (generation === loadGeneration && activeSaveId.value === saveId) {
+      if (isCurrentSave(saveId, generation)) {
         const index = saves.value.findIndex((save) => save.id === saveId);
         if (index >= 0) saves.value[index] = restored;
       }
@@ -1256,11 +1266,11 @@ export const useGameStore = defineStore('game', () => {
     const generation = loadGeneration;
     try {
       const restored = await getMessages(saveId);
-      if (generation !== loadGeneration || saveId !== activeSaveId.value) return;
+      if (!isCurrentSave(saveId, generation)) return;
       messages.value = restored;
     } catch (err) {
       console.error('[game-store] 恢复消息失败:', err);
-      if (generation === loadGeneration && saveId === activeSaveId.value) messages.value = [];
+      if (isCurrentSave(saveId, generation)) messages.value = [];
     }
   }
 
@@ -1399,16 +1409,8 @@ export const useGameStore = defineStore('game', () => {
       throw err;
     }
 
-    activeSaveId.value = saveId;
-    saves.value = [projection.save];
-    characters.value = projection.characters;
-    recentMemories.value = projection.memories;
-    activePlotEvents.value = projection.plotEvents;
-    plotOutline.value = projection.outline;
-    saveProfile.value = projection.profile;
-    messages.value = projection.messages;
+    applyTimelineProjection(saveId, projection);
     agentLogHistory.value = isProtectedContentInstalled() ? [] : debugTurns;
-    turnCounter = projection.turn;
     logEngine(
       'info',
       'save',
@@ -1417,6 +1419,22 @@ export const useGameStore = defineStore('game', () => {
       { saveId },
     );
     return true;
+  }
+
+  // 切档与快照恢复都整表替换；调试记录只在切档时重载。轻量回读另走 refreshFromDb。
+  function applyTimelineProjection(
+    saveId: string,
+    projection: Awaited<ReturnType<typeof readTimelineProjection>>,
+  ) {
+    activeSaveId.value = saveId;
+    saves.value = [projection.save];
+    characters.value = projection.characters;
+    recentMemories.value = projection.memories;
+    activePlotEvents.value = projection.plotEvents;
+    plotOutline.value = projection.outline;
+    saveProfile.value = projection.profile;
+    messages.value = projection.messages;
+    turnCounter = projection.turn;
   }
 
   async function readTimelineProjection(saveId: string) {
@@ -1463,9 +1481,9 @@ export const useGameStore = defineStore('game', () => {
         getPlotEvents(saveId),
       ]);
 
-      if (generation !== loadGeneration || saveId !== activeSaveId.value) return;
+      if (!isCurrentSave(saveId, generation)) return;
       await normalizePlayerProgression(dbChars as CharacterState[]);
-      if (generation !== loadGeneration || saveId !== activeSaveId.value) return;
+      if (!isCurrentSave(saveId, generation)) return;
 
       // 1. save.metadata（totalTurns / openingPromptConsumed 等）
       if (save) {
@@ -1563,10 +1581,22 @@ export const useGameStore = defineStore('game', () => {
     if (isGenerating.value) return { status: 'rejected', error: '生成进行中，无法恢复' };
     if (isAgentCombat.value) return { status: 'rejected', error: '战斗进行中，无法恢复' };
 
+    const generation = loadGeneration;
+    const switched = (): TimelineRestoreResult => ({
+      status: 'restored',
+      continuation: 'save-switched',
+      warning:
+        activeSaveId.value === saveId
+          ? '时间线已恢复，存档已重新打开，请重新读取最新进度'
+          : '时间线已恢复；当前已切换到其他存档',
+    });
     isGenerating.value = true;
     let authorityRestored = false;
     try {
-      const result = await createStateManager(saveId).restoreSnapshot(snapshotId);
+      const manager = await loadStateManager(saveId);
+      if (!isCurrentSave(saveId, generation))
+        return { status: 'rejected', error: '存档已切换，请重新选择快照' };
+      const result = await manager.restoreSnapshot(snapshotId);
       if (!result.success) {
         return { status: 'rejected', error: result.errors.join('; ') || '恢复快照失败' };
       }
@@ -1574,33 +1604,12 @@ export const useGameStore = defineStore('game', () => {
 
       invalidatePromptSession(saveId);
 
-      if (activeSaveId.value !== saveId) {
-        return {
-          status: 'restored',
-          continuation: 'save-switched',
-          warning: '时间线已恢复；当前已切换到其他存档',
-        };
-      }
-
+      if (!isCurrentSave(saveId, generation)) return switched();
       const projection = await readTimelineProjection(saveId);
-      if (activeSaveId.value !== saveId) {
-        return {
-          status: 'restored',
-          continuation: 'save-switched',
-          warning: '时间线已恢复；当前已切换到其他存档',
-        };
-      }
+      if (!isCurrentSave(saveId, generation)) return switched();
 
       clearSessionRuntime();
-      activeSaveId.value = saveId;
-      saves.value = [projection.save];
-      characters.value = projection.characters;
-      recentMemories.value = projection.memories;
-      activePlotEvents.value = projection.plotEvents;
-      saveProfile.value = projection.profile;
-      plotOutline.value = projection.outline;
-      messages.value = projection.messages;
-      turnCounter = projection.turn;
+      applyTimelineProjection(saveId, projection);
       timelineRestoreSeq.value += 1;
 
       return { status: 'restored', continuation: 'same-save' };
@@ -1613,14 +1622,15 @@ export const useGameStore = defineStore('game', () => {
         };
       }
 
+      if (!isCurrentSave(saveId, generation)) return switched();
       console.error('[game-store] 时间线恢复后的投影重载失败:', err);
-      if (activeSaveId.value === saveId) clearActive();
+      clearActive();
       return {
         status: 'projection-failed',
         error: '时间线已恢复，但界面重载失败，请重新进入存档',
       };
     } finally {
-      if (activeSaveId.value === saveId) isGenerating.value = false;
+      if (isCurrentSave(saveId, generation)) isGenerating.value = false;
     }
   }
 
@@ -1639,12 +1649,14 @@ export const useGameStore = defineStore('game', () => {
   ): Promise<{ ok: boolean; error?: string }> {
     const saveId = activeSaveId.value;
     if (!saveId) return { ok: false, error: '无活跃存档' };
-    const p = player.value;
-    if (!p) return { ok: false, error: '找不到主角' };
+    const playerName = player.value?.name;
+    if (playerName === undefined) return { ok: false, error: '找不到主角' };
+    const generation = loadGeneration;
 
     try {
-      const result = await allocateAttributePoint(saveId, p.name, attr);
-      if (result.ok) await refreshFromDb();
+      const { allocateAttributePoint } = await import('@engine/character/attribute-allocation');
+      const result = await allocateAttributePoint(saveId, playerName, attr);
+      if (result.ok && isCurrentSave(saveId, generation)) await refreshFromDb(saveId);
       return result;
     } catch (err) {
       console.error('[game-store] 分配自由属性点失败:', err);
@@ -1661,19 +1673,29 @@ export const useGameStore = defineStore('game', () => {
   async function updatePlayerPersona(persona: string): Promise<PlayerPersonaUpdateResult> {
     const saveId = activeSaveId.value;
     if (!saveId) return { ok: false, error: '无活跃存档' };
-    if (!player.value) return { ok: false, error: '找不到主角' };
-    if (isGenerating.value) {
-      return { ok: false, error: '当前回合生成中，暂时无法编辑人设' };
-    }
-    if (isInCombat.value) return { ok: false, error: '战斗结束后才能编辑人设' };
+    const generation = loadGeneration;
+    const blockedReason = () => {
+      if (!isCurrentSave(saveId, generation)) return '存档已切换，请重新编辑人设';
+      if (!player.value) return '找不到主角';
+      if (isGenerating.value) return '当前回合生成中，暂时无法编辑人设';
+      if (isInCombat.value) return '战斗结束后才能编辑人设';
+    };
 
     try {
-      const result = await createStateManager(saveId).updatePlayerPersona(persona);
-      if (!result.ok || activeSaveId.value !== saveId) return result;
+      const blocked = blockedReason();
+      if (blocked) return { ok: false, error: blocked };
+      const manager = await loadStateManager(saveId);
+      const changed = blockedReason();
+      if (changed) return { ok: false, error: changed };
+      const result = await manager.updatePlayerPersona(persona);
+      if (!result.ok || !isCurrentSave(saveId, generation)) return result;
 
       const index = characters.value.findIndex((char) => char.id === result.character.id);
       if (index >= 0) characters.value.splice(index, 1, result.character);
-      if (result.changed) saves.value = await getSaves();
+      if (result.changed) {
+        const latest = await getSaves();
+        if (isCurrentSave(saveId, generation)) saves.value = latest;
+      }
       return result;
     } catch (error) {
       console.error('[game-store] 玩家人设保存失败:', error);
@@ -1691,7 +1713,9 @@ export const useGameStore = defineStore('game', () => {
   async function rollbackOneTurn(
     options: { refillInput?: boolean } = {},
   ): Promise<TimelineRestoreResult> {
-    if (!activeSaveId.value) return { status: 'rejected', error: '无活跃存档' };
+    const saveId = activeSaveId.value;
+    const generation = loadGeneration;
+    if (!saveId) return { status: 'rejected', error: '无活跃存档' };
     if (isGenerating.value) return { status: 'rejected', error: '生成进行中，无法回退' };
     if (isRewriting.value) return { status: 'rejected', error: '正在润色正文，稍后再回退' };
     if (isAgentCombat.value) return { status: 'rejected', error: '战斗进行中，无法回退' };
@@ -1706,17 +1730,20 @@ export const useGameStore = defineStore('game', () => {
     // 找上一轮快照（turn <= currentTurn-1 中最新者；快照 turn = 已完成回合数）
     const prevTargetTurn = currentTurn - 1;
     if (prevTargetTurn < 1) return { status: 'rejected', error: '已是最早回合，无可回退' };
-    const snapshots = await getSnapshots(activeSaveId.value);
+    const snapshots = await getSnapshots(saveId);
+    if (!isCurrentSave(saveId, generation))
+      return { status: 'rejected', error: '存档已切换，无法回退' };
     const prevSnapshot = snapshots
       .filter((s) => s.turn <= prevTargetTurn)
       .sort((a, b) => b.turn - a.turn)[0];
     if (!prevSnapshot) return { status: 'rejected', error: '找不到上一轮快照' };
 
     const result = await restoreTimeline(prevSnapshot.id, 'rollback');
-    if (result.status === 'restored') recordPlayerAction('rollback', activeSaveId.value);
+    if (result.status === 'restored') recordPlayerAction('rollback', saveId);
     if (
       result.status === 'restored' &&
       result.continuation === 'same-save' &&
+      isCurrentSave(saveId, generation) &&
       options.refillInput !== false
     ) {
       fillInput(capturedInput);
@@ -1726,12 +1753,31 @@ export const useGameStore = defineStore('game', () => {
 
   /** 快照面板「恢复」：恢复到指定历史快照（不回填输入，从该点继续游戏）。 */
   async function restoreToSnapshot(snapshotId: string): Promise<TimelineRestoreResult> {
+    const saveId = activeSaveId.value;
     const result = await restoreTimeline(snapshotId, 'snapshot');
-    if (result.status === 'restored') recordPlayerAction('restore_snapshot', activeSaveId.value);
+    if (result.status === 'restored') recordPlayerAction('restore_snapshot', saveId);
     return result;
   }
 
-  // === 玩家主动删除（物品/装备/技能/角色）—— 用户可自由清理持有物 ===
+  /** 旧档手动操作只提交一条补丁。切档后写入仍归原档，迟到的回读不能替换新档角色。 */
+  async function commitManualPatch(patch: StatePatch): Promise<{ ok: boolean; error?: string }> {
+    const saveId = activeSaveId.value;
+    if (!saveId) return { ok: false, error: '无活跃存档' };
+    const generation = loadGeneration;
+    const manager = await loadStateManager(saveId).catch(() => null);
+    if (!manager) return { ok: false, error: '存档模块加载失败，请重试' };
+    const result = await manager.commitChatState([patch]);
+    if (!result.success) return { ok: false, error: result.errors.join('; ') };
+    if (!isCurrentSave(saveId, generation)) return { ok: true };
+    if (patch.op === 'remove_character') {
+      // refreshFromDb 合并角色，删除需要整表替换。
+      const rows = await getCharacters(saveId);
+      if (isCurrentSave(saveId, generation)) characters.value = rows as CharacterState[];
+    } else {
+      await refreshFromDb(saveId);
+    }
+    return { ok: true };
+  }
 
   /**
    * 丢弃/删除一件物品（含装备）。经 commitChatState 走 remove_item op，
@@ -1741,32 +1787,20 @@ export const useGameStore = defineStore('game', () => {
     itemName: string,
     quantity = 1,
   ): Promise<{ ok: boolean; error?: string }> {
-    if (!activeSaveId.value) return { ok: false, error: '无活跃存档' };
-    const sm = createStateManager(activeSaveId.value);
-    const result = await sm.commitChatState([
-      {
-        op: 'remove_item',
-        target: `characters.${player.value?.name ?? ''}`,
-        value: { name: itemName, quantity },
-      },
-    ]);
-    if (result.success) await refreshFromDb();
-    return result.success ? { ok: true } : { ok: false, error: result.errors.join('; ') };
+    return commitManualPatch({
+      op: 'remove_item',
+      target: `characters.${player.value?.name ?? ''}`,
+      value: { name: itemName, quantity },
+    });
   }
 
   /** 删除一个技能（按名）。 */
   async function removeSkill(skillName: string): Promise<{ ok: boolean; error?: string }> {
-    if (!activeSaveId.value) return { ok: false, error: '无活跃存档' };
-    const sm = createStateManager(activeSaveId.value);
-    const result = await sm.commitChatState([
-      {
-        op: 'remove_skill',
-        target: `characters.${player.value?.name ?? ''}`,
-        value: { name: skillName },
-      },
-    ]);
-    if (result.success) await refreshFromDb();
-    return result.success ? { ok: true } : { ok: false, error: result.errors.join('; ') };
+    return commitManualPatch({
+      op: 'remove_skill',
+      target: `characters.${player.value?.name ?? ''}`,
+      value: { name: skillName },
+    });
   }
 
   /**
@@ -1888,13 +1922,11 @@ export const useGameStore = defineStore('game', () => {
     const playerName = player.value?.name ?? '';
     if (playerName.length === 0) return { ok: false, error: '没有玩家角色' };
 
-    const sm = createStateManager(activeSaveId.value);
-    const result = await sm.commitChatState([
-      { op: 'set_location', target: `characters.${playerName}`, value: name },
-    ]);
-    // 回读是必须的：`saveProfile` 里的落位投影由引擎钩子写，不刷新则地图上的棋子不动
-    if (result.success) await refreshFromDb();
-    return result.success ? { ok: true } : { ok: false, error: result.errors.join('; ') };
+    return commitManualPatch({
+      op: 'set_location',
+      target: `characters.${playerName}`,
+      value: name,
+    });
   }
 
   /**
@@ -1905,14 +1937,7 @@ export const useGameStore = defineStore('game', () => {
   async function removeCharacter(characterName: string): Promise<{ ok: boolean; error?: string }> {
     if (!activeSaveId.value) return { ok: false, error: '无活跃存档' };
     if (player.value?.name === characterName) return { ok: false, error: '不能删除玩家角色' };
-    const sm = createStateManager(activeSaveId.value);
-    const result = await sm.commitChatState([
-      { op: 'remove_character', target: `characters.${characterName}` },
-    ]);
-    if (result.success) {
-      characters.value = (await getCharacters(activeSaveId.value)) as CharacterState[];
-    }
-    return result.success ? { ok: true } : { ok: false, error: result.errors.join('; ') };
+    return commitManualPatch({ op: 'remove_character', target: `characters.${characterName}` });
   }
 
   /**
@@ -1923,11 +1948,13 @@ export const useGameStore = defineStore('game', () => {
    * 而这个按钮的全部价值就是**立刻**看到它进池了。
    */
   async function devArmRandomEvent(name: string): Promise<{ ok: boolean; error?: string }> {
-    if (!activeSaveId.value) return { ok: false, error: '无活跃存档' };
+    const saveId = activeSaveId.value;
+    if (!saveId) return { ok: false, error: '无活跃存档' };
+    const generation = loadGeneration;
     try {
-      const sm = createStateManager(activeSaveId.value);
+      const sm = await loadStateManager(saveId);
       const result = await sm.devForceArmRandomEvent(name);
-      if (result.ok) await refreshFromDb();
+      if (result.ok && isCurrentSave(saveId, generation)) await refreshFromDb(saveId);
       return result;
     } catch (err) {
       console.error('[game-store] 随机事件调试入池失败:', err);

@@ -997,6 +997,43 @@ describe('rollbackOneTurn / restoreToSnapshot', () => {
     expect(store.pendingInput).toBe('新存档草稿');
     readMessages.mockRestore();
   });
+
+  it('rollbackOneTurn: 查询目标时已重新打开原档，不得再恢复旧快照', async () => {
+    await seedTwoTurns();
+    const original = database.getSnapshots;
+    const read = vi.spyOn(database, 'getSnapshots').mockImplementationOnce(async (id) => {
+      const snapshots = await original(id);
+      await store.loadSave(SAVE_ID);
+      return snapshots;
+    });
+    try {
+      expect((await store.rollbackOneTurn()).status).toBe('rejected');
+      expect(store.activeSave?.metadata?.totalTurns).toBe(2);
+      expect((await database.getSave(SAVE_ID))?.metadata?.totalTurns).toBe(2);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('restoreToSnapshot: 投影返回时同一存档已重开，不回填也不解锁新一轮生成', async () => {
+    await seedTwoTurns();
+    const read = vi.spyOn(database, 'getMessages').mockImplementationOnce(async () => {
+      // 权威恢复已完成，旧会话还在等首轮消息投影。切回相同 id 时仍属于新会话。
+      await store.loadSave(SAVE_ID);
+      store.fillInput('新会话输入');
+      store.isGenerating = true;
+      return [];
+    });
+    try {
+      const result = await store.restoreToSnapshot('snap-turn1');
+      expect(result).toMatchObject({ status: 'restored', continuation: 'save-switched' });
+      expect(store.activeSave?.metadata?.totalTurns).toBe(1);
+      expect(store.pendingInput).toBe('新会话输入');
+      expect(store.isGenerating).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
 });
 
 // ===== M2：v3 战斗接线（submitCombatCommand / abandonCombat） =====
@@ -1754,6 +1791,21 @@ describe('removeItem / removeSkill / removeCharacter', () => {
     const r = await store.removeSkill('火球术');
     expect(r.ok).toBe(true);
     expect(store.player?.skills.some((s) => s.name === '火球术')).toBe(false);
+  });
+
+  it('removeCharacter 提交期间切档，写入原档且不替换新档角色', async () => {
+    await seedPlayerAndNpc();
+    const store = makeStore();
+    await store.loadSave(SAVE_ID);
+    const removing = store.removeCharacter('龙套甲');
+    store.clearActive();
+    store.activeSaveId = '另一个存档';
+    store.characters = [
+      makeChar({ id: 'player-2', name: '新主角', type: 'player', saveId: '另一个存档' }),
+    ];
+    await expect(removing).resolves.toEqual({ ok: true });
+    expect(store.player?.name).toBe('新主角');
+    expect((await database.getCharacters(SAVE_ID)).map((item) => item.name)).toEqual(['理查德']);
   });
 
   it('removeCharacter 删除 NPC（玩家不可删）', async () => {

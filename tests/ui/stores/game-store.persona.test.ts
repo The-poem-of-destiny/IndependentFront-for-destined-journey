@@ -3,7 +3,8 @@
  *
  * @vitest-environment jsdom
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as database from '@engine/persistence/database';
 import { createPinia, setActivePinia } from 'pinia';
 import {
   clearAllData,
@@ -106,6 +107,33 @@ describe('game-store.updatePlayerPersona', () => {
     expect(result).toEqual({ ok: false, error: '当前回合生成中，暂时无法编辑人设' });
     expect(store.player?.background).toBe('来自异世界');
     expect((await getCharacters(SAVE_ID))[0].background).toBe('来自异世界');
+  });
+
+  it('等待写入模块期间开始生成，不再写入人设', async () => {
+    const store = await seedStore();
+    const saving = store.updatePlayerPersona('不应写入');
+    store.isGenerating = true;
+    expect(await saving).toEqual({ ok: false, error: '当前回合生成中，暂时无法编辑人设' });
+    expect((await getCharacters(SAVE_ID))[0].background).toBe('来自异世界');
+  });
+
+  it('更新存档列表时已重开同一存档，保留新会话的列表', async () => {
+    const store = await seedStore();
+    const read = vi.spyOn(database, 'getSaves').mockImplementationOnce(async () => {
+      await store.loadSave(SAVE_ID);
+      return [];
+    });
+    try {
+      expect(await store.updatePlayerPersona('新角色经历')).toMatchObject({
+        ok: true,
+        changed: true,
+      });
+      expect(read).toHaveBeenCalledOnce();
+      expect(store.activeSave?.id).toBe(SAVE_ID);
+      expect(store.player?.background).toBe('新角色经历');
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('战斗中拒绝保存', async () => {
