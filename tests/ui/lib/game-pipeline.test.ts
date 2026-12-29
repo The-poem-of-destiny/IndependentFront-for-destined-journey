@@ -2559,6 +2559,54 @@ describe('T16 沙盒战斗会话时序 + pre-combat 快照', () => {
     expect(gameStore.refreshFromDb).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['切档', { activeSaveId: 'other-save' }],
+    ['重新载入原档', { sessionEpoch: 2 }],
+    ['开始另一场战斗', { combatCoordinator: {} }],
+    ['替换结算面板', { combatSettlement: {} }],
+  ])('结算等待期间%s，旧回调不会关闭新面板或注入消息', async (_, replacement) => {
+    const holder: { start?: () => Promise<unknown> } = {};
+    const gameStore = makeGameStore({
+      characters: [playerCharStub()],
+      sessionEpoch: 1,
+      setCombatCoordinator: vi.fn((handle) => {
+        if (handle.start) holder.start = handle.start;
+        gameStore.combatCoordinator = handle;
+      }),
+      awaitCombatSettlement: vi.fn(async () => {
+        Object.assign(gameStore, replacement);
+        return '过期的选择';
+      }),
+    });
+    const pipeline = new GamePipeline({
+      gameStore,
+      settingsStore: makeSettingsStore({ apiPool: [{ id: 'ep1', name: 'ep', model: 'm' }] }),
+      saveId: 'save-test',
+    });
+    vi.spyOn(pipeline as any, 'getClientFactory').mockReturnValue(vi.fn(() => stubClient()));
+    runCombatSandboxMock.mockImplementation(async (opts: Record<string, any>) => {
+      opts.state.meta.outcome = 'ally_win';
+      return {
+        state: opts.state,
+        output: '旧战斗',
+        ended: true,
+        awaitingPlayer: false,
+        outcome: 'ally_win',
+        patches: [],
+        transcript: [...opts.transcript],
+      };
+    });
+    await (pipeline as any).handleCombatTrigger(
+      { combatType: '标准', allies: '理查德', enemies: '骷髅' },
+      '',
+    );
+    await holder.start!();
+    expect(gameStore.awaitCombatSettlement).toHaveBeenCalledOnce();
+    expect(gameStore.exitCombat).not.toHaveBeenCalled();
+    expect(gameStore.addMessage).not.toHaveBeenCalled();
+    expect(gameStore.requestCombatContinue).not.toHaveBeenCalled();
+  });
+
   it('🔴 需求 D（2026-08-13）：终局先弹结算确认 → 玩家编辑后的文本注入正文；放弃不弹确认', async () => {
     const holder: { handle: any } = { handle: null };
     const gameStore = makeGameStore({

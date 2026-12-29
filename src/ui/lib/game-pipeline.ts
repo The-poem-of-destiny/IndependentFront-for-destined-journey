@@ -4743,7 +4743,7 @@ export class GamePipeline {
       console.error('[GamePipeline] combat 失败:', err);
       return null;
     } finally {
-      this._combatSandbox = null;
+      if (this._combatSandbox?.combatRunId === combatRunId) this._combatSandbox = null;
       if (combatRunId) {
         this.game.finishAgentActivityRun(combatRunId, combatRunOutcome, combatRunMessage);
         this.game.finishAgentLogTurn(combatRunId, combatRunOutcome);
@@ -4872,7 +4872,7 @@ export class GamePipeline {
         },
       )
       .finally(() => {
-        this._combatSandbox = null;
+        if (this._combatSandbox?.combatRunId === combatRunId) this._combatSandbox = null;
       });
     console.info(
       `[combat-resume] 已恢复战斗（round ${stored.state.meta.round}，transcript ${stored.transcript.length} 条，${openingInput ? '重跑开场' : '续战'}）`,
@@ -5115,6 +5115,15 @@ export class GamePipeline {
   /** 终局：写回补丁一次提交（ADR-21）+ 终局事件 + 摘要确认 */
   private async finalizeCombatSandbox(session: CombatSandboxSession): Promise<CombatSummaryResult> {
     const state = session.state;
+    // 结算可能跨越异步落库和玩家长时间停留。切回同一存档或开新战斗也会换面板。
+    const epoch = this.game.sessionEpoch;
+    const coordinator = this.game.combatCoordinator;
+    const ownsPanel = () =>
+      this.ownsActiveSave &&
+      this.game.sessionEpoch === epoch &&
+      this.game.combatCoordinator === coordinator &&
+      this._combatSandbox === session &&
+      !session.aborted;
     // 🔴 胜负结果归一化：`combat_set_meta.outcome` 常被写成自由文本（「胜利（我方全歼敌军）」
     //    甚至英文明 `victory`），而 `computeCombatExpRewards` / 结算面板都只认枚举。
     //    先按语义关键词把自由文本认成枚举；实在认不出的才按场上存活推导，并写回状态供下游读取。
@@ -5150,7 +5159,7 @@ export class GamePipeline {
     }
 
     // C6 结算态：投结算面板并挂起等玩家裁决（继续 = 携输入续写下一回合 / 重开 = null）
-    const reviewPromise = this.ownsActiveSave
+    const reviewPromise = ownsPanel()
       ? this.game.awaitCombatSettlement({
           outcome,
           totalExp: rewards.totalExp,
@@ -5161,7 +5170,7 @@ export class GamePipeline {
         })
       : Promise.resolve(null);
 
-    if (this.ownsActiveSave) await this.game.refreshFromDb(this.saveId);
+    if (ownsPanel()) await this.game.refreshFromDb(this.saveId);
 
     const stateUnits = Object.values(state.units);
     this._recentCombat = {
@@ -5185,17 +5194,13 @@ export class GamePipeline {
     // 🔴 DM 在终局用 `combat_write_summary` 显式写下一段**自然语言**战报（存 `meta.summary`）；
     //    优先用它回注给主叙事 AI，缺席才退回它最后那条输出。不做数据化改写。
     const summaryText = (state.meta.summary ?? '').trim() || session.lastOutput.trim();
-    if (this.ownsActiveSave && summaryText) {
-      // 🔴 显式传空 markers：C6 的战斗摘要是**正文的一部分**（玩家读完再决定接下来做什么），
-      //    不是调试消息。emitMessage 的默认值给 assistant 加 `diagnostic: true`（master 侧的
-      //    旧语义），这里必须覆盖，否则摘要会被当作诊断内容落库。
-      this.emitMessage('【战斗摘要】' + summaryText, 'assistant', {});
-    }
-    // 🔴 exitCombat 会清 combatContinue —— 必须**先收面板再请求续写**，否则请求刚挂上就被清掉，
-    //    GamePage 的 watcher 来不及消费（症状：点了「继续」却没有下一回合）。
-    this.game.exitCombat();
-    if (this.ownsActiveSave && nextAction && nextAction.trim()) {
-      this.game.requestCombatContinue(nextAction.trim());
+    // 当前裁决完成时面板已清空。若还有面板，说明已有另一份结算在等玩家。
+    if (ownsPanel() && !this.game.combatSettlement) {
+      // 空 markers 覆盖 assistant 默认的 diagnostic，战斗摘要需要作为正文落库。
+      if (summaryText) this.emitMessage('【战斗摘要】' + summaryText, 'assistant', {});
+      // exitCombat 会清 combatContinue，必须先收面板再请求续写。
+      this.game.exitCombat();
+      if (nextAction?.trim()) this.game.requestCombatContinue(nextAction.trim());
     }
 
     return {
