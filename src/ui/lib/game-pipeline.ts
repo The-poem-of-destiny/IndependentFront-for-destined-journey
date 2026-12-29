@@ -1,5 +1,6 @@
 import { filterNsfwBooks, nsfwEnabled } from '@engine/content/nsfw-filter';
 import { effectiveMaxRating } from '@engine/image/image-prompt';
+import { findLast } from '@engine/utils/find-last';
 import { invalidateDirectContext } from '@engine/prompts/direct-context-session';
 import { hydrateMissingFixedLore } from '@engine/prompts/story-context-v2';
 import { isDirectMode } from '@engine/story/generation-mode';
@@ -1180,7 +1181,7 @@ export class GamePipeline {
       const existingSourceMessageId = isUserMessage
         ? undefined
         : (sourceMessageId ??
-          [...this.game.messages].reverse().find((message) => message.role === 'user')?.id);
+          findLast(this.game.messages, (message) => message.role === 'user')?.id);
       const context = this.buildContext(userInput, existingSourceMessageId);
 
       // 重试只保留原输入作来源，旧失败正文不与新尝试或相邻回合合并。
@@ -4685,9 +4686,10 @@ export class GamePipeline {
       GamePipeline.rollCombatOrder(state);
       const protocolText = await loadCombatProtocolText().catch(() => '');
 
-      const sourceMessageId = [...this.game.messages]
-        .reverse()
-        .find((message) => message.role === 'user')?.id;
+      const sourceMessageId = findLast(
+        this.game.messages,
+        (message) => message.role === 'user',
+      )?.id;
       combatRunId = this.game.startAgentActivityRun(sourceMessageId, true);
       this.game.startAgentLogTurn({
         id: combatRunId,

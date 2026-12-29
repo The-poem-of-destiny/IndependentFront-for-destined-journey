@@ -7,6 +7,24 @@ describe('game store agent activities', () => {
     setActivePinia(createPinia());
   });
 
+  it('切档后迟到的旧步骤或工具回调不会在新会话创建独立任务', () => {
+    const game = useGameStore();
+    const oldId = game.startAgentActivityRun('旧输入');
+    game.clearActive();
+    expect(game.updateAgentStatus('story', oldId)).toBeUndefined();
+    game.recordAgentToolActivity('story', 'roll', {}, {}, oldId);
+    expect(game.agentActivityRuns).toHaveLength(0);
+    expect(game.currentAgentActivityRun).toBeNull();
+  });
+
+  it('已结束的活动不会被迟到的工具报告重新打开', () => {
+    const game = useGameStore();
+    const id = game.startAgentActivityRun('输入');
+    game.finishAgentActivityRun(id, 'completed');
+    game.recordAgentToolActivity('story', 'roll', {}, {}, id);
+    expect(game.agentActivityRuns[0].steps).toEqual([]);
+  });
+
   it('keeps parallel agents independently running and completes the owned run', () => {
     const game = useGameStore();
     const runId = game.startAgentActivityRun('message-1');

@@ -17,8 +17,6 @@ import type {
   PlotOutline,
   CombatSummaryResult,
   SaveProfile,
-  AgentActivityRun,
-  AgentActivityStep,
   DebugAgentEntry,
   DebugTurnRecord,
   StatePatch,
@@ -50,12 +48,12 @@ import { invalidatePromptSession } from '@engine/prompts/prompt-session-assemble
 import { logEngine } from '@engine/runtime/engine-logger';
 import type { AllocatableAttr } from '@engine/character/attribute-allocation';
 import { detach } from './db-write';
-import { agentActivityLabel, presentToolActivity } from '../lib/agent-activity';
+import { useGameActivity } from './game-activity';
 import {
   createIdleArchiveRefinementState,
   type StoryArchiveRefinementState,
 } from '../lib/story-archive-status';
-import { buildTurnFailure, sanitizeFailureDetail } from '../lib/turn-failure';
+import { findLast } from '@engine/utils/find-last';
 import { recordCombatEnd, recordPlayerAction, recordTurnEnd } from '../lib/playtest-client';
 
 // 首页导航也会创建这个 store。仅旧档命令需要状态写入器，存档身份在异步加载前固定。
@@ -606,9 +604,9 @@ export const useGameStore = defineStore('game', () => {
     return char?.thoughts ?? '';
   }
 
-  // === 玩家可见的回合活动 ===
-  const agentActivityRuns = ref<AgentActivityRun[]>([]);
-  let activitySequence = 0;
+  const activity = useGameActivity(
+    () => findLast(messages.value, (msg) => msg.role === 'user')?.id,
+  );
 
   // === Story v2 后台归档细化状态（非阻塞，独立于 isGenerating） ===
   const archiveRefinement = ref<StoryArchiveRefinementState>(createIdleArchiveRefinementState());
@@ -642,147 +640,6 @@ export const useGameStore = defineStore('game', () => {
   async function retryStoryArchiveRefinements(): Promise<void> {
     if (!retryStoryArchivesImpl) return;
     await retryStoryArchivesImpl();
-  }
-
-  const currentAgentActivityRun = computed(
-    () =>
-      [...agentActivityRuns.value]
-        .reverse()
-        .find((run) => run.status === 'running' || run.status === 'stopping') ?? null,
-  );
-
-  function activityRun(runId?: string): AgentActivityRun | undefined {
-    if (runId) return agentActivityRuns.value.find((run) => run.id === runId);
-    return currentAgentActivityRun.value ?? undefined;
-  }
-
-  function startAgentActivityRun(sourceMessageId?: string, standalone = false): string {
-    const id = `activity-${Date.now()}-${++activitySequence}`;
-    agentActivityRuns.value.push({
-      id,
-      sourceMessageId:
-        sourceMessageId ??
-        [...messages.value].reverse().find((msg) => msg.role === 'user')?.id ??
-        null,
-      status: 'running',
-      startedAt: Date.now(),
-      standalone,
-      steps: [],
-    });
-    return id;
-  }
-
-  function ensureActivityRun(runId?: string): AgentActivityRun {
-    const existing = activityRun(runId);
-    if (existing) return existing;
-    const createdId = startAgentActivityRun(undefined, true);
-    return activityRun(createdId)!;
-  }
-
-  function updateAgentStatus(agentId: string, runId?: string): string | undefined {
-    const run = ensureActivityRun(runId);
-    if (run.status === 'stopping') return undefined;
-    const existing = [...run.steps]
-      .reverse()
-      .find((step) => step.agentId === agentId && step.status === 'running');
-    if (existing) return existing.id;
-
-    const occurrence = run.steps.filter((step) => step.agentId === agentId).length + 1;
-    const step: AgentActivityStep = {
-      id: `${run.id}:${agentId}:${occurrence}`,
-      agentId,
-      label: agentActivityLabel(agentId),
-      status: 'running',
-      startedAt: Date.now(),
-      tools: [],
-    };
-    run.steps.push(step);
-    return step.id;
-  }
-
-  function clearAgentStatus(agentId: string, error?: string, runId?: string) {
-    const run = activityRun(runId);
-    if (!run) return;
-    const step = [...run.steps]
-      .reverse()
-      .find((entry) => entry.agentId === agentId && entry.status === 'running');
-    if (!step) return;
-    step.status = error ? 'failed' : 'completed';
-    step.completedAt = Date.now();
-    // GAME-05：失败原因跟着步骤留下（脱敏截断），回合收尾时据此归类给玩家看
-    const detail = error ? sanitizeFailureDetail(error) : undefined;
-    if (detail) step.error = detail;
-
-    if (run.standalone && !run.steps.some((entry) => entry.status === 'running')) {
-      finishAgentActivityRun(run.id, error ? 'failed' : 'completed');
-    }
-  }
-
-  function recordAgentToolActivity(
-    agentId: string,
-    toolName: string,
-    args: unknown,
-    result: unknown,
-    runId?: string,
-  ) {
-    const run = ensureActivityRun(runId);
-    let step = [...run.steps]
-      .reverse()
-      .find((entry) => entry.agentId === agentId && entry.status === 'running');
-    if (!step) {
-      updateAgentStatus(agentId, run.id);
-      step = [...run.steps]
-        .reverse()
-        .find((entry) => entry.agentId === agentId && entry.status === 'running');
-    }
-    if (!step) return;
-    const sequence = step.tools.length + 1;
-    step.tools.push(
-      presentToolActivity(toolName, args, result, `${step.id}:tool:${sequence}`, Date.now()),
-    );
-  }
-
-  function markAgentActivityStopping(runId: string) {
-    const run = activityRun(runId);
-    if (run?.status === 'running') run.status = 'stopping';
-  }
-
-  /**
-   * @param error 回合级抛出的错误（GAME-05）。失败时据此或据第一个带原因的失败步骤
-   *              归类出 `run.failure`；两者都没有时归为「未知」。
-   */
-  function finishAgentActivityRun(
-    runId: string,
-    status: 'completed' | 'failed' | 'cancelled',
-    message?: string,
-    error?: unknown,
-  ) {
-    const run = activityRun(runId);
-    if (!run || ['completed', 'failed', 'cancelled'].includes(run.status)) return;
-    const completedAt = Date.now();
-    if (status === 'failed') {
-      const failedStep = run.steps.find((step) => step.status === 'failed' && step.error);
-      // 回合级抛错时，出错的多半是此刻还在跑的那一步
-      const runningStep = [...run.steps].reverse().find((step) => step.status === 'running');
-      run.failure =
-        error !== undefined
-          ? buildTurnFailure(error, (failedStep ?? runningStep)?.label)
-          : failedStep
-            ? buildTurnFailure(failedStep.error, failedStep.label)
-            : { category: 'unknown' };
-    }
-    run.status = status;
-    run.completedAt = completedAt;
-    run.message = message;
-    for (const step of run.steps) {
-      if (step.status !== 'running') continue;
-      step.status = status === 'completed' ? 'completed' : status;
-      step.completedAt = completedAt;
-    }
-  }
-
-  function clearAllAgentStatus() {
-    agentActivityRuns.value = [];
   }
 
   // === UI 布局状态 (Phase 7e) ===
@@ -1450,9 +1307,10 @@ export const useGameStore = defineStore('game', () => {
     if (!save) throw new Error(`Save ${saveId} not found after timeline restore`);
 
     const restoredCharacters = (await normalizePlayerProgression(chars as CharacterState[])) ?? [];
-    const lastMessage = restoredMessages
-      .filter((message) => message.role === 'user' || message.role === 'assistant')
-      .pop();
+    const lastMessage = findLast(
+      restoredMessages,
+      (message) => message.role === 'user' || message.role === 'assistant',
+    );
 
     return {
       save,
@@ -1522,7 +1380,7 @@ export const useGameStore = defineStore('game', () => {
   const sessionEpoch = ref(0);
 
   function clearSessionRuntime() {
-    clearAllAgentStatus();
+    activity.clearAllAgentStatus();
     archiveRefinement.value = createIdleArchiveRefinementState(null);
     isGenerating.value = false;
     characters.value = [];
@@ -1721,8 +1579,7 @@ export const useGameStore = defineStore('game', () => {
     if (isAgentCombat.value) return { status: 'rejected', error: '战斗进行中，无法回退' };
 
     // 当前回合 = 最新一条 user 消息（删除前先捕获其输入）
-    const userMsgs = messages.value.filter((m) => m.role === 'user');
-    const currentUserMsg = userMsgs[userMsgs.length - 1];
+    const currentUserMsg = findLast(messages.value, (m) => m.role === 'user');
     if (!currentUserMsg) return { status: 'rejected', error: '已是最早回合，无可回退' };
     const currentTurn = currentUserMsg.turn ?? 0;
     const capturedInput = currentUserMsg.content;
@@ -2050,8 +1907,7 @@ export const useGameStore = defineStore('game', () => {
     pendingItemFocus,
     focusItem,
     clearItemFocus,
-    agentActivityRuns,
-    currentAgentActivityRun,
+    ...activity,
     archiveRefinement,
     archiveRefinementRevision,
     setArchiveRefinementState,
@@ -2059,13 +1915,6 @@ export const useGameStore = defineStore('game', () => {
     dismissArchiveEmbeddingWarning,
     markArchiveRefinementCommitted,
     retryStoryArchiveRefinements,
-    startAgentActivityRun,
-    finishAgentActivityRun,
-    markAgentActivityStopping,
-    recordAgentToolActivity,
-    updateAgentStatus,
-    clearAgentStatus,
-    clearAllAgentStatus,
     agentLog,
     agentLogHistory,
     startAgentLogTurn,

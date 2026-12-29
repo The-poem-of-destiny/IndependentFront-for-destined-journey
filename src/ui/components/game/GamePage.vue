@@ -4,6 +4,7 @@ import { rememberPlaytestLastSession } from '../../lib/playtest-client';
 import { useTurnControls } from '../../lib/use-turn-controls';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { row } from '@engine/turn/actions/shared';
+import { findLast, findLastIndex } from '@engine/utils/find-last';
 import TurnDialogs from './TurnDialogs.vue';
 import TurnComposer from './TurnComposer.vue';
 import TurnChoices from './TurnChoices.vue';
@@ -75,12 +76,12 @@ function currentSaveId(): string | null {
 function openFeedbackFromMenu() {
   const history = turn.chat?.history;
   if (history && history.length > 0) {
-    const lastStory = [...history].reverse().find((f) => f.kind !== 'local');
-    const turnIdx = lastStory ? history.findIndex((f) => f.id === lastStory.id) : undefined;
+    const turnIdx = findLastIndex(history, (f) => f.kind !== 'local');
+    const lastStory = turnIdx < 0 ? undefined : history[turnIdx];
     feedback.value = {
       open: true,
       category: 'bug',
-      turn: turnIdx !== undefined && turnIdx >= 0 ? turnIdx : undefined,
+      turn: turnIdx < 0 ? undefined : turnIdx,
       excerpt: lastStory
         ? {
             playerInput: filter(lastStory.data.input),
@@ -91,8 +92,8 @@ function openFeedbackFromMenu() {
     return;
   }
   const list = game.messages;
-  const lastAssistant = [...list].reverse().find((m) => m.role === 'assistant');
-  const lastUser = [...list].reverse().find((m) => m.role === 'user');
+  const lastAssistant = findLast(list, (m) => m.role === 'assistant');
+  const lastUser = findLast(list, (m) => m.role === 'user');
   feedback.value = {
     open: true,
     category: 'bug',
@@ -138,10 +139,9 @@ watch(
   [currentSaveId, () => turnTitle.value.index, () => game.messages.length],
   ([saveId, floorTurn]) => {
     if (!saveId) return;
-    const legacyTurn = [...game.messages].reverse().find((m) => m.role === 'assistant')?.turn;
     rememberPlaytestLastSession({
       saveId,
-      turn: turn.active ? floorTurn : legacyTurn,
+      turn: turn.active ? floorTurn : findLast(game.messages, (m) => m.role === 'assistant')?.turn,
     });
   },
   { immediate: true },
