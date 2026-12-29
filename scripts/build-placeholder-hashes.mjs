@@ -27,9 +27,9 @@
  * ## hash 算法与引擎侧的一致性
  *
  * 🔴 本文件里的 `hashContentDeterministic` / `hashWorldBook` / `stableSerialize` 是
- * `src/core/content/content-source.ts` 与 `content-pack-plan.ts` 里同名函数的**逐行等价复刻**
+ * `src/core/content/content-pack-plan.ts` 里同名函数的**逐行等价复刻**
  * （构建脚本是 `.mjs`，不能 import TS 源）。一致性不靠自觉，靠
- * `tests/build-placeholder-hashes.test.ts` —— 它同时 import 本脚本与那两个 TS 模块，
+ * `tests/build-placeholder-hashes.test.ts` —— 它同时 import 本脚本与引擎的公开入口，
  * 对同一批输入断言两侧产出**同一个 hash 串**。改动任一侧而不改另一侧，那条测试立刻变红。
  * 若失守，D20 的四态基线会把每一本未动过的占位书都判成「已改」→ 首次装包全线冲突确认。
  *
@@ -79,7 +79,7 @@ export const PLACEHOLDER_VERSION = '1.3.0';
 /**
  * 内容正文的确定性 hash（同步，不依赖 `crypto.subtle`）。
  *
- * 与 `src/core/content/content-source.ts` 的 `hashContentDeterministic` **逐行等价**：
+ * 与 `src/core/content/content-pack-plan.ts` 的 `hashContentDeterministic` **逐行等价**：
  * 双种子 FNV-1a 32 位拼成 16 位十六进制。长度也进哈希，故截断/追加空白可被区分。
  *
  * @param {string} content
@@ -100,7 +100,7 @@ export function hashContentDeterministic(content) {
 /**
  * 一本世界书的确定性 hash。
  *
- * 与 `content-source.ts` 的 `hashWorldBook` **逐行等价**：条目按 uid 稳定排序后，只拼
+ * 与 `content-pack-plan.ts` 的 `hashWorldBook` **逐行等价**：条目按 uid 稳定排序后，只拼
  * **内容语义**字段（`id`/`name`/`partition`/`builtIn` 与条目 `uid` 都不进 —— 那些是稳定标识，
  * hash 只回答「正文被人改过吗」）。
  *

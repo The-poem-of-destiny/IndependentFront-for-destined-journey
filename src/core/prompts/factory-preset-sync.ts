@@ -15,10 +15,7 @@
  */
 import type { ChatPreset } from '../types/types';
 import type { PresetScope } from './preset-resolution';
-// 🔴 content-source ↔ content-pack-plan 之间有运行时环：这里导入的东西只在函数体内使用，
-//    绝不在模块顶层求值（否则加载顺序一变就拿到 undefined）。
-import { hashContentDeterministic } from '../content/content-source';
-import { stableSerialize } from '../content/content-pack-plan';
+import { hashContentDeterministic, stableSerialize } from '../content/content-pack-plan';
 
 /** 副本名后缀 */
 export const FACTORY_PRESET_BACKUP_SUFFIX = '（更新前备份）';

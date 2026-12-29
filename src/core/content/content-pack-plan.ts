@@ -5,18 +5,8 @@
  * 重点决策: D19（纯 planner + 哑执行器）/ D20（四态基线 + 占位基线来源）/
  * D43（存档 uid 迁移三段式）/ D18（hash 分工）/ §5.2（安装/升级/卸载流）。
  *
- * 为什么存在（与 content-source.ts 的分工）:
- * `content-source.ts` 承载校验 + hash 工具 + 分节解析（T1 范围）；**planner 的四态判定
- * 逻辑搬到本文件**——它是波 1 最复杂的纯函数（四态 + uid 迁移 + 卸载 + diff），独立成模块
- * 便于单测、便于执行器（content-store）只 import 一个 `planPackInstall` 入口。
- *
- * 🔴 **两个文件互相 import，是一条真实的运行时环**（如实记录，别照旧注释理解成单向）：
- * 本文件取 content-source.ts 的 hash / 校验工具（`hashWorldBook` /
- * `hashContentDeterministic` / `validatePackOrThrow`），
- * 而 content-source.ts 又 import 本文件的 `planPackInstall` 做委托转发（那边:575）。
- * 目前无害**只因为两侧的使用点全在函数体内**——ESM 环下模块初始化期取到的是 undefined，
- * 所以**任一侧都不许在模块顶层（含字段初始值 / 顶层常量表达式）使用对方的导出**。
- * 真要解环: 把共用的 hash 工具下沉成第三个叶子模块，或删掉 content-source 那个转发口。
+ * 依赖方向为 content-source → content-pack-plan → content-pack-validation。
+ * planner 在这里计算各节基线，直接调用校验模块，避免回读上层的运行时状态。
  *
  * 纯度约束（与 workshop-install-plan.ts / asset-import-plan.ts 同一个规矩）:
  * 无 I/O、无 Dexie、无 Vue、无 `crypto.subtle`（异步会把 planner 传染成 async）。
@@ -26,7 +16,7 @@
  * 设计: docs/planning/2026-08-05-content-engine-separation-design.md §4 / §5.1 / §5.2 / D8 / D18 / D19 / D20 / D43
  */
 
-import { hashContentDeterministic, hashWorldBook, validatePackOrThrow } from './content-source';
+import { validatePackOrThrow } from './content-pack-validation';
 import { uidPartition } from './worldbook-uid';
 import { emptySectionPlan } from '../types/types-content';
 import type {
@@ -57,9 +47,6 @@ import type {
  * 🔴 `enabledWorldBookEntries` 是 D43 迁移的唯一信号源：占位期建的存档把单选钉选分区
  * （system_core/character）的 uid 钉进这个清单，装包后占位 uid 失配 → 触发按名配对 /
  * needs_selection 判定。它从存档的 SaveProfile 读出来交给调用方（content-store）传入。
- *
- * 与 content-source.ts 的 planPackInstall 签名兼容：那边的 `current` 类型是这里的子集
- * （本文件加 `enabledWorldBookEntries` 字段做迁移）。
  */
 export interface CurrentLibrary {
   worldBooks?: readonly WorldBook[];
@@ -742,8 +729,60 @@ function indexFinal<T>(
 }
 
 // ═══════════════════════════════════════════════════════════
-// hash 小工具（presets / rules / markers / locations / bloodlines 用）
+// 同步基线 hash（D18 / D20）
 // ═══════════════════════════════════════════════════════════
+
+/**
+ * 内容正文的确定性 hash（同步，不依赖 `crypto.subtle`）。
+ *
+ * 🔴 **planner 的逐书基线冲突判定专用**。它刻意**不用** `crypto.subtle`：
+ * 1. `crypto.subtle` 是异步的，用它就得把 `planPackInstall` 改成 async，而「纯同步出计划」
+ *    是这一层存在的全部理由（照 `workshop-install-plan.ts` 的 `hashWorkshopContent` 先例）。
+ * 2. 冲突判定不需要密码学强度——没有对手在构造碰撞，只有用户在编辑条目正文，任何一次
+ *    真实编辑都会翻动大量比特。
+ *
+ * 实现是双种子 FNV-1a 32 位拼成 16 位十六进制（约 64 位空间），与
+ * `hashWorkshopContent` **同算法**（刻意复刻而非复用，避免引擎层依赖工坊纯函数模块；
+ * T6 planner 落地后如需统一可再收口）。
+ *
+ * **不变式**: 同输入永远产同 hash；不同输入（不同长度或不同字符）极大概率产不同 hash。
+ * 测试钉住这两条。
+ */
+export function hashContentDeterministic(content: string): string {
+  let h1 = 0x811c9dc5; // FNV offset basis
+  let h2 = 0x01000193; // 换一个起点，让两条链不同步
+  for (let i = 0; i < content.length; i++) {
+    const code = content.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((code << 5) | (code >>> 11)), 0x85ebca6b) >>> 0;
+  }
+  // 长度进哈希：截断/追加空白这类「同字符集」编辑也能被区分
+  h2 = Math.imul(h2 ^ content.length, 0xc2b2ae35) >>> 0;
+  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+}
+
+/**
+ * 一本世界书的确定性 hash（按其正文拼成稳定串后过 `hashContentDeterministic`）。
+ *
+ * 只把**内容语义**字段拼进 hash —— `id` / `name` / `partition` / `builtIn` 不进：
+ * 它们是稳定标识，hash 的目的是判「正文被人改过吗」（D20 四态规则的 `updated` vs
+ * `conflicted` 判据），改了名字/分区等于换了书，不该被当成「同一本书被编辑过」。
+ * 条目的 `uid` 也不进 hash（uid 是引擎内寻址句柄，铁律 1：逻辑键 = 名字）。
+ *
+ * @param book 一本世界书
+ * @returns 16 位十六进制 hash 串
+ */
+export function hashWorldBook(book: WorldBook): string {
+  // 条目按 uid 稳定排序后拼，避免条目重排导致 hash 漂移
+  const entries = [...book.entries].sort((a, b) => a.uid.localeCompare(b.uid));
+  const payload = entries
+    .map(
+      (e) =>
+        `${e.name} ${e.enabled ? 1 : 0} ${e.content} ${e.key.join(',')} ${e.selectiveLogic} ${e.order}`,
+    )
+    .join('');
+  return hashContentDeterministic(payload);
+}
 
 /** ChatPreset 整行 hash（排除运行时戳 createdAt/updatedAt） */
 function hashPresetRow(p: ChatPreset): string {
