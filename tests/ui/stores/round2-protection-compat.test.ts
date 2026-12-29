@@ -32,7 +32,10 @@ import {
   validateCustomWorldBookImport,
   validateWorkshopSubmissionRegex,
 } from '../../../src/core/content/pack-policy-runtime';
-import { installRuntimePack } from '../../../src/core/content/pack-runtime';
+import {
+  installRuntimePack,
+  isProtectedContentInstalled,
+} from '../../../src/core/content/pack-runtime';
 import { sanitizeCharacterStateDefinition } from '../../../src/core/character/character-definitions';
 import type { ContentPack } from '../../../src/core/types/types-content';
 import type {
@@ -46,7 +49,7 @@ import { useBeautifierStore } from '../../../src/ui/stores/beautifier-store';
 import { useWorkshopStore } from '../../../src/ui/stores/workshop-store';
 import { useCreateStore, WIZARD_DRAFT_KEY } from '../../../src/ui/stores/create-store';
 import { useSettingsStore } from '../../../src/ui/stores/settings-store';
-import { setContentRegistry } from '../../../src/ui/stores/content-store';
+import { setContentRegistry, useContentStore } from '../../../src/ui/stores/content-store';
 import { migrateWorldBooksToDexie } from '../../../src/ui/stores/worldbook-migration';
 import {
   BUILTIN_OVERRIDES_KEY,
@@ -424,7 +427,34 @@ describe('锁包隐藏工坊内容、卸载/登出清理与备份隔离', () => 
 });
 
 describe('创角受保护草稿/预设脱敏、锁包清理与 UI 组件', () => {
+  it('切到受保护包后，未再编辑的缓存快照也按最新策略落盘', async () => {
+    await useContentStore().hydratePackState();
+    const store = useCreateStore();
+    store.addEquipment({
+      id: 'eq_public',
+      name: '测试装备',
+      category: 'equipment',
+      type: '武器',
+      rarity: 'common',
+      tag: [],
+      effect: {},
+      description: '目录中的说明',
+      cost: 1,
+    });
+    const description = () =>
+      JSON.parse(localStorage.getItem(WIZARD_DRAFT_KEY)!).equipments[0].description;
+    store.autoSaveDraft();
+    expect(description()).toBe('目录中的说明');
+    installRuntimePack(makePack(), true);
+    store.autoSaveDraft();
+    expect(description()).toBe('');
+    expect(store.getCurrentPresetData().equipments[0].description).toBe('');
+    store.$dispose();
+  });
+
   it('W2-P0-2 & W2-P1-5: 受保护态草稿与预设剥离非自制目录/背景原文与基准快照，锁包瞬间清空内存目录', async () => {
+    // 先完成空库水合，避免单独运行时 initContent 的首次水合覆盖下方注入的保护状态。
+    await useContentStore().hydratePackState();
     setContentRegistry({
       catalog: {
         difficulties: [{ id: 'normal', label: '普通', points: 1000 }],
@@ -469,6 +499,7 @@ describe('创角受保护草稿/预设脱敏、锁包清理与 UI 组件', () =>
 
     const store = useCreateStore();
     await store.initContent(true);
+    expect(isProtectedContentInstalled()).toBe(true);
     expect(store.startLocation).toBe('雾港');
     expect(store.startLocation).not.toContain('奥古斯提姆');
 

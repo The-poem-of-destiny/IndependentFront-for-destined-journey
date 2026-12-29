@@ -117,6 +117,8 @@ import {
   PRESET_STEP,
 } from '../lib/create-options';
 import type { CreationPreset } from '../lib/turn-presets';
+import { newDraftId, useWizardDraft, WIZARD_DRAFT_VERSION, type WizardDraft } from './wizard-draft';
+export { WIZARD_DRAFT_KEY } from './wizard-draft';
 import { collectDlcGroups, resolveDlc, toggleDlc, type DlcGroup } from '../lib/create-dlc';
 
 // ===== 类型 =====
@@ -180,81 +182,6 @@ function getTier(level: number): number {
 }
 
 const TIER_NAMES = ['普通', '中坚', '精英', '史诗', '传说', '神话', '神祗'];
-
-// ===== 向导草稿（C-12）=====
-
-/** 整份向导草稿的 localStorage 键（带版本；结构不兼容时升版本号，旧键自然作废） */
-export const WIZARD_DRAFT_KEY = 'createWizardDraft_v1';
-const WIZARD_DRAFT_VERSION = 1;
-/** 旧版「只存大纲」的草稿键 —— 不知道属于哪个角色，构造时直接丢弃 */
-const LEGACY_OUTLINE_DRAFT_KEY = 'plotOutlineDraft_v1';
-const DRAFT_SAVE_DEBOUNCE_MS = 400;
-
-/**
- * 最近一个 store 实例的「取消待写」句柄。新实例构造时先调它 ——
- * 防的是旧实例（测试里的上一个 pinia、HMR 前的旧模块）的去抖计时器晚到，
- * 把别人的草稿写进本实例刚恢复/清空的草稿位。
- */
-let pendingWizardDraftSave: (() => void) | null = null;
-
-interface WizardDraft {
-  version: number;
-  draftId: string;
-  savedAt: number;
-  currentStep: number;
-  generationMode: string;
-  interactiveProgression?: boolean;
-  creationPreset?: CreationPreset;
-  difficultyId: string | null;
-  character: Record<string, unknown>;
-  equipments: unknown;
-  items: unknown;
-  skills: unknown;
-  background: unknown;
-  customBackgroundText: unknown;
-  destinyCoreId: unknown;
-  systemCoreEntryUid: unknown;
-  workshopCoreProjectId: unknown;
-  enabledWorkshopProjectIds: unknown;
-  dlcEntryUids?: unknown;
-  enabledCharacterEntryUids: unknown;
-  enabledCharacterDefinitionIds: unknown;
-  plot: Record<string, unknown>;
-  outline: {
-    draftId: string;
-    outline: unknown;
-    chapters: unknown;
-    outlineHistory: unknown;
-    chaptersHistory: unknown;
-  } | null;
-  /**
-   * 玩家改过的开场提示词（null / 缺席 = 跟随默认）。2026-11-20 加入，可选字段不升版本：
-   * 旧草稿没有它就读作「未改过」。
-   */
-  openingPromptDraft?: unknown;
-  /** 玩家改写那一刻的默认提示词快照，用来判断之后建档输入是否又变了（过期提示） */
-  openingPromptDraftBase?: unknown;
-}
-
-function newDraftId(): string {
-  try {
-    return crypto.randomUUID();
-  } catch {
-    return `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  }
-}
-
-function isWizardDraft(v: unknown): v is WizardDraft {
-  if (!v || typeof v !== 'object') return false;
-  const d = v as Record<string, unknown>;
-  return (
-    d.version === WIZARD_DRAFT_VERSION &&
-    typeof d.draftId === 'string' &&
-    d.draftId !== '' &&
-    !!d.character &&
-    typeof d.character === 'object'
-  );
-}
 
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -1523,12 +1450,15 @@ export const useCreateStore = defineStore('create', () => {
     model: string;
     timestamp: number;
   } | null>(null);
+  // 包运行时不是 Vue 响应式对象。即使玩家未再编辑，切包也必须让草稿重算脱敏字段。
+  const protectedContent = ref(isProtectedContentInstalled());
   let outlinePackPayload = getActivePackPayload();
   onScopeDispose(
     subscribePackRuntime(() => {
       const next = getActivePackPayload();
-      const locked = isProtectedContentInstalled() && !next;
-      if (isProtectedContentInstalled()) lastPlotGenerationMeta.value = null;
+      protectedContent.value = isProtectedContentInstalled();
+      const locked = protectedContent.value && !next;
+      if (protectedContent.value) lastPlotGenerationMeta.value = null;
       if (next !== outlinePackPayload) {
         outlinePackPayload = next;
         creationEntries.clear();
@@ -2772,24 +2702,58 @@ export const useCreateStore = defineStore('create', () => {
   );
 
   function shouldSanitizeProtectedCreatePersistence(): boolean {
-    return isProtectedContentInstalled() || isStrictPackVerificationEnabled();
+    return protectedContent.value || isStrictPackVerificationEnabled();
+  }
+
+  /** 草稿与预设共用同一份角色、目录和扩展选择投影，防止字段遗漏或脱敏规则分叉。 */
+  function snapshotSelections(stripProtected: boolean) {
+    return {
+      character: {
+        name: name.value,
+        gender: gender.value,
+        customGender: customGender.value,
+        age: age.value,
+        birthday: birthday.value ? { ...birthday.value } : null,
+        race: race.value,
+        customRace: customRace.value,
+        identity: identity.value,
+        customIdentity: customIdentity.value,
+        startLocation: startLocation.value,
+        customStartLocation: customStartLocation.value,
+        level: level.value,
+        basePoints: { ...basePoints.value },
+        attributePoints: { ...attributePoints.value },
+        money: money.value,
+        destinyPoints: destinyPoints.value,
+      },
+      equipments: stripProtected
+        ? selectedEquipments.value.map(sanitizeProtectedCatalogItem)
+        : [...selectedEquipments.value],
+      items: stripProtected
+        ? selectedItems.value.map(sanitizeProtectedCatalogItem)
+        : [...selectedItems.value],
+      skills: stripProtected
+        ? selectedSkills.value.map(sanitizeProtectedCatalogItem)
+        : [...selectedSkills.value],
+      background: stripProtected
+        ? sanitizeProtectedBackground(selectedBackground.value)
+        : selectedBackground.value,
+      customBackgroundText: customBackgroundText.value,
+      destinyCoreId: destinyCore.value?.id ?? null,
+      systemCoreEntryUid: selectedSystemCoreEntryUid.value,
+      // 工坊命定核心与扩展勾选：此前漏存，保存预设后再加载就丢了这两项
+      workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
+      enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
+      dlcEntryUids: dlcEntryUids.value?.slice(),
+      enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
+      enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
+    };
   }
 
   /** 当前草稿的可序列化快照（savedAt 落盘时再补，便于 watch 判变；受保护态下剥离非自制目录/背景原文与基准快照） */
   const draftSnapshot = computed<WizardDraft>(() => {
     const stripProtected = shouldSanitizeProtectedCreatePersistence();
-    const persistedEquipments = stripProtected
-      ? selectedEquipments.value.map(sanitizeProtectedCatalogItem)
-      : selectedEquipments.value;
-    const persistedItems = stripProtected
-      ? selectedItems.value.map(sanitizeProtectedCatalogItem)
-      : selectedItems.value;
-    const persistedSkills = stripProtected
-      ? selectedSkills.value.map(sanitizeProtectedCatalogItem)
-      : selectedSkills.value;
-    const persistedBackground = stripProtected
-      ? sanitizeProtectedBackground(selectedBackground.value)
-      : selectedBackground.value;
+    const { character, ...selections } = snapshotSelections(stripProtected);
     const persistedOpeningPromptDraft =
       openingPromptDraft.value !== null && openingPromptDraft.value !== defaultOpeningPrompt.value
         ? openingPromptDraft.value
@@ -2805,38 +2769,8 @@ export const useCreateStore = defineStore('create', () => {
       interactiveProgression: interactiveProgression.value,
       creationPreset: creationPreset.value,
       difficultyId: difficulty.value?.id ?? null,
-      character: {
-        name: name.value,
-        gender: gender.value,
-        customGender: customGender.value,
-        age: age.value,
-        birthday: birthday.value ? { ...birthday.value } : null,
-        race: race.value,
-        customRace: customRace.value,
-        identity: identity.value,
-        customIdentity: customIdentity.value,
-        startLocation: startLocation.value,
-        customStartLocation: customStartLocation.value,
-        persona: persona.value,
-        level: level.value,
-        experienceMode: experienceMode.value,
-        basePoints: { ...basePoints.value },
-        attributePoints: { ...attributePoints.value },
-        money: money.value,
-        destinyPoints: destinyPoints.value,
-      },
-      equipments: persistedEquipments,
-      items: persistedItems,
-      skills: persistedSkills,
-      background: persistedBackground,
-      customBackgroundText: customBackgroundText.value,
-      destinyCoreId: destinyCore.value?.id ?? null,
-      systemCoreEntryUid: selectedSystemCoreEntryUid.value,
-      workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
-      enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
-      dlcEntryUids: dlcEntryUids.value,
-      enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
-      enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
+      ...selections,
+      character: { ...character, persona: persona.value, experienceMode: experienceMode.value },
       plot: {
         mode: plotMode.value,
         durationYears: plotDurationYears.value,
@@ -2863,46 +2797,10 @@ export const useCreateStore = defineStore('create', () => {
     };
   });
 
-  /** 草稿落盘的去抖计时器 */
-  let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function cancelPendingDraftSave() {
-    if (draftSaveTimer !== null) {
-      clearTimeout(draftSaveTimer);
-      draftSaveTimer = null;
-    }
-    if (pendingWizardDraftSave === cancelPendingDraftSave) pendingWizardDraftSave = null;
-  }
-
-  /**
-   * 立即把整份草稿写进 localStorage（大纲生成/修改/回退后也会直接调用）。
-   * 没有任何玩家填写内容时删掉键 —— 不留一份空草稿。
-   */
-  function autoSaveDraft() {
-    cancelPendingDraftSave();
-    try {
-      if (!hasDraftContent.value && generationMode.value === '') {
-        localStorage.removeItem(WIZARD_DRAFT_KEY);
-        return;
-      }
-      localStorage.setItem(
-        WIZARD_DRAFT_KEY,
-        JSON.stringify({ ...draftSnapshot.value, savedAt: Date.now() }),
-      );
-    } catch {
-      /* localStorage 不可用或已满 —— 草稿只是便利，静默跳过 */
-    }
-  }
-
-  /** 去抖落盘：连续输入只写最后一次 */
-  function scheduleDraftSave() {
-    cancelPendingDraftSave();
-    draftSaveTimer = setTimeout(() => {
-      draftSaveTimer = null;
-      autoSaveDraft();
-    }, DRAFT_SAVE_DEBOUNCE_MS);
-    pendingWizardDraftSave = cancelPendingDraftSave;
-  }
+  const { readDraft, autoSaveDraft, clearDraft, scheduleDraftSave } = useWizardDraft(
+    draftSnapshot,
+    hasDraftContent,
+  );
 
   /** 只对「从草稿恢复」的目录选择/背景做存在性复核（目录是异步加载的） */
   let restoredCatalogSelectionsPending = false;
@@ -2916,24 +2814,8 @@ export const useCreateStore = defineStore('create', () => {
    * 名单加载后剔除）。
    */
   function tryRestoreDraft(): boolean {
-    let raw: string | null;
-    try {
-      raw = localStorage.getItem(WIZARD_DRAFT_KEY);
-    } catch {
-      return false;
-    }
-    if (!raw) return false;
-    let draft: unknown;
-    try {
-      draft = JSON.parse(raw);
-    } catch {
-      dropStoredDraft();
-      return false;
-    }
-    if (!isWizardDraft(draft)) {
-      dropStoredDraft();
-      return false;
-    }
+    const draft = readDraft();
+    if (!draft) return false;
     try {
       abortPlotGeneration();
       applyWizardDraft(draft);
@@ -2942,14 +2824,6 @@ export const useCreateStore = defineStore('create', () => {
       console.warn('[create-store] 草稿恢复失败，已丢弃:', err);
       resetAll();
       return false;
-    }
-  }
-
-  function dropStoredDraft() {
-    try {
-      localStorage.removeItem(WIZARD_DRAFT_KEY);
-    } catch {
-      /* silent */
     }
   }
 
@@ -3140,12 +3014,6 @@ export const useCreateStore = defineStore('create', () => {
     selectedBackground.value = catalog.value.backgrounds.find((b) => b.id === bg.id) ?? null;
   }
 
-  /** 清除草稿（开局成功、重新开始时调用） */
-  function clearDraft() {
-    cancelPendingDraftSave();
-    dropStoredDraft();
-  }
-
   /** 清除当前大纲（回到未生成状态）；不动角色捏人数据 */
   function clearOutline() {
     abortPlotGeneration();
@@ -3168,46 +3036,8 @@ export const useCreateStore = defineStore('create', () => {
     const stripProtected = shouldSanitizeProtectedCreatePersistence();
     return {
       difficulty: difficulty.value?.id ?? '',
-      character: {
-        name: name.value,
-        gender: gender.value,
-        customGender: customGender.value,
-        age: age.value,
-        birthday: birthday.value ? { ...birthday.value } : null,
-        race: race.value,
-        customRace: customRace.value,
-        identity: identity.value,
-        customIdentity: customIdentity.value,
-        startLocation: startLocation.value,
-        customStartLocation: customStartLocation.value,
-        level: level.value,
-        basePoints: { ...basePoints.value },
-        attributePoints: { ...attributePoints.value },
-        money: money.value,
-        destinyPoints: destinyPoints.value,
-      },
-      equipments: stripProtected
-        ? selectedEquipments.value.map(sanitizeProtectedCatalogItem)
-        : [...selectedEquipments.value],
-      items: stripProtected
-        ? selectedItems.value.map(sanitizeProtectedCatalogItem)
-        : [...selectedItems.value],
-      skills: stripProtected
-        ? selectedSkills.value.map(sanitizeProtectedCatalogItem)
-        : [...selectedSkills.value],
-      background: stripProtected
-        ? sanitizeProtectedBackground(selectedBackground.value)
-        : selectedBackground.value,
-      customBackgroundText: customBackgroundText.value,
-      destinyCoreId: destinyCore.value?.id ?? null,
+      ...snapshotSelections(stripProtected),
       plotSettings: plotSettings.value,
-      systemCoreEntryUid: selectedSystemCoreEntryUid.value,
-      // 工坊命定核心与扩展勾选：此前漏存，保存预设后再加载就丢了这两项
-      workshopCoreProjectId: selectedWorkshopCoreProjectId.value,
-      enabledWorkshopProjectIds: [...enabledWorkshopProjectIds.value],
-      dlcEntryUids: dlcEntryUids.value?.slice(),
-      enabledCharacterEntryUids: [...enabledCharacterEntryUids.value],
-      enabledCharacterDefinitionIds: [...enabledCharacterDefinitionIds.value],
       persona: persona.value,
       // 剧情大纲本体（含解析出的章节）——此前只存 plotSettings，读回预设时大纲丢失
       plotOutline: plotOutline.value
@@ -3368,6 +3198,8 @@ export const useCreateStore = defineStore('create', () => {
       }
     }
 
+    // 先校正步骤，带大纲的预设同步落盘时才能保存校正后的进度。
+    returnToAttributesIfNeeded();
     // 剧情大纲本体：新预设带此字段（可能为 null = 存的时候就没大纲）；旧预设两字段都缺 →
     // 保持当前大纲不动（A 口径，避免「加载旧预设反而清掉刚生成的大纲」）。
     // C-13：被替换的当前大纲压进历史（而不是清空历史），「回退上一版」仍能找回它。
@@ -3382,8 +3214,6 @@ export const useCreateStore = defineStore('create', () => {
       autoSaveDraft();
     }
 
-    // 预设入口在全部步骤都可用；晚加载的旧预设若没有完整分配属性，立即返回基础信息页。
-    returnToAttributesIfNeeded();
     return levelClamped ? presetLevel : null;
   }
 
@@ -3399,7 +3229,6 @@ export const useCreateStore = defineStore('create', () => {
   // 重置 — 对齐原版 resetCharacter
   // ═══════════════════════════════════════════════════════
   function resetAll() {
-    clearDraft();
     draftId.value = newDraftId();
     restoredCatalogSelectionsPending = false;
     restoredBackgroundPending = false;
@@ -3473,22 +3302,13 @@ export const useCreateStore = defineStore('create', () => {
     characterDefinitions.value = [];
     workshopOptions.value = [];
     coreCatalogStatus.value = 'idle';
+    // 以重置后的快照标记已处理，避免侦听器稍后再删一次共享草稿位。
+    clearDraft();
   }
 
   // ── 草稿：构造时恢复（版本化整份草稿），之后去抖自动落盘 ──
-  // 旧版只存大纲的键一律丢弃：它不知道自己属于哪个角色，留着就会挂到下一个角色上
-  try {
-    if (typeof localStorage !== 'undefined') {
-      // 上一个 store 实例（测试 / HMR）留下的待写计时器不能写进本实例的草稿位
-      pendingWizardDraftSave?.();
-      localStorage.removeItem(LEGACY_OUTLINE_DRAFT_KEY);
-      tryRestoreDraft();
-    }
-  } catch {
-    /* localStorage 不可用 —— 只是没有草稿 */
-  }
+  tryRestoreDraft();
   watch(draftSnapshot, scheduleDraftSave);
-  onScopeDispose(cancelPendingDraftSave);
 
   return {
     generationMode,

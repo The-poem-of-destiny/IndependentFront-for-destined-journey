@@ -991,6 +991,17 @@ describe('settings-store', () => {
       expect(await db.presets.get('story-preset')).toBeDefined();
     });
 
+    it('等待内容模块时销毁设置实例，不向下一实例请求项目默认配置', async () => {
+      store.$dispose();
+      const cs = await spyContent();
+      const spy = vi.spyOn(cs, 'loadProjectDefaults').mockResolvedValue(storyDefaults());
+      store = useSettingsStore();
+      const pending = store.loadAgentProjectDefaults();
+      store.$dispose();
+      await pending;
+      expect(spy).not.toHaveBeenCalled();
+    });
+
     it('store 销毁后：在途那一轮收尾即止，不再重来、不再播种；之后的调用不再发起加载', async () => {
       await drainMacrotasks(6);
       const db = getDatabase();

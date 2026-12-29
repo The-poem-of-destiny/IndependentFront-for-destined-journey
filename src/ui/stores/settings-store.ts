@@ -889,6 +889,8 @@ export const useSettingsStore = defineStore('settings', () => {
     //    有机会在 fetch 落地前灌注。本波（T2）ready 立即 resolve，等价于直接 fetch。
     //    装载失败上报 contentStatus（不阻塞启动），这里照旧走空骨架兜底。
     const { useContentStore } = await import('./content-store');
+    // 等待模块时可能刚好处置了 Pinia。此时再取 store 会误用下一实例或抛错。
+    if (bootTaskCancelled) return false;
     const runtimeRevision = getPackRuntimeRevision();
     const config = (await useContentStore().loadProjectDefaults()) as {
       version?: number;
@@ -923,6 +925,7 @@ export const useSettingsStore = defineStore('settings', () => {
     if (legacyBag[LEGACY_AGENT_WORLDBOOK_STASH_KEY]) {
       void import('./worldbook-store')
         .then(async ({ useWorldBookStore }) => {
+          if (bootTaskCancelled) return;
           const stash = legacyBag[LEGACY_AGENT_WORLDBOOK_STASH_KEY] as LegacyAgentWorldBookStash;
           const ok = await useWorldBookStore().adoptLegacyAgentWorldBooks(stash);
           if (ok) delete legacyBag[LEGACY_AGENT_WORLDBOOK_STASH_KEY];
@@ -957,6 +960,7 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     // 选择键不再在这里「补默认」：空串本身就是「跟随默认」，读取侧统一解析。
     // 这里只做一次幂等归一（含旧版内置直出预设行的迁移）。
+    if (bootTaskCancelled) return false;
     if (moved()) return true;
     await normalizePresetSelections();
     return false;

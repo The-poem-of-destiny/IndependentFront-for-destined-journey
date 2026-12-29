@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { nextTick } from 'vue';
-import { setActivePinia, createPinia } from 'pinia';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import {
   useCreateStore,
   WIZARD_DRAFT_KEY,
@@ -219,13 +219,28 @@ beforeEach(() => {
   store_.clear();
 });
 
+// 恢复草稿的用例会创建多个实例，它们各有自己的启动任务。
+const testPinia = new Set<Pinia>();
+function activateTestPinia() {
+  const pinia = createPinia();
+  testPinia.add(pinia);
+  setActivePinia(pinia);
+}
+
+afterEach(() => {
+  // 先处置侦听器和草稿计时器，下一例的异步初始化期间也不会收到上一例的写入。
+  for (const pinia of testPinia) disposePinia(pinia);
+  testPinia.clear();
+  setActivePinia(undefined);
+});
+
 // ===== 辅助 =====
 
 /** 内置命定核心候选（step 2 按解析后的条目判定，裸 uid 不算数） */
 const FIXTURE_CORE_ENTRY = { uid: FIXTURE_CORE_UID, name: '占位核心条目', content: '' } as any;
 
 function makeStore() {
-  setActivePinia(createPinia());
+  activateTestPinia();
   // 🔴 必须在 `useCreateStore()` **之前**灌：store 构造时同步读一次注册表
   //    （常态下 boot 已灌好，这里模拟的就是那个状态）。
   seedFixtureRegistry();
@@ -295,7 +310,7 @@ describe('难度系统', () => {
 describe('内容加载门 —— 目录来自注册表而不是编译期常量', () => {
   /** 灌一份指定的注册表并新建 store（绕开 makeStore 的固定 fixture） */
   function storeWith(catalog: unknown, branding: unknown = { era: FIXTURE_ERA }) {
-    setActivePinia(createPinia());
+    activateTestPinia();
     setContentRegistry({
       catalog,
       locations: undefined,
@@ -1898,7 +1913,7 @@ describe('步骤导航', () => {
 
 describe('剧情默认值从设置页读入', () => {
   it('initPlotDefaultsFromSettings 应读入 settings-store 新档默认值', () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const settings = useSettingsStore();
     settings.settings.plotMode = 'main';
     settings.settings.plotDurationYears = 12;
@@ -1925,7 +1940,7 @@ describe('剧情默认值从设置页读入', () => {
   });
 
   it('adaptive 难度默认值应保持 adaptive', () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const settings = useSettingsStore();
     settings.settings.plotDifficultyTier = 'adaptive';
     const store = useCreateStore();
@@ -1967,7 +1982,7 @@ function okResult(raw: string, reasoning = '') {
 }
 
 function setupPlotStore() {
-  setActivePinia(createPinia());
+  activateTestPinia();
   const settings = useSettingsStore();
   settings.settings.apiPool = [
     {
@@ -1985,9 +2000,6 @@ function setupPlotStore() {
     model: 'ep1',
     systemPrompt: '你是剧情大纲生成 Agent',
   });
-  // 前面测试遗留的旧 store 实例可能仍有草稿去抖计时器（400ms），会在异步 beforeEach
-  // 等待期间把别的角色（如 5 级）写进草稿位；构造前同步清空，避免恢复出串档草稿
-  store_.clear();
   const store = useCreateStore();
   store.generationMode = 'direct';
   store.systemCoreEntries = [FIXTURE_CORE_ENTRY];
@@ -2931,7 +2943,7 @@ describe('generatePlotOutline 大纲生成', () => {
   });
 
   it('未配置 API 端点时应报错不调用', async () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     store.plotMode = 'main';
     const ok = await store.generatePlotOutline();
@@ -3123,7 +3135,7 @@ describe('startJourney 剧情落库', () => {
   });
 
   it('off 模式无大纲: 不落库大纲与事件', async () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     store.generationMode = 'direct';
     store.name = '测试';
@@ -3136,7 +3148,7 @@ describe('startJourney 剧情落库', () => {
   });
 
   it('开局兑换的命运点应写入存档级 SaveProfile.fp（修 FP 丢失 bug）', async () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     store.generationMode = 'direct';
     store.name = '测试';
@@ -3156,7 +3168,7 @@ describe('startJourney 剧情落库', () => {
   });
 
   it('📌 2026-11-20：开局装备落库并打 startLoadoutPersisted 标记，开场提示词取改写稿原文', async () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     store.generationMode = 'direct';
     store.name = '测试';
@@ -3178,7 +3190,7 @@ describe('startJourney 剧情落库', () => {
   });
 
   it('未改写开场提示词时落库默认精简提示词', async () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     store.generationMode = 'direct_cached';
     store.name = '测试';
@@ -3191,7 +3203,7 @@ describe('startJourney 剧情落库', () => {
   });
 
   it('未兑换命运点时仍应创建 SaveProfile 并保存所选经验档位', async () => {
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     store.generationMode = 'direct';
     store.name = '测试';
@@ -3310,7 +3322,7 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
       chaptersHistory: [],
     };
     localStorage.setItem(WIZARD_DRAFT_KEY, JSON.stringify(draft));
-    setActivePinia(createPinia());
+    activateTestPinia();
     const restored = useCreateStore();
     expect(restored.generationMode).toBe(expected);
     expect(restored.name).toBe('艾琳');
@@ -3332,6 +3344,52 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     expect(readDraft()).toBeNull();
     vi.advanceTimersByTime(1);
     expect(readDraft().character.name).toBe('乙');
+  });
+
+  it('切换实例时，旧实例排队中的侦听器和迟到的保存都不能覆盖新草稿', async () => {
+    vi.useFakeTimers();
+    const old = makeStore();
+    old.name = '旧角色';
+    // Vue 还没执行旧实例的侦听器，此时只清理计时器拦不住后续写入。
+    activateTestPinia();
+    const current = useCreateStore();
+    await nextTick();
+    vi.advanceTimersByTime(400);
+    expect(readDraft()).toBeNull();
+
+    current.name = '新角色';
+    await nextTick();
+    vi.advanceTimersByTime(400);
+    old.autoSaveDraft();
+    expect(readDraft().character.name).toBe('新角色');
+    old.clearDraft();
+    expect(readDraft().character.name).toBe('新角色');
+  });
+
+  it('已销毁实例的计时器和晚到的直接保存均失效', async () => {
+    vi.useFakeTimers();
+    const store = makeStore();
+    store.name = '已退出';
+    await nextTick();
+    store.$dispose();
+    vi.advanceTimersByTime(400);
+    expect(readDraft()).toBeNull();
+    store.autoSaveDraft();
+    expect(readDraft()).toBeNull();
+  });
+
+  it('同一轮输入后立即清空草稿不会被侦听器写回，下一次编辑仍会保存', async () => {
+    vi.useFakeTimers();
+    const store = makeStore();
+    store.name = '已清空';
+    store.clearDraft();
+    await nextTick();
+    vi.advanceTimersByTime(400);
+    expect(readDraft()).toBeNull();
+    store.name = '重新输入';
+    await nextTick();
+    vi.advanceTimersByTime(400);
+    expect(readDraft().character.name).toBe('重新输入');
   });
 
   it('仅填写人设也能保存草稿，刷新后保留原始换行', () => {
@@ -3446,7 +3504,7 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
       remoteAssets: undefined,
       mapPack: undefined,
     });
-    setActivePinia(createPinia());
+    activateTestPinia();
     const store = useCreateStore();
     expect(store.selectedEquipments).toHaveLength(3); // 目录未到时不判
     setContentRegistry({
@@ -3477,11 +3535,16 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     expect(readDraft()).toBeNull();
   });
 
-  it('resetAll 清除草稿并换一个新的草稿 id', () => {
+  it('resetAll 立即清除草稿并换一个新的草稿 id，随后不再重复删键', async () => {
+    vi.useFakeTimers();
     const { store, draft } = seedFilledDraft();
     store.resetAll();
     expect(readDraft()).toBeNull();
     expect(store.draftId).not.toBe(draft.draftId);
+    localStorage.setItem(WIZARD_DRAFT_KEY, JSON.stringify({ ...draft, draftId: '另一页' }));
+    await nextTick();
+    vi.advanceTimersByTime(400);
+    expect(readDraft()?.draftId).toBe('另一页');
   });
 
   it('清除大纲只清大纲，角色草稿保留', () => {
