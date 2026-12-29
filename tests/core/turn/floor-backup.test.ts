@@ -3,7 +3,11 @@ import type { ContentPack } from '@engine/types/types-content';
 import Dexie from 'dexie';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as queue from '../../../src/core/state/state-write-queue';
-import { exportFloorBackup, importFloorBackup } from '../../../src/core/turn/floor-backup';
+import {
+  exportFloorBackup,
+  importFloorBackup,
+  MAX_FLOOR_DEPTH,
+} from '../../../src/core/turn/floor-backup';
 import { FloorStore, type FloorData } from '../../../src/core/turn/floor-store';
 
 function data(text: string): FloorData {
@@ -186,6 +190,57 @@ describe('楼层树独立备份', () => {
     expect(await target.list()).toHaveLength(2);
   });
 
+  it('草稿候选、提交和备份使用相同深度上限，回退后仍能恢复深层分支并核验删除', async () => {
+    function nested(depth: number) {
+      let value: unknown = '末端';
+      for (let i = 0; i < depth; i++) value = { next: value };
+      return value;
+    }
+    await source.discardDraft('原档', '丁');
+    const deep = data('深层');
+    deep.stat.info = nested(MAX_FLOOR_DEPTH - 2);
+    const draft = {
+      id: '深',
+      parent: '乙',
+      expected: active,
+      stage: 'save',
+      input: deep.input,
+      raw: deep.raw,
+      data: deep,
+    };
+    await source.saveDraft('原档', draft);
+    expect((await source.readDraft('原档'))?.data).toEqual(deep);
+    await source.commit('原档', active, '乙', '深', deep);
+    await source.checkout('原档', { headId: '深', revision: 4 }, '乙');
+    const head = { headId: '乙', revision: 5 };
+    const notes = await source.annotate('原档', head, (value) => {
+      value.info = nested(MAX_FLOOR_DEPTH - 1);
+    });
+    const plan = await source.prepareRemoval('原档');
+    const restored = await target.read(await target.restore(plan.backup));
+    expect(restored?.floor.data.text).toBe('接受');
+    expect(restored?.floors.find((floor) => floor.data.text === '深层')?.data).toEqual(deep);
+    expect(restored?.notes).toEqual(notes);
+    const tooDeep = nested(MAX_FLOOR_DEPTH - 1);
+    const invalid = { ...deep, stat: { info: tooDeep } };
+    await expect(
+      source.saveDraft('原档', { ...draft, id: '过深', expected: head, data: invalid }),
+    ).rejects.toThrow('嵌套过深');
+    await expect(source.commit('原档', head, '乙', '过深', invalid)).rejects.toThrow('嵌套过深');
+    const file = JSON.parse(plan.backup);
+    file.payload.floors[0].data.stat.info = tooDeep;
+    await expect(target.restore(JSON.stringify(file))).rejects.toThrow('嵌套过深');
+    const badHeader = JSON.parse(plan.backup);
+    badHeader.payload.floors[0].extra = nested(MAX_FLOOR_DEPTH - 2);
+    await expect(target.restore(JSON.stringify(badHeader))).rejects.toThrow('嵌套过深');
+    const badNotes = JSON.parse(plan.backup);
+    badNotes.payload.notes.info = nested(MAX_FLOOR_DEPTH);
+    await expect(target.restore(JSON.stringify(badNotes))).rejects.toThrow('嵌套过深');
+    const remove = await plan.verify(plan.backup);
+    await remove(source);
+    expect(await source.read('原档')).toBeUndefined();
+  });
+
   it.each(['agent', 'direct_cached', null])('旧直出档不能通过其他分支改为 %s', async (mode) => {
     const file = JSON.parse(json);
     file.payload.floors[2].data.runtime.generationMode = mode;
@@ -282,17 +337,20 @@ describe('楼层树独立备份', () => {
       await expect(source.commit('原档', active, '乙', '新', snapshot)).rejects.toThrow(
         /凭据|非法/,
       );
-      await expect(
-        source.saveDraft('原档', {
-          id: '丁',
-          expected: active,
-          parent: '乙',
-          input: '',
-          raw: '',
-          stage: '失败',
-          runtime: item,
-        }),
-      ).rejects.toThrow(/凭据|非法/);
+      const draft = {
+        id: '丁',
+        expected: active,
+        parent: '乙',
+        input: '',
+        raw: '',
+        stage: '失败',
+      };
+      await expect(source.saveDraft('原档', { ...draft, runtime: item })).rejects.toThrow(
+        /凭据|非法/,
+      );
+      await expect(source.saveDraft('原档', { ...draft, data: snapshot })).rejects.toThrow(
+        /凭据|非法/,
+      );
     }
     expect(await target.list()).toHaveLength(1);
     expect((await source.read('原档'))?.head).toEqual(active);

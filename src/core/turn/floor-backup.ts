@@ -64,6 +64,12 @@ export function checkFloorValues(value: unknown, depth = 0): void {
   }
 }
 
+/** 备份行和草稿的 data 都会直接交给 commit，独立计深。头部和未知字段沿用容器原深度。 */
+export function checkFloorRecord({ data, ...header }: Record<string, unknown>, depth = 0): void {
+  checkFloorValues(header, depth);
+  checkFloorValues(data);
+}
+
 const journalKeys = new Set([
   'id',
   'saveId',
@@ -229,7 +235,8 @@ function validate(payload: unknown): asserts payload is Payload {
   if (!record(payload) || !id(payload.saveId) || !Array.isArray(payload.floors)) {
     throw new Error('楼层备份结构损坏');
   }
-  const { head, floors, saveId } = payload;
+  const { floors, notes, ...envelope } = payload;
+  const { head, saveId } = payload;
   if (
     !record(head) ||
     !id(head.headId) ||
@@ -239,7 +246,9 @@ function validate(payload: unknown): asserts payload is Payload {
     head.revision === Number.MAX_SAFE_INTEGER
   )
     throw new Error('楼层备份指针损坏');
-  checkFloorValues(payload);
+  // 与 commit / annotate 的起点一致。备份多出的 floors[i].data 和 notes 外壳不占用存档深度。
+  checkFloorValues(envelope);
+  checkFloorValues(notes);
   const parents = new Map<string, string | null>();
   let contentId: string | undefined;
   let mode: 'direct' | 'direct_cached' | undefined;
@@ -253,6 +262,7 @@ function validate(payload: unknown): asserts payload is Payload {
     ) {
       throw new Error('楼层标识、所属存档或父楼损坏');
     }
+    checkFloorRecord(row, 2);
     const { data } = row;
     if (
       !record(data) ||
@@ -317,10 +327,10 @@ function validate(payload: unknown): asserts payload is Payload {
     }
     for (const node of path) connected.add(node);
   }
-  if (payload.notes !== undefined) {
-    if (!record(payload.notes)) throw new Error('存档标记格式无效');
+  if (notes !== undefined) {
+    if (!record(notes)) throw new Error('存档标记格式无效');
     for (const key of floorKeys) {
-      const entries = payload.notes[key];
+      const entries = notes[key];
       if (entries === undefined) continue;
       if (!record(entries) || Object.keys(entries).some((floorId) => !parents.has(floorId))) {
         throw new Error('存档标记引用了不存在的楼层');

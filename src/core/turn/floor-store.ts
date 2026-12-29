@@ -4,6 +4,7 @@ import { hashMediaBytes } from '../assets/media-hash';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { withSaveWriteLock } from '../state/state-write-queue';
 import {
+  checkFloorRecord,
   checkFloorValues,
   checkJournal,
   prepareFloorBackup,
@@ -844,7 +845,7 @@ export class FloorStore {
   async saveDraft(saveId: string, draft: FloorDraft, replacedId = draft.replaces): Promise<void> {
     const candidate = structuredClone(draft);
     delete candidate.replaces;
-    checkFloorValues(candidate);
+    checkFloorRecord(candidate);
     await this.write(saveId, async () => {
       if (!(await this.floors.get([saveId, candidate.parent]))) throw new Error('存档缺少草稿父楼');
       if (await this.floors.get([saveId, candidate.id])) throw new Error('该回合已提交');
