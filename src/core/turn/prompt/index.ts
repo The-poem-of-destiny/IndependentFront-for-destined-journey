@@ -445,6 +445,8 @@ export async function assemblePrompt(
       limit,
       state.macros,
       fieldVariables,
+      // 预览和受保护请求的重放可以没有本地历史缓存，编排模式始终取自父楼。
+      parent.runtime.generationMode === 'direct_cached' && !card.discussion,
     ));
   }
   if (pieces.filter((p) => p.ids.includes('input')).length !== 1)

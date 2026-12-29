@@ -185,6 +185,21 @@ describe('原卡预设助手', () => {
     expect(io.savePreset).not.toHaveBeenCalled();
   });
 
+  it('向导校验和预览传入当前生成模式，切换后清除旧校验', async () => {
+    await display();
+    await view.setProps({ creation: { mode: 'direct_cached' } });
+    io.validatePresetRequest.mockResolvedValueOnce('缓存模式校验通过');
+    await button('验证预设').trigger('click');
+    await flushPromises();
+    expect(view.text()).toContain('缓存模式校验通过');
+    expect(io.validatePresetRequest.mock.lastCall?.[3]).toEqual({ creationMode: 'direct_cached' });
+    await view.setProps({ creation: { mode: 'direct' } });
+    expect(view.text()).not.toContain('缓存模式校验通过');
+    await button('预览请求').trigger('click');
+    await flushPromises();
+    expect(io.previewPreset.mock.lastCall?.[3]).toEqual({ creationMode: 'direct' });
+  });
+
   it('按包内页面和互斥组显示，预览与应用分开，应用仅写当前档', async () => {
     await display('档甲');
     expect(view.text()).toContain('留在本机浏览器，不随存档备份迁移');
