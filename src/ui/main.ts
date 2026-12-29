@@ -21,6 +21,7 @@ import { useSettingsStore } from './stores/settings-store';
 import { useContentStore } from './stores/content-store';
 import { useApiSourceStore } from './stores/api-source-store';
 import { handleEngineLogStorageFull } from './lib/engine-log-storage-full';
+import { snapshotRetentionLimit } from './lib/memory-limits';
 import { installDiagHooks } from './lib/diag-log';
 import { installPlaytestContext, recordPlaytestError } from './lib/playtest-client';
 import { configureBffRuntime, setBffAuthHeaderProvider } from '@engine/api/bff-base';
@@ -132,7 +133,7 @@ setEngineSettingsProvider(() => {
   const s = useSettingsStore().settings;
   return {
     // 设置页上叫「快照上限」，字段名是历史遗留的 memorySnapshotLimit
-    maxSnapshotsPerSave: s.memorySnapshotLimit,
+    maxSnapshotsPerSave: snapshotRetentionLimit(s.memorySnapshotLimit),
     snapshotRetentionMode: s.snapshotRetentionMode,
     // 随机事件两项（随机事件系统 v1 / 裁定 §13-4）。
     // 🔴 必须**每次调用现读**（provider 是个函数，`s` 是 store 的响应式对象）——

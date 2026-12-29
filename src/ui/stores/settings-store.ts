@@ -55,6 +55,7 @@ import {
   type FactoryPresetBackup,
 } from '@engine/prompts/factory-preset-sync';
 import { detach } from './db-write';
+import { normalizeMemorySettings } from '../lib/memory-limits';
 import {
   LEGACY_AGENT_WORLDBOOK_STASH_KEY,
   migrateLegacyAgentOverrides,
@@ -169,6 +170,10 @@ function containsApiPoolKey(settings: Record<string, unknown>): boolean {
 /** localStorage is configuration metadata only; API secrets live in Dexie `apiEndpoints`. */
 export function serializeSettingsForLocalStorage(settings: Record<string, unknown>): string {
   const copy = detach(settings);
+  // 只修正待持久化的字段。局部配置不补键，也不覆盖内存中临时缩小的限额。
+  for (const [key, value] of Object.entries(normalizeMemorySettings(copy))) {
+    if (key in copy) copy[key] = value;
+  }
   // 双角色战斗会话已成为唯一模式，旧试运行开关不再持久化。
   delete copy.combatAgentSplitEnabled;
   delete copy.stagedNarrative;
@@ -305,10 +310,8 @@ function getDefaults(): UiSettings {
     memoryRecallMode: 'llm',
     embeddingSourceId: '',
     rerankerSourceId: '',
-    memoryCandidateCount: 60,
-    memoryRecallCount: 20,
+    ...normalizeMemorySettings({}),
     memoryCompressionThreshold: 100,
-    memorySnapshotLimit: 30,
     snapshotRetentionMode: 'tiered',
     memoryCacheStrategy: 'balanced',
 
@@ -478,6 +481,7 @@ export const useSettingsStore = defineStore('settings', () => {
   // 合并：已存值覆盖默认值（支持未来新增字段自动补默认值）
   const defaults = getDefaults();
   const merged = { ...defaults, ...saved };
+  Object.assign(merged, normalizeMemorySettings(merged));
   // 旧版本可能在 localStorage 留有试运行开关；新方案无条件启用，加载时主动清掉幽灵键。
   delete (merged as Record<string, unknown>).combatAgentSplitEnabled;
   // 正文演出跟随本轮实际使用的 beat 条目，旧的全局偏好不再参与显示。

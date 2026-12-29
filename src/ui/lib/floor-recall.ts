@@ -9,6 +9,7 @@ import {
 import { filterNsfwText } from '@engine/content/nsfw-filter';
 import { useSettingsStore } from '../stores/settings-store';
 import { useApiSourceStore } from '../stores/api-source-store';
+import { recallLimits } from './memory-limits';
 
 type Recall = {
   count: number;
@@ -20,8 +21,10 @@ type Recall = {
 export function recallSettings(): Recall {
   const settings = useSettingsStore().settings;
   const sources = useApiSourceStore();
-  const count = settings.memoryRecallCount || 20;
-  const candidates = Math.max(count, settings.memoryCandidateCount || 60);
+  const { count, candidates } = recallLimits(
+    settings.memoryRecallCount,
+    settings.memoryCandidateCount,
+  );
   if (settings.memoryRecallMode !== 'embedding') return { count, candidates };
   const embedding = sources.embeddingSources?.find((s) => s.id === settings.embeddingSourceId);
   return {
@@ -63,20 +66,32 @@ export async function recallFloorMemories(
   signal: AbortSignal,
 ) {
   if (!records.length) return [];
-  const { count, candidates, embedding, reranker } = settings;
+  const { embedding, reranker } = settings;
+  const { count, candidates } = recallLimits(settings.count, settings.candidates);
   const query = input.trim().toLowerCase();
   const score = (m: MemoryRecord) => {
+    if (!query) return 0;
     const text = filterNsfwText(m.content).trim().toLowerCase();
-    const direct = query && text && (text.includes(query) || query.includes(text));
-    return (
-      (direct ? 1 : 0) + m.keywords.filter((key) => key && query.includes(key.toLowerCase())).length
-    );
+    let hits = text && (text.includes(query) || query.includes(text)) ? 1 : 0;
+    for (const key of m.keywords) {
+      if (key && query.includes(key.toLowerCase())) hits++;
+    }
+    return hits;
   };
-  const rank = (items: MemoryRecord[]) =>
-    [...items].sort(
-      (a, b) => score(b) - score(a) || b.importance - a.importance || b.createdAt - a.createdAt,
-    );
-  let found = rank(records);
+  // 分数仅在本次排序内有效，避免比较器反复过滤正文或跨次复用旧设置。
+  const rank = (items: MemoryRecord[]) => {
+    if (items.length < 2) return items;
+    return items
+      .map((item) => ({ item, score: score(item) }))
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.item.importance - a.item.importance ||
+          b.item.createdAt - a.item.createdAt,
+      )
+      .map(({ item }) => item);
+  };
+  let found: MemoryRecord[];
   if (embedding && records.some((m) => m.embedding?.length)) {
     const entries = records.map((item) => ({
       item,
@@ -93,6 +108,8 @@ export async function recallFloorMemories(
     );
     signal.throwIfAborted();
     found = result.map((r) => r.item);
+  } else {
+    found = rank(records);
   }
   if (reranker && found.length > count) {
     try {

@@ -5,6 +5,7 @@ import { useUIStore } from '../../stores/ui-store';
 import { getSnapshots, selectTieredTurnSnapshots } from '@engine/persistence/database';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useFloorUI } from '../../lib/floor-ui';
+import { snapshotLimit } from '../../lib/memory-limits';
 import { row } from '@engine/turn/actions/shared';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { floorProse } from '../../lib/turn-chat';
@@ -52,7 +53,7 @@ const snapshots = computed(() => {
       };
     })
     .reverse();
-  const limit = settings.memorySnapshotLimit || 30;
+  const limit = snapshotLimit(settings.memorySnapshotLimit);
   if (showAll.value || all.length <= limit) return all;
   const chosen =
     settings.snapshotRetentionMode === 'dense' ? undefined : selectTieredTurnSnapshots(all);

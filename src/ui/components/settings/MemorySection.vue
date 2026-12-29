@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 记忆 & 缓存分区 —— 五个直接绑到 settings 的输入框（Q-25 从 SettingsPage.vue 抽出）
+ * 记忆 & 缓存分区（Q-25 从 SettingsPage.vue 抽出）
  *
  * 表单只用共用外壳（form-grid / form-label / form-input / form-hint），见 settings-chrome.css；
  * 自有 CSS 只有新模式说明卡的间距。
@@ -9,12 +9,35 @@ import { onMounted } from 'vue';
 import AppCard from '../shared/AppCard.vue';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useApiSourceStore } from '../../stores/api-source-store';
+import { recallLimits, snapshotLimit } from '../../lib/memory-limits';
 import { useCardSettings } from './card-settings';
 import ApiSection from './ApiSection.vue';
 
 const s = useSettingsStore().settings;
 const cardSettings = useCardSettings();
 const apiSources = useApiSourceStore();
+
+// 等输入提交再应用限额。逐键截断会把输入 15 时的第一个 1 改成下限。
+function commitLimit(
+  key: 'memorySnapshotLimit' | 'memoryRecallCount' | 'memoryCandidateCount',
+  event: Event,
+) {
+  const input = event.currentTarget as HTMLInputElement;
+  const value = input.valueAsNumber;
+  if (key === 'memorySnapshotLimit') {
+    s.memorySnapshotLimit = snapshotLimit(value, 'settings');
+  } else {
+    const { count, candidates } = recallLimits(
+      key === 'memoryRecallCount' ? value : s.memoryRecallCount,
+      key === 'memoryCandidateCount' ? value : s.memoryCandidateCount,
+      'settings',
+    );
+    if (key === 'memoryRecallCount') s.memoryRecallCount = count;
+    s.memoryCandidateCount = candidates;
+  }
+  // 越界值可能恰好修正为原值，这时不会触发响应式刷新。
+  input.value = String(s[key]);
+}
 
 onMounted(() => void apiSources.initialize());
 </script>
@@ -83,23 +106,25 @@ onMounted(() => void apiSources.initialize());
         >
         <label v-if="s.memoryRecallMode === 'embedding'" class="form-label"
           >候选记忆数
-          <p class="form-hint">必须不小于最终召回数；默认取最终数量的三倍。</p>
+          <p class="form-hint">至少等于最终召回数，最多 100 条，默认 60 条。</p>
           <input
-            v-model.number="s.memoryCandidateCount"
+            :value="s.memoryCandidateCount"
             type="number"
             :min="s.memoryRecallCount"
             max="100"
             class="form-input"
+            @change="commitLimit('memoryCandidateCount', $event)"
         /></label>
         <label class="form-label"
           >每轮最大召回记忆数
-          <p class="form-hint">每次对话时从记忆库中召回的最多条目数</p>
+          <p class="form-hint">每次对话最多召回 5 到 50 条记忆，默认 20 条。</p>
           <input
-            v-model.number="s.memoryRecallCount"
+            :value="s.memoryRecallCount"
             type="number"
             min="5"
             max="50"
             class="form-input"
+            @change="commitLimit('memoryRecallCount', $event)"
         /></label>
         <!--
           UIL-09：生产中没有任何调用方读取这个阈值（压缩流程尚未接入），
@@ -118,14 +143,20 @@ onMounted(() => void apiSources.initialize());
         /></label>
         <label class="form-label"
           >{{ cardSettings ? '快照列表显示上限' : '每存档最大快照数' }}
-          <p v-if="cardSettings" class="form-hint">仅影响列表展示，全部楼层与分支都会保留。</p>
-          <p v-else class="form-hint">超过上限后最旧的快照会被自动删除</p>
+          <p v-if="cardSettings" class="form-hint">
+            楼层存档只限制列表显示，全部楼层与分支都会保留。旧版存档共用此上限，调低后再保存旧档可能清理较早的普通快照。
+          </p>
+          <p v-else class="form-hint">超过上限时清理较早的普通快照，手动和战前快照会保留。</p>
+          <p v-if="s.memorySnapshotLimit > 50" class="form-hint">
+            旧存档仍按原上限 {{ s.memorySnapshotLimit }} 保留快照。修改此项将把上限调到 10 至 50。
+          </p>
           <input
-            v-model.number="s.memorySnapshotLimit"
+            :value="cardSettings ? snapshotLimit(s.memorySnapshotLimit) : s.memorySnapshotLimit"
             type="number"
             min="10"
             max="50"
             class="form-input"
+            @change="commitLimit('memorySnapshotLimit', $event)"
         /></label>
         <label class="form-label"
           >{{ cardSettings ? '快照展示模式' : '快照保留模式' }}

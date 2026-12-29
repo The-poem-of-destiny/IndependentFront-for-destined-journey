@@ -589,10 +589,11 @@ export async function recallByEmbedding<T>(
     .map((entry) => ({ item: entry.item, score: entry.score, source: 'cosine' as const }));
 
   // 兼容不足的槽位由调用方的兜底口径补齐（不冒充余弦分）
-  const fallback = fallbackOrder(fallbackPool);
-  for (const item of fallback) {
-    if (result.length >= topK) break;
-    result.push({ item, score: 0, source: 'fallback' as const });
+  if (result.length < topK && fallbackPool.length) {
+    for (const item of fallbackOrder(fallbackPool)) {
+      if (result.length >= topK) break;
+      result.push({ item, score: 0, source: 'fallback' as const });
+    }
   }
   diag.fallbackUsed = result.some((r) => r.source === 'fallback');
 

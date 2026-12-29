@@ -240,9 +240,9 @@ export type UiSettings = {
   memoryCandidateCount: number;
   memoryRecallCount: number;
   memoryCompressionThreshold: number;
-  /** 🔴 `main.ts` 原样转发给引擎，无运行时校验 —— 必须是 number */
+  /** `main.ts` 供旧引擎保留快照，楼层模式只用于列表展示。 */
   memorySnapshotLimit: number;
-  /** 🔴 同上，必须正好是这两个字面量之一 */
+  /** 🔴 必须正好是这两个字面量之一 */
   snapshotRetentionMode: SnapshotRetentionMode;
   /** `'aggressive' | 'balanced' | 'conservative'`；历史值可能超出，故不收窄 */
   memoryCacheStrategy: string;

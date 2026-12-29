@@ -34,6 +34,7 @@ import {
   type PresetProfile,
 } from '@engine/prompts/preset-resolution';
 import { initializeDirectSettings, initializeCachedDirectSettings } from './direct-settings';
+import { recallLimits } from './memory-limits';
 import { applyCatalogEntryToggles } from './preset-entries';
 import { buildUiPresetCatalog } from './preset-catalog';
 import { scanEventTriggers, scanPlayAudioMarkers } from '@engine/story/marker-protocol';
@@ -1344,6 +1345,10 @@ export class GamePipeline {
       }
 
       // 3. 创建编排器
+      const recall = recallLimits(
+        this.settings.settings.memoryRecallCount,
+        this.settings.settings.memoryCandidateCount,
+      );
       const options: OrchestratorOptions = {
         pipeline: this.runMode === 'v2' ? STORY_CONTEXT_V2_PIPELINE : DEFAULT_AGENT_PIPELINE,
         ...(storyContext ? { storyContext } : {}),
@@ -1358,11 +1363,8 @@ export class GamePipeline {
           mode: this.settings.settings.memoryRecallMode ?? 'llm',
           embeddingEndpoint: this.buildRetrievalEndpoint('embedding'),
           rerankerEndpoint: this.buildRetrievalEndpoint('reranker'),
-          candidateCount: Math.max(
-            this.settings.settings.memoryRecallCount ?? 20,
-            this.settings.settings.memoryCandidateCount ?? 60,
-          ),
-          resultCount: this.settings.settings.memoryRecallCount ?? 20,
+          candidateCount: recall.candidates,
+          resultCount: recall.count,
         },
       };
       const events = this.buildEventHandlers(activityRunId);
