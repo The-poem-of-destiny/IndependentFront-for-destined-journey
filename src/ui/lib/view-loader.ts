@@ -17,7 +17,7 @@
  * - `prefetch()` 一次只载一个页面、每个都等浏览器空闲；返回的函数取消剩余队列
  *   （已经发出去的那一个照常完成，结果照常入表）。
  */
-import { markRaw, shallowReactive, type Component } from 'vue';
+import { computed, markRaw, shallowReactive, watch, type Component } from 'vue';
 
 interface ViewModule {
   default: Component;
@@ -45,6 +45,19 @@ interface PrefetchOptions {
   /** 第一个预取开始前的延时（毫秒）。首页开场动画期间不该跟它抢主线程 */
   startDelayMs?: number;
   scheduler?: IdleScheduler;
+}
+
+/** 部分浏览器没有连接信息，保持原来的空闲预取。仅约束推测性请求。 */
+function shouldSkipPrefetch(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const { connection } = navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  };
+  return (
+    !!connection?.saveData ||
+    connection?.effectiveType === 'slow-2g' ||
+    connection?.effectiveType === '2g'
+  );
 }
 
 export interface ViewRegistry<V extends string> {
@@ -91,6 +104,7 @@ export function createViewRegistry<V extends string>(loaders: ViewLoaderMap<V>):
   }
 
   function prefetch(order: readonly V[], options: PrefetchOptions = {}): () => void {
+    if (!order.length || shouldSkipPrefetch()) return () => {};
     const schedule = options.scheduler ?? defaultIdleScheduler;
     const queue = [...order];
     let cancelled = false;
@@ -98,11 +112,11 @@ export function createViewRegistry<V extends string>(loaders: ViewLoaderMap<V>):
 
     const step = () => {
       cancelPending = null;
-      if (cancelled) return;
+      if (cancelled || shouldSkipPrefetch()) return;
       const next = queue.shift();
       if (next === undefined) return;
       void ensure(next).then(() => {
-        if (!cancelled) cancelPending = schedule(step);
+        if (!cancelled && queue.length) cancelPending = schedule(step);
       });
     };
 
@@ -123,5 +137,30 @@ export function createViewRegistry<V extends string>(loaders: ViewLoaderMap<V>):
     failed: (view) => failures.has(view),
     ensure,
     prefetch,
+  };
+}
+
+/**
+ * 对话框和设置分区共用的按需加载。外壳仍然同步挂载，便于接管焦点和 Esc。
+ * 只读取当前键的状态，切换或关闭之后，迟到的结果只会填充自己的缓存。
+ */
+export function useLazyPanel<K extends string>(
+  active: () => string | null,
+  loaders: ViewLoaderMap<K>,
+) {
+  const views = createViewRegistry(loaders);
+  const key = computed(() => {
+    const value = active();
+    return value && Object.prototype.hasOwnProperty.call(loaders, value) ? (value as K) : null;
+  });
+  function retry() {
+    if (key.value) void views.ensure(key.value);
+  }
+  watch(key, retry, { immediate: true });
+  return {
+    key,
+    component: computed(() => (key.value ? views.resolved(key.value) : undefined)),
+    failed: computed(() => !!key.value && views.failed(key.value)),
+    retry,
   };
 }

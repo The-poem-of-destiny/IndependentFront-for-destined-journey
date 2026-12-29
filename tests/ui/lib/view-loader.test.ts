@@ -8,8 +8,12 @@
  * 3. 预取一次只载一个、每个都等空闲；取消后不再发起新的加载。
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import type { Component } from 'vue';
-import { createViewRegistry, type IdleScheduler } from '../../../src/ui/lib/view-loader';
+import { effectScope, nextTick, ref, type Component } from 'vue';
+import {
+  createViewRegistry,
+  useLazyPanel,
+  type IdleScheduler,
+} from '../../../src/ui/lib/view-loader';
 
 type View = 'home' | 'game' | 'settings';
 
@@ -54,6 +58,7 @@ async function flush() {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -115,6 +120,58 @@ describe('ensure', () => {
   });
 });
 
+describe('useLazyPanel', () => {
+  it('忽略外部键，切换和关闭后不显示迟到的面板，重开复用已载结果', async ({ onTestFinished }) => {
+    const selection = ref<string | null>('constructor');
+    let release!: () => void;
+    const game = vi.fn(
+      () =>
+        new Promise<{ default: Component }>((resolve) => {
+          release = () => resolve({ default: Game });
+        }),
+    );
+    const scope = effectScope();
+    onTestFinished(() => scope.stop());
+    const panel = scope.run(() =>
+      useLazyPanel(() => selection.value, {
+        game,
+        settings: async () => ({ default: Settings }),
+      }),
+    )!;
+    expect(panel.key.value).toBeNull();
+    expect(game).not.toHaveBeenCalled();
+    selection.value = 'game';
+    await flush();
+    selection.value = 'settings';
+    await flush();
+    release();
+    await flush();
+    expect(panel.component.value).toBe(Settings);
+    selection.value = null;
+    await nextTick();
+    expect(panel.component.value).toBeUndefined();
+    selection.value = 'game';
+    await nextTick();
+    expect(panel.component.value).toBe(Game);
+    expect(game).toHaveBeenCalledTimes(1);
+  });
+
+  it('只显示当前分区错误，重试成功后交出真实组件', async ({ onTestFinished }) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const load = vi.fn(async () => ({ default: Home })).mockRejectedValueOnce(new Error('离线'));
+    const scope = effectScope();
+    onTestFinished(() => scope.stop());
+    const panel = scope.run(() => useLazyPanel(() => 'home', { home: load }))!;
+    await flush();
+    expect(panel.failed.value).toBe(true);
+    panel.retry();
+    expect(panel.failed.value).toBe(false);
+    await flush();
+    expect(panel.component.value).toBe(Home);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('prefetch', () => {
   it('等启动延时过后，一次只载一个、每个都等空闲', async () => {
     vi.useFakeTimers();
@@ -143,6 +200,44 @@ describe('prefetch', () => {
     await flush();
     expect(views.resolved('settings')).toBe(Settings);
     expect(loaders.home).not.toHaveBeenCalled();
+    expect(idle.pending()).toBe(0);
+  });
+
+  it.each([{ saveData: true }, { effectiveType: 'slow-2g' }, { effectiveType: '2g' }])(
+    '网络受限时省略预取，手动打开仍能加载 %j',
+    async (connection) => {
+      vi.stubGlobal('navigator', { connection });
+      vi.useFakeTimers();
+      const loaders = loadersFor();
+      const views = createViewRegistry<View>(loaders as never);
+      const idle = manualScheduler();
+      views.prefetch(['game'], { scheduler: idle.scheduler });
+      vi.advanceTimersByTime(0);
+      idle.runNext();
+      await flush();
+      expect(loaders.game).not.toHaveBeenCalled();
+      await expect(views.ensure('game')).resolves.toBe(true);
+      expect(loaders.game).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('已开始预取时切换为省流量，后续空闲任务不再发送请求', async () => {
+    const connection = { effectiveType: '4g', saveData: false };
+    vi.stubGlobal('navigator', { connection });
+    vi.useFakeTimers();
+    const loaders = loadersFor();
+    const views = createViewRegistry<View>(loaders as never);
+    const idle = manualScheduler();
+    views.prefetch(['game', 'settings'], { scheduler: idle.scheduler });
+    vi.advanceTimersByTime(0);
+    idle.runNext();
+    await flush();
+    expect(views.resolved('game')).toBe(Game);
+    connection.saveData = true;
+    idle.runNext();
+    await flush();
+    expect(loaders.settings).not.toHaveBeenCalled();
+    expect(idle.pending()).toBe(0);
   });
 
   it('已经载好的页面跳过，不重复调加载器', async () => {
