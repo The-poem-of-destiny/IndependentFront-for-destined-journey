@@ -1,19 +1,8 @@
-import { scheduleApiRequest } from './api-rpm-limiter';
 import type { EmbeddingApiSource, JsonObject } from '../types/types-api';
 import { applyBodyParameters } from './body-parameters';
-import { resolveBffUrl } from './bff-base';
-import {
-  attachBffAuthHeader,
-  executeWithTransportFallback,
-  formatDirectTransportHint,
-  isHtmlResponse,
-  parseControlledProxyErrorText,
-  SPA_HTML_RESPONSE_ERROR,
-} from './direct-transport';
-import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
+import { postRetrieval } from './retrieval-transport';
 import { asObject, finiteNumber } from './adapter-utils';
-import { logEngine, registerLogSecret } from '../runtime/engine-logger';
-import { redactSecrets } from '../utils/redact-secrets';
+import { logEngine } from '../runtime/engine-logger';
 
 export interface EmbeddingResult {
   embedding: number[];
@@ -63,75 +52,13 @@ export async function requestEmbedding(
   signal?: AbortSignal,
 ): Promise<EmbeddingResult> {
   const body = buildEmbeddingBody(source, input);
-  const baseUrl = source.baseUrl.replace(/\/+$/u, '');
-  const customHeaders = buildCustomHeadersValue(source.headerOverrides);
-  registerLogSecret(source.apiKey);
-  for (const value of Object.values(source.headerOverrides ?? {})) registerLogSecret(value);
-  const startTime = Date.now();
-  logEngine('info', 'retrieval.embedding.request', `Embedding 请求：${source.name}`, () => ({
-    baseUrl,
-    model: body.model ?? source.defaultModel,
-    inputCount: Array.isArray(input) ? input.length : 1,
+  const { value, startTime } = await postRetrieval(
+    source,
     body,
-  }));
-  const payload = JSON.stringify(body);
-  let response: Response;
-  try {
-    response = await scheduleApiRequest(
-      { baseUrl, apiKey: source.apiKey, label: source.name },
-      signal,
-      () =>
-        executeWithTransportFallback({
-          baseUrl,
-          channel: 'embeddings',
-          transportMode: source.transportMode,
-          signal,
-          direct: () =>
-            fetch(`${baseUrl}/embeddings`, {
-              method: 'POST',
-              headers: {
-                ...collectSafeCustomHeaders(source.headerOverrides),
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                Authorization: `Bearer ${source.apiKey}`,
-              },
-              body: payload,
-              signal,
-            }),
-          proxy: () =>
-            fetch(resolveBffUrl('/api/embeddings'), {
-              method: 'POST',
-              headers: attachBffAuthHeader({
-                'Content-Type': 'application/json',
-                'X-Target-Base-URL': baseUrl,
-                Authorization: `Bearer ${source.apiKey}`,
-                ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-              }),
-              body: payload,
-              signal,
-            }),
-        }),
-    );
-  } catch (error) {
-    const directHint = formatDirectTransportHint(baseUrl, error);
-    if (directHint) throw new Error(directHint);
-    throw error;
-  }
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const proxyHint = parseControlledProxyErrorText(response.status, errorText, response.headers);
-    const safeBody = redactSecrets(proxyHint || errorText);
-    logEngine('error', 'retrieval.embedding.error', `Embedding HTTP ${response.status}`, () => ({
-      status: response.status,
-      durationMs: Date.now() - startTime,
-      body: safeBody,
-    }));
-    throw new Error(proxyHint ?? `Embedding API ${response.status}: ${safeBody.slice(0, 200)}`);
-  }
-  if (isHtmlResponse(response)) {
-    throw new Error(SPA_HTML_RESPONSE_ERROR);
-  }
-  const result = parseEmbeddingResponse(await response.json());
+    { inputCount: Array.isArray(input) ? input.length : 1 },
+    signal,
+  );
+  const result = parseEmbeddingResponse(value);
   // 🔴 不记向量本体：只记维度、数量与 usage
   logEngine('info', 'retrieval.embedding.response', `Embedding 完成：${source.name}`, () => ({
     durationMs: Date.now() - startTime,

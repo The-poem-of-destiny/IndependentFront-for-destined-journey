@@ -1,19 +1,8 @@
-import { scheduleApiRequest } from './api-rpm-limiter';
 import type { JsonObject, RerankerApiSource } from '../types/types-api';
 import { applyBodyParameters } from './body-parameters';
-import { resolveBffUrl } from './bff-base';
-import {
-  attachBffAuthHeader,
-  executeWithTransportFallback,
-  formatDirectTransportHint,
-  isHtmlResponse,
-  parseControlledProxyErrorText,
-  SPA_HTML_RESPONSE_ERROR,
-} from './direct-transport';
-import { buildCustomHeadersValue, collectSafeCustomHeaders } from './header-overrides';
+import { postRetrieval } from './retrieval-transport';
 import { asObject } from './adapter-utils';
-import { logEngine, registerLogSecret } from '../runtime/engine-logger';
-import { redactSecrets } from '../utils/redact-secrets';
+import { logEngine } from '../runtime/engine-logger';
 
 export interface RerankScore {
   index: number;
@@ -85,76 +74,13 @@ export async function requestRerank(
   signal?: AbortSignal,
 ): Promise<RerankScore[]> {
   const body = buildRerankerBody(source, query, documents, topN);
-  const baseUrl = source.baseUrl.replace(/\/+$/u, '');
-  const customHeaders = buildCustomHeadersValue(source.headerOverrides);
-  registerLogSecret(source.apiKey);
-  for (const value of Object.values(source.headerOverrides ?? {})) registerLogSecret(value);
-  const startTime = Date.now();
-  logEngine('info', 'retrieval.rerank.request', `Rerank 请求：${source.name}`, () => ({
-    baseUrl,
-    model: body.model ?? source.defaultModel,
-    documentCount: documents.length,
-    topN,
+  const { value, startTime } = await postRetrieval(
+    source,
     body,
-  }));
-  const payload = JSON.stringify(body);
-  let response: Response;
-  try {
-    response = await scheduleApiRequest(
-      { baseUrl, apiKey: source.apiKey, label: source.name },
-      signal,
-      () =>
-        executeWithTransportFallback({
-          baseUrl,
-          channel: 'rerank',
-          transportMode: source.transportMode,
-          signal,
-          direct: () =>
-            fetch(`${baseUrl}/rerank`, {
-              method: 'POST',
-              headers: {
-                ...collectSafeCustomHeaders(source.headerOverrides),
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                Authorization: `Bearer ${source.apiKey}`,
-              },
-              body: payload,
-              signal,
-            }),
-          proxy: () =>
-            fetch(resolveBffUrl('/api/rerank'), {
-              method: 'POST',
-              headers: attachBffAuthHeader({
-                'Content-Type': 'application/json',
-                'X-Target-Base-URL': baseUrl,
-                Authorization: `Bearer ${source.apiKey}`,
-                ...(customHeaders ? { 'X-Custom-Headers': customHeaders } : {}),
-              }),
-              body: payload,
-              signal,
-            }),
-        }),
-    );
-  } catch (error) {
-    const directHint = formatDirectTransportHint(baseUrl, error);
-    if (directHint) throw new Error(directHint);
-    throw error;
-  }
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const proxyHint = parseControlledProxyErrorText(response.status, errorText, response.headers);
-    const safeBody = redactSecrets(proxyHint || errorText);
-    logEngine('error', 'retrieval.rerank.error', `Rerank HTTP ${response.status}`, () => ({
-      status: response.status,
-      durationMs: Date.now() - startTime,
-      body: safeBody,
-    }));
-    throw new Error(proxyHint ?? `Reranker API ${response.status}: ${safeBody.slice(0, 200)}`);
-  }
-  if (isHtmlResponse(response)) {
-    throw new Error(SPA_HTML_RESPONSE_ERROR);
-  }
-  const scores = parseRerankerResponse(await response.json(), documents.length);
+    { documentCount: documents.length, topN },
+    signal,
+  );
+  const scores = parseRerankerResponse(value, documents.length);
   logEngine('info', 'retrieval.rerank.response', `Rerank 完成：${source.name}`, () => ({
     durationMs: Date.now() - startTime,
     scores,
