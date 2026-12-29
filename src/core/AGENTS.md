@@ -68,12 +68,14 @@
 src/core/                    ← 核心引擎
 ├── turn/                    ← 指定原卡的新档回合，独立于旧档 Agent 和直出写入
 │   ├── session.ts / transport.ts / provider-messages.ts  ← 候选、重抽、单次主请求与协议适配
+│   │   组装后和传输等待结束时核对指针与草稿，写事务仍需独立核对。发送前复核不能代替提交校验。
 │   ├── presets.ts / preset-config.ts / preset-adapter.ts ← ST 通用字段、按档差异、插件配置编译
 │   ├── preset-plugin.ts / output-tool.ts / preset-journal.ts ← 隔离插件、单次正文工具、讨论与分层总结
 │   ├── prompt/              ← 包内预设、世界书、宏、QuickJS 投影与消息编排接口
 │   ├── replay.ts / settle.ts / patch.ts / changes.ts ← 开局、更新块、MVU 逐条操作与实际差异
 │   ├── actions/             ← 本地操作和双扣保护
 │   └── floor-store.ts / floor-backup.ts / archive.ts    ← 指针与草稿并发校验、只读分支、备份、恢复及删除预检
+│       turnBranch(saveId, 'parent') 在同一事务读取当前回复与父楼上下文。整档读取按 saveId 批取，data 和 notes 分别从自身根校验深度。
   │
   ├── types/types.ts                      ← 唯一类型来源；大型联合类型拆 types-*.ts（如 types-audio.ts）
   │   ├── types/types-api.ts: API source 的 kind/protocol 联合、JSON 请求体类型（2026-09-16 T1）
@@ -236,7 +238,8 @@ src/core/                    ← 核心引擎
   │   ├── gemini.ts                 ← generateContent/SSE + functionCall/Response + thoughtSignature 保真
   │   ├── anthropic-messages.ts     ← Messages SSE + content blocks + thinking/signature/tool ID 保真
   │   ├── transport.ts              ← 受控 BFF 请求、模型分页、超时与 RPM 发送缝
-  │   └── embedding.ts / reranker.ts ← OpenAI 兼容检索请求；受保护字段、响应校验与候选重排
+  │   ├── retrieval-transport.ts      ← 检索共用的 HTTP 请求、受保护字段和错误处理
+  │   └── embedding.ts / reranker.ts ← 向量与重排各自保留协议字段、响应校验与候选顺序
   ├── agents/agent-client.ts               ← [Phase 3 + API 重构] API 客户端（配置快照 / 重试 / 缓存 / RPM；
   │                                    协议适配、流式归一化、工具调度及 continuationMessages）
   │      📌 2026-11-20 重试按错误类型判定（唯一判据 `decideRetry`）：HTTP 失败抛 `LlmHttpError`
@@ -246,6 +249,7 @@ src/core/                    ← 核心引擎
   │         退避等待可被取消。流式收到首块后改由**空闲超时**（= `timeout`，每块重置）接管，
   │         停滞不关闭的连接报「流式输出空闲超时」，不再永远挂住
   ├── prompts/agent-templates.ts            ← [Phase 3+9] Prompt 模板（systemPrompt 已迁 agent-config.json，留 stub + 动态上下文）
+  ├── prompts/history-defaults.ts           ← 默认历史层数与截取量。只需要默认值时直接从这里导入
   ├── prompts/prompt-session-assembler.ts   ← [Delta 会话 v1 + API 重构] 主 DAG普通 chat/chatStream 的 delta session 深模块：
   │      独占 `(saveId, agentId)` 的 transcript / baselineSignature / revision / 投影 diff 起点，只开
   │      prepare/complete/invalidate 三入口；首轮完整渲染 baseline，后续复用 wire transcript 只追加
@@ -295,6 +299,7 @@ src/core/                    ← 核心引擎
   │      🔴 不再有叫 `extractTag` 的东西 —— 曾有两个同名反义实现（一个取 `match[1]`、一个取
   │         `match[0]`），签名都是 `(string, string)`，连定义带调用抄过去**编译照过**，
   │         运行时把整块 XML 当字段值写进角色档案
+  ├── utils/find-last.ts                  ← ES2020 倒序查询，不复制或反转输入数组
   ├── utils/redact-secrets.ts             ← 错误原文凭据的启发式脱敏（2026-11-16 自 ui/lib/turn-failure 下沉，行为不变）。
   │                                    🔴 只用于短错误文本；含「32 位以上长串一律抹」，别拿去处理提示词全文
   ├── utils/token-estimate.ts             ← 🆕 [2026-11-21] `estimateTokens`：字符数 / 1.5 向上取整（与超限判断内联口径一致）。
@@ -525,7 +530,7 @@ src/core/                    ← 核心引擎
   │                                    `factoryPresetFingerprint`（去掉 createdAt/updatedAt/factorySeedHash 后键稳定 hash）/
   │                                    `stampFactoryPreset` / `planFactoryPresetSync`（四条规则：补 / 只补指纹 / 没改过静默覆盖 /
   │                                    无指纹或被就地改过先另存「（更新前备份）」副本再覆盖）。调用方是 settings-store 播种
-  │                                    与 content-store 装包。🔴 与 content-source / content-pack-plan 的导入只在函数体内用（运行时环）
+  │                                    与 content-store 装包。指纹和稳定序列化直接取自 content-pack-plan
   ├── content/worldbook-loader.ts           ← [Phase 8] 世界书加载/激活/排序/渲染（constant + keyword 双层激活），
   │                                    条目正文经 `executeEjsEntry` 求值（ADR-30）
   ├── content/builtin-worldbooks.ts         ← [Phase 8] 内置世界书运行期 fetch 预加载（刻意不用 `import.meta.glob` eager
@@ -600,12 +605,11 @@ src/core/                    ← 核心引擎
   │
   ├── types/types-content.ts              ← [内容分离 波1] 内容包子系统的纯类型分册（pack 载荷 / 14 分节 / 安装计划 /
   │                                    校验记录 / 四态基线）。落库实体仍住 types.ts，本册只 type-only import 它们
-  ├── content/content-source.ts             ← [内容分离 波1] ContentProvider 的引擎半边（纯同步）：`validatePackOrThrow` /
-  │                                    `hashContentDeterministic` / `hashWorldBook` / `resolveSection`（三态语义）
+  ├── content/content-source.ts             ← ContentProvider 入口、运行时上报、分节解析和异步摘要，兼容再导出校验与计划
+  ├── content/content-pack-validation.ts    ← 包格式、引擎版本和分节校验，不依赖 provider 或安装计划
   ├── content/content-pack-plan.ts          ← [内容分离 波1] ★安装/升级/卸载的纯函数 planner（四态判定 + 存档 uid 迁移三段式）
-  │      🔴 **本文件与 content-source 互相 import，是一条真实的运行时环**（如实记录，别按旧注释
-  │         理解成单向）。目前无害**只因为两侧的使用点全在函数体内** —— ESM 环下模块初始化期取到的是
-  │         undefined，所以**任一侧都不许在模块顶层（含字段初始值/顶层常量表达式）使用对方的导出**
+  │      2026-12-29 Playground 将原相互导入改成 content-source → content-pack-plan → content-pack-validation。
+  │      同步 hash 和 stableSerialize 在计划模块。构建脚本有等价实现，变更时一并核对。
   │      纯度约束同 workshop-install-plan / asset-import-plan：无 I/O、无 Dexie、无 Vue、
   │      **无 `crypto.subtle`**（异步会把 planner 传染成 async，所以逐书基线用同步 hash 不用 SHA-256）
   ├── assets/remote-asset-catalogue.ts     ← 🆕 [远程素材 v1] 远程素材**声明**的纯函数解析层：两种本地载体

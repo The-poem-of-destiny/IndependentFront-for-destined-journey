@@ -62,10 +62,11 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │                                          🔴 别改回 defineAsyncComponent：它的包装组件在模块到手前渲染
 │                                          空节点，Transition 只看得见包装层 —— 首次进每个页面都是
 │                                          「淡出 → 纯黑 1–3 秒（dev 按需编译）→ 无入场动画地蹦出」。
-│                                          挂载 2.5s 后按 create → game → settings → extensions → workshop
-│                                          逐个空闲预取（`views.prefetch`，卸载时取消）
-│                                       两个 watch：界面级场景配乐（`queryForView`，见 lib/view-audio.ts）
-│                                       + 减少动态效果（**必须 `immediate`** —— 设置从 localStorage
+│                                          挂载 2.5s 后逐个空闲预取，原卡顺序是 create → turn → settings，
+│                                          旧入口是 create → game → settings → extensions → workshop。
+│                                          省流量或 2G 下跳过预取，点击照常加载。卸载时取消待执行任务。
+│                                       场景配乐见 lib/view-audio.ts。FX 与减少动态效果共用立即执行的
+│                                       watch（**必须 `immediate`** —— 设置从 localStorage
 │                                       水合回来不触发变更回调，少了它，开着该选项的用户重启后会先看
 │                                       完整一轮动画）
 │                                       启动链（全部 `void` + `catch`，任何一条都不许拦住启动）：
@@ -366,7 +367,10 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   ├── view-loader.ts               ← 🆕 [2026-11-16 / 动效 v1] 顶层页面注册表：`resolved` / `failed` /
 │   │                                   `ensure`（**永不 reject**，失败记 `failed`、再调即重试；在途去重）
 │   │                                   + `prefetch(order, { startDelayMs, scheduler })`（一次一个、每个等空闲，
-│   │                                   返回取消函数）。App.vue 唯一调用方；为什么不用 defineAsyncComponent 见文件头
+│   │                                   返回取消函数）。useLazyPanel 供分区和弹窗复用，按当前键读取状态
+│   ├── map-sources.ts               ← 纯地图来源与 URL，取配置无需导入 OpenSeadragon
+│   ├── memory-limits.ts / floor-recall.ts ← 记忆限额与楼层召回。旧档实际保留数和快照列表显示数分开处理
+│   ├── playtest-client.ts           ← 实机测试上报与本次游玩记录，首页读取评价上下文无需载入游戏控制器
 │   ├── reduced-motion.ts            ← 「现在该不该动画」的唯一判定（系统 `prefers-reduced-motion`
 │   │                                   ∪ 应用内开关）。★读 DOM 的 `data-reduced-motion` 而**不是**
 │   │                                   import settings-store：本模块被组件直接调，走 store 会把纯查询
@@ -523,6 +527,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │                                       ivory/misty-lilac/forest/ocean/wanxiang），由 main.ts 逐个 import
 │
 ├── stores/
+│   ├── wizard-draft.ts              ← 建档草稿的版本、校验、延迟写入和作用域销毁，存储键由 create-store 兼容导出
+│   ├── game-activity.ts             ← 运行状态、工具进度和停止阶段，由 game-store 持有
+│   ├── game-combat.ts               ← 沙盒战斗面板、流式记录和结算等待。重开及时间线恢复仍由 game-store 编排
 │   ├── theme-store.ts / ui-store.ts / create-store.ts
 │   │      ui-store 的 `viewHistory` 负责页面级多层返回（例如设置 → 扩展管理 → 工坊），
 │   │      `previousView` 只作兼容投影；`back()` 直接弹栈，不能再经 `navigate()` 把当前页
@@ -844,7 +851,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               pack·needs_attention）。`activePackId` 为空时不渲染
 │   │   │                               📌 2026-11-16：开发期内容源压制了已装包或有提示时，额外显示一行开发提示
 │   │   │                               （读 content-store 的 `devContentSource`）；压制时正文改说「已被开关暂停」，不劝导入
-│   │   ├── ApiRateLimitWaitPopup.vue ← 全局 RPM 等待提示（端点 / 队列 / 倒计时；到时自动消失续发）
+│   │   ├── ApiRateLimitWaitPopup.vue ← 全局 RPM 等待提示，仅有等待时启动倒计时
+│   │   ├── PanelLoadState.vue       ← 面板加载提示、重试与焦点交接
+│   │   ├── SaveManagerHost.vue      ← 按需载入 SaveManager，等待时保留弹窗的 Esc 和忙碌保护
 │   │   ├── SaveManager.vue          ← 应用级存档管理窗口（列表 / 读取 / 导入导出 / 删除 / 改名）：
 │   │   │                               常驻 App.vue，不属于 HomePage；首页与游戏菜单打开同一 store 状态
 │   │   │                               📌 2026-11-12（UIL-19）：游戏内打开时正在游玩的存档标「游玩中」，
@@ -905,12 +914,10 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   不能再当作生产的等价参照
 │   ├── settings/                    ← [Q-25] 14 个分区**全部**是一行子组件（2026-11-14 实测 `navItems`：
 │   │                                   UIL-01 起 AboutSection 改由首页弹窗承载、移出侧栏；S-01 新增「内容包」排左栏第二）
-│   │   ├── SettingsPage.vue         ← 纯壳层（1995 → 约 415 行）：页头 + 主导航 + Agent 子导航
+│   │   ├── SettingsPage.vue         ← 页头、导航、离开确认。API 与内容包同步加载，其余分区按需加载
 │   │   │                               ≤720px 时主导航与 Agent 子导航改为顶部横向滚动条，内容恢复全宽；
 │   │   │                               固定 180px 侧栏会把 390px 视口的设置表单压成逐字换行
-│   │   │                               只留 activeSection / activeAgent / selectSection /
-│   │   │                               selectAgent / restoreAgent / badgeOf（原 agentModelOf）与
-│   │   │                               wb.init()（世界书分区也靠它）
+│   │   │                               保留 activeSection、activeAgent、模型徽标与 wb.init()（世界书分区也靠它）
 │   │   │                               🔴 进 Agent 分区**恢复** `s.activeAgent`，别置 null：
 │   │   │                                  此前主导航每个按钮都无条件清掉它（含「Agent 配置」
 │   │   │                                  自己），而进分区必须点那一下 —— 于是持久化的选择
@@ -1071,10 +1078,9 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               📌 2026-11-16：+「完整运行日志」卡（开关 / 粒度 / 条数 / 导出 / 清空）；
 │   │   │                               开关推给引擎日志器的接线在 main.ts（`immediate` watch），不在本组件
 │   │   ├── AboutSection.vue         ← 关于内容面板（UIL-01 起由首页「关于」弹窗原位挂载，路径保留供许可署名闸门扫描）
-│   │   ├── AudioSection.vue         ← [Audio] 音频分区（壳层 + 5 子组件）
-│   │   ├── AssetSection.vue         ← [素材] 素材分区壳层 + 5 子组件（AssetImportStrip /
-│   │   │                               AssetRemoteSyncStrip / AssetLibrary / AssetCharacterDrawer /
-│   │   │                               AssetDialogs）
+│   │   ├── AudioSection.vue         ← 音频分区，子组件在 audio/
+│   │   ├── AssetSection.vue         ← 素材分区，子组件在 assets/
+│   │   ├── SectionDialogs.vue / section-dialogs.ts ← 两个分区共用确认与输入弹窗实现，注入键和实例各自独立
 │   │   │                               AssetRemoteSyncStrip = [远程素材 v1] 总开关 + 立即同步 +
 │   │   │                               上次同步结果行。与 AssetImportStrip 是同一类东西（第三条
 │   │   │                               **获取**素材的路径），故沿用 `.io-strip` 外壳与共用 `.toggle-*`。
@@ -1220,14 +1226,11 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │   lib/use-floor-surface.ts 为原面板、图库、插件和回合记录提供同一个 FloorUI
 │   │   ├── TurnReplay.vue           ← 单独的离线样本回放页
 │   │   ├── GamePage.vue             ← 共用游戏页，宽屏三栏，窄屏用故事、场景、状态、工具切换同一组组件
-│   │   │                               原卡用 TurnDialogs 连接工具栏和存档窗口。以下 activeModal 仅针对原有引擎调用
-│   │   │                               `game.activeModal` 是**单选位**，十个取值：items / characters /
-│   │   │                               quests / plot / memory / snapshots / gallery / workshop / map /
-│   │   │                               debug（最后一个还要 `s.developerMode`）
-│   │   │                               📌 2026-11-13：新增第十一个取值 `calendar`（日历 v1），
-│   │   │                                  侧栏工具相应多一项；场景栏日期行也打开它
-│   │   │                               📌 2026-11-21：新增取值 `preset`（游戏内「预设」抽屉 `game/PresetDrawer.vue`，
-│   │   │                                  焦点 / Esc 走 `ownModalFocus`），侧栏工具相应多一项「预设」
+│   │   │                               原卡用 TurnDialogs 连接工具栏、预设和存档窗口
+│   │   ├── ChatHistoryRows.vue       ← ChatFlow 的历史插槽，在草稿和逐字流式输入更新时隔离历史重渲染
+│   │   ├── GameToolDialog.vue        ← 复用 AppModal，按 game.activeModal 加载 items / characters / quests /
+│   │   │                               plot / memory / snapshots / gallery / map / calendar / debug。
+│   │   │                               debug 仍由 GamePage 用 developerMode 守卫，变量修改器另用通栏外壳。
 │   │   │                               📌 2026-11-22：新增取值 `variables`（变量修改器 `game/StateEditorPanel.vue`），
 │   │   │                                  侧栏工具相应多一项「变量」（常驻，不需要开发者模式）；
 │   │   │                                  更新块的「在变量修改器中打开此路径」经 `game.openStateEditorAt(path)` 打开它

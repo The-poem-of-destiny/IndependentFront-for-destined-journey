@@ -153,6 +153,7 @@ docs/
 │                                #    按原路径镜像（docs/planning/X → docs/archive/planning/X）；
 │                                #    详见 archive/README.md。归档件只作历史脉络参考，别当现行约定
 ├── reviews/                     # 历次代码审查存档（含修复状态闭环表）
+│   └── 2026-12-29-playground.md # 独立前端结构、性能与代码精简实验，按组记录证据、取舍和回退方式
 ├── superpowers/specs/           # 数据字段规范 + 实体字段审计（详见下节「游戏数据字段规范（必读）」）
 ├── planning/                    # 现行设计文档 + 在办计划（已交付的 plan/RFC/handoff 见 archive/planning/）
 ├── phases/                      # Phase 计划（仅存仍在用的两个阶段，其余已归档）
