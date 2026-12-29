@@ -561,6 +561,37 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(await store.readDraft(saveId)).toBeUndefined();
   });
 
+  it('重抽、重新组装和重算只读取一次本档消息，快照仅查当前回复和父楼', async () => {
+    await generate();
+    const original = await current();
+    await generate(original.head, { mode: 'resample' });
+    const before = await current();
+    const scans = vi.spyOn(IDBIndex.prototype, 'getAll');
+    const reads = vi.spyOn(IDBObjectStore.prototype, 'get');
+    for (const mode of ['resample', 'rebuild', 'recalculate'] as const) {
+      scans.mockClear();
+      reads.mockClear();
+      if (mode === 'recalculate') await session.recalculate(saveId, before.head);
+      else {
+        const { parent } = await session.prepare({
+          saveId,
+          expected: before.head,
+          client,
+          input: '输入',
+          mode,
+          signal: controller.signal,
+        });
+        expect(parent.history.map((row) => row.id)).toEqual(['0']);
+        expect(parent.head).toEqual(before.head);
+        expect(parent.floors).toEqual(before.floors);
+      }
+      expect(scans).toHaveBeenCalledOnce();
+      expect(reads).not.toHaveBeenCalledWith([saveId, original.floor.id]);
+      expect(reads).toHaveBeenCalledWith([saveId, '0']);
+      expect(reads).toHaveBeenCalledWith([saveId, before.floor.id]);
+    }
+  });
+
   it('按渠道实际输出上限预留上下文，超限或适配后请求变化均在发送前停止', async () => {
     const wire = {
       version: 1,

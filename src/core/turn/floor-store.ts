@@ -199,6 +199,24 @@ function summarize({ id, saveId, parentId, kind, data: { text, input } }: Messag
   return { id, saveId, parentId, kind, data: { text, input } };
 }
 
+/** 单楼和整档共用还原规则。快照与请求均须为本楼独占的内存副本。 */
+function restoreFloor(row: Message, snapshot?: Snapshot, stored?: StoredRequest): Floor {
+  if (!snapshot) throw new Error('存档缺少楼层快照');
+  const { id, saveId, parentId, data, presentation } = row;
+  const { stat, runtime, operations } = snapshot;
+  if (presentation?.location !== undefined || presentation?.summary !== undefined) {
+    const report = { ...(runtime.report as Record<string, unknown>) };
+    if (typeof presentation.location === 'string') report.location = presentation.location;
+    if (typeof presentation.summary === 'string') report.summary = presentation.summary;
+    runtime.report = report;
+  }
+  if (snapshot.requestId) {
+    if (!stored) throw new Error('存档缺少原始请求');
+    runtime.request = stored.request;
+  }
+  return { id, saveId, parentId, data: { ...data, stat, runtime, operations } };
+}
+
 // 同一 saveId 下的索引按随机主键排序。按提交版本显示，旧档缺少版本时让父楼先出现。
 function orderedRows(rows: (Floor | Message)[]) {
   const sequence = (row: Floor | Message) => ('sequence' in row ? (row.sequence ?? 0) : 0);
@@ -315,23 +333,11 @@ export class FloorStore {
 
   private async hydrate(row: Floor | Message): Promise<Floor> {
     if (!('kind' in row)) return row;
-    const { id, saveId, parentId, data } = row;
-    const snapshot = await this.snapshots.get([saveId, id]);
-    if (!snapshot) throw new Error('存档缺少楼层快照');
-    const { stat, runtime, operations } = snapshot;
-    if (row.presentation?.location !== undefined || row.presentation?.summary !== undefined) {
-      const report = { ...(runtime.report as Record<string, unknown>) };
-      if (typeof row.presentation.location === 'string')
-        report.location = row.presentation.location;
-      if (typeof row.presentation.summary === 'string') report.summary = row.presentation.summary;
-      runtime.report = report;
-    }
-    if (snapshot.requestId) {
-      const stored = await this.requests.get([saveId, snapshot.requestId]);
-      if (!stored) throw new Error('存档缺少原始请求');
-      runtime.request = stored.request;
-    }
-    return { id, saveId, parentId, data: { ...data, stat, runtime, operations } };
+    const snapshot = await this.snapshots.get([row.saveId, row.id]);
+    const stored = snapshot?.requestId
+      ? await this.requests.get([row.saveId, snapshot.requestId])
+      : undefined;
+    return restoreFloor(row, snapshot, stored);
   }
 
   private async getHead(saveId: string): Promise<StoredHead | undefined> {
@@ -387,11 +393,28 @@ export class FloorStore {
       async () => {
         const head = await this.getHead(saveId);
         if (!head) return undefined;
-        const rows = orderedRows(await this.floors.where('saveId').equals(saveId).toArray());
-        const floors = await Promise.all(rows.map((row) => this.hydrate(row)));
+        // 只有整档备份和删除复核需要所有分支。四张表各查一次本档索引，避免逐楼发出请求。
+        const [rows, snapshots, requests, journal] = await Promise.all([
+          this.floors.where('saveId').equals(saveId).toArray(),
+          this.snapshots.where('saveId').equals(saveId).toArray(),
+          this.requests.where('saveId').equals(saveId).toArray(),
+          this.journals.where('saveId').equals(saveId).sortBy('createdAt'),
+        ]);
+        const byFloor = new Map(snapshots.map((s) => [s.id, s]));
+        const byRequest = new Map(requests.map((r) => [r.id, r]));
+        const used = new Set<string>();
+        const floors = orderedRows(rows).map((row) => {
+          if (!('kind' in row)) return row;
+          const snapshot = byFloor.get(row.id);
+          const stored = snapshot?.requestId ? byRequest.get(snapshot.requestId) : undefined;
+          // 重抽会复用同一份落盘请求，只为重复引用复制对象。
+          if (stored && used.has(stored.id))
+            return restoreFloor(row, snapshot, structuredClone(stored));
+          if (stored) used.add(stored.id);
+          return restoreFloor(row, snapshot, stored);
+        });
         const floor = floors.find((row) => row.id === head.headId);
         if (!floor) throw new Error('存档缺少活动楼层');
-        const journal = await this.journals.where('saveId').equals(saveId).sortBy('createdAt');
         return {
           head: pointer(head),
           ...(head.notes ? { notes: head.notes } : {}),
@@ -502,8 +525,13 @@ export class FloorStore {
     );
   }
 
-  /** 指定目标仅用于预览或取重抽父楼，不切换指针。备用分支只返回摘要。 */
+  /** 指定目标仅用于预览，不切换指针。备用分支只返回摘要。 */
   async branch(saveId: string, id?: string) {
+    return (await this.turnBranch(saveId, { id }))?.view;
+  }
+
+  /** 重抽与重算在同一事务里取当前回复和父楼视图。只投影一次历史，不把回复混入父楼上下文。 */
+  async turnBranch(saveId: string, from: 'parent' | { id?: string } = {}) {
     return this.db.transaction(
       'r',
       [this.heads, this.floors, this.snapshots, this.requests],
@@ -512,9 +540,13 @@ export class FloorStore {
         if (!head) return undefined;
         const rows = orderedRows(await this.floors.where('saveId').equals(saveId).toArray());
         const byId = new Map(rows.map((row) => [row.id, row]));
-        if (!byId.has(head.headId)) throw new Error('存档缺少活动楼层');
+        const active = byId.get(head.headId);
+        if (!active) throw new Error('存档缺少活动楼层');
+        const id = from === 'parent' ? active.parentId : from.id;
         const target = byId.get(id ?? head.headId);
-        if (!target) throw new Error('本存档中没有指定的楼层');
+        if (!target) {
+          throw new Error(from === 'parent' ? '存档父链损坏' : '本存档中没有指定的楼层');
+        }
         const history: Message[] = [];
         let current = target;
         for (;;) {
@@ -543,13 +575,16 @@ export class FloorStore {
               };
           });
         }
-        return {
+        const view = {
           head: pointer(head),
           ...(head.notes ? { notes: head.notes } : {}),
           floor: await this.hydrate(target),
           history: history.reverse(),
           floors: rows.map((row) => summarize(message(row))),
         };
+        const reply =
+          from === 'parent' && active !== target ? await this.hydrate(active) : view.floor;
+        return { view, reply };
       },
     );
   }

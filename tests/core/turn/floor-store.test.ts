@@ -505,6 +505,46 @@ describe('新档楼层存储', () => {
     },
   );
 
+  it('重抽的父楼缺失仍提示父链损坏，指定不存在的预览目标单独报错', async () => {
+    await store.commit('档', initial, '0', '甲', accepted);
+    const db = new Dexie(name);
+    await db.open();
+    try {
+      await db.table('floors').delete(['档', '0']);
+      await expect(other.turnBranch('档', 'parent')).rejects.toThrow('存档父链损坏');
+      await expect(other.branch('档', '乙')).rejects.toThrow('本存档中没有指定的楼层');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('整档读取按存档批取快照和请求，重抽复用的请求在内存中仍可独立编辑', async () => {
+    const data = snapshot('甲');
+    data.runtime.request = { messages: [{ content: '共同请求' }] };
+    data.runtime.report = { summary: '摘要', location: '位置', choices: ['选项'] };
+    await store.commit('档', initial, '0', '甲', data);
+    await store.commit('档', { headId: '甲', revision: 1 }, '0', '乙', { ...data, text: '乙' });
+    await store.start('另', opening);
+    await store.commit('另', initial, '0', '甲', { ...data, text: '另一份' });
+
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    const getAll = vi.spyOn(IDBIndex.prototype, 'getAll');
+    const { floors } = (await other.read('档'))!;
+    expect(get).toHaveBeenCalledExactlyOnceWith('档');
+    expect(getAll).toHaveBeenCalledTimes(4);
+    for (const [options] of getAll.mock.calls) {
+      const range =
+        options && typeof options === 'object' && 'query' in options ? options.query : options;
+      expect(range).toMatchObject({ lower: '档', upper: '档' });
+    }
+    expect(floors.map((row) => row.id)).toEqual(['0', '甲', '乙']);
+    expect(floors[1].data).toEqual(data);
+    const first = floors[1].data.runtime.request as { messages: { content: string }[] };
+    first.messages[0].content = '改动';
+    expect(floors[2].data.runtime.request).toEqual(data.runtime.request);
+    expect((await store.floor('档', '甲'))?.data).toEqual(data);
+  });
+
   it('百楼长档与连续重抽保留完整快照，分支互不串线', async () => {
     const report = process.env.POD_FLOOR_BENCH === '1';
     const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));

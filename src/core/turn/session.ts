@@ -169,31 +169,36 @@ export class TurnSession {
     private readonly rules: ReplayRules,
   ) {}
 
-  private async read(saveId: string, expected: Head, id?: string) {
-    const view = await this.store.branch(saveId, id);
-    if (!view || view.head.headId !== expected.headId || view.head.revision !== expected.revision)
+  private async read(saveId: string, expected: Head, from?: 'parent' | { id: string }) {
+    const result = await this.store.turnBranch(saveId, from);
+    if (
+      !result ||
+      result.view.head.headId !== expected.headId ||
+      result.view.head.revision !== expected.revision
+    )
       throw new Error('存档已变化，请重新读取后再操作');
-    if (view.floor.data.contentId !== this.rules.contentId)
+    if (
+      result.view.floor.data.contentId !== this.rules.contentId ||
+      result.reply.data.contentId !== this.rules.contentId
+    )
       throw new Error('原卡或规则版本已变化，请使用匹配版本打开存档');
-    return view;
+    return result;
   }
 
   async prepare(args: TurnInput): Promise<Prepared> {
     const { saveId, expected, input, client, mode, retry } = args;
     const card = client.preset?.prompt ?? this.rules.prompt;
     if (!card) throw new Error('没有可用的原卡预设');
-    const current = await this.read(saveId, expected);
-    const reply = current.floor;
-    let parent = current;
+    const fromParent = !retry && mode !== 'next';
+    const { view, reply } = await this.read(saveId, expected, fromParent ? 'parent' : undefined);
+    let parent = view;
     if (retry) {
       if (!deepEqualVars(retry.expected, expected) || retry.data)
         throw new Error('当前草稿无法重新生成');
-      parent = await this.read(saveId, expected, retry.parent);
-    } else if (mode !== 'next') {
-      if (!reply.parentId || reply.data.runtime.kind !== 'story')
-        throw new Error('仅叙事回复可以重抽或重新组装');
-      parent = await this.read(saveId, expected, reply.parentId);
-    }
+      if (retry.parent !== view.floor.id)
+        parent = (await this.read(saveId, expected, { id: retry.parent })).view;
+    } else if (fromParent && (!reply.parentId || reply.data.runtime.kind !== 'story'))
+      throw new Error('仅叙事回复可以重抽或重新组装');
     const base = parent.floor.data;
     const original = mode === 'resample';
     const journal =
@@ -579,7 +584,7 @@ export class TurnSession {
 
   /** 保存编辑只改原文和展示，沿用上一次实际结算的快照与操作记录，并尝试刷新插件报告。 */
   async editReply(saveId: string, expected: Head, raw: string, plugin?: PromptPlugin) {
-    const { floor } = await this.read(saveId, expected);
+    const { reply: floor } = await this.read(saveId, expected);
     const { data } = floor;
     if (!floor.parentId || data.runtime.kind !== 'story') throw new Error('只能编辑当前叙事回复');
     if (!raw.trim() || raw === data.raw) throw new Error('请先修改回复内容');
@@ -602,10 +607,9 @@ export class TurnSession {
 
   /** 每次都从父快照重新应用本楼指令，不能在本楼余额上重复扣费。 */
   async recalculate(saveId: string, expected: Head, plugin?: PromptPlugin) {
-    const { floor } = await this.read(saveId, expected);
+    const { reply: floor, view: parent } = await this.read(saveId, expected, 'parent');
     if (!floor.parentId || floor.data.runtime.kind !== 'story')
       throw new Error('只能重算当前叙事回复');
-    const parent = await this.read(saveId, expected, floor.parentId);
     const { runtime, input, raw } = floor.data;
     const prompt = savedPrompt(runtime);
     const report = await this.refreshPluginReport(runtime, raw, plugin);
@@ -635,7 +639,7 @@ export class TurnSession {
     draft.id = crypto.randomUUID();
     draft.replaces = draftTarget(previous);
     const prompt = savedPrompt(draft.runtime);
-    const parent = await this.read(saveId, draft.expected, draft.parent);
+    const { view: parent } = await this.read(saveId, draft.expected, { id: draft.parent });
     draft.runtime = {
       ...draft.runtime,
       originalRaw: draft.runtime?.originalRaw ?? draft.raw,
@@ -661,7 +665,7 @@ export class TurnSession {
     change: (draft: EditDraft) => void,
     editSeed = seed(),
   ) {
-    const { floor } = await this.read(saveId, expected);
+    const { reply: floor } = await this.read(saveId, expected);
     const data = applyFloorEdit(this.rules, floor.data, label, change, editSeed);
     if (!data) return false;
     data.runtime.createdAt = Date.now();
@@ -671,7 +675,7 @@ export class TurnSession {
   }
 
   async local(saveId: string, expected: Head, action: LocalAction): Promise<TurnOutcome> {
-    const { floor } = await this.read(saveId, expected);
+    const { reply: floor } = await this.read(saveId, expected);
     const draft = attempt(expected, floor.id, '');
     const data = applyLocalAction(this.rules, floor.data, action, seed());
     data.runtime.createdAt = Date.now();
