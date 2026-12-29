@@ -822,8 +822,17 @@ export class FloorStore {
     return this.drafts.get(saveId);
   }
 
-  /** 请求前只读预检，落盘时在同一写事务内再检查一次。过期草稿只供查阅，不阻塞新回合。 */
+  /** 组装和限流等待期间其他页面仍可推进，发送前须在同一次只读事务里核对版本和草稿。 */
   async checkedDraft(saveId: string, expected: Head, replacedId?: string | null) {
+    const base = pointer(expected);
+    return this.db.transaction('r', this.heads, this.drafts, async () => {
+      await this.checkHead(saveId, base);
+      return this.matchingDraft(saveId, base, replacedId);
+    });
+  }
+
+  /** 写入口已在各自的事务中核对版本。过期草稿只供查阅，不阻塞新回合。 */
+  private async matchingDraft(saveId: string, expected: Head, replacedId?: string | null) {
     const draft = await this.drafts.get(saveId);
     if (replacedId != null && draft?.id !== replacedId)
       throw new Error('草稿已被修正或丢弃，请重新读取');
@@ -839,7 +848,7 @@ export class FloorStore {
     await this.write(saveId, async () => {
       if (!(await this.floors.get([saveId, candidate.parent]))) throw new Error('存档缺少草稿父楼');
       if (await this.floors.get([saveId, candidate.id])) throw new Error('该回合已提交');
-      const previous = await this.checkedDraft(saveId, candidate.expected, replacedId);
+      const previous = await this.matchingDraft(saveId, candidate.expected, replacedId);
       if (previous && previous.id !== candidate.id && previous.id !== replacedId)
         throw new Error('已有其他草稿，请先处理');
       if (previous) checkDraftBase(previous, candidate.parent, candidate.expected);
@@ -1002,7 +1011,7 @@ export class FloorStore {
         if (!parent) throw new Error('本存档中没有指定的父楼');
         if (parent.data.contentId !== snapshot.contentId) throw new Error('存档内容版本不一致');
         // 比较和清理都在同一事务。前面的已提交判断优先，以免把幂等重试误报为草稿丢失。
-        const draft = await this.checkedDraft(saveId, base, replacedId);
+        const draft = await this.matchingDraft(saveId, base, replacedId);
         if (draft && (draft.id === turnId || draft.id === replacedId)) {
           checkDraftBase(draft, parentId, base);
           if (draft.id === turnId && !deepEqualVars(draft.data, snapshot))
@@ -1099,7 +1108,7 @@ export class FloorStore {
       saveId,
       async (insert) => {
         const head = await this.checkHead(saveId, base);
-        await this.checkedDraft(saveId, base, null);
+        await this.matchingDraft(saveId, base, null);
         const current = await this.floors.get([saveId, id]);
         if (
           !current ||

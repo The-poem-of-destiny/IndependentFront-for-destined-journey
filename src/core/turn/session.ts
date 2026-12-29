@@ -446,7 +446,19 @@ export class TurnSession {
     onStage?.('prepare');
     const prepared = await this.prepare(args);
     const { draft, prompt } = prepared;
-    if (!signal.aborted) await this.store.checkedDraft(saveId, draft.expected, draftTarget(draft));
+    // 传输层会将放行后发生的预检异常转为通用的预设错误。保留本地冲突原因，
+    // 请求尚未发出时直接提示重新读取，不创建空草稿。
+    let stale: unknown;
+    const checkBase = async () => {
+      try {
+        await this.store.checkedDraft(saveId, draft.expected, draftTarget(draft));
+      } catch (error) {
+        if (signal.aborted) return;
+        stale = error;
+        throw error;
+      }
+    };
+    if (!signal.aborted) await checkBase();
     if (signal.aborted) return { status: 'cancelled' };
     draft.stage = 'generate';
     args.onVisualProfiles?.(promptVisualProfiles(prompt.template.locals));
@@ -460,7 +472,11 @@ export class TurnSession {
           draft.raw += delta;
           if (prompt.request.stream !== false) onText?.(draft.raw);
         },
-        args.client.preset?.ensureCurrent,
+        async () => {
+          await checkBase();
+          signal.throwIfAborted();
+          await args.client.preset?.ensureCurrent?.();
+        },
       );
       if (signal.aborted) return { status: 'cancelled' };
       draft.raw = response.raw;
@@ -482,6 +498,7 @@ export class TurnSession {
       if (signal.aborted) return { status: 'cancelled' };
     } catch (error) {
       if (signal.aborted) return { status: 'cancelled' };
+      if (stale) throw stale;
       if (error instanceof TransportError && error.metrics)
         draft.runtime = { ...draft.runtime, metrics: error.metrics };
       return this.failed(saveId, draft, error);

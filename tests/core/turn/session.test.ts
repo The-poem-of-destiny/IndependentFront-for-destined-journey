@@ -11,7 +11,8 @@ import { floorThreads } from '@engine/turn/floor-plot-threads';
 import { row } from '@engine/turn/actions/shared';
 import { giftInput } from '../../../src/core/turn/gift';
 import { exportFloorBackup, importFloorBackup } from '../../../src/core/turn/floor-backup';
-import type { TurnTransport } from '../../../src/core/turn/transport';
+import * as limiter from '../../../src/core/api/api-rpm-limiter';
+import { createTurnTransport, type TurnTransport } from '../../../src/core/turn/transport';
 
 // 只替代模板组装和网络。按真实补丁协议结算，经同一套存档事务切换分支。
 vi.mock('../../../src/core/turn/prompt', () => ({ assemblePrompt: vi.fn() }));
@@ -1305,6 +1306,79 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(assemble.mock.calls[3][2]).toEqual(original.history);
     expect((await current()).floor.data.stat.主角).toEqual({ 金钱: 6 });
   });
+
+  it('组装期间另一页已推进，旧请求不会进入传输或创建空草稿', async () => {
+    const other = new FloorStore(name);
+    try {
+      const assembleOnce = assemble.getMockImplementation()!;
+      assemble.mockImplementationOnce(async (...args) => {
+        await other.commit(saveId, initial, '0', '新楼', openReference(rules).data);
+        return assembleOnce(...args);
+      });
+      await expect(generate()).rejects.toThrow('存档已变化');
+      expect(transport).not.toHaveBeenCalled();
+      expect(await store.readDraft(saveId)).toBeUndefined();
+      expect((await current()).head).toEqual({ headId: '新楼', revision: 1 });
+    } finally {
+      other.close();
+    }
+  });
+
+  it('请求前复核期间取消，即使版本也已过期仍按取消处理', async () => {
+    const verify = store.checkedDraft.bind(store);
+    vi.spyOn(store, 'checkedDraft').mockImplementationOnce(async (...args) => {
+      await store.checkout(saveId, initial, '0');
+      controller.abort();
+      return verify(...args);
+    });
+    expect(await generate()).toEqual({ status: 'cancelled' });
+    expect(transport).not.toHaveBeenCalled();
+    expect(await store.readDraft(saveId)).toBeUndefined();
+  });
+
+  it.each(['切换楼层', '其他草稿'])(
+    '限流排队时发生%s，放行后不实际发送也不覆盖进度',
+    async (scenario) => {
+      const other = new FloorStore(name);
+      const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('不应发送'));
+      const draft = {
+        id: '新稿',
+        parent: '0',
+        expected: initial,
+        input: '输入',
+        raw: '',
+        stage: 'generate',
+      };
+      const queued = vi
+        .spyOn(limiter, 'scheduleApiRequest')
+        .mockImplementationOnce(async (_credential, _signal, dispatch) => {
+          if (scenario === '切换楼层') await other.checkout(saveId, initial, '0');
+          else await other.saveDraft(saveId, draft);
+          return dispatch();
+        });
+      client.transport = createTurnTransport({
+        id: '连接甲',
+        revision: 1,
+        name: '本地',
+        defaultModel: client.model,
+        models: [],
+        provider: 'custom',
+        baseUrl: 'https://example.test/v1',
+        apiKey: '测试',
+        timeout: 60000,
+      });
+      try {
+        await expect(generate()).rejects.toThrow(
+          scenario === '切换楼层' ? '存档已变化' : '已有其他草稿',
+        );
+        expect(queued).toHaveBeenCalledOnce();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(await store.readDraft(saveId)).toEqual(scenario === '切换楼层' ? undefined : draft);
+      } finally {
+        other.close();
+      }
+    },
+  );
 
   it('另一窗口切走再切回后，旧请求不能覆盖进度或写入过期草稿', async () => {
     await generate();
