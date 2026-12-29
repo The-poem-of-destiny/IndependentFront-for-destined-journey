@@ -14,7 +14,6 @@ vi.mock('../../../../src/ui/lib/confirm-dialog', () => ({
   confirmDialog: (o: ConfirmDialogOptions) => confirmDialogMock(o),
 }));
 import DeveloperSection from '../../../../src/ui/components/settings/DeveloperSection.vue';
-import settingsPageSource from '../../../../src/ui/components/settings/SettingsPage.vue?raw';
 import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
 import { useGameStore } from '../../../../src/ui/stores/game-store';
 import { useUIStore } from '../../../../src/ui/stores/ui-store';
@@ -169,11 +168,5 @@ describe('DeveloperSection', () => {
     await flushPromises();
     expect(settings.settings.storyContextV2Enabled).toBe(false);
     expect(game.activeSaveId).toBe('plain');
-  });
-
-  it('设置页导航把开发者模式接到独立分区', () => {
-    expect(settingsPageSource).toContain("{ key: 'developer', label: '开发者模式'");
-    // 只钉「接到独立分区」这条接线；分区根上的展示类（如动效 v1 的 motion-stagger）不在断言范围
-    expect(settingsPageSource).toMatch(/<DeveloperSection\s+v-if="activeSection === 'developer'"/);
   });
 });

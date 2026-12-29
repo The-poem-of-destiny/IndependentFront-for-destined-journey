@@ -26,7 +26,7 @@ function stub(name: string, anchor?: string) {
     default: defineComponent({
       name,
       props: name === 'TurnPresetPanel' ? ['saveId', 'currentModel', 'endpointId', 'turn'] : [],
-      methods: name === 'TurnPresetPanel' ? { canClose: async () => true } : {},
+      methods: name === 'TurnPresetPanel' ? { canClose: context.canClose } : {},
       render,
     }),
   };
@@ -36,6 +36,7 @@ const context = vi.hoisted(() => ({
   card: false,
   pack: false,
   legacy: false,
+  canClose: vi.fn(async () => true),
 }));
 vi.mock('@ui/lib/turn-route', () => ({
   get turnCardEnabled() {
@@ -106,6 +107,7 @@ const scrolled: { el: Element; opts: unknown }[] = [];
 beforeEach(() => {
   setActivePinia(createPinia());
   context.card = context.pack = context.legacy = false;
+  context.canClose.mockReset();
   scrolled.length = 0;
   // jsdom 没有 scrollIntoView；录下被滚到的元素与参数
   Element.prototype.scrollIntoView = function (this: Element, opts?: unknown) {
@@ -129,6 +131,22 @@ describe('SettingsPage 分区跳转请求', () => {
 
     expect(activeLabel(wrapper)).toBe('数据与备份');
     expect(ui.requestedSettingsSection).toBeNull();
+    await vi.waitFor(() => expect(wrapper.find('.stub-DataSection').exists()).toBe(true));
+    wrapper.unmount();
+  });
+
+  it('点开发者模式时才挂载独立分区，返回 API 时卸载', async () => {
+    const wrapper = mount(SettingsPage);
+    expect(wrapper.find('.stub-DeveloperSection').exists()).toBe(false);
+    const button = wrapper.findAll('.main-nav button').find((b) => b.text() === '开发者模式');
+    await button!.trigger('click');
+    await vi.waitFor(() => expect(wrapper.find('.stub-DeveloperSection').exists()).toBe(true));
+    expect(wrapper.find('.stub-ApiSection').exists()).toBe(false);
+    useUIStore().openSettings('api');
+    await nextTick();
+    expect(wrapper.find('.stub-DeveloperSection').exists()).toBe(false);
+    expect(wrapper.find('.stub-ApiSection').exists()).toBe(true);
+    wrapper.unmount();
   });
 
   it('已在设置页时发出的请求立即切换分区，且不滞留', async () => {
@@ -181,7 +199,7 @@ describe('SettingsPage 分区跳转请求', () => {
     const wrapper = mount(SettingsPage);
     await flushPromises();
     expect(activeLabel(wrapper)).toBe('预设助手');
-    expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true);
+    await vi.waitFor(() => expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true));
     expect(wrapper.find('.sub-nav').exists()).toBe(false);
     const labels = wrapper.findAll('.main-nav .nav-label').map((el) => el.text());
     expect(labels).toContain('内容包');
@@ -194,13 +212,30 @@ describe('SettingsPage 分区跳转请求', () => {
     expect(activeLabel(wrapper)).toBe('世界书');
   });
 
+  it('预设助手首次载入后，离开仍由当前编辑器决定', async () => {
+    context.card = true;
+    const ui = useUIStore();
+    ui.openSettings('turn-preset');
+    const wrapper = mount(SettingsPage);
+    await vi.dynamicImportSettled();
+    context.canClose.mockResolvedValueOnce(false);
+    ui.openSettings('api');
+    await flushPromises();
+    expect(context.canClose).toHaveBeenCalledOnce();
+    expect(activeLabel(wrapper)).toBe('预设助手');
+    ui.openSettings('api');
+    await flushPromises();
+    expect(activeLabel(wrapper)).toBe('API 配置');
+    wrapper.unmount();
+  });
+
   it('没有本机原卡时仍能在首页管理内容包提供的原卡预设', async () => {
     context.pack = true;
     useUIStore().openSettings('turn-preset');
     const wrapper = mount(SettingsPage);
     await flushPromises();
     expect(activeLabel(wrapper)).toBe('预设助手');
-    expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true);
+    await vi.waitFor(() => expect(wrapper.find('.stub-TurnPresetPanel').exists()).toBe(true));
   });
 
   it('游戏另开创角后从 API 页面进入预设助手，只传创角连接，返回游戏仍保留原行动', async () => {
@@ -228,7 +263,7 @@ describe('SettingsPage 分区跳转请求', () => {
       .trigger('click');
     await flushPromises();
     expect(activeLabel(wrapper)).toBe('预设助手');
-    const editor = wrapper.getComponent({ name: 'TurnPresetPanel' });
+    const editor = await vi.waitFor(() => wrapper.getComponent({ name: 'TurnPresetPanel' }));
     expect(editor.props()).toMatchObject({
       saveId: undefined,
       turn: undefined,
@@ -252,6 +287,7 @@ describe('SettingsPage 分区跳转请求', () => {
     expect(ui.turnComposer?.input).toBe('旧行动');
     ui.openSettings('turn-preset');
     const resumed = mount(SettingsPage);
+    await vi.dynamicImportSettled();
     expect(resumed.getComponent({ name: 'TurnPresetPanel' }).props()).toMatchObject({
       saveId: '甲',
       currentModel: '游戏模型',
@@ -266,7 +302,7 @@ describe('SettingsPage 分区跳转请求', () => {
     resumed.unmount();
   });
 
-  it.each(['home', 'list'] as const)('从 %s 打开设置，不带入上次创角或游戏模型', (origin) => {
+  it.each(['home', 'list'] as const)('从 %s 打开设置，不带入上次创角或游戏模型', async (origin) => {
     context.card = true;
     const ui = useUIStore();
     ui.creationEndpointId = 'new';
@@ -274,6 +310,7 @@ describe('SettingsPage 分区跳转请求', () => {
     ui.turnEndpointId = 'old';
     ui.openSettings('turn-preset');
     const wrapper = mount(SettingsPage);
+    await vi.dynamicImportSettled();
     expect(wrapper.getComponent({ name: 'TurnPresetPanel' }).props()).toMatchObject({
       saveId: undefined,
       turn: undefined,

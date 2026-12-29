@@ -15,6 +15,7 @@ import { getActivePackPayload, subscribePackRuntime } from '@engine/content/pack
 import { useUIStore } from '../../stores/ui-store';
 import type { SettingsAnchor, SettingsSection } from '../../stores/ui-store';
 import { scrollBehavior } from '../../lib/reduced-motion';
+import { useLazyPanel } from '../../lib/view-loader';
 import { useSettingsStore } from '../../stores/settings-store';
 import { getAgentSettings } from '../../stores/agent-settings';
 import { useWorldBookStore } from '../../stores/worldbook-store';
@@ -23,8 +24,8 @@ import { isDirectMode } from '@engine/story/generation-mode';
 import { isStoryContextV2Save } from '@engine/story/story-context-mode';
 import { agentIdsUsedBySave } from '../../lib/agent-roster';
 import AppButton from '../shared/AppButton.vue';
+import PanelLoadState from '../shared/PanelLoadState.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
-import AgentSection from './agent/AgentSection.vue';
 import AgentUpdateCenter from './agent/AgentUpdateCenter.vue';
 import {
   generationSettingsGroups,
@@ -40,21 +41,10 @@ import {
 import ApiSection from './ApiSection.vue';
 import { cardSettingsKey } from './card-settings';
 import ContentPackSection from './ContentPackSection.vue';
-import WorldBookSection from './WorldBookSection.vue';
-import PlotSection from './PlotSection.vue';
-import MemorySection from './MemorySection.vue';
-import ThemeSection from './ThemeSection.vue';
-import MessagesSection from './MessagesSection.vue';
-import BeautifierSection from './BeautifierSection.vue';
-import AudioSection from './AudioSection.vue';
-import AssetSection from './AssetSection.vue';
-import ImageSection from './image/ImageSection.vue';
-import DataSection from './DataSection.vue';
-import TurnPresetPanel from './TurnPresetPanel.vue';
+import type TurnPresetPanel from './TurnPresetPanel.vue';
 import { turnCardEnabled } from '@ui/lib/turn-route';
 import { isSceneImageGenerationPaused } from '@ui/lib/scene-image-availability';
 import { turnSettingsScope } from './turn-settings-scope';
-import DeveloperSection from './DeveloperSection.vue';
 
 const ui = useUIStore();
 const game = useGameStore();
@@ -174,6 +164,32 @@ const visibleGroups = computed(() =>
 );
 const visibleEntries = computed(() => visibleGroups.value.flatMap((group) => group.items));
 const activeAgent = computed(() => resolveAgentSelection(s.activeAgent, visibleEntries.value));
+
+// 默认 API、内容包锚点和离开守卫同步。选中具体 Agent 后才需要完整编辑器。
+type LazySection = Exclude<Section, 'api' | 'content-pack'>;
+const {
+  key: lazySection,
+  component: panel,
+  failed,
+  retry,
+} = useLazyPanel<LazySection>(
+  () => (activeSection.value === 'agent' && !activeAgent.value ? null : activeSection.value),
+  {
+    'turn-preset': () => import('./TurnPresetPanel.vue'),
+    agent: () => import('./agent/AgentSection.vue'),
+    worldbook: () => import('./WorldBookSection.vue'),
+    plot: () => import('./PlotSection.vue'),
+    memory: () => import('./MemorySection.vue'),
+    theme: () => import('./ThemeSection.vue'),
+    messages: () => import('./MessagesSection.vue'),
+    beautifier: () => import('./BeautifierSection.vue'),
+    audio: () => import('./AudioSection.vue'),
+    asset: () => import('./AssetSection.vue'),
+    image: () => import('./image/ImageSection.vue'),
+    data: () => import('./DataSection.vue'),
+    developer: () => import('./DeveloperSection.vue'),
+  },
+);
 
 /** 切换分区不改持久化选择。旧档专用的选择离开旧档后仅隐藏，保留原值。 */
 async function selectSection(key: Section) {
@@ -402,7 +418,7 @@ onMounted(() => {
       <!-- ====== 右侧内容（居中）====== -->
       <div class="settings-content" :class="{ 'content-with-subnav': activeSection === 'agent' }">
         <Transition name="section-fade" mode="out-in">
-          <div :key="activeSection" class="section-wrapper">
+          <div :key="activeSection" class="section-wrapper" tabindex="-1">
             <!-- ========== API 池 ========== -->
             <!-- motion-stagger：分区根（单根 section.section）的直接子块依次入场（动效 v1） -->
             <ApiSection
@@ -413,21 +429,6 @@ onMounted(() => {
 
             <!-- ========== 内容包 ========== -->
             <ContentPackSection v-if="activeSection === 'content-pack'" class="motion-stagger" />
-            <TurnPresetPanel
-              v-if="activeSection === 'turn-preset' && hasTurnPresets"
-              ref="presetPanel"
-              :save-id="turnScope.saveId"
-              :endpoint-id="turnScope.endpointId"
-              :turn="turnPreview"
-              :current-model="currentModel"
-            />
-
-            <!-- ========== Agent 详情 ========== -->
-            <AgentSection
-              v-if="activeSection === 'agent' && activeAgent"
-              class="motion-stagger"
-              :agent-id="activeAgent"
-            />
 
             <!-- Agent 未选择时的提示 -->
             <section
@@ -447,38 +448,24 @@ onMounted(() => {
               <AgentUpdateCenter :entries="visibleEntries" />
             </section>
 
-            <!-- ========== 世界书 (Phase 8) ========== -->
-            <WorldBookSection v-if="activeSection === 'worldbook'" class="motion-stagger" />
-
-            <!-- ========== 剧情系统 ========== -->
-            <PlotSection v-if="activeSection === 'plot'" class="motion-stagger" />
-
-            <!-- ========== 记忆 & 缓存 ========== -->
-            <MemorySection v-if="activeSection === 'memory'" class="motion-stagger" />
-
-            <!-- ========== 外观主题 ========== -->
-            <ThemeSection v-if="activeSection === 'theme'" class="motion-stagger" />
-
-            <!-- ========== 消息显示 ========== -->
-            <MessagesSection v-if="activeSection === 'messages'" class="motion-stagger" />
-
-            <!-- ========== 输出美化 ========== -->
-            <BeautifierSection v-if="activeSection === 'beautifier'" class="motion-stagger" />
-
-            <!-- ========== 音频 ========== -->
-            <AudioSection v-if="activeSection === 'audio'" class="motion-stagger" />
-
-            <!-- ========== 素材 ========== -->
-            <AssetSection v-if="activeSection === 'asset'" class="motion-stagger" />
-
-            <!-- ========== 图像生成 ========== -->
-            <ImageSection v-if="activeSection === 'image'" class="motion-stagger" />
-
-            <!-- ========== 数据与备份 ========== -->
-            <DataSection v-if="activeSection === 'data'" class="motion-stagger" />
-
-            <!-- ========== 开发者模式 ========== -->
-            <DeveloperSection v-if="activeSection === 'developer'" class="motion-stagger" />
+            <template v-if="lazySection">
+              <PanelLoadState v-if="!panel" label="设置分区" :failed="failed" @retry="retry" />
+              <component
+                :is="panel"
+                v-else-if="lazySection === 'turn-preset'"
+                ref="presetPanel"
+                :save-id="turnScope.saveId"
+                :endpoint-id="turnScope.endpointId"
+                :turn="turnPreview"
+                :current-model="currentModel"
+              />
+              <component
+                :is="panel"
+                v-else
+                class="motion-stagger"
+                v-bind="lazySection === 'agent' ? { agentId: activeAgent } : {}"
+              />
+            </template>
           </div>
           <!-- /section-wrapper -->
         </Transition>

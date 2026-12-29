@@ -32,7 +32,15 @@ vi.mock('@ui/stores/worldbook-store', () => ({
   useWorldBookStore: () => ({ init: async () => undefined }),
 }));
 vi.mock('@ui/components/shared/ContentStatusBanner.vue', () => stub('ContentStatusBanner'));
-vi.mock('@ui/components/settings/agent/AgentSection.vue', () => stub('AgentSection'));
+vi.mock('@ui/components/settings/agent/AgentSection.vue', () => ({
+  default: defineComponent({
+    name: 'AgentSection',
+    props: { agentId: String },
+    render() {
+      return h('div', { class: 'stub-AgentSection' }, this.agentId);
+    },
+  }),
+}));
 vi.mock('@ui/components/settings/agent/AgentUpdateCenter.vue', () => stub('AgentUpdateCenter'));
 vi.mock('@ui/components/settings/ApiSection.vue', () => stub('ApiSection'));
 vi.mock('@ui/components/settings/WorldBookSection.vue', () => stub('WorldBookSection'));
@@ -92,12 +100,14 @@ describe('S-08 子导航角标', () => {
     expect(state.store.settings.activeAgent).toBe('story');
     await wrapper.findAll('.sub-nav-item')[1].trigger('click');
     expect(state.store.settings.activeAgent).toBe('direct_cached');
+    await vi.waitFor(() => expect(wrapper.get('.stub-AgentSection').text()).toBe('direct_cached'));
     const ui = useUIStore();
     ui.openSettings('api');
     await flushPromises();
     ui.openSettings('agent');
     await flushPromises();
     expect(wrapper.get('.sub-nav-active').text()).toContain('直出主生成（缓存优化）');
+    expect(wrapper.get('.stub-AgentSection').text()).toBe('direct_cached');
   });
 
   it('没有任何 API → 全部「!」', async () => {
