@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FloorData } from '../../../src/core/turn/floor-store';
 import { assemblePrompt } from '../../../src/core/turn/prompt';
+import { CommittedHistory } from '../../../src/core/turn/prompt/history-cache';
 import type { CardPrompt, LoreEntry } from '../../../src/core/turn/prompt/types';
 import { selectLore } from '../../../src/core/turn/prompt/world';
 import { providerMessages } from '../../../src/core/turn/provider-messages';
@@ -90,6 +91,40 @@ const rules: ReplayRules = {
 const history = [{ kind: 'opening' as const, data: parent }];
 
 describe('按原卡约定组装请求', () => {
+  it('插件仅在缓存直出剧情收到模式，预览和重抽不依赖本地历史缓存', async () => {
+    const plugin = {
+      definition: {
+        apiVersion: 1 as const,
+        id: 'sample',
+        version: '1',
+        modules: [
+          `function presetMain({input}) {
+            const content = 'generationMode' in input ? input.generationMode : '未传';
+            return {pieces: [{role: 'user', ids: ['input'], content}], trace: {}, originalTokens: 1};
+          }`,
+        ],
+      },
+      options: { generationMode: 'direct_cached' },
+    };
+    const cache = { scope: '测试', history: new CommittedHistory() };
+    const mode = async (generationMode?: string, discussion = false, useCache = false) => {
+      const data = { ...parent, runtime: { ...parent.runtime, generationMode } };
+      const result = await assemblePrompt(
+        { ...rules, prompt: { ...card, discussion, plugin } },
+        data,
+        history,
+        '等待',
+        { seed: 1, cache: useCache ? cache : undefined },
+      );
+      return result.messages[0].content;
+    };
+    expect(await mode()).toBe('未传');
+    expect(await mode('direct', false, true)).toBe('未传');
+    expect(await mode('direct_cached', true)).toBe('未传');
+    expect(await mode('direct_cached')).toBe('direct_cached');
+    expect(await mode('direct_cached', false, true)).toBe('direct_cached');
+  });
+
   it('按档选择的事件在开局和后续均可触发，保留原输入和带加值的单骰规则', async () => {
     const uid = 'sample:event/hike';
     const source: ReplayRules = {

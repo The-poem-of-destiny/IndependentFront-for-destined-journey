@@ -431,9 +431,17 @@ function download() {
     },
   );
 }
-// 本机检查结果仅适用于本次草稿、模型和待提交行动。
+const previewContext = computed(() =>
+  props.creation ? { creationMode: props.creation.mode } : props.turn,
+);
+// 本机检查结果仅适用于本次草稿、模型、生成模式和待提交行动。
 watch(
-  [draftState, () => props.endpointId, () => props.currentModel, () => JSON.stringify(props.turn)],
+  [
+    draftState,
+    () => props.endpointId,
+    () => props.currentModel,
+    () => JSON.stringify(previewContext.value),
+  ],
   () => {
     if (!checked.value) return;
     if (busy.value === validationLabel) {
@@ -455,7 +463,7 @@ function verify() {
         current,
         props.saveId,
         props.currentModel,
-        props.turn,
+        previewContext.value,
         props.endpointId,
       ),
     (result) => {
@@ -475,7 +483,7 @@ function inspect() {
     return;
   return run(
     '正在本机组装消息',
-    () => previewPreset(current, props.saveId, props.currentModel, props.turn),
+    () => previewPreset(current, props.saveId, props.currentModel, previewContext.value),
     (result) => {
       preview.value = result;
     },

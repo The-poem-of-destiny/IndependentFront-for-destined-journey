@@ -2,7 +2,7 @@
 
 原卡自建角色用 `turn/starting-stat.ts` 建立可结算的初始状态，`turn/creation.ts` 描述第 0 楼专属的创建资料，`turn/prompt/creation-lore.ts` 按当档选择读取当前内置世界书。自建问候只作为助手历史，固定剧情问候只供对照与无档预览。
 
-原卡回合走 [turn/](turn/) 的 `TurnSession`、原卡结算和独立楼层库。两种直出共用原卡变量契约，缓存直出只复用同分支已确认的历史处理结果，预算、世界书与模板仍逐次计算。正式游戏不走旧版 Agent 和 `direct_main`。详见 [原卡游戏与楼层回放](../../docs/reference/turn-replay.md)。
+原卡回合走 [turn/](turn/) 的 `TurnSession`、原卡结算和独立楼层库。两种直出共用原卡变量契约，缓存直出只复用同分支已确认的历史处理结果，预算、世界书与模板仍逐次计算。仅缓存直出的剧情请求在插件 `assemble` 输入中传入 `generationMode: "direct_cached"`，具体布局由插件决定。正式游戏不走旧版 Agent 和 `direct_main`。详见 [原卡游戏与楼层回放](../../docs/reference/turn-replay.md)。
 
 2026-12-22 起，原界面通过 `TurnSession.local` 和 `TurnSession.edit` 提交本地操作。原卡数据放在 `stat`，随分支恢复的补充资料放在 `runtime.meta`。名称、标记和按楼记录的润色等使用 `FloorStore.annotate`，写入时检查存档、楼层和修订号。单次插件告知只在正文提交时消费。角色创建、日历和年龄共用 `time/card-date.ts`。备份、恢复与插图的边界见[原界面逐项验收](../../docs/reference/original-ui-on-floors.md)。
 

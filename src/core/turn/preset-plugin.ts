@@ -103,6 +103,7 @@ export async function assemblePluginMessages(
   limit: number,
   variables: Record<string, string>,
   fieldVariables: Record<string, Record<string, string>>,
+  cached = false,
 ) {
   const result = await runPresetPlugin(plugin.definition, 'assemble', {
     pieces,
@@ -112,6 +113,7 @@ export async function assemblePluginMessages(
     limit,
     variables,
     fieldVariables,
+    ...(cached ? { generationMode: 'direct_cached' } : {}),
   });
   const allowed = new Set(pieces.flatMap((p) => p.ids));
   if (

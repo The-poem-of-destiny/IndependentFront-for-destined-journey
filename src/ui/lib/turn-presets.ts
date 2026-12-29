@@ -4,7 +4,12 @@ import { validateCustomPresetImport } from '@engine/content/pack-policy-runtime'
 import { hashMediaBytes } from '@engine/assets/media-hash';
 import { row } from '@engine/turn/actions/shared';
 import { checkFloorValues } from '@engine/turn/floor-backup';
-import { parsePreset, validatePluginDraft, type PresetDraft } from '@engine/turn/presets';
+import {
+  parsePreset,
+  validatePluginDraft,
+  type PresetDraft,
+  type TurnGenerationMode,
+} from '@engine/turn/presets';
 import { runPresetPlugin } from '@engine/turn/preset-plugin';
 import {
   applyPresetPatch,
@@ -450,7 +455,7 @@ export async function resolveTurnPreset(
 }
 
 export type TurnPreviewContext = {
-  generationMode?: import('@engine/turn/presets').TurnGenerationMode;
+  generationMode?: TurnGenerationMode;
   action: string;
   pendingDraft: boolean;
   mode: 'next' | 'rebuild';
@@ -458,6 +463,7 @@ export type TurnPreviewContext = {
   contentId: string;
   endpointId?: string;
 };
+type PreviewContext = TurnPreviewContext | { creationMode: TurnGenerationMode };
 
 /** 只在副本上运行组装，保留当前楼层与真实请求的随机记录。 */
 async function inspectPreset(
@@ -465,7 +471,7 @@ async function inspectPreset(
   input: PresetDraft,
   saveId?: string,
   model = '',
-  turn?: TurnPreviewContext,
+  context?: PreviewContext,
   endpointId?: string,
 ) {
   const { draft, item, patch, ensureCurrent } = await edit(input);
@@ -483,6 +489,7 @@ async function inspectPreset(
   ]);
   const store = new FloorStore();
   try {
+    const turn = context && 'expected' in context ? context : undefined;
     if (turn && saveId) {
       if (turn.contentId !== rules.contentId && !rules.compatibleIds?.includes(turn.contentId))
         throw new Error('此存档需要匹配的原卡规则');
@@ -557,6 +564,9 @@ async function inspectPreset(
     const view = saveId ? await store.branch(saveId) : undefined;
     if (saveId && !view) throw new Error('找不到预览所选存档');
     const parent = view?.floor.data ?? openReference(rules).data;
+    // 仅给临时开场补上向导选择或新档默认值，已有存档始终使用父楼的模式。
+    const creationMode = context && 'creationMode' in context ? context.creationMode : undefined;
+    if (!view) parent.runtime.generationMode = creationMode ?? draft.values.newGameMode ?? 'direct';
     if (parent.contentId !== rules.contentId && !rules.compatibleIds?.includes(parent.contentId))
       throw new Error('此存档需要匹配的原卡规则');
     const history = view?.history ?? [{ kind: 'opening' as const, data: parent }];
@@ -600,10 +610,25 @@ async function inspectPreset(
         context: Math.min(prompt.context, client?.context ?? prompt.context),
       },
     );
+    const cached = parent.runtime.generationMode === 'direct_cached' && !prompt.discussion;
+    // 与正式组装一样，只标记开头连续的纯预设消息。本机规划无需真实存档键。
+    const prefix =
+      cached && client
+        ? result.trace.sources.findIndex((p) => !p.ids.every((id) => id.startsWith('preset.')))
+        : 0;
     const wire = await client?.transport.plan?.({
       model: client.model,
       provider: client.provider,
       messages: result.messages,
+      ...(cached
+        ? {
+            cache: {
+              policy: prompt.cachePolicy ?? 'prefix',
+              key: 'turn-v1-preview',
+              prefixMessages: Math.max(0, prefix),
+            },
+          }
+        : {}),
       sampling: { ...prompt.sampling, ...client.sampling },
       outputTool: result.outputTool,
       stream: prompt.stream,
@@ -627,7 +652,8 @@ async function inspectPreset(
         snapshot.model +
         (result.outputTool ? ' · 工具返回 · 单次请求' : ' · 文本返回') +
         (wire ? ' · 已核对连接协议' : ' · 未验证连接协议') +
-        (draft.values.newGameMode === 'direct_cached' ? ' · 新档默认缓存直出' : ' · 新档默认直出') +
+        (view || creationMode ? ' · ' : ' · 新档默认') +
+        (cached ? '缓存直出' : '直出') +
         (draft.values.stream === false ? ' · 整段回复' : ' · 流式回复') +
         ' · 使用预设参数、示例行动和固定随机种子，未发送请求。',
     };
@@ -640,9 +666,9 @@ export function previewPreset(
   input: PresetDraft,
   saveId?: string,
   model = '',
-  turn?: TurnPreviewContext,
+  context?: PreviewContext,
 ) {
-  return inspectPreset(false, input, saveId, model, turn);
+  return inspectPreset(false, input, saveId, model, context);
 }
 
 /** 仅返回本地规划结果。即使检测保护包也不开放原始请求和插件内容。 */
@@ -650,10 +676,10 @@ export async function validatePresetRequest(
   input: PresetDraft,
   saveId?: string,
   model = '',
-  turn?: TurnPreviewContext,
+  context?: PreviewContext,
   endpointId?: string,
 ) {
-  const report = await inspectPreset(true, input, saveId, model, turn, endpointId);
+  const report = await inspectPreset(true, input, saveId, model, context, endpointId);
   return (
     '本机校验通过，未发送请求。预估输入 ' + report.estimatedTokens + ' tokens · ' + report.note
   );

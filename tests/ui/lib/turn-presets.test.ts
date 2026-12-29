@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildLlmRequest } from '@engine/api/llm-adapter';
 import { installRuntimePack } from '@engine/content/pack-runtime';
+import { assemblePrompt } from '@engine/turn/prompt';
 import type { ContentPack } from '@engine/types/types-content';
 import {
   clearTurnPreferencesByScope,
@@ -10,6 +11,7 @@ import {
   loadPresetEditor,
   loadNewGamePreset,
   loadProfile,
+  previewPreset,
   saveProfile,
   savePreset,
   stageCreationPreset,
@@ -42,12 +44,13 @@ vi.mock('@ui/lib/turn-rules', () => ({
     apply: (stat: unknown) => ({ stat, runtime: {}, warnings: [] }),
   }),
 }));
-// 仅替换无关的正文组装，连接解析、预设编译和本机请求规划走实际实现。
+// 仅替换无关的楼层补充和正文组装，连接解析、预设编译和本机请求规划走实际实现。
+vi.mock('@ui/lib/floor-supplements', () => ({ floorSupplements: () => async () => ({}) }));
 vi.mock('@engine/turn/prompt', () => ({
-  assemblePrompt: async () => ({
+  assemblePrompt: vi.fn(async () => ({
     messages: [{ role: 'user', content: '测试' }],
-    trace: { estimatedTokens: 4 },
-  }),
+    trace: { estimatedTokens: 4, sources: [{ ids: ['input'], estimatedTokens: 4 }] },
+  })),
 }));
 
 function library() {
@@ -305,6 +308,55 @@ describe('预设库按实际内容来源分隔', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('预览与校验向组装器传入实际模式，向导覆盖新档默认值，已有档以父楼为准', async () => {
+    const { pack } = lowReasoningLibrary();
+    installRuntimePack(pack, false);
+    const { draft } = await loadPresetEditor();
+    const mode = () => vi.mocked(assemblePrompt).mock.lastCall?.[1].runtime.generationMode;
+    draft.values.newGameMode = 'direct_cached';
+    expect((await previewPreset(draft)).note).toContain('新档默认缓存直出');
+    expect(mode()).toBe('direct_cached');
+    const creation = { creationMode: 'direct' as const };
+    const sample = await previewPreset(draft, undefined, '', creation);
+    expect(sample.note).not.toContain('缓存直出');
+    expect(mode()).toBe('direct');
+    await validatePresetRequest(draft, undefined, '', creation, 'selected');
+    expect(mode()).toBe('direct');
+    expect(draft.values.newGameMode).toBe('direct_cached');
+
+    const { FloorStore } = await import('@engine/turn/floor-store');
+    const db = new FloorStore();
+    const saveId = crypto.randomUUID();
+    try {
+      await db.start(saveId, {
+        stat: {},
+        runtime: { generationMode: 'direct' },
+        input: '',
+        raw: '开场',
+        text: '开场',
+        operations: [],
+        contentId: '测试包',
+      });
+      expect((await previewPreset(draft, saveId)).note).not.toContain('缓存直出');
+      expect(mode()).toBe('direct');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('无行动校验按实际模式检查连接协议，普通直出不应用缓存策略', async () => {
+    const { pack } = lowReasoningLibrary();
+    installRuntimePack(pack, false);
+    const { draft } = await loadPresetEditor();
+    const validate = (creationMode: 'direct_cached' | 'direct') =>
+      validatePresetRequest(draft, undefined, '', { creationMode }, 'selected');
+    draft.values.cachePolicy = 'anthropic';
+    await expect(validate('direct_cached')).rejects.toThrow('缓存策略与连接协议不匹配');
+    await expect(validate('direct')).resolves.toContain('已核对连接协议');
+    draft.values.cachePolicy = 'prefix';
+    await expect(validate('direct_cached')).resolves.toContain('已核对连接协议');
   });
 
   it('无档校验使用创角所选的连接，失效选择不退回默认', async () => {
