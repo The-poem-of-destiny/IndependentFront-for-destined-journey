@@ -28,7 +28,8 @@ import { row } from '@engine/turn/actions/shared';
 import { useFloorUI } from '../../lib/floor-ui';
 import { floorCharacters } from '../../lib/floor-characters';
 import MapTravelTab from './MapTravelTab.vue';
-import { useMapViewer, resolveMapSources } from '../../composables/useMapViewer';
+import { useMapViewer } from '../../composables/useMapViewer';
+import { resolveMapSources } from '../../lib/map-sources';
 import AppTabs from '../shared/AppTabs.vue';
 import MapPoliticalTab from './MapPoliticalTab.vue';
 import {

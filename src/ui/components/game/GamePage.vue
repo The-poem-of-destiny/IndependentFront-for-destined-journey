@@ -19,17 +19,8 @@ import ChatFlow from './ChatFlow.vue';
 import ScenePanel from './ScenePanel.vue';
 import StatusHUD from './StatusHUD.vue';
 import AppModal from '../shared/AppModal.vue';
-import ItemsPanel from './ItemsPanel.vue';
-import CharacterListPanel from './CharacterListPanel.vue';
-import QuestsPanel from './QuestsPanel.vue';
-import PlotPanel from './PlotPanel.vue';
-import MemoryPanel from './MemoryPanel.vue';
-import SnapshotPanel from './SnapshotPanel.vue';
-import CgGalleryPanel from './CgGalleryPanel.vue';
-import MapPanel from './MapPanel.vue';
-import CalendarPanel from './CalendarPanel.vue';
+import GameToolDialog from './GameToolDialog.vue';
 import StateEditorPanel from './StateEditorPanel.vue';
-import DebugPanel from './DebugPanel.vue';
 import MiniPlayer from './MiniPlayer.vue';
 import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import CombatPanel from './combat/CombatPanel.vue';
@@ -200,9 +191,6 @@ watch(
 );
 onMounted(() => window.addEventListener('keydown', onKeyDown, true));
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown, true));
-function onModalOpenChange(open: boolean) {
-  if (!open) floor.close();
-}
 </script>
 
 <template>
@@ -348,96 +336,11 @@ function onModalOpenChange(open: boolean) {
     <template v-if="turn.ready">
       <CombatPanel v-if="LOCAL_COMBAT_ENABLED && game.activeModal === 'combat'" />
 
-      <AppModal
-        title="背包 / 装备 / 技能"
-        :open="game.activeModal === 'items'"
-        size="xxl"
-        closable
+      <GameToolDialog
+        :active="game.activeModal === 'debug' && !s.developerMode ? null : game.activeModal"
+        :session="session"
         @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <ItemsPanel />
-      </AppModal>
-      <AppModal
-        title="角色列表"
-        :open="game.activeModal === 'characters'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <CharacterListPanel />
-      </AppModal>
-      <AppModal
-        title="任务"
-        :open="game.activeModal === 'quests'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <QuestsPanel />
-      </AppModal>
-      <AppModal
-        title="剧情规划"
-        :open="game.activeModal === 'plot'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <PlotPanel />
-      </AppModal>
-      <AppModal
-        title="记忆"
-        :open="game.activeModal === 'memory'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <MemoryPanel :session="session" />
-      </AppModal>
-      <AppModal
-        title="快照"
-        :open="game.activeModal === 'snapshots'"
-        size="md"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <SnapshotPanel />
-      </AppModal>
-      <AppModal
-        title="CG 图鉴"
-        :open="game.activeModal === 'gallery'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <CgGalleryPanel />
-      </AppModal>
-      <AppModal
-        title="地图"
-        :open="game.activeModal === 'map'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <MapPanel />
-      </AppModal>
-      <AppModal
-        title="日历"
-        :open="game.activeModal === 'calendar'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <CalendarPanel />
-      </AppModal>
+      />
       <!-- 变量修改器（状态树协议 T11）：通栏版式，页头与关闭按钮由面板自己画；Esc / 点遮罩照常关 -->
       <AppModal
         title="变量"
@@ -445,19 +348,8 @@ function onModalOpenChange(open: boolean) {
         size="full"
         bare
         @close="floor.close()"
-        @update:open="onModalOpenChange"
       >
         <StateEditorPanel @close="floor.close()" />
-      </AppModal>
-      <AppModal
-        title="调试 & 导出"
-        :open="s.developerMode && game.activeModal === 'debug'"
-        size="xxl"
-        closable
-        @close="floor.close()"
-        @update:open="onModalOpenChange"
-      >
-        <DebugPanel />
       </AppModal>
     </template>
   </div>

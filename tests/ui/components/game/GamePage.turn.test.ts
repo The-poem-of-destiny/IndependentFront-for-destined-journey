@@ -502,6 +502,7 @@ it('取消替换保留待赠礼，背包使用只追加行动，手动发送前�
   const id = await start('direct', ['查看柜台']);
   const before = (await store.branch(id))!;
   await button('背包').trigger('click');
+  await vi.waitFor(() => expect(page.find('.item-row').exists()).toBe(true));
   await page.get('.item-row').trigger('click');
   await button('赠礼').trigger('click');
   await page.get('.item-panel select').setValue('旅人');

@@ -53,8 +53,7 @@ it('快照按上限折叠，标记跨面板保留且不建楼，读取润色首�
   });
   const page = await open();
   game.showModal('snapshots');
-  await flushPromises();
-  const panel = page.getComponent(SnapshotPanel);
+  const panel = await vi.waitFor(() => page.getComponent(SnapshotPanel));
   expect(panel.findAll('.snapshot-card')).toHaveLength(1);
   expect(panel.get('.snapshot-card.current').text()).toContain('走向山口');
   await pick(panel, '全部楼层');
@@ -73,8 +72,7 @@ it('快照按上限折叠，标记跨面板保留且不建楼，读取润色首�
   game.closeModal();
   await flushPromises();
   game.showModal('snapshots');
-  await flushPromises();
-  const reopened = page.getComponent(SnapshotPanel);
+  const reopened = await vi.waitFor(() => page.getComponent(SnapshotPanel));
   expect(reopened.findAll('.snapshot-card')).toHaveLength(2);
   expect(reopened.text()).toContain('手动');
   await pick(reopened, '取消标记');
@@ -88,8 +86,7 @@ it('短暂标记失败后能在同一窗口重试，成功后清除错误', asyn
   const { game, open, read } = await story();
   const page = await open();
   game.showModal('snapshots');
-  await flushPromises();
-  const panel = page.getComponent(SnapshotPanel);
+  const panel = await vi.waitFor(() => page.getComponent(SnapshotPanel));
   vi.spyOn(FloorStore.prototype, 'annotate').mockRejectedValueOnce(new Error('标记写入失败'));
   const button = panel.findAll('.snapshot-card')[1].get('.snap-actions button');
   await button.trigger('click');
@@ -106,8 +103,7 @@ it('取消恢复保持原楼，确认后切到目标楼且后续剧情仍在原�
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
   const page = await open();
   game.showModal('snapshots');
-  await flushPromises();
-  const panel = page.getComponent(SnapshotPanel);
+  const panel = await vi.waitFor(() => page.getComponent(SnapshotPanel));
   const restore = panel.findAll('.snapshot-card').map((c) => c.findAll('.snap-actions button')[1]);
   expect(restore[0].attributes('disabled')).toBeDefined();
   await restore[1].trigger('click');
@@ -127,8 +123,7 @@ it('另一标签页抢先换楼时拒绝标记与恢复，不会覆盖新指针�
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const page = await open();
   game.showModal('snapshots');
-  await flushPromises();
-  const panel = page.getComponent(SnapshotPanel);
+  const panel = await vi.waitFor(() => page.getComponent(SnapshotPanel));
   await store.checkout(id, (await read()).head, '0');
   const [mark, restore] = panel.findAll('.snapshot-card')[1].findAll('.snap-actions button');
   await mark.trigger('click');
@@ -147,8 +142,7 @@ it('记忆按关键词查找与重要度筛选，新增和删除各自保存一�
   const { id, game, store, read, open, transport } = await story();
   const page = await open();
   game.showModal('memory');
-  await flushPromises();
-  const panel = page.getComponent(MemoryPanel);
+  const panel = await vi.waitFor(() => page.getComponent(MemoryPanel));
   await pick(panel, '添加记忆');
   await panel.get('[aria-label="记忆正文"]').setValue('  去灯塔等待  ');
   await panel.get('[aria-label="关键词"]').setValue('向导，信号、向导, 约定');
@@ -207,8 +201,7 @@ it('记忆墙仅展示分支上可见且成功的总结，删除总结不建楼�
   for (const entry of entries) await store.putJournal(entry, head);
   const page = await open();
   game.showModal('memory');
-  await flushPromises();
-  const panel = page.getComponent(MemoryPanel);
+  const panel = await vi.waitFor(() => page.getComponent(MemoryPanel));
   await vi.waitFor(() => expect(panel.findAll('.memory-card')).toHaveLength(2));
   expect(panel.text()).not.toMatch(/不展示的总结|失败记录|关于山道的讨论/);
   await panel.get('.wall-toolbar input').setValue('大总结');
@@ -253,8 +246,7 @@ it('剧情窗口联动建档大纲与原卡事件，显示完成进度，临时�
   });
   const page = await open();
   game.showModal('plot');
-  await flushPromises();
-  const panel = page.getComponent(PlotPanel);
+  const panel = await vi.waitFor(() => page.getComponent(PlotPanel));
   // 时间线只给含关键事件的章节画条，独立原卡事件作为节点显示。
   expect(panel.get('.tl-counts').text()).toContain('大纲 2');
   expect(panel.get('.tl-chapter').text()).toContain('渡江');
@@ -289,8 +281,7 @@ it('无建档大纲时，独立原卡事件也应出现在默认时间线并可�
   });
   const page = await open();
   game.showModal('plot');
-  await flushPromises();
-  const panel = page.getComponent(PlotPanel);
+  const panel = await vi.waitFor(() => page.getComponent(PlotPanel));
   const nodes = panel.findAll('.tl-node').map((n) => n.text());
   expect(nodes).toHaveLength(2);
   expect(nodes.some((n) => n.includes('码头失物') && n.includes('活跃'))).toBe(true);

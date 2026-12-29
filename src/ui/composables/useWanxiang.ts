@@ -9,7 +9,7 @@ import { loadWanxiangCenters } from '../lib/wanxiang-centers';
 import { useNsfwText } from './useNsfwText';
 import type { turnScene } from '../lib/turn-overview';
 import { isSyncableRemoteUrl } from '../lib/remote-asset-sync';
-import { resolveMapSources } from './useMapViewer';
+import { resolveMapSources } from '../lib/map-sources';
 
 // 与地图面板共享图源及本地字节。自动取图只接受内容包给出的合法外部图源，
 // 不发地点、档案或凭据，也不因缺图打断回合。

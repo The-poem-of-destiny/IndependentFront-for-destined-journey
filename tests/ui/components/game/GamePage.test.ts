@@ -163,7 +163,7 @@ describe('游戏页沿用原组件并只读当前档的楼层', () => {
     await nextTick();
     await page.get('[data-tool="debug"]').trigger('click');
     expect(game.activeModal).toBe('debug');
-    expect(page.findAllComponents({ name: 'DebugPanel' })).toHaveLength(1);
+    await vi.waitFor(() => expect(page.findAllComponents({ name: 'DebugPanel' })).toHaveLength(1));
     await debugShortcut();
     expect(game.activeModal).toBeFalsy();
     await debugShortcut();
@@ -180,7 +180,7 @@ describe('游戏页沿用原组件并只读当前档的楼层', () => {
     const page = await open();
     await page.get('[data-tool="map"]').trigger('click');
     expect(game.activeModal).toBe('map');
-    const map = page.getComponent({ name: 'MapPanel' });
+    const map = await vi.waitFor(() => page.getComponent({ name: 'MapPanel' }));
     expect(map.text()).toContain('标记');
     expect(map.text()).toContain('势力');
   });

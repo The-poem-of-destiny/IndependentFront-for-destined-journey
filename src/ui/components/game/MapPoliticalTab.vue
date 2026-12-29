@@ -30,7 +30,7 @@ import { useFloorUI } from '../../lib/floor-ui';
 import { turnScene } from '../../lib/turn-overview';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { contentRegistryRevision, getContentRegistry } from '../../stores/content-store';
-import { resolveMapSources } from '../../composables/useMapViewer';
+import { resolveMapSources } from '../../lib/map-sources';
 import { useMapPolitical } from '../../composables/useMapPolitical';
 import { useAssetImage } from '../../composables/useAssetImage';
 import { isReducedMotion } from '../../lib/reduced-motion';
