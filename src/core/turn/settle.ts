@@ -88,6 +88,106 @@ export function stripUnopenedThinking(raw: string): string {
   return raw;
 }
 
+// 自检的标签提纲和真实嵌套可能有相同的流式前缀。仅在完整外框中，
+// 唯一的同名结束标签紧接实际正文时，才允许按外层边界消解歧义。
+function hasOuterBody(raw: string, start: number, hidden: string) {
+  if (!hidden.endsWith('_thinking')) return false;
+  const prefix = hidden.slice(0, -'_thinking'.length);
+  if (
+    !new RegExp('^\\s*<' + prefix + '_output\\s*>', 'i').test(raw) ||
+    !new RegExp('</' + prefix + '_output\\s*>\\s*$', 'i').test(raw)
+  )
+    return false;
+  const end = new RegExp('</' + hidden + '\\s*>\\s*(<' + prefix + '_body\\s*>)?', 'gi');
+  end.lastIndex = start;
+  const boundary = end.exec(raw);
+  if (!boundary?.[1] || end.test(raw)) return false;
+  const bodyEnd = new RegExp('</' + prefix + '_body\\s*>', 'gi');
+  bodyEnd.lastIndex = start;
+  const close = bodyEnd.exec(raw);
+  const tail = raw.slice(boundary.index);
+  const outputs = tail.match(new RegExp('</' + prefix + '_output\\s*>', 'gi'))?.length;
+  if (close) return close.index > boundary.index && outputs === 1;
+  // 有的回复把正文容器的结束标签写成外框结束标签。此时还须确认
+  // gametxt 已收尾，且后置区独立闭合后才到达最外层结束标签。
+  return (
+    outputs === 2 &&
+    new RegExp(
+      '</gametxt\\s*>\\s*</' + prefix + '_output\\s*>\\s*<' + prefix + '_after_format\\s*>',
+      'i',
+    ).test(tail) &&
+    new RegExp('</' + prefix + '_after_format\\s*>\\s*</' + prefix + '_output\\s*>\\s*$', 'i').test(
+      tail,
+    )
+  );
+}
+
+function isThinkingOutline(raw: string, index: number) {
+  const outline = /^<([a-z][\w-]{0,63})_thinking>[^<>\r\n]*<\1_body\s*>/i.exec(raw.slice(index));
+  if (!outline) return false;
+  const prefix = outline[1];
+  // 嵌入的完整回复也以 output、thinking 开头。只有同一行还在列举后续区块，
+  // 才能把这一对起始标签解释为格式提纲。
+  if (new RegExp('<' + prefix + '_output\\s*>\\s*$', 'i').test(raw.slice(0, index))) {
+    const next = new RegExp('^[^<>\\r\\n]*<(?:tp|gametxt|' + prefix + '_after_format)\\s*>', 'i');
+    if (!next.test(raw.slice(index + outline[0].length))) return false;
+  }
+  return true;
+}
+
+// 自检会用行内代码、围栏和注释引用协议标签。只在本区内配对，不移动正文游标。
+function thinkingExampleEnd(
+  raw: string,
+  start: number,
+  tag: string,
+  hidden: string,
+  partial: boolean,
+) {
+  const close = tag === '<!--' ? '-->' : tag;
+  const end = raw.indexOf(close, start);
+  // 流式时不能确定示例已结束。完整旧档允许在笔记里单独提及反引号或注释符。
+  if (end < 0) return partial ? undefined : { next: start };
+  const sample = raw.slice(start, end);
+  const boundary = new RegExp('</' + hidden + '\\b[^>]*>', 'i').exec(sample);
+  const opening = new RegExp('<' + hidden + '\\b[^>]*>', 'i').exec(sample);
+  if (opening && !boundary) {
+    // 两个孤立反引号可能分别位于外层和内层笔记。不能跳过中间的真实开标签。
+    const ends = new RegExp('</' + hidden + '\\s*>', 'gi');
+    ends.lastIndex = end + close.length;
+    if (
+      !ends.test(raw) ||
+      ends.test(raw) ||
+      (sample.trim() !== opening[0] && !hasOuterBody(raw, start, hidden))
+    )
+      return { next: start, literal: end };
+  }
+  if (boundary) {
+    if (tag === '`' && hasOuterBody(raw, start, hidden)) return { next: start };
+    const tail = sample.slice(boundary.index + boundary[0].length);
+    // 普通回复没有外框，正文内一对完整的行内代码也不能拆开挪给思考区。
+    if (
+      tag === '`' &&
+      /^\s*<gametxt\s*>[^<]*$/i.test(tail) &&
+      /^[^`<]*`[^<]*<\/gametxt\s*>/i.test(raw.slice(end + 1)) &&
+      !new RegExp('</' + hidden + '\\s*>', 'i').test(raw.slice(end + 1))
+    )
+      return { next: start };
+    // 另一端落在变量分析的笔记中，两处孤立的反引号不构成同一个示例。
+    if (
+      tag === '`' &&
+      /<Analysis\b[^>]*>[^<]*$/i.test(tail) &&
+      /^[^<]*<\/Analysis\s*>/i.test(raw.slice(end + 1))
+    )
+      return { next: start };
+    // 两个独立自检之间可能有真实更新，不能把它们静默跳过。
+    if (new RegExp('<' + hidden + '\\b', 'i').test(tail)) {
+      if (partial) return;
+      throw new Error('代码示例跨越独立的思考区域');
+    }
+  }
+  return { next: end + close.length };
+}
+
 function parse(
   source: string,
   mode: 'story' | 'preview' | 'discussion' = 'story',
@@ -105,12 +205,15 @@ function parse(
   let text = '';
   let block = 0;
   let updateStart = -1;
+  let literal = -1;
   let inStory = false;
   let token;
   while ((token = tokens.exec(raw))) {
+    if (token.index === literal) continue;
     const tag = token[0].toLowerCase();
     const name = tag.match(/^<\/?([\w-]+)/)?.[1];
     const closing = tag.startsWith('</');
+    const hidden = ignored[ignored.length - 1];
     if (
       name &&
       /^([a-z][\w-]{0,63}_thinking|think|thinking|reasoning|analysis|analyze|example|code|pre)$/.test(
@@ -118,6 +221,13 @@ function parse(
       )
     ) {
       if (!closing) {
+        // 自检会在同一行列举思考与正文标签，独立闭合的示例仍按嵌套处理。
+        if (
+          name === hidden &&
+          isThinkingOutline(raw, token.index) &&
+          hasOuterBody(raw, tokens.lastIndex, name)
+        )
+          continue;
         if (!ignored.length && updateStart < 0) text += raw.slice(cursor, token.index);
         ignored.push(name);
       } else if (ignored[ignored.length - 1] === name) {
@@ -126,7 +236,19 @@ function parse(
       }
       continue;
     }
-    if (ignored.length) continue;
+    if (hidden) {
+      if (
+        updateStart < 0 &&
+        (tag === '<!--' || tag.startsWith('`')) &&
+        /^(?:[a-z][\w-]{0,63}_thinking|think|thinking|reasoning)$/.test(hidden)
+      ) {
+        const end = thinkingExampleEnd(raw, tokens.lastIndex, tag, hidden, partial);
+        if (end === undefined) break;
+        tokens.lastIndex = end.next;
+        literal = end.literal ?? -1;
+      }
+      continue;
+    }
     if (tag === '<!--' || tag.startsWith('`')) {
       const close = tag === '<!--' ? '-->' : tag;
       const end = raw.indexOf(close, tokens.lastIndex);

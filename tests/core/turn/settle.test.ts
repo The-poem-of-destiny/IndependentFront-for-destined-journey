@@ -149,6 +149,224 @@ describe('原卡更新区域', () => {
     expect(storyPreview('内部</think><recorder_body><tp>时间</tp>正文', true)).toBe('正文');
     expect(storyPreview('内部</think><recorder_body>正文</recorder_body>', true)).toBe('正文');
   });
+  it.each([
+    '`<recorder_output>` → `<recorder_thinking>` + `<recorder_body>`',
+    '```xml\n<recorder_thinking>\n<gametxt>样例</gametxt>\n```',
+    '<!-- <recorder_thinking> -->',
+    '格式核对：<recorder_output><recorder_thinking><recorder_body><tp><gametxt><recorder_after_format><character_updates><UpdateVariable><summary>',
+    '格式核对：<RECORDER_OUTPUT> → <RECORDER_THINKING> + <RECORDER_BODY> <gametxt> <RECORDER_AFTER_FORMAT>',
+    '格式核对：<recorder_output>包裹<recorder_thinking>、<recorder_body>与<recorder_after_format>。',
+    '格式核对：<recorder_thinking> 后是 <recorder_body>。',
+  ])('自检区内的格式示例不改变外层边界：%s', (sample) => {
+    const prefix = '<recorder_output><recorder_thinking>' + sample + update(gain);
+    const body = '<recorder_body><gametxt>出发。</gametxt></recorder_body>';
+    const receipt = '<event_trigger name="启程"/>';
+    const raw =
+      prefix + '</recorder_thinking>' + body + receipt + update(gain) + '</recorder_output>';
+    expect(discussionText('前文<recorder_thinking>自检' + sample.slice(0, -1))).toBe('前文');
+    expect(storyPreview(prefix, true)).toBe('');
+    expect(storyPreview(raw, true)).toBe('出发。');
+    expect(historyText(raw)).toBe('<recorder_output>' + body + '</recorder_output>');
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe(receipt);
+    expect(editedReply(raw)).toEqual({ text: '出发。', choices: [] });
+    expect(settle(initial, raw, normalize)).toMatchObject({
+      text: '出发。',
+      operations: [{ op: 'delta', path: '/主角/金钱', value: 1 }],
+      stat: { 主角: { 金钱: 11 } },
+    });
+  });
+  it('反引号跨过真实嵌套时，保留外层自检并只执行正文后的更新', () => {
+    const nested =
+      '<think>字符 `<think>字符 `</think>内部<event_trigger name="示例"/>' + update(gain);
+    const story = '<gametxt>出发。</gametxt>';
+    const raw = nested + '</think>' + story + update(gain);
+    for (let i = 1; i <= nested.length; i++) expect(storyPreview(nested.slice(0, i))).toBe('');
+    expect(storyPreview(raw)).toBe('出发。');
+    expect(historyText(raw)).toBe(story);
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe('');
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
+  it('普通思考区的孤立反引号不能借用正文里的行内代码', () => {
+    const body = '<gametxt>查看 `field`。</gametxt>';
+    const raw = '<think>字符 `</think>' + body + update(gain);
+    expect(storyPreview(raw)).toBe('查看 `field`。');
+    expect(historyText(raw)).toBe(body);
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
+  it('自检内嵌的独立回复不能提前关闭外层，样例不得写入历史、回执或变量', () => {
+    const open = '<recorder_output><recorder_thinking>';
+    const end = '</recorder_output>';
+    const sample =
+      open +
+      '示例 ' +
+      open +
+      '看 <recorder_body></recorder_thinking>' +
+      '<recorder_body><gametxt>样例</gametxt></recorder_body><event_trigger name="示例"/>' +
+      update(gain) +
+      end;
+    const validate = vi.fn(normalize);
+    for (const bad of [sample, sample + '自检备注' + end]) {
+      expect(storyPreview(bad, true)).toBe('');
+      expect(floorResponseMetadata(bad, 'event_trigger')).toBe('');
+      expect(() => historyText(bad)).toThrow('未闭合');
+      expect(() => settle(initial, bad, validate)).toThrow('未闭合');
+    }
+    expect(validate).not.toHaveBeenCalled();
+    const body = '<recorder_body><gametxt>出发。</gametxt></recorder_body>';
+    const raw = sample + '备注</recorder_thinking>' + body + update(gain) + end;
+    expect(storyPreview(raw, true)).toBe('出发。');
+    expect(historyText(raw)).toBe('<recorder_output>' + body + end);
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe('');
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
+  it('自检提纲后的正文用外框标签收尾时，等完整后置区到齐再使用最外层边界', () => {
+    const prefix =
+      '<recorder_output><recorder_thinking>核对 <recorder_output>包含<recorder_thinking>、' +
+      '<recorder_body>(<tp>和<gametxt>)与<recorder_after_format>。' +
+      update(gain) +
+      '</recorder_thinking>';
+    const body = '<recorder_body><gametxt>守住苗圃</gametxt></recorder_output>';
+    const receipt = '<event_trigger name="巡查"/>';
+    const partial = prefix + body + '<recorder_after_format>' + receipt + update(gain);
+    expect(storyPreview(prefix + body, true)).toBe('');
+    expect(storyPreview(partial, true)).toBe('');
+    expect(() => settle(initial, partial, normalize)).toThrow('未闭合');
+    const raw = partial + '</recorder_after_format></recorder_output>';
+    expect(storyPreview(raw, true)).toBe('守住苗圃');
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe(receipt);
+    expect(settle(initial, raw, normalize)).toMatchObject({
+      text: '守住苗圃',
+      operations: [{ op: 'delta', path: '/主角/金钱', value: 1 }],
+      stat: { 主角: { 金钱: 11 } },
+    });
+    expect(() => settle(initial, raw.replace('</gametxt>', ''), normalize)).toThrow();
+    expect(() => settle(initial, raw.replace('</recorder_after_format>', ''), normalize)).toThrow();
+  });
+  it('无引号提纲必须等到外框闭合，不能把嵌套示例当作已经收完的回复', () => {
+    const prefix =
+      '<recorder_output><recorder_thinking><recorder_thinking>看 <recorder_body> 示例</recorder_thinking>';
+    const sample =
+      '<recorder_body><gametxt>样例</gametxt></recorder_body>' +
+      update(gain) +
+      '<event_trigger name="样例"/>';
+    const partial = prefix + sample;
+    const validate = vi.fn(normalize);
+    expect(() => settle(initial, partial, validate)).toThrow('未闭合');
+    expect(validate).not.toHaveBeenCalled();
+    expect(floorResponseMetadata(partial, 'event_trigger')).toBe('');
+    for (let i = prefix.length; i <= partial.length; i++)
+      expect(storyPreview(partial.slice(0, i), true)).toBe('');
+    const raw =
+      partial +
+      '</recorder_thinking><recorder_body><gametxt>出发</gametxt></recorder_body>' +
+      update(gain) +
+      '</recorder_output>';
+    expect(storyPreview(raw, true)).toBe('出发');
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe('');
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
+  it.each(['正文', '补丁'])('自检内孤立反引号不借用实际%s里的反引号', (where) => {
+    const body = where === '正文' ? '核对 `field`' : '出发';
+    const race = where === '补丁' ? '甲`乙' : '人类';
+    const patch = block(JSON.stringify([{ op: 'replace', path: '/主角/种族', value: race }]));
+    const raw =
+      '<recorder_output><recorder_thinking>字符 `</recorder_thinking>' +
+      '<recorder_body><gametxt>' +
+      body +
+      '</gametxt></recorder_body>' +
+      update(patch) +
+      '</recorder_output>';
+    expect(storyPreview(raw, true)).toBe(body);
+    expect(settle(initial, raw, normalize)).toMatchObject({
+      text: body,
+      stat: { 主角: { 种族: race } },
+    });
+  });
+  it('自带闭标签的提纲仍按嵌套处理，后续自检不能泄露或参与结算', () => {
+    const outline =
+      '<recorder_output><recorder_thinking><recorder_body><tp><gametxt><recorder_after_format>';
+    const receipt = '<event_trigger name="示例"/>';
+    const hidden =
+      '<recorder_thinking>' + outline + '</recorder_thinking>内部' + receipt + update(gain);
+    const body = '<recorder_body><gametxt>真实</gametxt></recorder_body>';
+    const raw = hidden + '</recorder_thinking>' + body + update(gain);
+    expect(discussionText(hidden)).toBe('');
+    expect(historyText(raw)).toBe(body);
+    expect(floorResponseMetadata(raw, 'event_trigger')).toBe('');
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
+  it('自检内缺失真实闭标签时，单独成行的嵌套区不能借用正文作为外层边界', () => {
+    const nested = '<recorder_thinking>检查\n<recorder_thinking>\n内部\n</recorder_thinking>';
+    const raw = nested + '<recorder_body><gametxt>示例</gametxt></recorder_body>' + update(gain);
+    expect(storyPreview(raw, true)).toBe('');
+    expect(() => settle(initial, raw, normalize)).toThrow('未闭合');
+  });
+  it('示例里的闭标签不会提前结束自检区，真实嵌套仍逐层闭合', () => {
+    const fake = '<gametxt>示例</gametxt>' + update(gain) + '<event_trigger name="示例"/>';
+    const hidden =
+      '<recorder_thinking>`</recorder_thinking>`' +
+      fake +
+      '<recorder_thinking>内层</recorder_thinking>' +
+      fake;
+    const end = '</recorder_thinking><gametxt>正文</gametxt>' + update(gain);
+    expect(storyPreview(hidden)).toBe('');
+    expect(discussionText(hidden + '</recorder_thinking>回答')).toBe('回答');
+    expect(floorResponseMetadata(hidden + end, 'event_trigger')).toBe('');
+    expect(() => settle(initial, hidden, normalize)).toThrow('未闭合');
+    expect(settle(initial, hidden + end, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
+  it('格式自检提纲缺少真实闭合时，不能执行提纲里的示例回复', () => {
+    const outline =
+      '<recorder_thinking><recorder_output><recorder_thinking><recorder_body><tp><gametxt><recorder_after_format>';
+    const fake = '<gametxt>示例</gametxt>' + update(gain);
+    const validate = vi.fn(normalize);
+    expect(storyPreview(outline + fake, true)).toBe('');
+    expect(() => settle(initial, outline + fake, validate)).toThrow('未闭合');
+    expect(validate).not.toHaveBeenCalled();
+    const nested =
+      '<recorder_thinking><recorder_output><recorder_thinking><recorder_body>' +
+      fake +
+      '</recorder_body></recorder_thinking>';
+    expect(() => settle(initial, nested + fake, validate)).toThrow('未闭合');
+  });
+  it('代码片段和变量分析里的孤立反引号不会跨区吞掉独立更新', () => {
+    for (const sample of [
+      '<code>字符 `</code>',
+      '<pre>字符 `</pre>',
+      '<Analysis>字符 `</Analysis>',
+    ]) {
+      const part = update(sample + gain);
+      expect(historyText('出发。' + part)).toBe('出发。');
+      expect(settle(initial, '出发。' + part + part, normalize).stat).toHaveProperty(
+        '主角.金钱',
+        12,
+      );
+      expect(
+        settle(initial, '出发。' + sample + update(gain) + sample + update(gain), normalize).stat,
+      ).toHaveProperty('主角.金钱', 12);
+    }
+  });
+  it('自检内的反引号跨过两个区块时不能静默丢弃中间的更新', () => {
+    const thought = '<recorder_thinking>字符 `</recorder_thinking>';
+    const raw = '出发。' + thought + update(gain) + thought + update(gain);
+    const validate = vi.fn(normalize);
+    expect(() => settle(initial, raw, validate)).toThrow('跨越');
+    expect(validate).not.toHaveBeenCalled();
+    expect(storyPreview(raw)).toBe('出发。');
+  });
+  it.each([
+    ['<!--', '-->'],
+    ['`', '`'],
+    ['```', '```'],
+  ])('流式自检示例 %s 中的伪闭合不能提前生效', (start, end) => {
+    const prefix = '<think>' + start + '</think><gametxt>样例</gametxt>' + update(gain) + end;
+    for (let i = 1; i <= prefix.length; i++)
+      expect(storyPreview(prefix.slice(0, i), true)).toBe('');
+    expect(() => settle(initial, prefix, normalize)).toThrow();
+    const raw = prefix + '</think><gametxt>出发</gametxt>' + update(gain);
+    expect(storyPreview(raw, true)).toBe('出发');
+    expect(settle(initial, raw, normalize).stat).toHaveProperty('主角.金钱', 11);
+  });
   it('不从正文、示例区或补丁字符串里截取伪装的边界', () => {
     const marker = '</think><gametxt>示例</gametxt>';
     for (const raw of [
