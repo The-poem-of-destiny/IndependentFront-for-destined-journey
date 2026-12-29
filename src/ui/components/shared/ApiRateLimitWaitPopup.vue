@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { subscribeApiRpmWaits } from '@engine/api/api-rpm-limiter';
 import type { ApiRpmWaitItem } from '@engine/types/types';
 import { useUIStore } from '../../stores/ui-store';
@@ -12,11 +12,20 @@ const waits = ref<ApiRpmWaitItem[]>([]);
 const resuming = ref<ApiRpmWaitItem[]>([]);
 const now = ref(Date.now());
 let unsubscribe: (() => void) | undefined;
-let clock: ReturnType<typeof setInterval> | undefined;
 let resumeNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 
-const visible = computed(() => waits.value.length > 0 || resuming.value.length > 0);
+const waiting = computed(() => waits.value.length > 0);
+const visible = computed(() => waiting.value || resuming.value.length > 0);
 const displayedRows = computed(() => [...waits.value, ...resuming.value]);
+
+// 只在真正排队时刷新秒数。排空或卸载都会执行清理，恢复提示只需自己的一次性计时器。
+watch(waiting, (active, _, onCleanup) => {
+  if (!active) return;
+  const clock = setInterval(() => {
+    now.value = Date.now();
+  }, 1000);
+  onCleanup(() => clearInterval(clock));
+});
 
 function countdown(resumeAt: number): string {
   const seconds = Math.max(0, Math.ceil((resumeAt - now.value) / 1000));
@@ -49,14 +58,10 @@ onMounted(() => {
     waits.value = snapshot.waits;
     now.value = Date.now();
   });
-  clock = setInterval(() => {
-    now.value = Date.now();
-  }, 1000);
 });
 
 onBeforeUnmount(() => {
   unsubscribe?.();
-  if (clock !== undefined) clearInterval(clock);
   if (resumeNoticeTimer !== undefined) clearTimeout(resumeNoticeTimer);
 });
 </script>

@@ -33,6 +33,7 @@ afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
   document.body.innerHTML = '';
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -46,7 +47,10 @@ describe('ApiRateLimitWaitPopup', () => {
     const credentialId = await credentialIdFor(credential);
     replaceApiRpmPolicies([{ credentialId, rpmLimit: 1, updatedAt: Date.now() }]);
 
+    const startClock = vi.spyOn(globalThis, 'setInterval');
+    const stopClock = vi.spyOn(globalThis, 'clearInterval');
     wrapper = mount(ApiRateLimitWaitPopup, { attachTo: document.body });
+    expect(startClock).not.toHaveBeenCalled();
     await scheduleApiRequest(credential, undefined, async () => 'first');
     const waitVisible = new Promise<void>((resolve) => {
       const unsubscribe = subscribeApiRpmWaits((snapshot) => {
@@ -63,6 +67,10 @@ describe('ApiRateLimitWaitPopup', () => {
     expect(document.body.textContent).toContain('剧情 API');
     expect(document.body.textContent).toContain('1 RPM · 1 个请求正在等待');
     expect(document.body.textContent).toContain('01:00');
+    expect(startClock).toHaveBeenCalledTimes(1);
+    const clock = startClock.mock.results[0].value;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(document.body.textContent).toContain('00:59');
 
     (document.querySelector('.rpm-popup-footer button') as HTMLButtonElement).click();
     await flushPromises();
@@ -72,9 +80,10 @@ describe('ApiRateLimitWaitPopup', () => {
     expect(ui.currentView).toBe('settings');
     expect(ui.requestedSettingsSection).toBe('api');
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(59_000);
     await expect(queued).resolves.toBe('second');
     await flushPromises();
+    expect(stopClock).toHaveBeenCalledWith(clock);
     expect(document.body.textContent).toContain('正在继续…');
     expect(document.querySelector('.rpm-popup')).not.toBeNull();
 
