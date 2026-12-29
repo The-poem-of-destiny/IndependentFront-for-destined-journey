@@ -35,6 +35,7 @@ describe('原卡登场卡', () => {
     expect(wrapper.attributes('style')).toContain('--race: #A9DBC3');
     expect(wrapper.attributes('style')).toContain('--tier: #B7D9E8');
     expect(wrapper.get('.quote').text()).toBe('档案台词');
+    expect(wrapper.get('.text-only .level-badge').text()).toContain('16');
     expect(wrapper.get('.ill-level').text()).toContain('第四层级');
     expect(wrapper.findAll('.ill-flags b').map((b) => b.text())).toEqual([
       '12',
@@ -54,17 +55,18 @@ describe('原卡登场卡', () => {
       },
     });
     expect(wrapper.attributes('style')).not.toMatch(/url|invalid/);
-    expect(wrapper.find('.portrait-initials').exists()).toBe(true);
+    expect(wrapper.get('.portrait-initials').text()).toBe('无');
     expect(wrapper.find('.ill-stat, .ill-line, .ill-level').exists()).toBe(false);
   });
-  it('立绘失效后显示署名；新的本地视频到达时可恢复', async () => {
+  it('立绘失效后显示居中等级徽章，新的本地视频到达时可恢复', async () => {
     const wrapper = mount(TurnCharacterEntrance, { props: { card, portraitUrl: 'blob:portrait' } });
     expect(wrapper.get('img').attributes('src')).toBe('blob:portrait');
     await wrapper.get('img').trigger('error');
     expect(wrapper.emitted('portrait-error')).toHaveLength(1);
-    expect(wrapper.find('.portrait-initials').exists()).toBe(true);
+    expect(wrapper.get('.text-only .level-badge').text()).toContain('16');
     await wrapper.setProps({ portraitUrl: 'blob:video', portraitIsVideo: true });
     expect(wrapper.get('video').attributes('src')).toBe('blob:video');
+    expect(wrapper.find('.text-only, .level-badge').exists()).toBe(false);
   });
   it('五个快捷入口与立绘只发查看事件，台词可用 Esc 收起，不向聊天流冒泡推进', async () => {
     const host = document.createElement('div');

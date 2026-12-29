@@ -22,7 +22,7 @@ import ChatFlow from '../../../../src/ui/components/game/ChatFlow.vue';
 import BeautifiedNarrative from '../../../../src/ui/components/game/BeautifiedNarrative.vue';
 import { useSettingsStore } from '../../../../src/ui/stores/settings-store';
 import { useBeautifierStore } from '@ui/stores/beautifier-store';
-import { useFxEnabled } from '../../../../src/ui/lib/fx-gate';
+import { syncFxGate, useFxEnabled } from '../../../../src/ui/lib/fx-gate';
 import type { TimelineRestoreResult } from '../../../../src/ui/stores/game-store';
 
 enableAutoUnmount(afterEach);
@@ -1281,6 +1281,55 @@ describe('ChatFlow 原卡会话', () => {
       expect(stage.text()).toContain('右');
     }
   });
+
+  it.for([false, true])(
+    '普通模式在角色面板收齐时登场一次，全文可读（流式 %s）',
+    async (stream, { onTestFinished }) => {
+      syncFxGate(true);
+      onTestFinished(() => {
+        syncFxGate(false);
+      });
+      useSettingsStore().settings.beautifierEnabled = false;
+      const turn = { ...session(), interactiveProgression: false, canCancel: true };
+      const wrapper = mount(ChatFlow, { props: { turn } });
+      expect(wrapper.get('[data-floor="1"] .turn-character-entrance').classes()).not.toContain(
+        'is-drawing',
+      );
+      await wrapper.setProps({ isGenerating: true });
+      const before =
+        '门开了。<!-- charSheet: 计算 --><char_info>\n姓名: 来者\n等级: 16\n技能:\n  - 名称: 镜步\n    消耗: 动作: 150MP\n';
+      const text = before + '</char_info>她收起伞。';
+      if (stream) {
+        await wrapper.setProps({ streamingText: before });
+        expect(wrapper.get('.streaming-content').text()).toBe('门开了。');
+        await wrapper.setProps({ streamingText: text });
+        expect(
+          wrapper.get('.streaming-content .turn-character-entrance.is-drawing .ill-name').text(),
+        ).toBe('来者');
+      }
+      const story = {
+        ...turn.history[1],
+        id: 'arrival',
+        kind: 'story' as const,
+        data: { ...turn.history[1].data, text },
+      };
+      await wrapper.setProps({
+        turn: { ...turn, history: [...turn.history, story] },
+        streamingText: '',
+        isGenerating: false,
+      });
+      const row = wrapper.get('[data-floor="2"]');
+      expect(row.findAll('.turn-character-entrance')).toHaveLength(1);
+      expect(row.get('.turn-character-entrance').classes().includes('is-drawing')).toBe(!stream);
+      expect(row.text()).toMatch(/门开了。.*来者.*她收起伞。/);
+      expect(row.text()).not.toMatch(/计算|消耗|char_info/);
+      expect(wrapper.find('.staged-narrative, .stage-bar').exists()).toBe(false);
+      await row.get('[data-show="skills"]').trigger('click');
+      await flushPromises();
+      expect(document.body.querySelector('.viewer-scroll')?.textContent).toContain('镜步');
+      wrapper.unmount();
+    },
+  );
 
   it('角色卡只跟随 char_info，打开技能不推进，草稿交接后保留已读位置和资料', async () => {
     const turn = {

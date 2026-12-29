@@ -7,7 +7,6 @@ import { tierVar } from '../../lib/quality-colors';
 import { useFxEnabled } from '../../lib/fx-gate';
 import { ownModalFocus } from '../../lib/modal-focus';
 import { useNsfwText } from '../../composables/useNsfwText';
-import { initialsOf } from '../../utils/name-color';
 import CharacterPortrait from '../shared/CharacterPortrait.vue';
 
 const props = defineProps<{
@@ -66,6 +65,7 @@ const palette = computed(() => ({
   ),
 }));
 const failed = ref(false);
+const hasPortrait = computed(() => !!props.portraitUrl && !failed.value);
 watch(
   () => props.portraitUrl,
   () => {
@@ -135,17 +135,26 @@ const flecks = Array.from({ length: 31 }, (_, j) => {
     :style="palette"
     @contextmenu.stop
   >
-    <figure class="ill-shell" :aria-label="card.name + '登场'">
+    <figure
+      class="ill-shell"
+      :class="{ 'text-only': !hasPortrait }"
+      :aria-label="card.name + '登场'"
+    >
       <div class="entrance-portrait" @error.capture="mediaError">
         <CharacterPortrait
-          v-if="portraitUrl && !failed"
+          v-if="hasPortrait"
           :name="card.name"
           :src="portraitUrl"
           :video="portraitIsVideo"
           :framing="framing"
           fill
         />
-        <span v-else class="portrait-initials" aria-hidden="true">{{ initialsOf(card.name) }}</span>
+        <span v-else-if="card.level != null" class="level-badge">
+          <small>LV.</small>{{ card.level }}
+        </span>
+        <span v-else class="portrait-initials" aria-hidden="true">{{
+          Array.from(card.name)[0]
+        }}</span>
         <template v-if="drawing">
           <i class="glint" aria-hidden="true"></i>
           <i
@@ -172,9 +181,9 @@ const flecks = Array.from({ length: 31 }, (_, j) => {
               ><i v-if="i" aria-hidden="true">◆</i>{{ label }}</template
             >
           </div>
-          <div v-if="card.level != null || tierText" class="ill-level">
-            <span v-if="card.level != null">LV. {{ card.level }}</span>
-            <i v-if="card.level != null && tierText" aria-hidden="true">✦</i>
+          <div v-if="(hasPortrait && card.level != null) || tierText" class="ill-level">
+            <span v-if="hasPortrait && card.level != null">LV. {{ card.level }}</span>
+            <i v-if="hasPortrait && card.level != null && tierText" aria-hidden="true">✦</i>
             <span v-if="tierText">{{ tierText }}</span>
           </div>
         </div>
@@ -295,7 +304,6 @@ button:focus-visible {
   );
 }
 .entrance-portrait :deep(.character-portrait),
-.portrait-initials,
 .open-profile,
 .glint,
 .entrance-portrait::after {
@@ -315,12 +323,6 @@ button:focus-visible {
 .open-profile {
   width: 100%;
   z-index: 1;
-}
-.portrait-initials {
-  display: grid;
-  place-items: center;
-  font: 700 12cqw/1 var(--theme-font-title);
-  color: color-mix(in srgb, var(--tier) 62%, var(--theme-text-primary));
 }
 .ill-right {
   flex: 1;
@@ -676,11 +678,6 @@ button:focus-visible {
     font-size: 0.8125rem;
     min-height: 2.25rem;
   }
-  .portrait-initials {
-    align-items: start;
-    padding-top: 20cqw;
-    font-size: 20cqw;
-  }
 }
 @container (max-width:325px) {
   .ill-sub {
@@ -692,6 +689,53 @@ button:focus-visible {
   .ill-nav button {
     font-size: 0.75rem;
   }
+}
+/* 无立绘时沿用原卡的居中人物面板，窄屏也保留五维与资源。 */
+.ill-shell.text-only {
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 32rem);
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: auto;
+  padding: var(--theme-spacing-lg) var(--theme-spacing-md) var(--theme-spacing-sm);
+  gap: var(--theme-spacing-sm);
+  background: radial-gradient(ellipse at 50% 0%, var(--lite), transparent 68%), var(--paper);
+}
+.text-only .entrance-portrait {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--tier-ink);
+  font: 700 1.375rem/1 var(--theme-font-title);
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  border: 1px solid var(--tier);
+  box-shadow: 0 0 0 3px var(--lite);
+}
+.text-only .entrance-portrait::after {
+  content: none;
+}
+.level-badge small {
+  display: block;
+  font-size: 0.625rem;
+  letter-spacing: 0.1em;
+}
+.text-only .ill-right {
+  position: static;
+  background: none;
+  padding: 0;
+  width: 100%;
+  gap: var(--theme-spacing-md);
+}
+.text-only .ill-stat {
+  display: block;
+}
+.text-only .ill-name,
+.text-only .ill-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
 }
 /* C 版登场。遮片、立绘和高光各自动，避免覆盖素材本身的取景变换。 */
 .is-drawing .ill-shell {

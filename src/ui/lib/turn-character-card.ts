@@ -58,7 +58,7 @@ function tierOf(value: unknown) {
   return TIER_CONFIGS.find((t) => t.tier === number || t.name === label);
 }
 
-/** 输出规范有两处并非严格 YAML：中文冒号和连续的「[标签][标签]」。不改写 | 内文。 */
+/** 兼容原卡的中文冒号、连续标签和技能写法。不改写 | 内文。 */
 function prepare(source: string) {
   let blockIndent = -1;
   return source.replace(/^([ \t]*)(.*)$/gm, (line: string, indent: string, rest: string) => {
@@ -68,6 +68,14 @@ function prepare(source: string) {
     if (!field) return line;
     const [, dash, key, value] = field;
     if (/^[|>][-+]?$/.test(value)) blockIndent = indent.length + (dash?.length ?? 0);
+    // 「消耗: 攻击: 150SP」的第二个冒号属于说明文字，带方括号时也不是 YAML 映射。
+    if (key === '消耗' && /^\[?(?:攻击(?:\/动作)?|动作)\s*[:：]/.test(value)) {
+      return indent + (dash ?? '') + key + ': ' + JSON.stringify(value);
+    }
+    // 模型偶尔在清单标题后保留括注，下面的条目仍按列表读取。
+    if (!dash && /^(技能|装备|道具)$/.test(key) && /^[（(].*[)）]$/.test(value)) {
+      return indent + key + ':';
+    }
     const tags = key === '标签' && /^\[[^\]]*\](?:\s*\[[^\]]*\])*$/.test(value);
     return (
       indent +

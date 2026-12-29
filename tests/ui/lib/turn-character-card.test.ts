@@ -117,6 +117,23 @@ describe('原卡 char_info 的只读投影', () => {
     });
   });
 
+  it.each(['攻击: 500MP与SP', '动作: 150MP', '攻击/动作: 30 MP', '[攻击: 15MP]'])(
+    '原卡消耗「%s」按整行文字读取，技能清单前的括注不影响登场',
+    (cost) => {
+      const source = [
+        '姓名: 霜月',
+        '技能: (保留原有技能，新增要素)',
+        '  - 名称: 镜步',
+        '    消耗: ' + cost,
+        '    效果: |',
+        '      消耗: 动作: 10 MP',
+      ].join('\n');
+      expect(parseTurnCharacterCard(source)?.skills).toMatchObject([
+        { name: '镜步', costText: cost, effects: { 消耗: '动作: 10 MP' } },
+      ]);
+    },
+  );
+
   it('中文冒号、名称别名、层级全称、顶层法则和映射式技能也能显示', () => {
     const card = parseTurnCharacterCard(`名字： 甲
 生命层级：第六层级/神话

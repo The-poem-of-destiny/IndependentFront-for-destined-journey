@@ -330,7 +330,8 @@ if (onceActive.value) {
       onceActive.value = false;
       onceTimer = null;
     },
-    props.stagedFloor
+    // 整楼登场也要留够扫光和粒子时间，不能在正文墨迹结束时提前收掉。
+    props.stagedFloor || (props.floor && parts.value.some((part) => part.kind === 'character'))
       ? RISE_MS + INK_ORDER_CAP * RISE_STAGGER_MS + CHARACTER_LEAD_MS + 120
       : REVEAL_MS + INK_ORDER_CAP * STAGGER_STEP_MS + 120,
   );
@@ -475,7 +476,7 @@ function paragraphs(text: string): string[] {
         v-if="part.kind === 'character'"
         :card="part.card"
         :message-id="messageId"
-        :animate="!!stagedFloor && effectiveReveal === 'once' && onceActive"
+        :animate="effectiveReveal === 'stream' || (effectiveReveal === 'once' && onceActive)"
       />
       <TurnNarrative v-else-if="part.kind === 'card'" :card="part" />
       <!-- `<action_info>` 行动面板：once 档交给面板自己的样式入场（不叠 fx-ink-block，两段动画会互相覆盖） -->
