@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils';
 import HomePage from '../../../../src/ui/components/home/HomePage.vue';
 import HomeOnboarding from '../../../../src/ui/components/home/HomeOnboarding.vue';
@@ -109,26 +109,24 @@ vi.mock('../../../../src/ui/stores/api-source-store', async () => {
   const store = reactive(mocks.apiSources);
   return { useApiSourceStore: () => store };
 });
-vi.mock('@engine/index', () => ({ VERSION: 'test' }));
 vi.mock('@engine/persistence/database', () => mocks.database);
 vi.mock('../../../../src/ui/branding-defaults', async () => {
   const { ref } = await import('vue');
+  const branding = ref({
+    titleLines: ['测试标题'],
+    tagline: '',
+    subtitles: [] as string[],
+    credits: '',
+    worldSummary: { title: '', lines: [] },
+  });
   return {
-    useBranding: () => ({
-      branding: ref({
-        titleLines: ['测试标题'],
-        tagline: '',
-        subtitles: [],
-        credits: '',
-        worldSummary: { title: '', lines: [] },
-      }),
-    }),
+    useBranding: () => ({ branding }),
   };
 });
 
 let wrapper: VueWrapper | null = null;
 
-async function mountHome() {
+async function mountHome({ stubTransition = false } = {}) {
   wrapper = shallowMount(HomePage, {
     global: {
       stubs: {
@@ -145,7 +143,7 @@ async function mountHome() {
         AstralDriftBackdrop: true,
         ContentStatusBanner: true,
         Teleport: true,
-        Transition: false,
+        Transition: stubTransition,
       },
     },
   });
@@ -184,6 +182,31 @@ afterEach(() => {
   wrapper?.unmount();
   wrapper = null;
   document.body.classList.remove('home-entered');
+});
+
+it('页脚使用构建版本，零条和一条副标题不启动轮播，更新后重置索引', async () => {
+  const { useBranding } = await import('../../../../src/ui/branding-defaults');
+  const { branding } = useBranding();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const home = await mountHome({ stubTransition: true });
+    expect(home.get('.footer-version').text()).toBe('v' + __ENGINE_VERSION__);
+    expect(home.find('.quote-container').exists()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    branding.value.subtitles = ['甲', '乙'];
+    await nextTick();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(5000);
+    await nextTick();
+    expect(home.get('.flavor-quote').text()).toContain('乙');
+    branding.value.subtitles = ['丙'];
+    await nextTick();
+    expect(home.get('.flavor-quote').text()).toContain('丙');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    branding.value.subtitles = [];
+    vi.useRealTimers();
+  }
 });
 
 describe('HomePage 主存档按钮', () => {

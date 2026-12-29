@@ -19,6 +19,7 @@ import * as playtestClient from '@ui/lib/playtest-client';
 const mocks = vi.hoisted(() => ({
   dbName: '',
   confirm: vi.fn(async () => true),
+  closePreset: vi.fn(async () => true),
   generate: vi.fn<TurnSession['generate']>(),
   local: vi.fn<TurnSession['local']>(),
   client: vi.fn((_pool: unknown, endpointId: string) => ({ endpointId })),
@@ -108,6 +109,7 @@ function display(realModals = false) {
         ScenePanel: true,
         TurnPresetPanel: {
           props: ['saveId', 'turn'],
+          methods: { canClose: mocks.closePreset },
           template: `<button class="apply-default" @click="$emit('saved')">{{saveId || turn ? '应用到本档' : '应用为默认'}}</button>`,
         },
         TurnNarrative: { props: ['text'], template: '<span>{{ text }}</span>' },
@@ -196,6 +198,18 @@ it('缓存直出档沿用游戏页，进入设置仍保留模式', async () => {
     pendingDraft: false,
     contentId: 'test',
   });
+});
+
+it('预设助手载入当前存档后，拒绝丢弃修改时保持窗口打开', async () => {
+  await start();
+  await page.get('[data-tool="preset"]').trigger('click');
+  await vi.waitFor(() => expect(page.get('.apply-default').text()).toBe('应用到本档'));
+  mocks.closePreset.mockResolvedValueOnce(false);
+  await button('关闭').trigger('click');
+  expect(mocks.closePreset).toHaveBeenCalledOnce();
+  expect(page.find('.apply-default').exists()).toBe(true);
+  await button('关闭').trigger('click');
+  await vi.waitFor(() => expect(page.find('.apply-default').exists()).toBe(false));
 });
 
 it.each(['', 'second'])(

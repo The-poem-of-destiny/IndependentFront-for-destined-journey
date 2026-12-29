@@ -10,7 +10,6 @@ import TurnArchivePanel from '../../../src/ui/components/settings/TurnArchivePan
 import DataSection from '../../../src/ui/components/settings/DataSection.vue';
 import HomePage from '../../../src/ui/components/home/HomePage.vue';
 import PlaytestRatingBar from '../../../src/ui/components/home/PlaytestRatingBar.vue';
-import { rememberPlaytestLastSession } from '../../../src/ui/lib/use-turn-controls';
 import TurnComposer from '../../../src/ui/components/game/TurnComposer.vue';
 import TurnDialogs from '../../../src/ui/components/game/TurnDialogs.vue';
 import { annotatePluginSave } from '../../../src/ui/lib/floor-plugin-saves';
@@ -34,6 +33,7 @@ import {
 import {
   playtestServerConfig,
   recordFloorTurnEnd,
+  rememberPlaytestLastSession,
   setPlaytestConsent,
 } from '../../../src/ui/lib/playtest-client';
 import { clearAllTurnPreferences } from '../../../src/ui/lib/turn-presets';

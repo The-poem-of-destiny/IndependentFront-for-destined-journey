@@ -3,10 +3,10 @@ import { computed, onMounted, ref } from 'vue';
 import type { PlaytestReport } from '@engine/types/types-playtest';
 import {
   activePlaytestSurvey,
+  getPlaytestLastSession,
   claimPlaytestRatingPrompt,
   submitPlaytestReport,
 } from '../../lib/playtest-client';
-import { getPlaytestLastSession } from '../../lib/use-turn-controls';
 import { useUIStore } from '../../stores/ui-store';
 import AppButton from '../shared/AppButton.vue';
 import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';

@@ -4,16 +4,18 @@ import { confirmDialog } from '@ui/lib/confirm-dialog';
 import { useFloorRecord, useFloorUI } from '@ui/lib/floor-ui';
 import { recordPlayerAction } from '@ui/lib/playtest-client';
 import type { TurnControls } from '@ui/lib/use-turn-controls';
+import { useLazyPanel } from '@ui/lib/view-loader';
 import { useUIStore } from '@ui/stores/ui-store';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
-import SaveManager from '../shared/SaveManager.vue';
+import PanelLoadState from '../shared/PanelLoadState.vue';
+import SaveManagerHost from '../shared/SaveManagerHost.vue';
 import TurnInspector from './TurnInspector.vue';
 import TurnJournal from './TurnJournal.vue';
 import TurnActions from './TurnActions.vue';
 import TurnBranches from './TurnBranches.vue';
-import TurnPresetPanel from '../settings/TurnPresetPanel.vue';
+import type TurnPresetPanel from '../settings/TurnPresetPanel.vue';
 
 const props = defineProps<{ session: TurnControls }>();
 const ui = useUIStore();
@@ -65,6 +67,13 @@ const {
   switchFloor,
 } = props.session;
 const assistant = ref<InstanceType<typeof TurnPresetPanel>>();
+const {
+  component: presetPanel,
+  failed: presetFailed,
+  retry: retryPreset,
+} = useLazyPanel(() => (ready.value && panel.value === 'preset' ? 'preset' : null), {
+  preset: () => import('../settings/TurnPresetPanel.vue'),
+});
 async function closeAssistant() {
   if (!assistant.value || (await assistant.value.canClose())) panel.value = undefined;
 }
@@ -188,7 +197,9 @@ const tool = computed(() => {
     size="lg"
     @update:open="!$event && closeAssistant()"
   >
-    <TurnPresetPanel
+    <component
+      :is="presetPanel"
+      v-if="presetPanel"
       ref="assistant"
       :save-id="active.saveId"
       :current-model="currentModel"
@@ -205,6 +216,7 @@ const tool = computed(() => {
       "
       :disabled="busy"
     />
+    <PanelLoadState v-else label="预设助手" :failed="presetFailed" @retry="retryPreset" />
   </AppModal>
   <AppModal
     v-if="ready && panel === 'journal'"
@@ -236,7 +248,7 @@ const tool = computed(() => {
     />
     <p v-if="error" role="alert">{{ filter(error) }}</p>
   </AppModal>
-  <SaveManager v-if="library" :turn="session" @close-turn="closeLibrary" />
+  <SaveManagerHost :open="library" :turn="session" @close="closeLibrary" />
   <AppModal
     :open="savedEdit !== undefined"
     title="编辑回复"

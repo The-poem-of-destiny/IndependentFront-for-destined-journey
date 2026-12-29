@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, proxyRefs, ref, watch } from 'vue';
-import { rememberPlaytestLastSession, useTurnControls } from '../../lib/use-turn-controls';
+import { rememberPlaytestLastSession } from '../../lib/playtest-client';
+import { useTurnControls } from '../../lib/use-turn-controls';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { row } from '@engine/turn/actions/shared';
 import TurnDialogs from './TurnDialogs.vue';

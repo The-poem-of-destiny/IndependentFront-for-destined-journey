@@ -4,7 +4,7 @@
  * 闸门判据（设置开 且 不减动效）由 `tests/ui/lib/fx-gate.test.ts` 钉住；「谁在什么时候调 syncFxGate」
  * 是**接线**问题，只有挂上 App 才证明得了：
  * - 设置 `visualEffects` 与应用内 `reducedMotion` 变化时 `<html data-fx>` 跟着开 / 关，FxLayer 跟着挂 / 卸；
- * - 减动效 watch 排在闸门 watch 之前（同一拍里同时改两项也不会用上一拍的减动效状态开闸）；
+ * - 同一侦听器先同步减动效再更新闸门，同时改两项也不会用上一拍的状态开闸；
  * - 系统 `prefers-reduced-motion` 不经过设置，靠 matchMedia 的 change 监听重算；
  * - 卸载时摘掉监听并关闸。
  *
@@ -34,7 +34,12 @@ vi.mock('../../src/ui/stores/settings-store', async () => {
   return { useSettingsStore: () => store };
 });
 vi.mock('../../src/ui/stores/ui-store', () => ({
-  useUIStore: () => ({ currentView: 'home', activeSaveId: null, toast: vi.fn() }),
+  useUIStore: () => ({
+    currentView: 'home',
+    activeSaveId: null,
+    saveManagerOpen: false,
+    toast: vi.fn(),
+  }),
 }));
 vi.mock('../../src/ui/stores/audio-store', () => ({
   useAudioStore: () => ({ init: () => Promise.resolve(), playByScene: () => Promise.resolve() }),
@@ -54,7 +59,8 @@ vi.mock('../../src/ui/lib/content-startup-chain', () => ({
   runContentStartupChain: () => Promise.resolve(),
 }));
 vi.mock('../../src/ui/lib/view-audio', () => ({ queryForView: () => null }));
-vi.mock('../../src/ui/lib/view-loader', () => ({
+vi.mock('../../src/ui/lib/view-loader', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/ui/lib/view-loader')>()),
   createViewRegistry: () => ({
     ensure: () => Promise.resolve(),
     prefetch: () => () => {},
@@ -173,7 +179,7 @@ describe('App 特效闸门 — 应用内设置', () => {
     expect(hasFxLayer()).toBe(true);
   });
 
-  it('启动时就开着减动效：首拍即关闸（减动效 watch 先于闸门 watch）', () => {
+  it('启动时就开着减动效，首拍即关闸', () => {
     settings().reducedMotion = true;
     mountApp();
     expect(gate()).toBeNull();

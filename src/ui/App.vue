@@ -16,10 +16,10 @@ import { createViewRegistry } from './lib/view-loader';
 import { initPlaytest } from './lib/playtest-client';
 import { turnCardEnabled } from './lib/turn-route';
 import ViewLoading from './components/shared/ViewLoading.vue';
+import SaveManagerHost from './components/shared/SaveManagerHost.vue';
 import ToastContainer from './components/shared/ToastContainer.vue';
 import ConfirmDialogHost from './components/shared/ConfirmDialogHost.vue';
 import ApiRateLimitWaitPopup from './components/shared/ApiRateLimitWaitPopup.vue';
-import SaveManager from './components/shared/SaveManager.vue';
 import FxLayer from './components/fx/FxLayer.vue';
 
 const ui = useUIStore();
@@ -75,28 +75,7 @@ void beautifier.init().catch(() => {
   /* 同上：不该拦住应用启动 */
 });
 
-// ═══ 减少动态效果（应用内开关）═══════════════════════════
-//
-// 把 `settings.reducedMotion` 同步到 `<html data-reduced-motion>`，CSS 据此关掉全站
-// 动画（themes/variables.css）。`immediate` 是必须的：设置从 localStorage 水合回来
-// 时不会触发变更回调，少了它，开着这个选项的用户重启后会先看到一轮完整动画。
-//
-// 系统的 `prefers-reduced-motion` 由 CSS 那条媒体查询独立负责，与本开关是或的关系
-// —— 所以这里只写 true/false，不去读系统偏好。
-watch(
-  () => settings.settings.reducedMotion,
-  (enabled) => applyReducedMotion(Boolean(enabled)),
-  { immediate: true },
-);
-
-// ═══ 界面特效闸门 ═══════════════════════════════════════
-//
-// `<html data-fx="on">` = 设置 `visualEffects` 开 **且** 不处于减动效（系统偏好 ∪ 应用内开关）。
-// 判定与写入唯一在 lib/fx-gate.ts。🔴 本 watch 必须声明在上面那个减动效 watch **之后**：
-// 同为 pre 刷新的 watch 按创建顺序执行，syncFxGate 读的是刚写好的 `data-reduced-motion`。
-// `immediate` 的理由同上（水合不触发回调）。系统偏好不经过 settings，单独听 matchMedia。
-// 📌 只靠声明顺序不够：同一拍里两项都变时，队列按**触发**顺序排 —— 先改 visualEffects 会让本
-// watch 排在减动效 watch 前面、读到上一拍的属性。所以这里先把减动效写一遍（幂等）再开关闸。
+// 同步减动效与特效开关。首屏和同一拍修改两项时，都要先写 DOM 再计算特效闸门。
 const fxEnabled = useFxEnabled();
 watch(
   () => [settings.settings.visualEffects, settings.settings.reducedMotion] as const,
@@ -170,12 +149,12 @@ watch(
 // ViewLoading，载好后换成真页面 —— 这是 Transition 看得见的一次子节点变化，所以
 // 每次进入页面都有入场动画，也不再有「旧页淡出后一整段纯黑」。
 // 不用 defineAsyncComponent 的原因见 view-loader.ts 文件头。
+const loadGamePage = () => import('./components/game/GamePage.vue');
 const views = createViewRegistry<AppView>({
   home: () => import('./components/home/HomePage.vue'),
   create: () => import('./components/create/CreatePage.vue'),
-  game: () => import('./components/game/GamePage.vue'),
-  // 两个路由只区分存档来源，页面与输入、导航共用。
-  turn: () => import('./components/game/GamePage.vue'),
+  game: loadGamePage,
+  turn: loadGamePage,
   settings: () => import('./components/settings/SettingsPage.vue'),
   extensions: () => import('./components/workshop/ExtensionManagementPage.vue'),
   workshop: () => import('./components/workshop/WorkshopPage.vue'),
@@ -224,7 +203,12 @@ const viewProps = computed(() =>
     <transition name="view" mode="out-in">
       <component :is="viewComponent" :key="viewKey" v-bind="viewProps" />
     </transition>
-    <SaveManager v-if="!turnCardEnabled && ui.currentView !== 'turn'" />
+    <!-- 两种楼层入口都由游戏页的 TurnDialogs 管理存档。 -->
+    <SaveManagerHost
+      v-if="!turnCardEnabled && ui.currentView !== 'turn'"
+      :open="ui.saveManagerOpen"
+      @close="ui.closeSaveManager()"
+    />
     <ToastContainer />
     <ConfirmDialogHost />
     <ApiRateLimitWaitPopup />

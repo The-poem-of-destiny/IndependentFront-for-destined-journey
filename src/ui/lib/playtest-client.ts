@@ -65,6 +65,26 @@ import {
   PackApiError,
 } from './discord-auth-client';
 
+interface PlaytestLastSession {
+  saveId: string | null;
+  turn?: number;
+}
+
+const lastPlayedSession = shallowRef<PlaytestLastSession | null>(null);
+
+/** 记录本次会话最近游玩存档与回合号，供回到首页弹出评价/问卷时关联同存档最近事件（PT-08）。 */
+export function rememberPlaytestLastSession(info: PlaytestLastSession): void {
+  if (!info.saveId) return;
+  lastPlayedSession.value = {
+    saveId: info.saveId,
+    ...(info.turn !== undefined ? { turn: info.turn } : {}),
+  };
+}
+
+export function getPlaytestLastSession(): PlaytestLastSession | null {
+  return lastPlayedSession.value;
+}
+
 export const PLAYTEST_CONSENT_KEY = 'poem_playtest_consent_v1';
 /** 「本局评价」上次出现的本地日期（`Date#toDateString`），同一天最多出现一次 */
 const RATING_DAY_KEY = 'poem_playtest_rating_day_v1';

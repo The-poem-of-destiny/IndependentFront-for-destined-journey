@@ -12,26 +12,6 @@ import { isWebPreviewLocked, notifyWebPreviewClosed } from './web-preview-lock';
 type Chat = { focusInput(): void; scrollToFloor(index: number): void };
 type TurnPanel = 'actions' | 'journal' | 'branches' | 'records' | 'preset';
 
-interface PlaytestLastSession {
-  saveId: string | null;
-  turn?: number;
-}
-
-const lastPlayedSession = ref<PlaytestLastSession | null>(null);
-
-/** 记录本次会话最近游玩存档与回合号，供回到首页弹出评价/问卷时关联同存档最近事件（PT-08）。 */
-export function rememberPlaytestLastSession(info: PlaytestLastSession): void {
-  if (!info.saveId) return;
-  lastPlayedSession.value = {
-    saveId: info.saveId,
-    ...(info.turn !== undefined ? { turn: info.turn } : {}),
-  };
-}
-
-export function getPlaytestLastSession(): PlaytestLastSession | null {
-  return lastPlayedSession.value;
-}
-
 /** 同一个游戏页只挂一种存档。楼层与聊天区直接对接，不把角色或消息复制进旧档。 */
 export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => void) {
   const ui = useUIStore();

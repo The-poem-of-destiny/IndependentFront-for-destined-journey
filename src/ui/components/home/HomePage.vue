@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent, watch } from 'vue';
 import { useGameStore } from '../../stores/game-store';
 import { useUIStore } from '../../stores/ui-store';
 import { useContentStore } from '../../stores/content-store';
@@ -11,7 +11,6 @@ import {
   type OnboardingStepId,
 } from '../../lib/onboarding';
 import HomeOnboarding from './HomeOnboarding.vue';
-import { VERSION } from '@engine/index';
 import { FloorStore } from '@engine/turn/floor-store';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
@@ -19,14 +18,17 @@ import AboutSection from '../settings/AboutSection.vue';
 import ContentStatusBanner from '../shared/ContentStatusBanner.vue';
 import PlaytestConsentCard from './PlaytestConsentCard.vue';
 import PlaytestRatingBar from './PlaytestRatingBar.vue';
-import { getPlaytestLastSession } from '../../lib/use-turn-controls';
 import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
 import AstralDriftBackdrop from './AstralDriftBackdrop.vue';
 import { useBranding } from '../../branding-defaults';
 import { findLatestSave } from './latest-save';
 import { isWebPreviewLocked, notifyWebPreviewClosed } from '../../lib/web-preview-lock';
 import { isStrictPackVerificationEnabled } from '../../lib/pack-policy';
-import { activePlaytestSurvey, hasSubmittedPlaytestSurvey } from '../../lib/playtest-client';
+import {
+  activePlaytestSurvey,
+  getPlaytestLastSession,
+  hasSubmittedPlaytestSurvey,
+} from '../../lib/playtest-client';
 import { getActivePackPayload } from '@engine/content/pack-runtime';
 import { turnCardEnabled, turnSource, TURN_LIST } from '../../lib/turn-route';
 
@@ -128,11 +130,24 @@ function onOnboardingDismiss() {
 // 未装包时是 branding-defaults 的中性值。这里**不留任何硬编码文案兜底** ——
 // 留一份就是第二套默认值，两处漂移之后没人说得清屏幕上那句是从哪来的。
 const { branding } = useBranding();
+// 与「关于」使用同一构建版本，首页无需为一段页脚文字载入引擎导出入口。
+const engineVersion = typeof __ENGINE_VERSION__ !== 'undefined' ? __ENGINE_VERSION__ : '未知';
 
 // === 风味文字循环 ===
 const quotes = computed(() => branding.value.subtitles);
 const currentQuote = ref(0);
-let quoteTimer: ReturnType<typeof setInterval> | null = null;
+watch(
+  () => quotes.value.length,
+  (count, _, onCleanup) => {
+    currentQuote.value = 0;
+    if (count < 2) return;
+    const timer = setInterval(() => {
+      currentQuote.value = (currentQuote.value + 1) % count;
+    }, 5000);
+    onCleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
 
 const aboutOpen = ref(false);
 const surveyOpen = ref(false);
@@ -159,17 +174,9 @@ onMounted(async () => {
       contentLoaded.value = true;
     });
   void ensureSavesLoaded();
-  // 风味文字循环。
-  // 🔴 取模前先挡住空数组：内容包可以显式给 `subtitles: []`（刻意关掉轮播），
-  //    `x % 0` 是 NaN，索引成 NaN 之后这一行永远渲染空白且再也回不来。
-  quoteTimer = setInterval(() => {
-    const n = quotes.value.length;
-    currentQuote.value = n > 0 ? (currentQuote.value + 1) % n : 0;
-  }, 5000);
 });
 
 onUnmounted(() => {
-  if (quoteTimer) clearInterval(quoteTimer);
   document.body.classList.remove('home-entered');
 });
 
@@ -422,7 +429,7 @@ async function startOrContinue() {
 
     <!-- 底部信息 -->
     <footer class="home-footer">
-      <span class="footer-version">v{{ VERSION }}</span>
+      <span class="footer-version">v{{ engineVersion }}</span>
       <span class="footer-dot" aria-hidden="true">·</span>
       <span class="footer-era">复兴纪元</span>
     </footer>
