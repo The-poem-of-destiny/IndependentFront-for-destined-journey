@@ -129,6 +129,36 @@ describe('runCombatSandbox', () => {
     expect(result.patches.some((p) => p.op === 'set_hp' && p.value === 150)).toBe(true);
   });
 
+  it('独立楼层仅返回本次战况，不继承旧会话、不修改输入、不产出结算补丁', async () => {
+    const state = makeState();
+    const result = await runCombatSandbox({
+      independent: true,
+      state,
+      saveCharacters: [makeChar()],
+      settlementExtras: { fpDelta: 5 },
+      protocolText: '本场协议',
+      transcript: [{ role: 'system', content: '旧对话' }],
+      client: {
+        async chatWithTools(request, execute) {
+          expect(request.messages[0].content).toContain('本场协议');
+          expect(request.messages[0].content).not.toContain('旧对话');
+          await execute('combat_update_unit', {
+            name: '艾莉丝',
+            ops: [{ op: 'dec', field: 'hp', value: 50 }],
+          });
+          await execute('combat_set_meta', { patch: { phase: 'ended', outcome: 'draw' } });
+          return {
+            output: '收手。',
+            continuationMessages: [{ role: 'tool', content: '内部结果' }],
+          };
+        },
+      },
+    });
+    expect(state.units.艾莉丝.hp).toBe(200);
+    expect(result.state.units.艾莉丝.hp).toBe(150);
+    expect(result).toMatchObject({ ended: true, transcript: [], patches: [], output: '收手。' });
+  });
+
   it('未终局 → 自动把玩家回合指派给存活我方、不产补丁', async () => {
     const state = makeState();
     const client = mockClient(async () => ({ output: '轮到你行动。' }));

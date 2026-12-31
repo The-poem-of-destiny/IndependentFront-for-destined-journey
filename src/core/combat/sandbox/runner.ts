@@ -6,12 +6,11 @@
  *
  * 🔴 单一步骤 = 一次 exchange：调用方拿返回的 `transcript` 与 `state`，等玩家输入后
  *    再喂回 `runCombatSandbox`。`runCombatSandboxLoop` 是给「预设一串玩家输入」的便捷壳。
- * 🔴 终局判据 = `state.meta.phase === 'ended'`（AI 用 combat_set_meta 写入）；此时
- *    Code 才把白名单字段转成 StatePatch 写回（见 settlement.ts）。
+ * 终局判据为 `state.meta.phase === 'ended'`。旧流程返回 StatePatch，独立楼层模式只交还
+ * 本次战况副本和可见文字，统一由后续主叙事更新变量。
  */
 
-import type { StatePatch } from '../../types/types';
-import type { CharacterState } from '../../types/types';
+import type { CharacterState, StatePatch, ToolDefinition } from '../../types/types';
 import { createCombatToolBinding } from './tools';
 import {
   buildCombatSettlementPatches,
@@ -39,8 +38,8 @@ export interface CombatSandboxClient {
   chatWithTools?: (
     request: {
       messages: CombatSandboxMessage[];
-      tools?: unknown;
-      tool_choice?: unknown;
+      tools?: ToolDefinition[];
+      tool_choice?: 'auto';
     },
     toolExecutor: (name: string, args: Record<string, any>) => Promise<unknown>,
     options?: {
@@ -128,6 +127,8 @@ export function assembleCombatSystemPrompt(input: {
 export interface RunCombatSandboxOpts {
   state: CombatState;
   client: CombatSandboxClient;
+  /** 独立楼层战斗仅在副本上裁决，调度交由楼层，禁止旧结算、完整会话日志与续传。 */
+  independent?: boolean;
   protocolText?: string;
   /** 主持流程正文（agent-config 的 combat.systemPrompt）；缺省用内置流程 */
   systemPrompt?: string;
@@ -175,6 +176,9 @@ export interface CombatSandboxResult {
  * 终局时返回的 `patches` 才是写回补丁（未终局恒为空数组）。
  */
 export async function runCombatSandbox(opts: RunCombatSandboxOpts): Promise<CombatSandboxResult> {
+  if (opts.independent) {
+    return runCombatSandboxInner({ ...opts, state: structuredClone(opts.state), transcript: [] });
+  }
   const startTime = Date.now();
   logEngine(
     'info',
@@ -217,6 +221,7 @@ async function runCombatSandboxInner(opts: RunCombatSandboxOpts): Promise<Combat
   const binding = createCombatToolBinding(
     opts.state,
     opts.saveCharacters as ReadonlyArray<CharacterState> | undefined,
+    opts.independent,
   );
   const transcript: CombatSandboxMessage[] = opts.transcript ? [...opts.transcript] : [];
 
@@ -264,12 +269,13 @@ async function runCombatSandboxInner(opts: RunCombatSandboxOpts): Promise<Combat
   }
 
   const state = binding.getState();
-  assignPlayerTurn(state);
+  if (!opts.independent) assignPlayerTurn(state);
   const displayOutput = result.output ?? '';
   const ended = state.meta.phase === 'ended';
-  const patches = ended
-    ? buildCombatSettlementPatches(state, opts.saveCharacters ?? [], opts.settlementExtras)
-    : [];
+  const patches =
+    ended && !opts.independent
+      ? buildCombatSettlementPatches(state, opts.saveCharacters ?? [], opts.settlementExtras)
+      : [];
 
   return {
     state,
@@ -278,7 +284,7 @@ async function runCombatSandboxInner(opts: RunCombatSandboxOpts): Promise<Combat
     awaitingPlayer: !ended && state.meta.pendingPlayerUnit !== undefined,
     outcome: state.meta.outcome,
     patches,
-    transcript,
+    transcript: opts.independent ? [] : transcript,
     error: result.error,
   };
 }

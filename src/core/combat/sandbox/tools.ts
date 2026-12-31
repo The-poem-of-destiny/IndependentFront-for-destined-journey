@@ -9,6 +9,7 @@
  *    随机源在内核外」同一条口径。
  */
 
+import { z } from 'zod';
 import type {
   CharacterState,
   CombatParticipant,
@@ -16,7 +17,8 @@ import type {
   ToolDefinition,
   ToolResult,
 } from '../../types/types';
-import { d100, d20, roll, rollDie } from '../../utils/dice';
+import { d100, d20, parseDiceFormula, roll, rollDie } from '../../utils/dice';
+import { safeKey } from '../../turn/actions/shared';
 import { runDamagePipeline } from '../combat-damage';
 import { rollInitiative } from '../combat-turn';
 import {
@@ -231,6 +233,7 @@ export const COMBAT_SANDBOX_TOOL_DEFINITIONS: ToolDefinition[] = [
               category: { type: 'string', enum: ['增益', '减益', '特殊'] },
               stacks: { type: 'integer' },
               remainingTime: { type: ['integer', 'null'] },
+              durationText: { type: 'string', description: '条件时长原文，有数值时长时省略' },
               timeUnit: { type: 'string', enum: ['回合', '分钟', '小时'] },
               source: { type: 'string' },
               tempSource: { type: 'string', enum: ['蓄力', '定位', '临时'] },
@@ -448,6 +451,10 @@ function statusFromArgs(raw: unknown): CombatStatusEffect {
     const time = r.remainingTime === null ? null : Number(r.remainingTime);
     out.remainingTime = time !== null && Number.isFinite(time) ? time : null;
   }
+  if (typeof r.durationText === 'string' && r.durationText.trim() && out.remainingTime == null) {
+    out.remainingTime = null;
+    out.durationText = r.durationText.trim();
+  }
   if (r.timeUnit !== undefined) out.timeUnit = r.timeUnit as CombatStatusEffect['timeUnit'];
   if (r.source !== undefined) out.source = String(r.source);
   if (r.tempSource !== undefined) out.tempSource = r.tempSource as CombatStatusEffect['tempSource'];
@@ -496,7 +503,8 @@ function unitFromAddArgs(args: Record<string, any>): {
 function requireUnit(state: CombatState, name: unknown): string {
   if (!name) throw new Error('缺少单位名 name');
   const key = String(name);
-  if (!state.units[key]) throw new Error(`单位不存在: ${key}`);
+  if (!Object.prototype.hasOwnProperty.call(state.units, key))
+    throw new Error(`单位不存在: ${key}`);
   return key;
 }
 
@@ -605,18 +613,36 @@ export async function executeCombatTool(
   args: Record<string, any>,
   state: CombatState,
   characters?: ReadonlyArray<CharacterState>,
+  independent = false,
 ): Promise<ToolResult> {
+  if (independent) args = independentArgs(functionName, args, state);
   switch (functionName) {
     case 'combat_add_unit': {
       const input = unitFromAddArgs(args);
-      const next = addCombatUnit(state, input);
+      const next = addCombatUnit(
+        state,
+        independent
+          ? {
+              ...input,
+              pos: input.pos ?? Object.keys(state.units).length + 1,
+              facing: input.side === 'ally' ? 'right' : 'left',
+            }
+          : input,
+      );
+      if (independent) {
+        const unit = next.units[input.name];
+        limitResources(unit);
+        if (unit.hp <= 0 || unit.maxHp <= 0)
+          throw new Error('请为新单位提供完整五维或正数生命上限及当前生命值');
+      }
       Object.assign(state, next);
       return { ok: true, unit: state.units[input.name] as unknown as Record<string, unknown> };
     }
     case 'combat_update_unit': {
       const key = requireUnit(state, args.name);
       const ops: CombatUnitOp[] = Array.isArray(args.ops) ? args.ops : [];
-      const next = applyOps(state, key, ops);
+      const next = applyOps(state, key, ops, independent);
+      if (independent) limitResources(next.units[key]);
       Object.assign(state, next);
       return { ok: true, unit: state.units[key] as unknown as Record<string, unknown> };
     }
@@ -676,7 +702,9 @@ export async function executeCombatTool(
     case 'get_character': {
       if (!args.name) throw new Error('get_character: 缺少 name');
       const key = String(args.name);
-      const unit = state.units[key];
+      const unit = Object.prototype.hasOwnProperty.call(state.units, key)
+        ? state.units[key]
+        : undefined;
       if (unit) {
         return {
           name: unit.name,
@@ -727,6 +755,184 @@ export async function executeCombatTool(
   }
 }
 
+// 楼层模式不接受临时工具调用接管角色归属、回合调度或奖励结算。
+const independentDescriptions: Record<string, string> = {
+  combat_add_unit:
+    '创建临时对手、召唤物或援军。使用未占用的名称，须给出完整五维以推演资源，或给出正数 maxHp 与 hp。',
+  combat_update_unit:
+    '修改本场单位字段，支持 hp、mp、sp、pos、facing、slots.attack、slots.action、alive、canAct、morale、attributes.str 等或 extras.<键>。整批操作成功才会生效，资源按上下限约束。',
+  combat_remove_unit: '移除临时单位。原卡角色退场请设置 canAct，倒下请如实更新生命值和存活标记。',
+  combat_set_meta:
+    '更新环境、战斗类型、区域、坐标范围或 notes，建议下一行动者 activeUnit。终局写 phase=ended 和 outcome（ally_win、enemy_win、draw 或 fled）。',
+  combat_write_summary:
+    '终局写自然语言战报。说明结束原因、已确认的击败归属，以及谁消耗了什么物品和数量。奖励交给主叙事裁定。',
+};
+const independentTools = COMBAT_SANDBOX_TOOL_DEFINITIONS.map((tool) => {
+  const description = independentDescriptions[tool.function.name];
+  return description ? { ...tool, function: { ...tool.function, description } } : tool;
+});
+const fieldName = z
+  .string()
+  .trim()
+  .refine((key) => safeKey(key) && !(key in Object.prototype));
+const metaFields = z
+  .object({
+    phase: z.enum(['active', 'settling', 'ended']),
+    outcome: z.enum(['ally_win', 'enemy_win', 'draw', 'fled']),
+    combatType: z.enum(['切磋', '竞技', '压制', '死斗', '标准', '守卫']),
+    environment: z.string().max(500),
+    coordinateRange: z.int().positive(),
+    activeUnit: z
+      .string()
+      .nullish()
+      .transform((value) => value?.trim() || undefined),
+    regions: z.array(z.string()),
+    notes: z.string().max(2000),
+  })
+  .partial();
+const temporaryFields = z
+  .object({
+    name: fieldName,
+    side: z.enum(['ally', 'enemy']),
+    attributes: z
+      .object({ str: z.int(), dex: z.int(), con: z.int(), int: z.int(), spi: z.int() })
+      .partial(),
+    tier: z.int().min(1).max(7),
+    level: z.int().positive(),
+    race: z.string(),
+    pos: z.int(),
+    hp: z.int().nonnegative(),
+    maxHp: z.int().nonnegative(),
+    mp: z.int().nonnegative(),
+    maxMp: z.int().nonnegative(),
+    sp: z.int().nonnegative(),
+    maxSp: z.int().nonnegative(),
+    morale: z.enum(['steady', 'shaken', 'wavering', 'routing']),
+  })
+  .partial()
+  .required({ name: true, side: true });
+const diceFields = z
+  .object({
+    modifier: z.int(),
+    reason: z.string(),
+    advantage: z.boolean(),
+    disadvantage: z.boolean(),
+  })
+  .partial();
+const statusFields = z
+  .object({
+    name: fieldName,
+    description: z.string(),
+    category: z.enum(['增益', '减益', '特殊']),
+    stacks: z.int().positive(),
+    remainingTime: z.int().nonnegative().nullable(),
+    timeUnit: z.enum(['回合', '分钟', '小时']),
+    durationText: z.string(),
+    source: z.string(),
+    tempSource: z.enum(['蓄力', '定位', '临时']),
+    effects: z.record(fieldName, z.number()),
+  })
+  .partial()
+  .required({ name: true });
+const operations = z
+  .array(
+    z.object({
+      field: z.string().min(1),
+      op: z.enum(['set', 'inc', 'dec', 'remove']),
+      value: z.union([z.number(), z.boolean(), z.string()]).optional(),
+    }),
+  )
+  .min(1);
+
+function independentArgs(
+  tool: string,
+  args: Record<string, unknown>,
+  state: CombatState,
+): Record<string, unknown> {
+  if (tool.startsWith('roll_')) {
+    if (!diceFields.safeParse(args).success) throw new Error('掷骰参数无效');
+  }
+  if (tool === 'roll_dice') {
+    const parsed = typeof args.formula === 'string' && parseDiceFormula(args.formula);
+    if (
+      !parsed ||
+      parsed.count > 1000 ||
+      !Number.isSafeInteger(parsed.sides * parsed.count + Math.abs(parsed.modifier))
+    )
+      throw new Error('骰式无效或过大，单次最多掷 1000 颗骰子');
+  }
+  if (tool === 'combat_set_meta') {
+    const result = metaFields.safeParse(args.patch);
+    if (!result.success || !Object.keys(result.data).length)
+      throw new Error('战斗元信息无效，请核对可写字段和枚举');
+    return { patch: result.data };
+  }
+  if (tool === 'combat_write_summary') {
+    if (typeof args.summary !== 'string' || args.summary.length > 4000)
+      throw new Error('战报请控制在 4000 字以内');
+    return args;
+  }
+  if (!tool.startsWith('combat_') && tool !== 'get_character' && tool !== 'get_inventory')
+    return args;
+  const key = fieldName.safeParse(args.name);
+  if (!key.success) throw new Error('单位名称无效');
+  const name = key.data;
+  const unit = Object.prototype.hasOwnProperty.call(state.units, name)
+    ? state.units[name]
+    : undefined;
+  if (tool === 'combat_add_unit') {
+    if (unit) throw new Error('单位已存在，请改用 combat_update_unit');
+    const result = temporaryFields.safeParse(args);
+    if (!result.success) throw new Error('临时单位属性无效');
+    return result.data;
+  }
+  if (!unit) throw new Error('所选单位未参战');
+  if (tool === 'combat_remove_unit' && unit.origin === 'save')
+    throw new Error('不能移除原卡角色，请如实更新存活和行动资格');
+  if (tool === 'combat_remove_status') {
+    const status = fieldName.safeParse(args.statusName);
+    if (!status.success || !unit.statusEffects.some((effect) => effect.name === status.data))
+      throw new Error('所选状态不存在');
+    return { name, statusName: status.data };
+  }
+  if (tool === 'combat_update_unit') {
+    const result = operations.safeParse(args.ops);
+    if (!result.success) throw new Error('单位操作格式无效');
+    for (const op of result.data) {
+      if (unit.origin === 'save' && op.field.startsWith('cluster.'))
+        throw new Error('原卡角色不能转为集群');
+      if (op.field.startsWith('extras.') && !fieldName.safeParse(op.field.slice(7)).success)
+        throw new Error('战斗局部字段无效');
+    }
+    return { name, ops: result.data };
+  }
+  if (tool === 'combat_add_status') {
+    const result = statusFields.safeParse(args.status);
+    if (!result.success) throw new Error('战斗状态字段无效');
+    const status = result.data;
+    if (
+      status.tempSource &&
+      unit.statusEffects.some((fx) => !fx.tempSource && fx.name === status.name)
+    )
+      throw new Error('临时状态不能覆盖持续状态，请另取名称');
+    return { name, status };
+  }
+  return { ...args, name };
+}
+
+// 保留旧引擎的中间值语义。独立战斗每次工具返回后都需要可保存的绝对值。
+function limitResources(unit: CombatUnit) {
+  for (const [field, max] of [
+    ['hp', 'maxHp'],
+    ['mp', 'maxMp'],
+    ['sp', 'maxSp'],
+  ] as const) {
+    if (!Number.isSafeInteger(unit[field]) || !Number.isSafeInteger(unit[max]) || unit[max] < 0)
+      throw new Error('资源及上限必须是有效整数');
+    unit[field] = Math.max(0, Math.min(unit[max], unit[field]));
+  }
+}
+
 /** 绑定到一个 CombatState 实例的工具运行时 */
 export interface CombatToolBinding {
   readonly definitions: ToolDefinition[];
@@ -738,11 +944,12 @@ export interface CombatToolBinding {
 export function createCombatToolBinding(
   initial: CombatState,
   characters?: ReadonlyArray<CharacterState>,
+  independent = false,
 ): CombatToolBinding {
   const state = initial;
   return {
-    definitions: COMBAT_SANDBOX_TOOL_DEFINITIONS,
+    definitions: independent ? independentTools : COMBAT_SANDBOX_TOOL_DEFINITIONS,
     getState: () => state,
-    execute: (name, args) => executeCombatTool(name, args, state, characters),
+    execute: (name, args) => executeCombatTool(name, args, state, characters, independent),
   };
 }

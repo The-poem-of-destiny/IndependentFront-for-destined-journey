@@ -20,6 +20,9 @@ import {
 } from '../../../lib/action-panel';
 import ActionPanel from '../ActionPanel.vue';
 import { combatValue } from './floor-combat';
+import { useNsfwText } from '../../../composables/useNsfwText';
+
+const filter = useNsfwText();
 
 /** 一轮 AI 正文切出来的渲染块：叙事段落或已解析的面板 */
 type FlowBlock = { kind: 'narrative'; text: string } | { kind: 'panel'; panel: ActionPanelData };
@@ -41,6 +44,8 @@ function flowBlocks(text: string, partial = false): FlowBlock[] {
 const props = defineProps<{
   state: CombatState | null;
   floor?: boolean;
+  /** 同一轮内的多次主持交互共用一条回合标记。 */
+  independent?: boolean;
   flow: CombatFlowEntry[];
   /** 当前 exchange 的流式正文（未定稿的实时预览） */
   stream?: string;
@@ -48,16 +53,18 @@ const props = defineProps<{
 }>();
 
 /** 每轮输出 → 块序列（含所在回合号，供插入分隔）；非 assistant 条目走各自的渲染分支 */
-const rounds = computed(() =>
-  props.flow.map((entry) => ({
-    round: entry.round,
-    role: entry.role,
-    text: entry.text,
-    tool: entry.tool,
-    durationMs: entry.durationMs,
-    blocks: entry.role === 'assistant' ? flowBlocks(entry.text) : [],
-  })),
-);
+const rounds = computed(() => {
+  let lastRound: number | undefined;
+  return props.flow.map((entry) => {
+    const first = entry.round !== lastRound;
+    if (entry.role === 'assistant') lastRound = entry.round;
+    return {
+      ...entry,
+      first,
+      blocks: entry.role === 'assistant' ? flowBlocks(entry.text) : [],
+    };
+  });
+});
 
 /** 思考耗时的可读秒数 */
 function seconds(ms?: number): string {
@@ -96,7 +103,7 @@ const overviewRows = computed(() => {
   return [...units]
     .sort((a, b) => rank(a.name) - rank(b.name) || a.pos - b.pos)
     .map((u) => ({
-      name: u.name,
+      name: filter(u.name) || '未具名',
       value: [
         'HP ' + combatValue(u.hp) + '/' + combatValue(u.maxHp),
         'MP ' + combatValue(u.mp) + '/' + combatValue(u.maxMp),
@@ -106,7 +113,9 @@ const overviewRows = computed(() => {
     }));
 });
 
-const actionOrderText = computed(() => (props.state?.meta.actionOrder ?? []).join(' → '));
+const actionOrderText = computed(() =>
+  (props.state?.meta.actionOrder ?? []).map(filter).join(' → '),
+);
 
 const container = ref<HTMLDivElement>();
 
@@ -121,12 +130,20 @@ function onScroll() {
   atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 }
 
-watch([() => props.flow.length, () => (props.stream ?? '').length], () => {
-  if (!atBottom.value) return;
-  nextTick(() => {
-    if (container.value) container.value.scrollTop = container.value.scrollHeight;
-  });
-});
+watch(
+  [
+    () => props.flow[props.flow.length - 1]?.id,
+    () => props.flow.length,
+    () => props.stream?.length,
+  ],
+  () => {
+    if (!atBottom.value) return;
+    nextTick(() => {
+      if (container.value) container.value.scrollTop = container.value.scrollHeight;
+    });
+  },
+  { immediate: props.independent },
+);
 </script>
 
 <template>
@@ -172,8 +189,10 @@ watch([() => props.flow.length, () => (props.stream ?? '').length], () => {
 
         <!-- 主持人正文 -->
         <template v-else>
-          <div class="evt">
-            — 第 {{ chunk.round }} 回合<template v-if="actionOrderText">
+          <div v-if="!independent || chunk.first" class="evt">
+            — 第 {{ chunk.round }} 回合<template
+              v-if="actionOrderText && (!independent || chunk.round === state?.meta.round)"
+            >
               · 行动顺序：{{ actionOrderText }}</template
             >
             —

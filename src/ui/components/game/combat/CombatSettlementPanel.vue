@@ -2,53 +2,75 @@
 /**
  * CombatSettlementPanel.vue — 战斗结算态（C6）
  *
- * 终局落库后展示：结果标题 + 战斗回合/经验/命运点 + 战利品 + 状态结算（我方存留单位
- * 的最终资源与状态）。玩家在「接下来做什么」输入框写下一回合行动，点 [继续] 落定并
- * 续写正文；或点 [重开战斗] 撤销本场、回到开战前重开。
- *
- * 数据 = 结算载荷（pipeline 传）+ 权威 `CombatState`（结算那一刻的最终态）。
+ * 旧存档显示已结算奖励。楼层模式只展示战报和双方最终状态，奖励交给主叙事。
  */
 import { computed, ref } from 'vue';
-import type { CombatState } from '@engine/combat/sandbox/types';
+import type { CombatOutcome, CombatState, CombatStatusEffect } from '@engine/combat/sandbox/types';
 import type { CombatSettlementPayload } from '../../../stores/game-store';
+import { useNsfwText } from '../../../composables/useNsfwText';
 import { COMBAT_OUTCOME_LABELS, orderedUnits, statusViewsOf } from './combat-view';
 import { qualityVar } from '../../../lib/quality-colors';
 import AppButton from '../../shared/AppButton.vue';
 
+interface FloorSettlement {
+  source: 'floor';
+  outcome: CombatOutcome;
+  rounds: number;
+  summary: string;
+}
+
 const props = defineProps<{
-  settlement: CombatSettlementPayload;
+  settlement: CombatSettlementPayload | FloorSettlement;
   state: CombatState | null;
+  busy?: boolean;
 }>();
 
 const emit = defineEmits<{ continue: [text: string]; restart: [] }>();
 
 const draft = ref('');
+const filter = useNsfwText();
+const report = computed(() => ('source' in props.settlement ? props.settlement : null));
+const rewards = computed(() => ('source' in props.settlement ? null : props.settlement));
+const canContinue = computed(() => !props.busy && (!!report.value || !!draft.value.trim()));
 
 const outcomeLabel = computed(
   () => COMBAT_OUTCOME_LABELS[props.settlement.outcome] ?? props.settlement.outcome,
 );
 const isWin = computed(() => props.settlement.outcome === 'ally_win');
 
-/** 我方存留单位的最终资源（状态结算） */
-const survivors = computed(() => {
+function statusLabel(status: CombatStatusEffect) {
+  const name = filter(status.name);
+  if (!name) return '';
+  const stacks = status.stacks && status.stacks > 1 ? ' ×' + status.stacks : '';
+  const duration = status.durationText
+    ? filter(status.durationText)
+    : status.remainingTime != null
+      ? status.remainingTime + (status.timeUnit ?? '回合')
+      : '';
+  return name + stacks + (duration ? '（' + duration + '）' : '');
+}
+
+const participants = computed(() => {
   if (!props.state) return [];
-  return orderedUnits(props.state, 'ally').map((u) => ({
-    name: u.name,
-    alive: u.alive,
-    hp: u.hp,
-    maxHp: u.maxHp,
-    mp: u.mp,
-    maxMp: u.maxMp,
-    sp: u.sp,
-    maxSp: u.maxSp,
-    statuses: statusViewsOf(u).map((s) => s.name),
+  const units = orderedUnits(props.state, 'ally');
+  if (report.value) units.push(...orderedUnits(props.state, 'enemy'));
+  return units.map((u) => ({
+    ...u,
+    label: report.value
+      ? (u.side === 'ally' ? '我方 · ' : '敌方 · ') + (filter(u.name) || '未具名')
+      : u.name,
+    down: !u.alive || (!!report.value && u.hp <= 0),
+    statuses: report.value
+      ? u.statusEffects
+          .filter((effect) => !effect.tempSource)
+          .map(statusLabel)
+          .filter(Boolean)
+      : statusViewsOf(u).map((s) => s.name),
   }));
 });
 
 function submit() {
-  const text = draft.value.trim();
-  if (!text) return;
-  emit('continue', text);
+  if (canContinue.value) emit('continue', draft.value.trim());
 }
 </script>
 
@@ -62,9 +84,10 @@ function submit() {
         <span class="combat-chip"
           >回合 <b>{{ settlement.rounds }}</b></span
         >
-        <span class="combat-chip"
-          >经验 <b>+{{ settlement.totalExp }}</b></span
+        <span v-if="rewards" class="combat-chip"
+          >经验 <b>+{{ rewards.totalExp }}</b></span
         >
+        <span v-else class="combat-chip">待主叙事结算</span>
       </span>
     </div>
 
@@ -75,18 +98,24 @@ function submit() {
       </div>
       <div class="stat-cell">
         <div class="sc-label">获得经验</div>
-        <div class="sc-value exp">+{{ settlement.totalExp }}</div>
+        <div class="sc-value exp">{{ rewards ? '+' + rewards.totalExp : '待定' }}</div>
       </div>
       <div class="stat-cell">
         <div class="sc-label">命运点数</div>
-        <div class="sc-value fp">{{ settlement.totalFp }}</div>
+        <div class="sc-value fp">{{ rewards ? rewards.totalFp : '待定' }}</div>
       </div>
+    </div>
+
+    <div v-if="report" class="loot-box">
+      <div class="lb-title">战报</div>
+      <div class="report-text">{{ filter(report.summary) }}</div>
     </div>
 
     <div class="loot-box">
       <div class="lb-title">战利品</div>
-      <template v-if="settlement.loot.length">
-        <div v-for="(item, i) in settlement.loot" :key="i" class="loot-line">
+      <div v-if="!rewards" class="loot-empty">待定</div>
+      <template v-else-if="rewards.loot.length">
+        <div v-for="(item, i) in rewards.loot" :key="i" class="loot-line">
           <span v-if="item.quality" class="q" :style="{ color: qualityVar(item.quality) }"
             >◆{{ item.quality }}</span
           >
@@ -96,11 +125,12 @@ function submit() {
       <div v-else class="loot-empty">（无记录）</div>
     </div>
 
-    <div v-if="survivors.length" class="status-change">
+    <div v-if="participants.length" class="status-change">
       <div class="sc-title">状态结算</div>
-      <div v-for="s in survivors" :key="s.name" class="sc-line">
-        <span class="sc-name">{{ s.name }}</span>
-        <span v-if="s.alive" class="sc-body">
+      <div v-for="s in participants" :key="s.name" class="sc-line">
+        <span class="sc-name">{{ s.label }}</span>
+        <span v-if="report || !s.down" class="sc-body">
+          <span v-if="s.down" class="is-down">已倒下 ·</span>
           生命 {{ s.hp }}/{{ s.maxHp }} · 法力 {{ s.mp }}/{{ s.maxMp }} · 体力 {{ s.sp }}/{{
             s.maxSp
           }}
@@ -115,15 +145,23 @@ function submit() {
         v-model="draft"
         class="next-input"
         rows="2"
-        placeholder="战斗结束了。接下来你打算做什么？（例如：搜刮一下尸体，然后继续赶路）"
+        aria-label="下一步行动"
+        :disabled="busy"
+        :placeholder="
+          report
+            ? '接下来做什么？留空可直接续写。'
+            : '战斗结束了。接下来你打算做什么？（例如：搜刮一下尸体，然后继续赶路）'
+        "
       />
-      <AppButton variant="primary" size="md" :disabled="!draft.trim()" @click="submit">
+      <AppButton variant="primary" size="md" :disabled="!canContinue" @click="submit">
         继续
       </AppButton>
     </div>
 
     <div class="settle-actions">
-      <AppButton variant="danger" size="sm" @click="emit('restart')">重开战斗</AppButton>
+      <AppButton variant="danger" size="sm" :disabled="busy" @click="emit('restart')"
+        >重开战斗</AppButton
+      >
     </div>
   </div>
 </template>
@@ -131,11 +169,17 @@ function submit() {
 <style scoped>
 .combat-settlement {
   width: min(48rem, 100%);
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   margin: auto;
   display: flex;
   flex-direction: column;
   gap: var(--theme-spacing-md);
   padding: var(--theme-spacing-2xl);
+}
+.combat-settlement > * {
+  flex-shrink: 0;
 }
 .settle-head {
   display: flex;
@@ -219,6 +263,13 @@ function submit() {
   color: var(--theme-text-primary);
   padding: 2px 0;
 }
+.report-text {
+  color: var(--theme-text-primary);
+  font-family: var(--theme-font-title);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
 .loot-line .q {
   font-size: 0.625rem;
   margin-right: var(--theme-spacing-xs);
@@ -249,7 +300,7 @@ function submit() {
   font-weight: 600;
   min-width: 5em;
 }
-.sc-body.is-down {
+.is-down {
   color: var(--theme-error);
 }
 
@@ -260,6 +311,7 @@ function submit() {
 }
 .next-input {
   flex: 1;
+  min-width: 0;
   resize: vertical;
   min-height: 48px;
   padding: var(--theme-spacing-sm) var(--theme-spacing-md);

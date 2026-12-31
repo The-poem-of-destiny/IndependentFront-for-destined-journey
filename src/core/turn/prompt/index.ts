@@ -18,6 +18,7 @@ import {
 import { isProtectedContentInstalled } from '../../content/pack-runtime';
 import { estimateTokens } from '../../utils/token-estimate';
 import { localActionSummary } from '../actions';
+import { battlePrompt } from '../combat/battle';
 import { row } from '../actions/shared';
 import { historyText } from '../settle';
 import { createMacros } from './macros';
@@ -394,6 +395,8 @@ export async function assemblePrompt(
     });
   // 已确认的分层记忆只作为纯文本插入，不能触发模板、世界书或宏。
   const pluginText = options.plugins ? renderFloorPluginPrompt(options.plugins) : '';
+  const battle = card.discussion ? '' : battlePrompt(parent);
+  if (battle) inject(0, { role: 'system', content: battle, ids: ['battle'] });
   const pluginBlocks = [pluginText, options.pluginState ?? ''].filter(Boolean);
   const overrides = selected.flatMap(({ entry }) => creationText.get(entry.id) ?? []);
   for (const [id, entries] of [
@@ -451,6 +454,8 @@ export async function assemblePrompt(
   }
   if (pieces.filter((p) => p.ids.includes('input')).length !== 1)
     throw new Error('本轮输入位置不唯一');
+  if (battle && pieces.filter((p) => p.ids.includes('battle')).length !== 1)
+    throw new Error('战报未能完整加入请求，请检查预设或上下文长度');
   trace.sources = pieces.map((p) => ({ ids: p.ids, estimatedTokens: cost(p) }));
   const total = trace.sources.reduce((n, p) => n + p.estimatedTokens, 0);
   if (!Number.isFinite(limit) || total > limit) throw new Error('组装后的消息超过上下文预算');

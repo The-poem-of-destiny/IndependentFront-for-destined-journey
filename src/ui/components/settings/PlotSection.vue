@@ -7,6 +7,7 @@ import { ref } from 'vue';
 import AppCard from '../shared/AppCard.vue';
 import AppButton from '../shared/AppButton.vue';
 import { useSettingsStore } from '../../stores/settings-store';
+import { useCardSettings } from './card-settings';
 import { useBranding } from '../../branding-defaults';
 import {
   PLOT_COUNT_MAX,
@@ -17,6 +18,15 @@ import {
 } from '../../lib/create-options';
 
 const s = useSettingsStore().settings;
+const cardSettings = useCardSettings();
+const battleModes = [
+  { value: 'card', label: '原卡战斗', hint: '在对话里描述行动，由主叙事处理战斗。' },
+  {
+    value: 'independent',
+    label: '独立战斗',
+    hint: '点工具栏的「战斗」逐回合下令，主叙事根据战报更新变量。',
+  },
+] as const;
 
 // 大纲示例是**内容**不是引擎（D26）：随内容包走，未装包时为空 → 整张预览卡不渲染
 const { branding } = useBranding();
@@ -62,6 +72,27 @@ const plotDifficultyOptions = PLOT_DIFFICULTY_OPTIONS.map((o) => ({
 <template>
   <section class="section centered">
     <h3>剧情系统</h3>
+    <AppCard v-if="cardSettings" padding="md" class="detail-card">
+      <h4>战斗模式</h4>
+      <div class="battle-modes" role="radiogroup" aria-label="战斗模式">
+        <label
+          v-for="mode in battleModes"
+          :key="mode.value"
+          class="freq-item battle-option"
+          :class="{ 'freq-active': s.floorCombatMode === mode.value }"
+        >
+          <input
+            v-model="s.floorCombatMode"
+            type="radio"
+            name="floorCombatMode"
+            :value="mode.value"
+          />
+          <span class="freq-label">{{ mode.label }}</span>
+          <span class="freq-hint">{{ mode.hint }}</span>
+        </label>
+      </div>
+      <p class="form-hint">适用于所有存档。切换后仍可继续已开始的战斗。</p>
+    </AppCard>
     <p class="section-desc">设置新存档的剧情偏好、大纲和事件参数。生成大纲使用已配置的对话连接。</p>
     <p class="plot-defaults-note">
       此处为「新档默认值」——每个存档可在捏人页「剧情规划」步骤单独调整，互不影响。
@@ -406,5 +437,25 @@ const plotDifficultyOptions = PLOT_DIFFICULTY_OPTIONS.map((o) => ({
   font-size: 0.78rem;
   line-height: 1.5;
   color: var(--theme-text-muted);
+}
+.battle-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--theme-spacing-sm);
+  margin-block: var(--theme-spacing-md);
+}
+.battle-option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: var(--theme-spacing-sm);
+  padding: var(--theme-spacing-md);
+}
+.battle-option input {
+  margin: 0;
+  accent-color: var(--theme-primary);
+}
+.battle-option .freq-hint {
+  grid-column: 2;
 }
 </style>

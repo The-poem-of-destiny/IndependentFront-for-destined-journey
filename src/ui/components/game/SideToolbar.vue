@@ -5,7 +5,12 @@ import { useAudioStore } from '../../stores/audio-store';
 import { useSettingsStore } from '../../stores/settings-store';
 import { usePluginContributions } from '../../composables/usePluginContributions';
 
-defineProps<{ busy?: boolean; blocked?: boolean }>();
+const props = defineProps<{
+  busy?: boolean;
+  blocked?: boolean;
+  combat?: boolean;
+  fighting?: boolean;
+}>();
 const game = useGameStore();
 const audio = useAudioStore();
 const settings = useSettingsStore().settings;
@@ -18,6 +23,7 @@ const emit = defineEmits<{
 }>();
 
 const allTools = [
+  { id: 'combat', label: '战斗', icon: 'fa-solid fa-shield-halved' },
   { id: 'items', label: '背包', icon: 'fa-solid fa-box' },
   { id: 'characters', label: '角色', icon: 'fa-solid fa-users' },
   { id: 'quests', label: '任务', icon: 'fa-solid fa-scroll' },
@@ -38,7 +44,10 @@ const allTools = [
   { id: 'debug', label: '调试', icon: 'fa-solid fa-bug' },
 ];
 const tools = computed(() =>
-  settings.developerMode ? allTools : allTools.filter((tool) => tool.id !== 'debug'),
+  allTools.filter(
+    (tool) =>
+      (tool.id !== 'debug' || settings.developerMode) && (tool.id !== 'combat' || props.combat),
+  ),
 );
 
 /**
@@ -63,6 +72,7 @@ function handleClick(id: string) {
       :data-tool="tool.id"
       :disabled="
         tool.id === 'actions' ||
+        (tool.id === 'combat' && !fighting && blocked) ||
         (tool.id === 'journal' && blocked) ||
         (tool.id === 'preset' && busy)
       "

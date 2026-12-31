@@ -1,6 +1,7 @@
 import { filterNsfwText } from '@engine/content/nsfw-filter';
 import { createDefaultSaveProfile } from '@engine/persistence/database';
 import { row, visible } from '@engine/turn/actions/shared';
+import { floorBattle } from '@engine/turn/combat/checkpoint';
 import { floorPlot } from '@engine/turn/floor-context';
 import type { CharacterState, ChatMessage } from '@engine/types/types';
 import {
@@ -69,7 +70,7 @@ export function floorPluginProjection(
     plotEvents: floorPlot(meta, floor.saveId, floor.creation, stat).events,
     run: {
       generating: generating ?? floor.blocked,
-      inCombat: false,
+      inCombat: !!floorBattle(active.data),
       turn,
       mode: active.data.runtime.generationMode === 'direct_cached' ? 'direct_cached' : 'direct',
     },

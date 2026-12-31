@@ -217,6 +217,8 @@ export type UiSettings = {
    * 当前设置页锁定为关（「暂未开放」）。
    */
   directStructuredCombat: boolean;
+  /** 楼层引擎的战斗入口偏好。进行中的独立战斗跟随当前分支，切换偏好不会清除它。 */
+  floorCombatMode: 'card' | 'independent';
   /**
    * 实验性变量协议（全局设置，只对两种直出生效，设计 2026-11-22-mvu-projection-protocol-design §2）：
    * `legacy` = 现行 direct_updates；`tree` = 状态树投影 + 路径补丁。默认 legacy。

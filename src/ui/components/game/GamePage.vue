@@ -235,7 +235,13 @@ function onModalOpenChange(open: boolean) {
         :class="{ 'rail-collapsed': game.sidebarCollapsed }"
         :data-pane="mobileTab"
       >
-        <SideToolbar :busy="!turn.canLeave" :blocked="turn.blocked" @tool-click="floor.open" />
+        <SideToolbar
+          :busy="!turn.canLeave"
+          :blocked="turn.blocked"
+          :combat="turn.battleEnabled && !turn.revise"
+          :fighting="!!turn.currentBattle || turn.hostingBattle"
+          @tool-click="floor.open"
+        />
         <ScenePanel
           :turn-floor="turn.active?.data"
           :weather-label="wanxiang?.weatherLabel"
@@ -345,7 +351,13 @@ function onModalOpenChange(open: boolean) {
     />
     <TurnDialogs :session="session" />
     <template v-if="turn.ready">
-      <CombatPanel v-if="LOCAL_COMBAT_ENABLED && game.activeModal === 'combat'" />
+      <CombatPanel
+        v-if="turn.battle.open || turn.battle.minimized"
+        :key="JSON.stringify([turn.active?.saveId, turn.active?.id])"
+        :battle="turn.battle"
+        @reopen="floor.open('combat')"
+      />
+      <CombatPanel v-else-if="LOCAL_COMBAT_ENABLED && game.activeModal === 'combat'" />
 
       <AppModal
         title="背包 / 装备 / 技能"

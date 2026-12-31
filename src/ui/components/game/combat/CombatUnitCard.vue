@@ -14,6 +14,7 @@ import { qualityLabelForTier, qualityVar } from '../../../lib/quality-colors';
 import {
   COMBAT_ATTRIBUTE_LABELS,
   COMBAT_FACING_LABELS,
+  combatSkillType,
   moraleLabel,
   resourcePercent,
   slotStatesOf,
@@ -22,6 +23,9 @@ import {
 import ResourceBar from '../../shared/ResourceBar.vue';
 import BuffChip from '../../shared/BuffChip.vue';
 import { combatValue } from './floor-combat';
+import { useNsfwText } from '../../../composables/useNsfwText';
+
+const filter = useNsfwText();
 
 const props = withDefaults(
   defineProps<{
@@ -80,9 +84,13 @@ const equipment = computed(() => props.unit.equipment ?? []);
   >
     <header class="cu-top">
       <span class="quality-dot" :style="{ background: qualityColor }" aria-hidden="true" />
-      <span class="cu-name" :style="{ color: qualityColor }">{{ unit.name }}</span>
+      <span class="cu-name" :style="{ color: qualityColor }">{{
+        filter(unit.name) || '未具名'
+      }}</span>
       <span class="cu-sub"
-        >{{ unit.race }} · T{{ combatValue(unit.tier) }} / Lv.{{ combatValue(unit.level) }}</span
+        >{{ filter(unit.race) }} · T{{ combatValue(unit.tier) }} / Lv.{{
+          combatValue(unit.level)
+        }}</span
       >
       <span v-if="unit.cluster" class="cu-cluster">
         {{ unit.cluster.alive }}/{{ unit.cluster.total }}
@@ -124,8 +132,8 @@ const equipment = computed(() => props.unit.equipment ?? []);
 
     <div v-if="statusViews.length" class="cu-buffs">
       <span v-for="(chip, i) in statusViews" :key="i" class="cu-buff-group">
-        <BuffChip :type="chip.type" :name="chip.name" :stacks="chip.stacks" />
-        <span v-if="chip.durationText" class="cu-remain">{{ chip.durationText }}</span>
+        <BuffChip :type="chip.type" :name="filter(chip.name)" :stacks="chip.stacks" />
+        <span v-if="chip.durationText" class="cu-remain">{{ filter(chip.durationText) }}</span>
         <span v-else-if="chip.remainRounds !== null" class="cu-remain"
           >剩{{ chip.remainRounds }}回合</span
         >
@@ -134,15 +142,15 @@ const equipment = computed(() => props.unit.equipment ?? []);
 
     <ul v-if="skills.length || equipment.length" class="cu-loadout">
       <li v-for="skill in skills" :key="'s-' + skill.name" class="cu-item">
-        <span class="cu-item-name">{{ skill.name }}</span>
-        <span v-if="skill.type" class="cu-item-tag">{{ skill.type }}</span>
-        <span v-if="skill.cost" class="cu-item-num">{{ skill.cost }}</span>
+        <span class="cu-item-name">{{ filter(skill.name) }}</span>
+        <span v-if="skill.type" class="cu-item-tag">{{ filter(combatSkillType(skill.type)) }}</span>
+        <span v-if="skill.cost" class="cu-item-num">{{ filter(skill.cost) }}</span>
         <span v-if="skill.skillPower !== undefined" class="cu-item-num"
           >威力 <b>{{ skill.skillPower }}</b></span
         >
-        <span v-if="skill.description" class="cu-item-eff">{{ skill.description }}</span>
+        <span v-if="skill.description" class="cu-item-eff">{{ filter(skill.description) }}</span>
         <span v-if="skill.tags?.length" class="cu-item-tags">
-          <span v-for="tag in skill.tags" :key="tag" class="tag">{{ tag }}</span>
+          <span v-for="tag in skill.tags" :key="tag" class="tag">{{ filter(tag) }}</span>
         </span>
       </li>
       <li v-for="eq in equipment" :key="'e-' + eq.name" class="cu-item">
@@ -150,12 +158,12 @@ const equipment = computed(() => props.unit.equipment ?? []);
           class="cu-item-name"
           :style="{ color: eq.rarity ? qualityVar(eq.rarity) : undefined }"
         >
-          {{ eq.name }}
+          {{ filter(eq.name) }}
         </span>
-        <span v-if="eq.slot" class="cu-item-tag">{{ eq.slot }}</span>
-        <span v-if="eq.description" class="cu-item-eff">{{ eq.description }}</span>
+        <span v-if="eq.slot" class="cu-item-tag">{{ filter(eq.slot) }}</span>
+        <span v-if="eq.description" class="cu-item-eff">{{ filter(eq.description) }}</span>
         <span v-if="eq.tags?.length" class="cu-item-tags">
-          <span v-for="tag in eq.tags" :key="tag" class="tag">{{ tag }}</span>
+          <span v-for="tag in eq.tags" :key="tag" class="tag">{{ filter(tag) }}</span>
         </span>
       </li>
     </ul>
@@ -243,8 +251,13 @@ const equipment = computed(() => props.unit.equipment ?? []);
 .cu-bars {
   display: flex;
   flex-direction: column;
-  gap: calc(var(--theme-spacing-xs) / 2);
+  gap: var(--theme-spacing-xs);
   padding: var(--theme-spacing-sm) var(--theme-spacing-md);
+}
+/* 资源条自身给了固定高度，短于标签行高时会压住下一行。随字号预留整行。 */
+.cu-bars .resource-bar {
+  min-height: 1.25rem;
+  line-height: 1.3;
 }
 
 .cu-attrs {

@@ -5,6 +5,7 @@ import { useUIStore } from '../stores/ui-store';
 import { confirmDialog } from './confirm-dialog';
 import { recordPlayerAction } from './playtest-client';
 import { useTurnGame } from './use-turn-game';
+import { useFloorBattle } from './use-floor-battle';
 import { useNsfwText } from '../composables/useNsfwText';
 import type { TurnChatBinding } from './turn-chat';
 import { isWebPreviewLocked, notifyWebPreviewClosed } from './web-preview-lock';
@@ -62,6 +63,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   } = game;
   const panel = ref<TurnPanel>();
   const ready = computed(() => game.compatible(active.value?.data.contentId));
+  const { battle, showBattle } = useFloorBattle(game, ready, confirmReplace, showStory);
   const revise = ref(false);
   const editor = ref(false);
   const confirming = ref(false);
@@ -86,7 +88,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   );
   const options = computed(() => {
     const runtime = active.value?.data.runtime;
-    if (!runtime) return [];
+    if (!runtime || game.currentBattle.value) return [];
     if (runtime.kind === 'local') {
       // 人设、记忆等本地编辑没有生成下一轮，仍可选择上一段剧情提供的行动。
       const history = view.value?.history ?? [];
@@ -111,7 +113,13 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
     () =>
       !blocked.value && !!input.value.trim() && !endpointMissing.value && !!endpoints.value.length,
   );
-  const hint = computed(() => (revise.value ? '编辑上轮行动' : '接下来，你想做什么？'));
+  const hint = computed(() => {
+    if (game.currentBattle.value)
+      return game.currentBattle.value.phase === 'pending'
+        ? '输入战后行动，或打开战报继续生成'
+        : '请在战斗面板中继续';
+    return revise.value ? '编辑上轮行动' : '接下来，你想做什么？';
+  });
   const inputKey = computed(
     () => active.value?.saveId + '/' + active.value?.id + '/' + view.value?.head.revision,
   );
@@ -390,6 +398,8 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
   }
   return {
     ...game,
+    battle,
+    showBattle,
     newGame,
     ready,
     panel,

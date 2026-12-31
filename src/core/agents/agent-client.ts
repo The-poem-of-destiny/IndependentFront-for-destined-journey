@@ -19,7 +19,12 @@ import {
   type JsonObject,
   type NativeLlmContent,
 } from '../types/types-api';
-import { buildLlmRequest, createLlmStreamAccumulator, parseLlmResponse } from '../api/llm-adapter';
+import {
+  buildLlmRequest,
+  createLlmStreamAccumulator,
+  parseLlmResponse,
+  type BuiltLlmRequest,
+} from '../api/llm-adapter';
 import { buildLlmTransportHeaders, postLlmRequest } from '../api/transport';
 import {
   formatControlledProxyError,
@@ -116,6 +121,10 @@ export interface AgentClientOptions {
   maxRetries?: number;
   /** 受保护的提示可能被上游错误正文回显。常规报错不携带这段正文。 */
   protectedContent?: boolean;
+  /** 临时工具会话可禁用本实例的日志，避免协议、工具参数和响应进入调试导出。 */
+  omitLogs?: boolean;
+  /** 每次实际发送之前，在 RPM 排队之后核对权限及适配后的请求预算。 */
+  beforeSend?: (request: BuiltLlmRequest) => Promise<void>;
 }
 
 export interface ChatWithToolsOptions {
@@ -347,6 +356,8 @@ export class AgentClient {
   private timeout: number;
   private maxRetries: number;
   private readonly protectedContent: boolean;
+  private readonly log?: typeof logEngine;
+  private readonly beforeSend?: AgentClientOptions['beforeSend'];
 
   constructor(options: AgentClientOptions) {
     // One business call (including retries and tool rounds) owns one immutable
@@ -358,6 +369,8 @@ export class AgentClient {
       options.timeout ?? this.endpoint.timeoutMs ?? this.endpoint.timeout ?? DEFAULT_LLM_TIMEOUT_MS;
     this.maxRetries = options.maxRetries ?? 1;
     this.protectedContent = !!options.protectedContent;
+    this.log = options.omitLogs ? undefined : logEngine;
+    this.beforeSend = options.beforeSend;
     // 引擎日志精确脱敏：密钥与自定义请求头的值一律登记（日志器只做精确替换，不做启发式）
     registerLogSecret(this.endpoint.apiKey);
     for (const value of Object.values(this.endpoint.headerOverrides ?? {})) {
@@ -434,7 +447,7 @@ export class AgentClient {
         if (!decision.retry) break;
         const failedAttempt = attempt;
         const { delayMs } = decision;
-        logEngine(
+        this.log?.(
           'warn',
           'llm.retry',
           `${this.agentId} 第 ${failedAttempt + 1} 次失败，准备重试`,
@@ -608,7 +621,7 @@ export class AgentClient {
         }
 
         const loggedRound = round + 1;
-        logEngine(
+        this.log?.(
           'info',
           'llm.tool_round',
           `${this.agentId} 工具轮 ${loggedRound}：${roundLog.map((c) => c.name).join(', ')}`,
@@ -644,7 +657,7 @@ export class AgentClient {
     }
 
     // 超出最大轮数
-    logEngine(
+    this.log?.(
       'warn',
       'llm.tool_round',
       `${this.agentId} 超出工具调用轮数上限 ${maxRounds}`,
@@ -766,7 +779,7 @@ export class AgentClient {
       const reason = outcome.error;
       const { delayMs } = decision;
       const midStream = outcome.receivedOutput;
-      logEngine(
+      this.log?.(
         'warn',
         'llm.retry',
         `${this.agentId} 流式第 ${failedAttempt + 1} 次失败，准备重试`,
@@ -821,7 +834,7 @@ export class AgentClient {
     const startTime = Date.now();
     const callId = nextLlmCallId();
     // 原始 SSE 文本只在 trace 开着时才累积（关着时零开销）
-    const rawSse: string[] | null = isEngineLogEnabled('trace') ? [] : null;
+    const rawSse: string[] | null = this.log && isEngineLogEnabled('trace') ? [] : null;
     let settled = false;
     let outcome: StreamOutcome = {
       kind: 'error',
@@ -880,9 +893,9 @@ export class AgentClient {
     }
 
     try {
-      const body = this.buildRequestBody(request, true);
+      const built = this.buildRequestBody(request, true);
       const res = await this.postCompletions(
-        body,
+        built,
         this.resolveRequestModel(request),
         controller.signal,
         true,
@@ -925,7 +938,7 @@ export class AgentClient {
         settled = true;
         clearPostFinishTimer();
         outcome = { kind: 'ok' };
-        logEngine(
+        this.log?.(
           'info',
           'llm.response',
           `${this.agentId} 流式响应完成`,
@@ -942,7 +955,7 @@ export class AgentClient {
           this.logContext(callId),
         );
         if (rawSse) {
-          logEngine(
+          this.log?.(
             'trace',
             'llm.response',
             `${this.agentId} 原始 SSE 文本`,
@@ -1134,7 +1147,7 @@ export class AgentClient {
     const finalOutcome = outcome as StreamOutcome;
     if (finalOutcome.kind !== 'ok') {
       const failed = finalOutcome;
-      logEngine(
+      this.log?.(
         failed.kind === 'aborted' ? 'warn' : 'error',
         'llm.error',
         failed.kind === 'aborted'
@@ -1164,7 +1177,7 @@ export class AgentClient {
    * `stream` 是**真形参**而不是事后 merge：`stream_options` 只能在 `stream: true` 时出现，
    * 部分网关会拒绝非流式请求携带它。
    */
-  private buildRequestBody(request: ChatRequest, stream: boolean): Record<string, any> {
+  private buildRequestBody(request: ChatRequest, stream: boolean): BuiltLlmRequest {
     const protocol = this.endpoint.protocol ?? 'openai-chat';
     if (protocol !== 'openai-chat' && protocol !== 'gemini' && protocol !== 'anthropic-messages') {
       throw new Error(`Endpoint ${this.endpoint.name || this.endpoint.id} is not an LLM source`);
@@ -1198,7 +1211,7 @@ export class AgentClient {
       userId: this.userId,
       bodyOverrides: { ...(this.endpoint.bodyOverrides ?? {}), ...(request.extraBody ?? {}) },
       bodyOmitPaths: this.endpoint.bodyOmitPaths ?? [],
-    }).body as Record<string, any>;
+    });
   }
 
   /**
@@ -1218,15 +1231,20 @@ export class AgentClient {
    * 只负责「发出去、确认 HTTP 层没炸」；响应体怎么读（SSE vs json）留给调用方。
    */
   private async postCompletions(
-    body: Record<string, any>,
+    request: BuiltLlmRequest,
     model: string,
     signal: AbortSignal,
     stream: boolean,
     callId: string,
   ): Promise<Response> {
+    if (this.beforeSend) {
+      await this.beforeSend(request);
+      signal.throwIfAborted();
+    }
+    const { body } = request;
     // 🔴 记的就是下面交给 postLlmRequest 的同一个 body 对象（transport 对它 JSON.stringify 后发出）；
     //    日志器在此刻同步序列化，之后的任何改动都不会混进这条记录。请求头只记名字不记值。
-    logEngine(
+    this.log?.(
       'info',
       'llm.request',
       `${this.agentId} → ${this.endpoint.protocol ?? 'openai-chat'} ${model}`,
@@ -1291,14 +1309,16 @@ export class AgentClient {
         errorText = redactSecrets(rawErrorText);
       }
       const displayError = safeProxyHint || errorText;
-      console.error(
-        '[AgentClient] API error — status:',
-        res.status,
-        'body:',
-        displayError.slice(0, 500),
-      );
-      console.error('[AgentClient] Request model:', model);
-      logEngine(
+      if (this.log) {
+        console.error(
+          '[AgentClient] API error — status:',
+          res.status,
+          'body:',
+          displayError.slice(0, 500),
+        );
+        console.error('[AgentClient] Request model:', model);
+      }
+      this.log?.(
         'error',
         'llm.error',
         `${this.agentId} 上游 HTTP ${res.status}`,
@@ -1354,9 +1374,9 @@ export class AgentClient {
     }
 
     try {
-      const body = this.buildRequestBody(request, false);
+      const built = this.buildRequestBody(request, false);
       const res = await this.postCompletions(
-        body,
+        built,
         this.resolveRequestModel(request),
         controller.signal,
         false,
@@ -1364,7 +1384,7 @@ export class AgentClient {
       );
 
       const raw = await res.json();
-      logEngine(
+      this.log?.(
         'info',
         'llm.response',
         `${this.agentId} 响应完成（HTTP ${res.status}）`,
@@ -1426,7 +1446,7 @@ export class AgentClient {
         ...(request.cachePolicy ? { providerUsage: normalized.usage } : {}),
       };
     } catch (e) {
-      logEngine(
+      this.log?.(
         signal?.aborted ? 'warn' : 'error',
         'llm.error',
         `${this.agentId} 请求失败`,

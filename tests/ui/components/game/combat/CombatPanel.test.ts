@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { reactive, nextTick } from 'vue';
 import { mount } from '@vue/test-utils';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia } from 'pinia';
 import type { CombatState, CombatUnit } from '@engine/combat/sandbox/types';
 import type { TimelineRestoreResult } from '../../../../../src/ui/stores/game-store';
 
@@ -84,8 +84,6 @@ function makeState(
 }
 
 beforeEach(() => {
-  // 中栏的 ActionPanel 读样式设置（settings-store）
-  setActivePinia(createPinia());
   vi.clearAllMocks();
   restartCombat.mockResolvedValue({ status: 'restored', continuation: 'same-save' });
   mockGame = reactive({
@@ -110,7 +108,7 @@ beforeEach(() => {
 
 async function mountPanel() {
   const wrapper = mount(CombatPanel, {
-    global: { stubs: { teleport: true } },
+    global: { plugins: [createPinia()], stubs: { teleport: true } },
     attachTo: document.body,
   });
   await nextTick();

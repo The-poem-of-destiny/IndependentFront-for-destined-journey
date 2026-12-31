@@ -9,16 +9,21 @@
  */
 import { computed, ref, watch } from 'vue';
 import type { CombatFacing, CombatState } from '@engine/combat/sandbox/types';
+import { useNsfwText } from '../../../composables/useNsfwText';
 import {
   COMBAT_FACING_LABELS,
   COMBAT_ORDER_OPTIONS,
   COMBAT_SPECIAL_ACTIONS,
+  combatSkillType,
   orderedUnits,
 } from './combat-view';
 
+const filter = useNsfwText();
 const props = defineProps<{
   state: CombatState;
   floor?: boolean;
+  /** 独立战斗由楼层调度指定当前行动者，面板只发意图。 */
+  playerUnit?: string;
   blocked?: boolean;
   reason?: string;
 }>();
@@ -37,13 +42,18 @@ type OrderValue = 'attack-action' | 'action-attack';
 // 🔴 行动者锁定到「当前轮到的那位」(`meta.pendingPlayerUnit`)，无则退回第一个存活我方。
 //    玩家不再自由选择行动者（此前那个下拉让人可全选，与回合交接对不上）。
 const actorName = computed(() => {
+  if (props.playerUnit) return props.playerUnit;
   const pending = props.state.meta.pendingPlayerUnit;
   if (pending && (props.floor || props.state.units[pending]?.alive)) return pending;
   return allyUnits.value[0]?.name ?? '';
 });
 const actor = computed(() => props.state.units[actorName.value] ?? null);
 const skills = computed(() =>
-  (actor.value?.skills ?? []).filter((skill) => !props.floor || skill.type === '主动'),
+  (actor.value?.skills ?? []).filter((skill) =>
+    props.floor
+      ? skill.type === '主动'
+      : !props.playerUnit || combatSkillType(skill.type) !== '被动',
+  ),
 );
 
 const facing = ref<CombatFacing>('right');
@@ -95,11 +105,9 @@ function compose(): string {
   if (attackPick.value) picks.push(`攻击用「${attackPick.value}」`);
   if (props.floor && target.value) picks.push(`目标「${target.value}」`);
   if (actionPick.value) picks.push(`动作用「${actionPick.value}」`);
-  let text = `我方「${actorName.value}」`;
-  if (picks.length) text += '：' + picks.join('，');
-  const free = inputText.value.trim();
-  if (free) text += (picks.length ? '。' : '：') + free;
-  return text + suffix();
+  // 独立战斗的行动者由楼层调度统一写入主持指令。
+  const prefix = props.playerUnit ? '' : `我方「${actorName.value}」：`;
+  return prefix + [picks.join('，'), inputText.value.trim()].filter(Boolean).join('。') + suffix();
 }
 
 const canSubmit = computed(
@@ -111,18 +119,20 @@ const canSubmit = computed(
 function submit() {
   if (!canSubmit.value) return;
   emit('submit', compose());
-  clearPicks();
+  // 独立战斗在成功推进后由父组件更新行动者和轮次，断流时保留原指令。
+  if (!props.playerUnit) clearPicks();
 }
 
 function endTurn() {
   if (locked.value || !actorName.value) return;
-  emit('submit', `我方「${actorName.value}」结束本回合`);
-  clearPicks();
+  emit('submit', props.playerUnit ? '结束本回合' : `我方「${actorName.value}」结束本回合`);
+  if (!props.playerUnit) clearPicks();
 }
 
 /** 纯发送「继续」——主持人莫名停下时，玩家用来推它一把，别无脑替玩家做决定 */
 function emitContinue() {
-  if (locked.value) return;
+  // 楼层主持的暂停由父面板 resume。我方待命时不能把催促主持当作一次行动。
+  if (locked.value || props.playerUnit) return;
   emit('submit', '继续');
   clearPicks();
 }
@@ -141,7 +151,7 @@ function onKeydown(e: KeyboardEvent) {
   <div class="combat-planner" :class="{ 'is-locked': locked }">
     <div class="selectors">
       <span class="sel-line">
-        当前行动：<b>{{ actor?.name ?? '—' }}</b>
+        当前行动：<b>{{ filter(actor?.name) || '—' }}</b>
         <template v-if="actor && !floor">（{{ COMBAT_FACING_LABELS[actor.facing] }}）</template>
       </span>
       <label v-if="floor" class="sel">
@@ -154,7 +164,7 @@ function onKeydown(e: KeyboardEvent) {
             :value="unit.name"
             :disabled="!unit.alive"
           >
-            {{ unit.name }}{{ unit.alive ? '' : '（已倒下）' }}
+            {{ filter(unit.name) || '未具名' }}{{ unit.alive ? '' : '（已倒下）' }}
           </option>
         </select>
       </label>
@@ -202,11 +212,11 @@ function onKeydown(e: KeyboardEvent) {
           :disabled="locked"
           @click="pickAttack(skill.name)"
         >
-          <span class="ac-name">{{ skill.name }}</span>
-          <span v-if="skill.cost" class="ac-cost">消耗：{{ skill.cost }}</span>
-          <span v-if="skill.description" class="ac-eff">{{ skill.description }}</span>
+          <span class="ac-name">{{ filter(skill.name) }}</span>
+          <span v-if="skill.cost" class="ac-cost">消耗：{{ filter(skill.cost) }}</span>
+          <span v-if="skill.description" class="ac-eff">{{ filter(skill.description) }}</span>
           <span v-if="skill.tags?.length" class="ac-tags">
-            <span v-for="tag in skill.tags" :key="tag" class="tag">{{ tag }}</span>
+            <span v-for="tag in skill.tags" :key="tag" class="tag">{{ filter(tag) }}</span>
           </span>
         </button>
       </div>
@@ -242,6 +252,7 @@ function onKeydown(e: KeyboardEvent) {
       <textarea
         v-model="inputText"
         class="planner-input"
+        aria-label="自由行动"
         :disabled="locked"
         rows="2"
         placeholder="补充说明（可选），如指定目标/落点/与队友配合…（Ctrl / ⌘ + Enter 提交）"
@@ -249,7 +260,14 @@ function onKeydown(e: KeyboardEvent) {
       />
       <div class="planner-buttons">
         <button class="planner-clear" :disabled="locked" @click="clearPicks">清空</button>
-        <button class="planner-continue" :disabled="locked" @click="emitContinue">继续</button>
+        <button
+          class="planner-continue"
+          :disabled="locked || !!playerUnit"
+          :title="playerUnit ? '轮到我方，请提交行动或结束回合' : undefined"
+          @click="emitContinue"
+        >
+          继续
+        </button>
         <button class="planner-end-turn" :disabled="locked" @click="endTurn">结束回合</button>
         <button class="planner-send" :disabled="!canSubmit" @click="submit">
           {{ floor ? '写入行动' : '提交行动' }}

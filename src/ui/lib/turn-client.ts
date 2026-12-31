@@ -18,14 +18,11 @@ export function createTurnClient(
   return clientFromEndpoint(turnEndpoint(apiPool, boundPoolId), legacySource);
 }
 
-function turnEndpoint(apiPool: readonly unknown[], boundPoolId?: string) {
+export function turnEndpoint(apiPool: readonly unknown[], boundPoolId?: string) {
   const resolved = resolveAgentEndpoint({ boundPoolId, apiPool: buildApiEndpoints(apiPool) });
   if (resolved.status === 'missing-pool') throw new Error('请先在设置中添加对话 API');
   if (resolved.status === 'stale-binding') throw new Error('原对话 API 已失效，请重新选择连接');
-  return resolved.endpoint;
-}
-
-function clientFromEndpoint(endpoint: ApiEndpoint, legacySource = false): TurnClient {
+  const endpoint = resolved.endpoint;
   const model = endpoint.defaultModel.trim();
   if (!model || !endpoint.id || !endpoint.baseUrl.trim())
     throw new Error('请补全对话 API 地址和模型');
@@ -37,8 +34,12 @@ function clientFromEndpoint(endpoint: ApiEndpoint, legacySource = false): TurnCl
   ) {
     throw new Error('连接标识和模型名不能包含地址或凭据');
   }
+  return { ...endpoint, defaultModel: model };
+}
+
+function clientFromEndpoint(endpoint: ApiEndpoint, legacySource = false): TurnClient {
   return {
-    model,
+    model: endpoint.defaultModel,
     provider: endpoint.protocol ?? 'openai-chat',
     ...(endpoint.contextWindowTokens ? { context: endpoint.contextWindowTokens } : {}),
     sampling: {
