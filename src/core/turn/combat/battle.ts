@@ -160,6 +160,7 @@ export async function runBattleStep(
   return {
     version: 1,
     explicit,
+    initialExplicit: previous?.initialExplicit ?? previous?.explicit ?? explicit,
     phase: state.meta.phase === 'ended' ? 'report' : 'active',
     ...(setup && { setup }),
     state,

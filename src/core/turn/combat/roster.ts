@@ -1,7 +1,7 @@
 import { TIER_CONFIGS } from '../../character/tier-constants';
 import { createCombatState } from '../../combat/sandbox/state';
 import type { CombatState, CombatUnit, CombatantInput } from '../../combat/sandbox/types';
-import { filterNsfwText, nsfwEnabled } from '../../content/nsfw-filter';
+import { applyNsfwMode, filterNsfwText, nsfwEnabled } from '../../content/nsfw-filter';
 import type { CharacterState, StatusEffect } from '../../types/types';
 import { parseDuration } from '../../variables/state-tree-codecs';
 import { row, safeKey, visible, type Row } from '../actions/shared';
@@ -28,12 +28,14 @@ function text(value: unknown) {
   return typeof value === 'string' ? filterNsfwText(value) : '';
 }
 
-function allowed(person: Row) {
-  return !person._隐藏 && (person.nsfw !== true || nsfwEnabled());
+function allowed(person: Row, explicit = nsfwEnabled()) {
+  return !person._隐藏 && (person.nsfw !== true || explicit);
 }
 
-function entries(value: unknown) {
-  return allowed(row(value)) ? visible(value).filter(({ item }) => allowed(item)) : [];
+function entries(value: unknown, explicit = nsfwEnabled()) {
+  return allowed(row(value), explicit)
+    ? visible(value).filter(({ item }) => allowed(item, explicit))
+    : [];
 }
 
 function usableName(name: string) {
@@ -147,19 +149,21 @@ export function startingPerson(data: FloorData, unit: Pick<CombatUnit, 'name' | 
   return person;
 }
 
-export function startingEffects(person: Row): StatusEffect[] {
-  return entries(person.状态效果).map(({ name, item }) => {
+export function startingEffects(person: Row, explicit = nsfwEnabled()): StatusEffect[] {
+  const project = (value: unknown) =>
+    typeof value === 'string' ? applyNsfwMode(value, explicit) : '';
+  return entries(person.状态效果, explicit).map(({ name, item }) => {
     const duration = parseDuration(item.剩余时间);
     const parsed = duration.ok ? duration.value : undefined;
     return {
       name,
-      description: text(item.效果),
-      source: text(item.来源),
+      description: project(item.效果),
+      source: project(item.来源),
       category: item.类型 === '增益' || item.类型 === '减益' ? item.类型 : '特殊',
       stacks: number(item.层数) ?? 1,
       remainingTime: parsed?.kind === 'timed' ? parsed.remainingTime : null,
       timeUnit: parsed?.kind === 'timed' ? parsed.timeUnit : '回合',
-      ...(parsed?.kind === 'text' && { durationText: text(parsed.durationText) }),
+      ...(parsed?.kind === 'text' && { durationText: project(parsed.durationText) }),
       effects: {},
     };
   });

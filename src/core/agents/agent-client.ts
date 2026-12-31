@@ -131,6 +131,8 @@ export interface ChatWithToolsOptions {
   /** 最大工具调用轮数，默认 5 */
   maxRounds?: number;
   signal?: AbortSignal;
+  /** 每轮成功响应后、执行任何工具前校验结束标记。抛错即终止整次交互，不回喂模型。 */
+  validateRound?: (finishReason: string | undefined, hasToolCalls: boolean) => void;
   /**
    * 🆕 流式增量文本回调（战斗等「边想边说」场景用）。
    *
@@ -567,6 +569,7 @@ export class AgentClient {
 
       // 检查是否有 tool_calls（从 raw API 响应中获取）
       const toolCalls = innerResult._toolCalls;
+      options.validateRound?.(innerResult.finishReason, !!toolCalls?.length);
       if (toolCalls && toolCalls.length > 0) {
         // 添加 assistant 消息（含 tool_calls）
         conversation.push({
@@ -712,6 +715,7 @@ export class AgentClient {
               cacheHitTokens: r.cacheHitTokens,
               cacheMissTokens: r.cacheMissTokens,
               completionTokens: r.completionTokens,
+              finishReason: r.finishReason,
               duration: r.duration,
               _nativeAssistant: r.nativeAssistant,
               _toolCalls: r.toolCalls.map((t) => ({

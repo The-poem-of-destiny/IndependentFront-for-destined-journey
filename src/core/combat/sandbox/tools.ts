@@ -633,7 +633,7 @@ export async function executeCombatTool(
         const unit = next.units[input.name];
         limitResources(unit);
         if (unit.hp <= 0 || unit.maxHp <= 0)
-          throw new Error('请为新单位提供完整五维或正数生命上限及当前生命值');
+          throw new Error('临时单位推导的生命值无效，请提供正数 hp 和 maxHp');
       }
       Object.assign(state, next);
       return { ok: true, unit: state.units[input.name] as unknown as Record<string, unknown> };
@@ -758,7 +758,7 @@ export async function executeCombatTool(
 // 楼层模式不接受临时工具调用接管角色归属、回合调度或奖励结算。
 const independentDescriptions: Record<string, string> = {
   combat_add_unit:
-    '创建临时对手、召唤物或援军。使用未占用的名称，须给出完整五维以推演资源，或给出正数 maxHp 与 hp。',
+    '创建临时对手、召唤物或援军。使用未占用的名称，须给出层级 tier、等级 level 和完整五维 attributes 以推演资源，或给出正数 hp 与 maxHp。',
   combat_update_unit:
     '修改本场单位字段，支持 hp、mp、sp、pos、facing、slots.attack、slots.action、alive、canAct、morale、attributes.str 等或 extras.<键>。整批操作成功才会生效，资源按上下限约束。',
   combat_remove_unit: '移除临时单位。原卡角色退场请设置 canAct，倒下请如实更新生命值和存活标记。',
@@ -790,19 +790,24 @@ const metaFields = z
     notes: z.string().max(2000),
   })
   .partial();
+const temporaryAttributes = z.object({
+  str: z.int(),
+  dex: z.int(),
+  con: z.int(),
+  int: z.int(),
+  spi: z.int(),
+});
 const temporaryFields = z
   .object({
     name: fieldName,
     side: z.enum(['ally', 'enemy']),
-    attributes: z
-      .object({ str: z.int(), dex: z.int(), con: z.int(), int: z.int(), spi: z.int() })
-      .partial(),
+    attributes: temporaryAttributes.partial(),
     tier: z.int().min(1).max(7),
     level: z.int().positive(),
     race: z.string(),
     pos: z.int(),
-    hp: z.int().nonnegative(),
-    maxHp: z.int().nonnegative(),
+    hp: z.int().positive(),
+    maxHp: z.int().positive(),
     mp: z.int().nonnegative(),
     maxMp: z.int().nonnegative(),
     sp: z.int().nonnegative(),
@@ -811,6 +816,11 @@ const temporaryFields = z
   })
   .partial()
   .required({ name: true, side: true });
+// 旧沙盒会补齐层级、等级和五维，必须在建模前检查主持人实际给出的字段。
+const temporaryUnit = z.union([
+  temporaryFields.required({ hp: true, maxHp: true }),
+  temporaryFields.required({ tier: true, level: true }).extend({ attributes: temporaryAttributes }),
+]);
 const diceFields = z
   .object({
     modifier: z.int(),
@@ -882,8 +892,11 @@ function independentArgs(
     : undefined;
   if (tool === 'combat_add_unit') {
     if (unit) throw new Error('单位已存在，请改用 combat_update_unit');
-    const result = temporaryFields.safeParse(args);
-    if (!result.success) throw new Error('临时单位属性无效');
+    const result = temporaryUnit.safeParse(args);
+    if (!result.success)
+      throw new Error(
+        '临时单位属性无效，请提供层级 tier、等级 level 和完整五维 attributes，或正数 hp 与 maxHp',
+      );
     return result.data;
   }
   if (!unit) throw new Error('所选单位未参战');

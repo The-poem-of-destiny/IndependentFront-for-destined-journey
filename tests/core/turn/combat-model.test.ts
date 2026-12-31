@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createCombatToolBinding } from '../../../src/core/combat/sandbox/tools';
+import { setEngineSettingsProvider } from '../../../src/core/runtime/engine-settings';
+import { battlePrompt, runBattleStep } from '../../../src/core/turn/combat/battle';
+import { checkBattle, type BattleCheckpoint } from '../../../src/core/turn/combat/checkpoint';
 import {
   combatCharacters,
   combatReport,
@@ -175,6 +178,73 @@ describe('独立战斗只投影原卡当前楼的参战资料', () => {
 });
 
 describe('独立战斗的工具与终局', () => {
+  afterEach(() => setEngineSettingsProvider(undefined));
+
+  it('同名刷新和新增状态同时保留描述与数值，核对时能发现遗漏的修正', async () => {
+    const { floor, state, run } = battle();
+    const original = structuredClone(floor);
+    const mist = state.units.旅人.statusEffects[0];
+    for (const status of [
+      { ...mist, effects: { 防御: -3, 闪避: 0 } },
+      { name: '振奋', description: '士气高涨', effects: { 攻击: 2 } },
+    ])
+      await run('combat_add_status', { name: '旅人', status });
+    Object.assign(state.meta, { phase: 'ended', outcome: 'draw', summary: '停手' });
+    const facts = JSON.parse(combatReport(floor, state));
+    expect(facts.参战者[0].持续状态变化).toMatchObject([
+      { 名称: '薄雾', 终值: { 效果: '视野降低，防御：-3、闪避：0' } },
+      { 名称: '振奋', 终值: { 效果: '士气高涨，攻击：2' } },
+    ]);
+    const accepted = structuredClone(floor.stat);
+    Object.assign(accepted.主角.状态效果, { 振奋: { 效果: '士气高涨，攻击：2' } });
+    expect(combatWarnings(floor, state, accepted)).toEqual([expect.stringContaining('薄雾')]);
+    accepted.主角.状态效果.薄雾.效果 = '视野降低，防御：-3、闪避：0';
+    expect(combatWarnings(floor, state, accepted)).toEqual([]);
+    expect(floor).toEqual(original);
+  });
+
+  it.each(['行动前', '确认后'])('在%s放宽分级，战报仍以开场可见状态为准', async (when) => {
+    let enabled = false;
+    setEngineSettingsProvider(() => ({ nsfwContent: enabled }));
+    const floor = data();
+    floor.stat.主角.属性.敏捷 = 100;
+    const effects = floor.stat.主角.状态效果;
+    effects.薄雾.效果 = '视野降低<nsfw>，命中减二</nsfw>';
+    Object.assign(effects, { 分级状态: { ...effects.薄雾, nsfw: true } });
+    const saved = (battle: BattleCheckpoint) => {
+      const runtime = { kind: 'local', localAction: 'battle', battle: structuredClone(battle) };
+      checkBattle(runtime);
+      return { ...floor, runtime };
+    };
+    const start = await runBattleStep(floor, { kind: 'start', setup }, async ({ state }) => ({
+      state,
+      output: '交战',
+      rolls: [],
+    }));
+    expect(start.state.units.旅人.statusEffects.map((s) => s.name)).toEqual(['薄雾']);
+    if (when === '行动前') enabled = true;
+    const report = await runBattleStep(
+      saved(start),
+      { kind: 'act', text: '收手' },
+      async ({ state }) => {
+        Object.assign(state.meta, { phase: 'ended', outcome: 'draw', summary: '双方停手' });
+        return { state, output: '停手', rolls: [] };
+      },
+    );
+    const pending = await runBattleStep(saved(report), { kind: 'confirm' });
+    enabled = true;
+    const parent = saved(pending);
+    expect(battlePrompt(parent)).not.toMatch(/"持续状态变化"|分级状态|命中减二/);
+    expect(combatWarnings(parent, pending.state, parent.stat)).toEqual([]);
+    pending.state.units.旅人.statusEffects[0].stacks = 2;
+    expect(combatWarnings(parent, pending.state, parent.stat)).toEqual([
+      expect.stringContaining('薄雾'),
+    ]);
+    const actual = structuredClone(parent.stat);
+    actual.主角.状态效果.薄雾.层数 = 2;
+    expect(combatWarnings(parent, pending.state, actual)).toEqual([]);
+  });
+
   it('限制危险名称、角色替换和删除，保留原角色当前值及调度归属', async () => {
     const { state, run } = battle();
     for (const name of ['__proto__', 'prototype', 'constructor', 'toString', '旅人']) {

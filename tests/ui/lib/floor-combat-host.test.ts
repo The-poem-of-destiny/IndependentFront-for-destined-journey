@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as combatState from '../../../src/core/combat/sandbox/state';
 import { installRuntimePack } from '../../../src/core/content/pack-runtime';
 import {
   configureEngineLogger,
@@ -86,13 +87,16 @@ function options() {
 }
 
 function tools(...calls: [string, unknown][]) {
+  return toolReply('tool_calls', ...calls);
+}
+function toolReply(finish_reason: string | undefined, ...calls: [string, unknown][]) {
   const tool_calls = calls.map(([name, args], i) => ({
     id: 'tool-private-' + i,
     type: 'function',
     function: { name, arguments: JSON.stringify(args) },
   }));
   return Response.json({
-    choices: [{ message: { content: null, tool_calls }, finish_reason: 'tool_calls' }],
+    choices: [{ message: { content: null, tool_calls }, finish_reason }],
   });
 }
 function output(content = '交手完毕。', finish_reason = 'stop') {
@@ -106,7 +110,12 @@ const hit: [string, unknown] = [
 ];
 const note: [string, unknown] = ['combat_set_meta', { patch: { notes: '交手' } }];
 const temp = { name: '临时对手', side: 'enemy' };
+const attributes = { str: 7, dex: 6, con: 5, int: 4, spi: 3 };
 const spawn: [string, unknown] = ['combat_add_unit', { ...temp, hp: 90, maxHp: 100 }];
+const reinforcement: [string, unknown] = [
+  'combat_add_unit',
+  { name: '援军', side: 'enemy', hp: 20, maxHp: 20 },
+];
 const fetcher = vi.fn<typeof fetch>();
 
 beforeEach(() => {
@@ -114,6 +123,7 @@ beforeEach(() => {
   installRuntimePack(pack(), true);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
   installRuntimePack(undefined, false);
@@ -218,21 +228,37 @@ describe('楼层独立战斗主持', () => {
     expect(step.state.units.临时对手).toBeUndefined();
   });
 
+  it.each([
+    { attributes: { dex: 4 } },
+    { tier: 1, level: 2, attributes: { str: 7, dex: 6, con: 5, int: 4 } },
+    { level: 2, attributes },
+    { tier: 1, attributes },
+    { maxHp: 90 },
+    { hp: 90, attributes: { dex: 4 } },
+    { hp: 0, maxHp: 90 },
+    { hp: 90, maxHp: 0, attributes: { dex: 4 } },
+  ])('临时对手缺少有效建模依据时拒绝旧沙盒补值 %j', async (fields) => {
+    fetcher
+      .mockResolvedValueOnce(tools(['combat_add_unit', { ...temp, ...fields }], note))
+      .mockResolvedValueOnce(output());
+    const host = await createFloorCombatHost(options());
+    await expect(host({ ...input(), opening: true, temporaryEnemy: temp.name })).rejects.toThrow(
+      '临时对手生成有效属性或生命值',
+    );
+  });
+
   it('主持人可在同一次开场中补全临时对手，成功后按完整五维推导资源', async () => {
     fetcher
-      .mockResolvedValueOnce(tools(['combat_add_unit', temp]))
-      .mockResolvedValueOnce(
-        tools([
-          'combat_add_unit',
-          { ...temp, level: 2, tier: 1, attributes: { str: 7, dex: 6, con: 5, int: 4, spi: 3 } },
-        ]),
-      )
+      .mockResolvedValueOnce(tools(['combat_add_unit', { ...temp, attributes: { dex: 4 } }]))
+      .mockResolvedValueOnce(tools(['combat_add_unit', { ...temp, level: 2, tier: 1, attributes }]))
       .mockResolvedValueOnce(output('双方入场。'));
     const host = await createFloorCombatHost(options());
     const result = await host({ ...input(), opening: true, temporaryEnemy: temp.name });
     expect(result.state.units.临时对手.hp).toBeGreaterThan(0);
     expect(result.state.units.临时对手.hp).toEqual(result.state.units.临时对手.maxHp);
     expect(fetcher).toHaveBeenCalledTimes(3);
+    const retry = JSON.parse(String(fetcher.mock.calls[1][1]?.body));
+    expect(JSON.parse(retry.messages.at(-1).content).error).toMatch(/层级.*等级.*五维.*hp.*maxHp/u);
   });
 
   it.each(['gemini', 'anthropic-messages'])(
@@ -282,10 +308,64 @@ describe('楼层独立战斗主持', () => {
       });
       const res = await host(input());
       expect(res.output).toBe('就绪');
+      const sent = JSON.parse(String(fetcher.mock.calls[0][1]?.body));
+      if (protocol === 'gemini')
+        expect(sent.toolConfig.functionCallingConfig).toEqual({ mode: 'AUTO' });
+      else expect(sent.tool_choice).toEqual({ type: 'auto' });
       expect(String(fetcher.mock.calls[1][1]?.body)).toContain('signature-test');
       expect(JSON.stringify(res)).not.toContain('signature-test');
     },
   );
+
+  it.each([
+    ['openai-chat', 'length'],
+    ['openai-chat', 'content_filter'],
+    ['openai-chat', undefined],
+    ['gemini', 'MAX_TOKENS'],
+    ['anthropic-messages', 'max_tokens'],
+  ])('%s 工具回复结束标记为 %s 时，完整的扣血调用也不执行、不续发', async (protocol, reason) => {
+    const write = vi.spyOn(combatState, 'applyOps');
+    const [name, args] = hit;
+    const first =
+      protocol === 'gemini'
+        ? Response.json({
+            candidates: [
+              {
+                content: { role: 'model', parts: [{ functionCall: { name, args } }] },
+                finishReason: reason,
+              },
+            ],
+          })
+        : protocol === 'anthropic-messages'
+          ? Response.json({
+              content: [{ type: 'tool_use', id: 'k', name, input: args }],
+              stop_reason: reason,
+            })
+          : toolReply(reason, hit);
+    fetcher.mockResolvedValueOnce(first).mockResolvedValueOnce(output());
+    const host = await createFloorCombatHost({
+      ...options(),
+      apiPool: [{ ...endpoint, protocol }],
+    });
+    const step = input();
+    await expect(host(step)).rejects.toThrow('未正常结束');
+    expect(write).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(step.state.units.甲.hp).toBe(100);
+  });
+
+  it('第二轮工具回复截断时丢弃首轮伤害，重试从原状态开始', async () => {
+    const write = vi.spyOn(combatState, 'applyOps');
+    fetcher.mockResolvedValueOnce(tools(hit)).mockResolvedValueOnce(toolReply('length', hit));
+    const host = await createFloorCombatHost(options());
+    const step = input();
+    await expect(host(step)).rejects.toThrow('未正常结束');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(step.state.units.甲.hp).toBe(100);
+    fetcher.mockResolvedValueOnce(tools(hit)).mockResolvedValueOnce(output());
+    expect((await host(step)).state.units.甲.hp).toBe(83);
+  });
 
   it('受保护的包锁定或没有协议时不回退到本机来源，失效连接也不改走首项', async () => {
     installRuntimePack(undefined, true);
@@ -392,6 +472,46 @@ describe('楼层独立战斗主持', () => {
       expect.objectContaining({ name: '灼伤', stacks: 1 }),
     );
     expect(corrected.state.meta.coordinateRange).toBe(10);
+  });
+
+  it.each([undefined, temp.name])(
+    '开场仅允许已选名单及指定临时对手 %s，不接纳额外援军',
+    async (temporaryEnemy) => {
+      fetcher
+        .mockResolvedValueOnce(tools(temporaryEnemy ? spawn : note, reinforcement))
+        .mockResolvedValueOnce(output());
+      const host = await createFloorCombatHost(options());
+      await expect(
+        runBattleStep(
+          input().data,
+          { kind: 'start', setup: { allies: [], enemies: ['乙'], temporaryEnemy } },
+          host,
+        ),
+      ).rejects.toThrow('开场名单');
+    },
+  );
+
+  it('开场后仍可按行动增援，新单位加入本轮末尾', async () => {
+    fetcher
+      .mockResolvedValueOnce(tools(spawn, note))
+      .mockResolvedValueOnce(output())
+      .mockResolvedValueOnce(tools(reinforcement))
+      .mockResolvedValueOnce(output());
+    const host = await createFloorCombatHost(options());
+    const { data } = input();
+    const battle = await runBattleStep(
+      data,
+      { kind: 'start', setup: { allies: ['丙'], enemies: ['乙'], temporaryEnemy: temp.name } },
+      host,
+    );
+    const order = battle.state.meta.actionOrder;
+    expect([...order].sort()).toEqual(['甲', '丙', '乙', temp.name].sort());
+    const next = await runBattleStep(
+      { ...data, runtime: { kind: 'local', localAction: 'battle', battle } },
+      battle.state.meta.pendingPlayerUnit ? { kind: 'act', text: '防守' } : { kind: 'resume' },
+      host,
+    );
+    expect(next.state.meta.actionOrder).toEqual([...order, '援军']);
   });
 
   it('开场只接纳已有单位的位置和朝向，不能提前判胜、倒下或附加状态', async () => {

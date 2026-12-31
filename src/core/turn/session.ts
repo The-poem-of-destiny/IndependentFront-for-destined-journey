@@ -191,10 +191,16 @@ export class TurnSession {
     expected: Head,
     command: BattleCommand,
     host?: BattleHost,
-    options: { ensureCurrent?: () => Promise<unknown>; endpointId?: string } = {},
+    options: {
+      ensureCurrent?: () => Promise<unknown>;
+      endpointId?: string;
+      signal?: AbortSignal;
+    } = {},
   ) {
+    const { signal } = options;
     const { floor, history } = await this.read(saveId, expected);
     await this.store.checkedDraft(saveId, expected, null);
+    signal?.throwIfAborted();
     const base = { ...floor.data, creation: history[0]?.data.creation };
     const result = await runBattleStep(base, command, host);
     const data = battleFloor(floor.data, result);
@@ -203,8 +209,8 @@ export class TurnSession {
     if (options.endpointId !== undefined) data.runtime.endpointId = options.endpointId;
     await options.ensureCurrent?.();
     if (command.kind === 'start')
-      await this.store.commit(saveId, expected, floor.id, crypto.randomUUID(), data, null);
-    else await this.store.replaceBattle(expected, { ...floor, data });
+      await this.store.commit(saveId, expected, floor.id, crypto.randomUUID(), data, null, signal);
+    else await this.store.replaceBattle(expected, { ...floor, data }, signal);
   }
 
   async prepare(args: TurnInput): Promise<Prepared> {

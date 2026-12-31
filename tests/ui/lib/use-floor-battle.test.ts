@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BattleHost } from '@engine/turn/combat/battle';
 import { FloorStore } from '@engine/turn/floor-store';
 import { TurnSession } from '@engine/turn/session';
+import { withSaveWriteLock } from '@engine/state/state-write-queue';
 import { useUIStore } from '@ui/stores/ui-store';
 import { useTurnControls, type TurnControls } from '@ui/lib/use-turn-controls';
 
@@ -213,6 +214,24 @@ it('读档重开保留战前选择与连接，确认结算后只把下一步行�
     expect(turn.input.value).toBe('留给剧情的新行动');
     fixture.confirm.mockClear();
   }
+});
+
+it('开场已排队保存时停止，保留战前楼层和未发出的行动', async () => {
+  settings.floorCombatMode = 'independent';
+  turn.showBattle();
+  const before = turn.view.value!.head;
+  const commit = vi.spyOn(FloorStore.prototype, 'commit');
+  await withSaveWriteLock('测试档', async () => {
+    turn.battle.value.start(setup);
+    await vi.waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    turn.battle.value.stop();
+  });
+  await vi.waitFor(() => expect(turn.busy.value).toBe(false));
+  expect(turn.battle.value.error).toBe('');
+  expect(turn.battle.value.phase).toBe('setup');
+  expect(turn.input.value).toBe('未发出的自建开场');
+  expect(turn.view.value?.head).toEqual(before);
+  expect((await store.branch('测试档'))?.head).toEqual(before);
 });
 
 it('取消开场不替换未发送的行动，停止主持后丢弃迟到结果，放弃回到战前', async () => {

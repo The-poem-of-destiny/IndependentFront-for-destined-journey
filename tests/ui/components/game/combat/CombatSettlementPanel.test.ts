@@ -47,6 +47,7 @@ function floorPanel() {
         outcome: 'ally_win',
         rounds: 3,
         summary: '守卫倒下。<nsfw>隐藏战况</nsfw>',
+        flow: [],
       },
       state: fixture(),
     },
@@ -57,6 +58,7 @@ describe('战斗结算框', () => {
   it('楼层战报同时显示双方最终数值和持续状态，倒下保留零值，奖励待主叙事结算', () => {
     const panel = floorPanel();
     expect(panel.get('.report-text').text()).toBe('守卫倒下。');
+    expect(panel.find('.battle-history-toggle').exists()).toBe(false);
     expect(panel.get('.settle-title').text()).toContain('胜利');
     expect(panel.findAll('.sc-value').map((cell) => cell.text())).toEqual(['3', '待定', '待定']);
     expect(panel.get('.loot-empty').text()).toBe('待定');
@@ -100,6 +102,7 @@ describe('战斗结算框', () => {
       },
     });
     expect(panel.text()).not.toMatch(/待定|哨兵/);
+    expect(panel.find('.battle-history-toggle').exists()).toBe(false);
     expect(panel.findAll('.sc-value').map((cell) => cell.text())).toEqual(['4', '+24', '0']);
     expect(panel.get('.loot-empty').text()).toContain('无记录');
     expect(panel.get<HTMLButtonElement>('.btn-primary').element.disabled).toBe(true);

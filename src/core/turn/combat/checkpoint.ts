@@ -16,6 +16,8 @@ export type BattleLine = {
 export type BattleCheckpoint = {
   version: 1;
   explicit: boolean;
+  /** 计算战前状态差异时沿用开场的可见范围。旧快照回退到 explicit。 */
+  initialExplicit?: boolean;
   phase: 'active' | 'report' | 'pending';
   setup?: CombatSetup;
   state: CombatState;
@@ -104,6 +106,7 @@ const unit = z
 const checkpoint = z.strictObject({
   version: z.literal(1),
   explicit: z.boolean(),
+  initialExplicit: z.boolean().optional(),
   phase: z.enum(['active', 'report', 'pending']),
   setup: z
     .strictObject({
@@ -154,6 +157,7 @@ export function checkBattle(runtime: Record<string, unknown>) {
   const order = new Set(meta.actionOrder);
   const active = meta.activeUnit ? units[meta.activeUnit] : undefined;
   if (
+    (parsed.data.initialExplicit && !parsed.data.explicit) ||
     protagonists.length !== 1 ||
     protagonists[0].origin !== 'save' ||
     protagonists[0].side !== 'ally' ||

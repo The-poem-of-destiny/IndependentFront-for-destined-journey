@@ -1,8 +1,9 @@
 import type { CombatState, CombatStatusEffect, CombatUnit } from '../../combat/sandbox/types';
-import { filterNsfwText } from '../../content/nsfw-filter';
+import { filterNsfwText, nsfwEnabled } from '../../content/nsfw-filter';
 import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import { row, type Row } from '../actions/shared';
 import type { FloorData } from '../floor-store';
+import { floorBattle } from './checkpoint';
 import { startingEffects, startingPerson } from './roster';
 
 export {
@@ -29,7 +30,7 @@ function effectData(effect: CombatStatusEffect) {
     .join('、');
   return {
     类型: effect.category,
-    效果: description(effect.description) || numbers || undefined,
+    效果: [description(effect.description), numbers].filter(Boolean).join('，') || undefined,
     层数: effect.stacks,
     剩余时间:
       duration ||
@@ -42,9 +43,14 @@ function effectData(effect: CombatStatusEffect) {
   };
 }
 
-function statusChanges(person: Row, unit: CombatUnit) {
+function initialVisibility(data: FloorData) {
+  const battle = floorBattle(data);
+  return nsfwEnabled() && (battle?.initialExplicit ?? battle?.explicit ?? true);
+}
+
+function statusChanges(person: Row, unit: CombatUnit, explicit: boolean) {
   const before = new Map(
-    startingEffects(person).map((effect) => [effect.name, effectData(effect)]),
+    startingEffects(person, explicit).map((effect) => [effect.name, effectData(effect)]),
   );
   const changes: { 名称: string; 终值: ReturnType<typeof effectData> | null }[] = [];
   for (const status of unit.statusEffects) {
@@ -64,6 +70,7 @@ export function combatReport(data: FloorData, state: CombatState): string {
   const { meta } = state;
   if (meta.phase !== 'ended' || !meta.outcome || !meta.summary?.trim())
     throw new Error('缺少战斗终局或战报');
+  const explicit = initialVisibility(data);
   const units = Object.values(state.units).map((unit) => {
     const basics = {
       姓名: unit.name,
@@ -78,7 +85,7 @@ export function combatReport(data: FloorData, state: CombatState): string {
     };
     if (unit.origin === 'temp' || unit.cluster) return { ...basics, 归属: '仅战场' };
     const initial = startingPerson(data, unit);
-    const changes = statusChanges(initial, unit);
+    const changes = statusChanges(initial, unit, explicit);
     return {
       ...basics,
       归属: unit.player ? '主角' : '关系列表',
@@ -104,6 +111,7 @@ export function combatReport(data: FloorData, state: CombatState): string {
 /** 仅作读后提示。剧情可以包含治疗等后续事件，绝不据此补写或阻止原卡更新。 */
 export function combatWarnings(data: FloorData, state: CombatState, stat: Row): string[] {
   const warnings: string[] = [];
+  const explicit = initialVisibility(data);
   for (const unit of Object.values(state.units)) {
     if (unit.origin !== 'save' || unit.cluster) continue;
     const initial = startingPerson(data, unit);
@@ -117,9 +125,9 @@ export function combatWarnings(data: FloorData, state: CombatState, stat: Row): 
         );
     }
     const effects = new Map(
-      startingEffects(actual).map((effect) => [effect.name, effectData(effect)]),
+      startingEffects(actual, explicit).map((effect) => [effect.name, effectData(effect)]),
     );
-    for (const { 名称, 终值 } of statusChanges(initial, unit)) {
+    for (const { 名称, 终值 } of statusChanges(initial, unit, explicit)) {
       const result = effects.get(名称);
       if (
         终值

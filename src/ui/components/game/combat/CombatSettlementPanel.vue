@@ -6,17 +6,20 @@
  */
 import { computed, ref } from 'vue';
 import type { CombatOutcome, CombatState, CombatStatusEffect } from '@engine/combat/sandbox/types';
+import type { BattleLine } from '@engine/turn/combat/checkpoint';
 import type { CombatSettlementPayload } from '../../../stores/game-store';
 import { useNsfwText } from '../../../composables/useNsfwText';
 import { COMBAT_OUTCOME_LABELS, orderedUnits, statusViewsOf } from './combat-view';
 import { qualityVar } from '../../../lib/quality-colors';
 import AppButton from '../../shared/AppButton.vue';
+import CombatMessageFlow from './CombatMessageFlow.vue';
 
 interface FloorSettlement {
   source: 'floor';
   outcome: CombatOutcome;
   rounds: number;
   summary: string;
+  flow: BattleLine[];
 }
 
 const props = defineProps<{
@@ -28,6 +31,7 @@ const props = defineProps<{
 const emit = defineEmits<{ continue: [text: string]; restart: [] }>();
 
 const draft = ref('');
+const historyOpen = ref(false);
 const filter = useNsfwText();
 const report = computed(() => ('source' in props.settlement ? props.settlement : null));
 const rewards = computed(() => ('source' in props.settlement ? null : props.settlement));
@@ -109,6 +113,32 @@ function submit() {
     <div v-if="report" class="loot-box">
       <div class="lb-title">战报</div>
       <div class="report-text">{{ filter(report.summary) }}</div>
+      <template v-if="report.flow.length">
+        <AppButton
+          class="battle-history-toggle"
+          type="button"
+          variant="ghost"
+          size="sm"
+          :aria-expanded="historyOpen"
+          @click="historyOpen = !historyOpen"
+        >
+          <i
+            class="fa-solid"
+            :class="historyOpen ? 'fa-chevron-down' : 'fa-chevron-right'"
+            aria-hidden="true"
+          />
+          战斗记录
+        </AppButton>
+        <Transition name="fade">
+          <CombatMessageFlow
+            v-if="historyOpen"
+            class="battle-history"
+            :state="null"
+            :flow="report.flow"
+            independent
+          />
+        </Transition>
+      </template>
     </div>
 
     <div class="loot-box">
@@ -269,6 +299,13 @@ function submit() {
   font-size: 0.875rem;
   white-space: pre-wrap;
   line-height: 1.7;
+}
+.battle-history-toggle {
+  min-height: 36px;
+  margin-top: var(--theme-spacing-xs);
+}
+.battle-history {
+  max-height: min(22rem, 42dvh);
 }
 .loot-line .q {
   font-size: 0.625rem;

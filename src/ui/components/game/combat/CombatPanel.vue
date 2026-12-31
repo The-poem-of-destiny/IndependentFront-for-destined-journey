@@ -14,6 +14,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { row as asRecord } from '@engine/turn/actions/shared';
+import type { BattleLine } from '@engine/turn/combat/checkpoint';
 import type { CombatSetup } from '@engine/turn/combat/model';
 import type { FloorBattle } from './floor-battle';
 import { useFloorUI } from '@ui/lib/floor-ui';
@@ -58,6 +59,11 @@ const ready = computed(() => {
     ? { combatType: '标准', brief: '每次行动可能多次调用当前对话模型。' }
     : null;
 });
+const flow = computed(() =>
+  props.battle
+    ? props.battle.flow.map((entry) => ({ ...entry, text: filter(entry.text) }))
+    : (projection.value?.flow ?? game.combatFlow),
+);
 const settlement = computed(() => {
   if (!props.battle) return floor ? null : game.combatSettlement;
   const meta = state.value?.meta;
@@ -67,13 +73,14 @@ const settlement = computed(() => {
     outcome: meta.outcome,
     rounds: meta.round,
     summary: meta.summary,
+    // 楼层的系统行只有先攻和骰值。旧消息流的工具调用和思考记录不进入回看。
+    flow: flow.value.filter(
+      (line): line is BattleLine =>
+        !!line.text.trim() &&
+        (line.role === 'user' || line.role === 'system' || line.role === 'assistant'),
+    ),
   };
 });
-const flow = computed(() =>
-  props.battle
-    ? props.battle.flow.map((entry) => ({ ...entry, text: filter(entry.text) }))
-    : (projection.value?.flow ?? game.combatFlow),
-);
 const visible = computed(() =>
   props.battle
     ? props.battle.open || props.battle.minimized
@@ -787,6 +794,10 @@ function continueSettlement(text: string) {
   }
   .combat-overlay {
     padding: 0;
+  }
+  /* 结算内容可独立滚动，为右上角固定的收起按钮留出空间。 */
+  .is-independent .combat-panel:has(> .combat-settlement) {
+    padding-block-start: max(2.5rem, 40px);
   }
   .combat-panel,
   .combat-panel.is-ready {

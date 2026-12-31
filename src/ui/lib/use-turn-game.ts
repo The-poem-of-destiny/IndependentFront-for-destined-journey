@@ -371,11 +371,9 @@ export function useTurnGame() {
       try {
         await whenPluginWritesSettled();
         await ensureCurrent();
+        const options = { ensureCurrent, endpointId, signal: job.signal };
         if (command.kind === 'confirm') {
-          await session.battle(saveId, view.value.head, command, undefined, {
-            ensureCurrent,
-            endpointId,
-          });
+          await session.battle(saveId, view.value.head, command, undefined, options);
           await read(saveId);
           return;
         }
@@ -384,17 +382,15 @@ export function useTurnGame() {
         await ensureCurrent();
         const host = await createFloorCombatHost({
           saveId,
-          signal: job.signal,
-          ensureCurrent,
+          ...options,
           apiPool: settings.settings.apiPool,
-          endpointId,
           context: rulesAtStart.prompt?.context,
         });
         let step: BattleCommand = command;
         // 全员受控、持续召唤等情形不能无限消耗请求。暂停后仍可由玩家手动继续。
         for (let count = 0; count < 12; count++) {
           await ensureCurrent();
-          await session.battle(saveId, view.value.head, step, host, { ensureCurrent, endpointId });
+          await session.battle(saveId, view.value.head, step, host, options);
           if (disposed || session !== engine) return;
           await read(saveId);
           if (step.kind === 'start') {

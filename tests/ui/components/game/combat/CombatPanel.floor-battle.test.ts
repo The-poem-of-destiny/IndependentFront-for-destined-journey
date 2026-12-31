@@ -11,7 +11,10 @@ import { ownModalFocus } from '@ui/lib/modal-focus';
 
 enableAutoUnmount(afterEach);
 
-function fixture(phase: FloorBattle['phase'] = 'setup') {
+function fixture(
+  phase: FloorBattle['phase'] = 'setup',
+  saved?: Pick<FloorBattle, 'state' | 'flow'>,
+) {
   const state = createCombatState({
     meta: { round: 2, coordinateRange: 8, environment: '林间小路' },
     combatants: [
@@ -44,6 +47,7 @@ function fixture(phase: FloorBattle['phase'] = 'setup') {
     state,
     actor: '骑手',
     flow: [{ id: '1', role: 'assistant', round: 2, text: '双方对峙。<nsfw>隐藏信息</nsfw>' }],
+    ...saved,
     act: vi.fn(),
     start: vi.fn(),
     stop: vi.fn(),
@@ -207,6 +211,54 @@ describe('CombatPanel 通过楼层接口推进独立战斗', () => {
       expect(button('放弃战斗')).toBeDefined();
       expect(wrapper.find('.combat-minimize').exists()).toBe(true);
     }
+  });
+
+  it('最后一击直接进入结算，读档后仍可回看已过滤的指令、骰值和正文，不重发请求', async () => {
+    const live = fixture('active');
+    const { state, flow } = live.battle;
+    Object.assign(state!.meta, { outcome: 'ally_win', summary: '守卫投降。', notes: '内部笔记' });
+    flow.push(
+      { id: '2', role: 'user', round: 2, text: '击落武器<nsfw>隐藏指令</nsfw>' },
+      { id: '3', role: 'system', round: 2, text: '命中 d20 = 17<nsfw>隐藏骰值</nsfw>' },
+      {
+        id: '4',
+        role: 'tool',
+        round: 2,
+        text: '内部工具',
+        tool: { name: 'combat_update_unit', args: '内部参数' },
+      },
+      { id: '5', role: 'reasoning', round: 2, text: '内部推理' },
+      { id: '6', role: 'assistant', round: 2, text: '长剑脱手落地。<nsfw>隐藏正文</nsfw>' },
+    );
+    live.battle.phase = 'report';
+    await nextTick();
+
+    const checkHistory = async ({ battle, wrapper }: ReturnType<typeof fixture>) => {
+      expect(wrapper.get('.report-text').text()).toBe('守卫投降。');
+      const toggle = wrapper.get('.battle-history-toggle');
+      expect(toggle.attributes('aria-expanded')).toBe('false');
+      expect(wrapper.find('.combat-messages').exists()).toBe(false);
+      await toggle.trigger('click');
+      expect(toggle.attributes('aria-expanded')).toBe('true');
+      const history = wrapper.get('.battle-history');
+      expect(history.findAll('.narr, .um-text, .sys-text').map((line) => line.text())).toEqual([
+        '双方对峙。',
+        '击落武器',
+        '命中 d20 = 17',
+        '长剑脱手落地。',
+      ]);
+      expect(history.find('.combat-overview').exists()).toBe(false);
+      expect(wrapper.text()).not.toMatch(/内部|隐藏|combat_update_unit/);
+      await toggle.trigger('click');
+      expect(wrapper.find('.battle-history').exists()).toBe(false);
+      expect(battle.act).not.toHaveBeenCalled();
+      expect(battle.start).not.toHaveBeenCalled();
+      expect(battle.resume).not.toHaveBeenCalled();
+      expect(battle.confirm).not.toHaveBeenCalled();
+    };
+    await checkHistory(live);
+    live.wrapper.unmount();
+    await checkHistory(fixture('pending', { state, flow }));
   });
 
   it('只读战报隐藏临时状态和分级内容，后续重试只交回主叙事', async () => {

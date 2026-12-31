@@ -8,6 +8,7 @@ import { openReference, type ReplayRules } from '@engine/turn/replay';
 import { TurnSession, type TurnClient } from '@engine/turn/session';
 import { addCombatUnit } from '@engine/combat/sandbox/state';
 import { setEngineSettingsProvider } from '@engine/runtime/engine-settings';
+import * as queue from '@engine/state/state-write-queue';
 
 const saveId = '演练';
 const summary = '双方在石桥上收手';
@@ -292,6 +293,34 @@ describe('独立战斗与战后原卡回合', () => {
     await session.recalculate(saveId, (await read()).head);
     expect((await read()).floor.data.stat).toMatchObject({ 主角: { 生命值: { 当前: 518 } } });
   });
+
+  it.each([start, action, resume, confirm])(
+    '$kind 等待同档写锁时停止，不新增楼层或覆盖战斗进度',
+    async (command) => {
+      await store.start(saveId, data);
+      if (command.kind !== 'start') await step(start, opening);
+      if (command.kind === 'resume') await step(action, opening);
+      if (command.kind === 'confirm') await step(action, finish);
+      const before = await read();
+      const controller = new AbortController();
+      const host = command.kind === 'start' ? opening : finish;
+      let pending!: Promise<void>;
+      await queue.withSaveWriteLock(saveId, async () => {
+        const queued = vi.spyOn(queue, 'withSaveWriteLock');
+        try {
+          pending = session.battle(saveId, before.head, command, host, {
+            signal: controller.signal,
+          });
+          await vi.waitFor(() => expect(queued).toHaveBeenCalledWith(saveId, expect.any(Function)));
+          controller.abort();
+        } finally {
+          queued.mockRestore();
+        }
+      });
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(await read()).toEqual(before);
+    },
+  );
 
   it('多人按先攻逐个行动，刷新不重掷，错误和取消不推进，新回合重置行动槽', async () => {
     await store.start(saveId, data);
