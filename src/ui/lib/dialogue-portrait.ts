@@ -1,12 +1,13 @@
 import { computed, effectScope, getCurrentInstance, type ComputedRef } from 'vue';
 import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
 import { characterAssetRows } from '@engine/character/character-definitions';
+import type { AssetMetaRecord, AssetType } from '@engine/types/types';
 import { useAssetStore } from '../stores/asset-store';
 import { useGameStore } from '../stores/game-store';
 import { useFloorUI } from './floor-ui';
 
 type Game = ReturnType<typeof useGameStore>;
-type Portrait = { saveId: string; assetId: ComputedRef<string | undefined> };
+type Portrait = { saveId: string; linked: ComputedRef<AssetMetaRecord[]> };
 type Portraits = Map<string, Portrait | null>;
 
 const byGame = new WeakMap<Game, ComputedRef<Portraits>>();
@@ -25,16 +26,12 @@ function portraits(game: Game, library: ReturnType<typeof useAssetStore>) {
         index.set(name, null);
         continue;
       }
-      const assetId = computed(() => {
-        if (!character.definition?.assets?.length) return undefined;
-        const rows = characterAssetRows(character.definition, library.assets);
-        for (const type of ASSET_TYPE_AVATAR_CHAIN) {
-          const hit = rows.find((row) => row.type === type);
-          if (hit) return hit.id;
-        }
-        return undefined;
-      });
-      index.set(name, { saveId, assetId });
+      const linked = computed(() =>
+        character.definition?.assets?.length
+          ? characterAssetRows(character.definition, library.assets)
+          : [],
+      );
+      index.set(name, { saveId, linked });
     }
     return index;
   };
@@ -45,7 +42,10 @@ function portraits(game: Game, library: ReturnType<typeof useAssetStore>) {
   return index;
 }
 
-export function useDialoguePortrait(name: () => string) {
+export function useDialoguePortrait(
+  name: () => string,
+  types: readonly AssetType[] = ASSET_TYPE_AVATAR_CHAIN,
+) {
   // 独立预览没有注入 Pinia 时只显示首字，不能借用另一个应用的活跃存档。
   const pinia = getCurrentInstance()?.proxy?.$pinia;
   if (!pinia) return computed(() => undefined);
@@ -57,6 +57,11 @@ export function useDialoguePortrait(name: () => string) {
     if (!saveId || !name()) return undefined;
     const match = index.value.get(name());
     if (match?.saveId !== saveId) return undefined;
-    return { saveId, assetId: match.assetId.value };
+    // 头像与舞台立绘共用身份和本地关联，按各自允许的类型取图。
+    for (const type of types) {
+      const hit = match.linked.value.find((row) => row.type === type);
+      if (hit) return { saveId, assetId: hit.id };
+    }
+    return { saveId, assetId: undefined };
   });
 }

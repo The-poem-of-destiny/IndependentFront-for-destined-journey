@@ -298,6 +298,8 @@ export type UiSettings = {
   storyWindowBatchTurns: number;
 
   // ═══ 消息 & 系统事件可见性 ═══
+  /** 正文阅读方式，仅影响显示，不改变推进预设。 */
+  readingMode: 'scroll' | 'novel';
   systemEventsVisible: boolean;
   /**
    * `<action_info>` 行动面板的呈现样式（「设置 → 消息显示 → 行动面板样式」）。

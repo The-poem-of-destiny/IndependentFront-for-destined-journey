@@ -196,6 +196,28 @@ describe('settings-store', () => {
     expect(saved.stagedControlsCollapsed).toBe(false);
   });
 
+  it('阅读模式默认原版，视觉小说随设置持久化，重置后回到原版', async () => {
+    expect(store.settings.readingMode).toBe('scroll');
+    store.settings.readingMode = 'novel';
+    await nextTick();
+
+    store.$dispose();
+    setActivePinia(createPinia());
+    store = useSettingsStore();
+    expect(store.settings.readingMode).toBe('novel');
+    store.resetAll();
+    expect(store.settings.readingMode).toBe('scroll');
+  });
+
+  it.each([undefined, null, 'unknown'])('旧设置或无效阅读模式 %s 回落到原版', (readingMode) => {
+    store.$dispose();
+    store_.set('fated-poem-settings', JSON.stringify({ readingMode, systemEventsVisible: false }));
+    setActivePinia(createPinia());
+    store = useSettingsStore();
+    expect(store.settings.readingMode).toBe('scroll');
+    expect(store.settings.systemEventsVisible).toBe(false);
+  });
+
   it('行动面板样式默认对决条，修改后落 localStorage，恢复默认回到对决条', async () => {
     expect(store.settings.actionPanelStyle).toBe('duel');
 

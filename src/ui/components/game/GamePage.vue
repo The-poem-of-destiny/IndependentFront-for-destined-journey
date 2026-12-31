@@ -60,6 +60,15 @@ function showStory() {
 
 const session = useTurnControls(chatFlowRef, showStory);
 const turn = proxyRefs(session);
+const novel = computed(() => turn.ready && s.readingMode === 'novel');
+watch(novel, showStory);
+watch(
+  () => [novel.value, turn.error, turn.draft, turn.gift, turn.revise, turn.notice] as const,
+  ([reading, ...alerts]) => {
+    if (reading && alerts.some(Boolean)) chatFlowRef.value?.revealComposer();
+  },
+  { flush: 'post' },
+);
 const { floor, scene, music: showMiniPlayer } = useFloorSurface(session);
 const { wanxiang, atlas } = useWanxiang(scene, floor);
 const menuOpen = ref(false);
@@ -185,6 +194,10 @@ function onKeyDown(e: KeyboardEvent) {
     pluginRuntime.closeSurface(focused);
     return;
   }
+  if (chatFlowRef.value?.dismissNovel()) {
+    e.preventDefault();
+    return;
+  }
   if (mobileTab.value !== 'chat' && window.matchMedia?.('(max-width: 899px)').matches) {
     showStory();
     return;
@@ -214,12 +227,18 @@ function onModalOpenChange(open: boolean) {
   >
     <!-- 界面特效（闸门关时整段不渲染，布局与今天一致）；fixed 覆盖层，不是 flex 项 -->
     <FxGameLayer v-if="fxEnabled" />
-    <TopBar :turn="turnTitle" @open-menu="menuOpen = true" />
+    <TopBar
+      v-if="!novel"
+      :turn="turnTitle"
+      :allow-novel="turn.ready"
+      @open-menu="menuOpen = true"
+      @open-novel="s.readingMode = 'novel'"
+    />
     <div v-if="!turn.ready" class="save-loading turn-loading" role="status">
       <TurnComposer :session="session" />
     </div>
     <template v-else>
-      <nav class="game-tabs" aria-label="游戏面板">
+      <nav v-if="!novel" class="game-tabs" aria-label="游戏面板">
         <button
           v-for="tab in mobileTabs"
           :key="tab.id"
@@ -236,6 +255,7 @@ function onModalOpenChange(open: boolean) {
         :data-pane="mobileTab"
       >
         <SideToolbar
+          v-if="!novel"
           :busy="!turn.canLeave"
           :blocked="turn.blocked"
           :combat="turn.battleEnabled && !turn.revise"
@@ -243,6 +263,7 @@ function onModalOpenChange(open: boolean) {
           @tool-click="floor.open"
         />
         <ScenePanel
+          v-if="!novel"
           :turn-floor="turn.active?.data"
           :weather-label="wanxiang?.weatherLabel"
           :turn-busy="turn.busy"
@@ -257,6 +278,7 @@ function onModalOpenChange(open: boolean) {
           :system-events-visible="s.systemEventsVisible"
           :system-event-filters="s.systemEventFilters"
           :streaming-text="turn.preview"
+          @open-menu="menuOpen = true"
           @update:input="turn.input = $event"
           @send="turn.send"
           @select-option="turn.pickChoice($event)"
@@ -308,6 +330,7 @@ function onModalOpenChange(open: boolean) {
           <template #before-input><TurnComposer :session="session" /></template>
         </ChatFlow>
         <StatusHUD
+          v-if="!novel"
           :turn-floor="turn.active?.data"
           :turn-user="turn.view?.history[0]?.data.creation?.name ?? turn.rules?.prompt?.user"
           :turn-busy="turn.busy"

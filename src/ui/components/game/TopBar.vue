@@ -5,7 +5,7 @@ import { useFxEnabled } from '../../lib/fx-gate';
 import { settledTurnOf } from '../../lib/fx-game-state';
 import FxTurnOrnament from '../fx/FxTurnOrnament.vue';
 
-const props = defineProps<{ turn?: { title: string; index: number } }>();
+const props = defineProps<{ turn?: { title: string; index: number }; allowNovel?: boolean }>();
 const game = useGameStore();
 const saveName = computed(() => props.turn?.title ?? game.activeSave?.name ?? '冒险之途');
 
@@ -15,7 +15,7 @@ const saveName = computed(() => props.turn?.title ?? game.activeSave?.name ?? '�
  * 把入口收敛成一颗的理由：退出/设置是**离开当前叙事**的操作，和全屏一样不属于
  * 常用动线，常驻在顶栏上既占位又容易被误触。
  */
-const emit = defineEmits<{ openMenu: [] }>();
+const emit = defineEmits<{ openMenu: []; openNovel: [] }>();
 
 const turnCount = computed(() => {
   if (props.turn) return props.turn.index;
@@ -51,6 +51,17 @@ const settledTurn = computed(
 
     <!-- 右: 统一入口（菜单入口；内部条目见 GameMenu） -->
     <div class="top-right">
+      <button
+        v-if="allowNovel"
+        class="top-btn novel-btn"
+        type="button"
+        title="切换到视觉小说"
+        aria-label="切换到视觉小说"
+        @click="emit('openNovel')"
+      >
+        <i class="fa-solid fa-book-open" aria-hidden="true" />
+        <span>视觉小说</span>
+      </button>
       <button
         class="top-btn menu-btn"
         title="游戏菜单（Esc）"
@@ -97,10 +108,24 @@ const settledTurn = computed(
 .top-btn:hover {
   background: var(--theme-title-bar-btn-hover);
 }
+.novel-btn,
 .menu-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.top-right {
+  flex-shrink: 0;
+}
+.novel-btn {
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  justify-content: center;
+}
+@media (max-width: 380px) {
+  .novel-btn span {
+    display: none;
+  }
 }
 .top-save-name {
   font-family: var(--theme-font-title, 'Noto Serif SC', serif);

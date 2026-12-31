@@ -350,6 +350,7 @@ function getDefaults(): UiSettings {
     storyWindowBatchTurns: 1,
 
     // 消息 & 系统事件可见性
+    readingMode: 'scroll',
     systemEventsVisible: true,
     // 行动面板样式：默认对决条；旧设置缺键由 `{ ...defaults, ...saved }` 补，写坏的值在读取处归一
     actionPanelStyle: DEFAULT_ACTION_PANEL_STYLE,
@@ -479,6 +480,7 @@ export const useSettingsStore = defineStore('settings', () => {
   // 合并：已存值覆盖默认值（支持未来新增字段自动补默认值）
   const defaults = getDefaults();
   const merged = { ...defaults, ...saved };
+  if (merged.readingMode !== 'novel') merged.readingMode = defaults.readingMode;
   if (merged.floorCombatMode !== 'independent') merged.floorCombatMode = defaults.floorCombatMode;
   // 旧版本可能在 localStorage 留有试运行开关；新方案无条件启用，加载时主动清掉幽灵键。
   delete (merged as Record<string, unknown>).combatAgentSplitEnabled;
