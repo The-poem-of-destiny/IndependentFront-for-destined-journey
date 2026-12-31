@@ -440,33 +440,51 @@ export function collectInvariantViolations(unit: CombatUnit): string[] {
 /**
  * 对一个单位施加一串字段操作，返回**新状态**（纯函数）。
  *
- * 违规只 `console.warn`、照写不抛（见文件头）。
+ * 旧引擎继续保留警告后跳过的行为。独立战斗拒绝整批非法操作，由主持人在当前交互中修正。
  */
 export function applyOps(
   state: CombatState,
   name: string,
   ops: readonly CombatUnitOp[],
+  strict = false,
 ): CombatState {
+  function invalid(message: string) {
+    if (strict) throw new Error(message);
+    console.warn(message);
+  }
   const next = cloneCombatState(state);
-  const unit = next.units[name];
+  const unit = Object.prototype.hasOwnProperty.call(next.units, name)
+    ? next.units[name]
+    : undefined;
   if (!unit) {
-    console.warn(`[combat-sandbox] applyOps 目标单位不存在: ${name}`);
+    invalid(`[combat-sandbox] applyOps 目标单位不存在: ${name}`);
     return next;
   }
 
   for (const raw of ops) {
     const op = raw as CombatUnitOp;
+    if (strict && op.op !== 'remove') {
+      if (
+        op.value === undefined ||
+        (BOOLEAN_FIELDS.has(op.field) && typeof op.value !== 'boolean') ||
+        (STRING_FIELDS.has(op.field) && typeof op.value !== 'string') ||
+        (op.field === 'facing' && op.value !== 'left' && op.value !== 'right') ||
+        (op.field === 'morale' &&
+          !['steady', 'shaken', 'wavering', 'routing'].includes(String(op.value)))
+      )
+        throw new Error('字段值无效，无法修改 ' + op.field);
+    }
     switch (op.op) {
       case 'set':
         if (!writeField(unit, op.field, op.value)) {
-          console.warn(`[combat-sandbox] 未知字段（set）: ${op.field}`);
+          invalid(`[combat-sandbox] 未知字段（set）: ${op.field}`);
         }
         break;
       case 'inc': {
         const delta = parseFiniteNumber(op.value);
         const base = parseFiniteNumber(readField(unit, op.field) ?? 0);
         if (delta === null || base === null || !writeField(unit, op.field, base + delta)) {
-          console.warn(`[combat-sandbox] 非法数值或未知字段（inc）: ${op.field}`);
+          invalid(`[combat-sandbox] 非法数值或未知字段（inc）: ${op.field}`);
         }
         break;
       }
@@ -474,20 +492,22 @@ export function applyOps(
         const delta = parseFiniteNumber(op.value);
         const base = parseFiniteNumber(readField(unit, op.field) ?? 0);
         if (delta === null || base === null || !writeField(unit, op.field, base - delta)) {
-          console.warn(`[combat-sandbox] 非法数值或未知字段（dec）: ${op.field}`);
+          invalid(`[combat-sandbox] 非法数值或未知字段（dec）: ${op.field}`);
         }
         break;
       }
       case 'remove':
         if (!removeField(unit, op.field)) {
-          console.warn(`[combat-sandbox] 无法移除字段: ${op.field}`);
+          invalid(`[combat-sandbox] 无法移除字段: ${op.field}`);
         }
         break;
       default:
-        console.warn(`[combat-sandbox] 未知 op: ${String((op as { op: unknown }).op)}`);
+        invalid(`[combat-sandbox] 未知 op: ${String((op as { op: unknown }).op)}`);
     }
   }
 
+  // 独立战斗待整批执行完由工具统一核对上下限。
+  if (strict) return next;
   for (const violation of collectInvariantViolations(unit)) {
     console.warn(`[combat-sandbox] 不变量违规（照写）: ${violation}`);
   }

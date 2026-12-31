@@ -124,6 +124,8 @@ export interface CombatUnit {
 
   // ---- 战斗字段（终局丢弃）----
   origin: 'save' | 'temp';
+  /** 楼层独立战斗中绑定原卡主角，避免后续楼缺少建档姓名时丢失归属。 */
+  player?: true;
   side: CombatSide;
   pos: number;
   facing: CombatFacing;

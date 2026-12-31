@@ -7,9 +7,9 @@
  *
  * @vitest-environment jsdom
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia } from 'pinia';
 import type { CombatState } from '@engine/combat/sandbox/types';
 import type { CombatFlowEntry } from '../../../../../src/ui/stores/game-store';
 import CombatMessageFlow from '../../../../../src/ui/components/game/combat/CombatMessageFlow.vue';
@@ -37,8 +37,27 @@ const stubs = {
 };
 
 describe('CombatMessageFlow', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia());
+  it('独立战斗每轮只标一次回合，历史记录不套用本轮顺序', () => {
+    const current = state();
+    current.meta.round = 2;
+    const w = mount(CombatMessageFlow, {
+      props: {
+        state: current,
+        independent: true,
+        flow: [
+          assistant('林狼逼近。'),
+          { id: '攻', round: 1, role: 'user', text: '格挡' },
+          assistant('莱恩挡下了攻击。'),
+          assistant('莱恩反击。', 2),
+        ],
+      },
+      global: { plugins: [createPinia()], stubs },
+    });
+    const headers = w.findAll('.evt');
+    expect(headers).toHaveLength(2);
+    expect(headers[0].text()).not.toContain('行动顺序');
+    expect(headers[1].text()).toContain('莱恩 → 林狼');
+    expect(w.findAll('.narr')).toHaveLength(3);
   });
 
   it('裸 {标题} + 竖线表（无外层标签）也渲染成 ActionPanel，叙事是段落', () => {
@@ -51,7 +70,7 @@ describe('CombatMessageFlow', () => {
     ].join('\n');
     const w = mount(CombatMessageFlow, {
       props: { state: null, flow: [assistant(text)] },
-      global: { stubs },
+      global: { plugins: [createPinia()], stubs },
     });
     const panels = w.findAll('.action-panel-card');
     expect(panels).toHaveLength(1);
@@ -62,6 +81,7 @@ describe('CombatMessageFlow', () => {
 
   it('<action_info> 包裹的面板同样走 ActionPanel', () => {
     const w = mount(CombatMessageFlow, {
+      global: { plugins: [createPinia()] },
       props: {
         state: null,
         flow: [assistant('挥剑。<action_info>| 检定: 17\n| 伤害: 620</action_info>')],
@@ -73,6 +93,7 @@ describe('CombatMessageFlow', () => {
 
   it('流式预览：结尾半截残标签不漏出', () => {
     const w = mount(CombatMessageFlow, {
+      global: { plugins: [createPinia()] },
       props: { state: null, flow: [], stream: '刀光一闪。<action_inf' },
     });
     expect(w.find('.narr').text()).toBe('刀光一闪。');
@@ -81,7 +102,7 @@ describe('CombatMessageFlow', () => {
   it('战况总览：按行动顺序列出单位，默认展开', () => {
     const w = mount(CombatMessageFlow, {
       props: { state: state(), flow: [] },
-      global: { stubs },
+      global: { plugins: [createPinia()], stubs },
     });
     const overview = w.find('.combat-overview');
     expect(overview.exists()).toBe(true);
@@ -95,7 +116,10 @@ describe('CombatMessageFlow', () => {
   });
 
   it('没有状态时不画战况总览', () => {
-    const w = mount(CombatMessageFlow, { props: { state: null, flow: [] } });
+    const w = mount(CombatMessageFlow, {
+      global: { plugins: [createPinia()] },
+      props: { state: null, flow: [] },
+    });
     expect(w.find('.combat-overview').exists()).toBe(false);
   });
 });

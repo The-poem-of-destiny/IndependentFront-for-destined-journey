@@ -39,6 +39,10 @@ const {
   openLibrary,
   library,
 } = props.session;
+const battleWarnings = computed(() => {
+  const values = active.value?.data.runtime.battleWarnings;
+  return Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string') : [];
+});
 const qualityNote = computed(() => {
   const runtime = draft.value?.runtime ?? active.value?.data.runtime;
   if (runtime?.kind === 'local') return '';
@@ -81,6 +85,10 @@ function retryGenerate() {
     </div>
     <p v-else-if="!ready && busy" role="status">正在读取原卡和存档…</p>
     <p v-if="notice" role="status">{{ filter(notice) }}</p>
+    <details v-if="ready && battleWarnings.length" class="warning">
+      <summary>剧情与战报有 {{ battleWarnings.length }} 处差异，已保留剧情结果</summary>
+      <p v-for="(warning, index) in battleWarnings" :key="index">{{ filter(warning) }}</p>
+    </details>
     <p v-if="ready && qualityNote && !busy" role="status">{{ filter(qualityNote) }}</p>
     <template v-if="ready">
       <div v-if="draft" class="recovery">

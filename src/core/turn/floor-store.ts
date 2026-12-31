@@ -13,6 +13,7 @@ import { withFloorMedia, type FloorMedia } from './floor-media';
 import { floorDiagnostics, journalDiagnostics } from './diagnostics';
 import { row as fields } from './actions/shared';
 import { floorNotices, type FloorNotice } from './floor-notices';
+import { floorBattle } from './combat/checkpoint';
 import { floorWorkshopSelection } from './creation';
 import { storyVisualProfiles, type TurnVisualProfile } from './visual-profile';
 
@@ -943,6 +944,7 @@ export class FloorStore {
     turnId: string,
     data: FloorData,
     replacedId?: string | null,
+    signal?: AbortSignal,
   ): Promise<void> {
     // 在排队前固定候选与预期版本，避免调用方复用草稿时改变本次写入。
     const base = { ...expected };
@@ -974,6 +976,8 @@ export class FloorStore {
             throw new Error('已保存草稿与提交候选不一致');
           await this.drafts.delete(saveId);
         }
+        // 战斗可能在等写锁或核对版本时停止。事务内只同步检查信号。
+        signal?.throwIfAborted();
         await insert(head.revision + 1);
         // 只在正文真正落库时消费这次发出的告知。重试、修正和恢复草稿也经过同一事务。
         // 消费的楼层告知按分支归档到 pluginNotesArchive，保证回退或重新生成回到父楼时仍可重放。
@@ -1051,6 +1055,45 @@ export class FloorStore {
         });
       },
       [{ id: turnId, parentId, saveId, data: snapshot }],
+    );
+  }
+
+  /** 同一场在办战斗原位存进度。确认后的战报是剧情分支的共同父楼，不再允许改写。 */
+  async replaceBattle(expected: Head, floor: Floor, signal?: AbortSignal) {
+    const base = pointer(expected);
+    const candidate = structuredClone(floor);
+    const { saveId, id, parentId, data } = candidate;
+    checkFloorValues(data);
+    await this.write(
+      saveId,
+      async (insert) => {
+        const head = await this.checkHead(saveId, base);
+        await this.checkedDraft(saveId, base, null);
+        const current = await this.floors.get([saveId, id]);
+        if (!current || id !== head.headId || !parentId || current.parentId !== parentId)
+          throw new Error('只能更新当前战斗进度');
+        const previous = (await this.hydrate(current)).data;
+        const before = floorBattle(previous);
+        const next = floorBattle(data);
+        if (
+          !before ||
+          !next ||
+          before.phase === 'pending' ||
+          (before.phase === 'report') !== (next.phase === 'pending') ||
+          previous.contentId !== data.contentId ||
+          !deepEqualVars(previous.stat, data.stat) ||
+          (await this.floors
+            .where('saveId')
+            .equals(saveId)
+            .filter((row) => row.parentId === id)
+            .first())
+        )
+          throw new Error('战斗进度已冻结或战前变量发生变化');
+        signal?.throwIfAborted();
+        await insert('sequence' in current ? current.sequence : 0, true);
+        await this.heads.put({ ...head, revision: head.revision + 1, updatedAt: Date.now() });
+      },
+      [candidate],
     );
   }
 

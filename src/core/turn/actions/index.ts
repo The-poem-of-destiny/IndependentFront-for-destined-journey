@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { EQUIP_SLOTS } from '../../content/field-enums';
 import { deepEqualVars } from '../../ejs/ejs-vars-diff';
 import type { FloorData } from '../floor-store';
+import { checkBattle, floorBattle, type BattleCheckpoint } from '../combat/checkpoint';
 import { nextFloorRuntime, type ReplayRules } from '../replay';
 import { applyPatches, normalizeVariables } from '../patch';
 import { checkFloorValues } from '../floor-backup';
@@ -80,6 +81,7 @@ function pending(parent: FloorData) {
 
 /** 角色管理不消费角色行动。旅行只在战斗外可用，不代替逃跑检定。 */
 export function blockedReason(parent: FloorData, kind: LocalAction['kind']): string {
+  if (floorBattle(parent)) return '请先完成战斗和战后续写，或回到战前';
   if (kind === 'presence') return '';
   const hero = row(parent.stat.主角);
   const hp = row(hero.生命值).当前;
@@ -214,6 +216,38 @@ function clearReply(runtime: Row) {
 
 export type EditDraft = { stat: Row; meta: Row };
 
+/** 保留已有本地操作回执。战斗自身既不产生变量补丁，也不执行原卡自动化。 */
+export function battleFloor(parent: FloorData, battle: BattleCheckpoint): FloorData {
+  const runtime = {
+    ...nextFloorRuntime(parent.runtime),
+    kind: 'local',
+    localAction: 'battle',
+    localActions: pending(parent),
+    battle,
+    changes: [],
+    automation: [],
+    conversions: [],
+    warnings: [],
+    createdAt: Date.now(),
+  };
+  clearReply(runtime);
+  checkBattle(runtime);
+  return {
+    contentId: parent.contentId,
+    stat: parent.stat,
+    runtime,
+    operations: [],
+    raw: '',
+    input: '',
+    text:
+      battle.phase === 'active'
+        ? '独立战斗 · 第 ' + battle.state.meta.round + ' 回合'
+        : battle.phase === 'report'
+          ? '独立战斗 · 待确认战报'
+          : '独立战斗 · ' + battle.state.meta.round + ' 回合结束',
+  };
+}
+
 /** 玩家编辑从事务读出的完整副本开始，复用原卡的格式转换和本地自动化。 */
 export function applyFloorEdit(
   rules: ReplayRules,
@@ -223,6 +257,7 @@ export function applyFloorEdit(
   seed: number,
 ): FloorData | undefined {
   if (rules.contentId !== parent.contentId) throw new Error('内容版本已变化');
+  if (floorBattle(parent)) throw new Error('请先完成战斗和战后续写，或回到战前');
   const previous = row(parent.runtime.meta);
   const draft = structuredClone({ stat: parent.stat, meta: previous });
   change(draft);

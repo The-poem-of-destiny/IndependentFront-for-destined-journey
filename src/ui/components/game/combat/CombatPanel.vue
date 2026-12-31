@@ -14,9 +14,12 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { row as asRecord } from '@engine/turn/actions/shared';
+import type { BattleLine } from '@engine/turn/combat/checkpoint';
+import type { CombatSetup } from '@engine/turn/combat/model';
+import type { FloorBattle } from './floor-battle';
 import { useFloorUI } from '@ui/lib/floor-ui';
 import { useNsfwText } from '@ui/composables/useNsfwText';
-import { ownModalFocus } from '@ui/lib/modal-focus';
+import { hasOpenDialog, ownModalFocus } from '@ui/lib/modal-focus';
 import { floorCombat } from './floor-combat';
 import { useGameStore } from '../../../stores/game-store';
 import { useUIStore } from '../../../stores/ui-store';
@@ -31,10 +34,13 @@ import ResourceBar from '../../shared/ResourceBar.vue';
 import AppButton from '../../shared/AppButton.vue';
 import AppModal from '../../shared/AppModal.vue';
 
+const props = defineProps<{ battle?: FloorBattle }>();
+const emit = defineEmits<{ reopen: [] }>();
 const game = useGameStore();
 const ui = useUIStore();
 
-const floor = useFloorUI();
+// 旧本地攻击只向行动框填字。独立战斗由楼层主持接管，沿用原三态面板。
+const floor = props.battle ? undefined : useFloorUI();
 const filter = useNsfwText();
 const projection = computed(() => {
   if (!floor?.active) return undefined;
@@ -43,11 +49,48 @@ const projection = computed(() => {
     typeof statName === 'string' && statName.trim() ? statName : (floor.creation?.name ?? '');
   return floorCombat(floor.active, playerName, filter);
 });
-const state = computed(() => (floor ? (projection.value?.state ?? null) : game.combatState));
-const visible = computed(() => (floor ? !!state.value : game.isAgentCombat));
+const state = computed(() => {
+  if (props.battle) return props.battle.locked ? null : (props.battle.state ?? null);
+  return floor ? (projection.value?.state ?? null) : game.combatState;
+});
+const ready = computed(() => {
+  if (!props.battle) return floor ? null : game.combatReady;
+  return props.battle.phase === 'setup' && !props.battle.locked
+    ? { combatType: '标准', brief: '每次行动可能多次调用当前对话模型。' }
+    : null;
+});
+const flow = computed(() =>
+  props.battle
+    ? props.battle.flow.map((entry) => ({ ...entry, text: filter(entry.text) }))
+    : (projection.value?.flow ?? game.combatFlow),
+);
+const settlement = computed(() => {
+  if (!props.battle) return floor ? null : game.combatSettlement;
+  const meta = state.value?.meta;
+  if (props.battle.phase === 'active' || !meta?.outcome || !meta.summary) return null;
+  return {
+    source: 'floor' as const,
+    outcome: meta.outcome,
+    rounds: meta.round,
+    summary: meta.summary,
+    // 楼层的系统行只有先攻和骰值。旧消息流的工具调用和思考记录不进入回看。
+    flow: flow.value.filter(
+      (line): line is BattleLine =>
+        !!line.text.trim() &&
+        (line.role === 'user' || line.role === 'system' || line.role === 'assistant'),
+    ),
+  };
+});
+const visible = computed(() =>
+  props.battle
+    ? props.battle.open || props.battle.minimized
+    : floor
+      ? !!state.value
+      : game.isAgentCombat,
+);
 const target = ref('');
 const error = ref('');
-const locked = computed(() => !!floor?.blocked);
+const locked = computed(() => props.battle?.busy ?? !!floor?.blocked);
 const dialog = ref<HTMLElement>();
 watch([() => floor?.saveId, () => floor?.floorId], () => {
   target.value = '';
@@ -57,12 +100,23 @@ watch([() => floor?.saveId, () => floor?.floorId], () => {
 
 const allies = computed(() => orderedUnits(state.value, 'ally'));
 const enemies = computed(() => orderedUnits(state.value, 'enemy'));
-const actor = computed(() => currentActor(state.value));
-// 🔴 输入框的判据 = 主持人是否空闲（`combatBusy`）—— 主持人忙 → 转圈/流式正文；空闲 → 轮到玩家。
-//    不认数据态的 `meta.pendingPlayerUnit`（会与真实交接时序脱节，症状是「DM 说轮到你了、
-//    UI 却写敌方行动中、输入框不出来」）。
-const awaiting = computed(() => !!state.value && (!!floor || !game.combatBusy));
-const isThinking = computed(() => !floor && !!state.value && game.combatBusy);
+const actor = computed(() => {
+  const current = props.battle && state.value?.meta.activeUnit;
+  return current ? state.value?.units[current] : currentActor(state.value);
+});
+// 旧会话从 combatBusy 判断交接。楼层以已接纳的行动者为准，主持暂停时不能代替敌方下令。
+const awaiting = computed(() =>
+  props.battle ? !!props.battle.actor : !!state.value && (!!floor || !game.combatBusy),
+);
+const isThinking = computed(() =>
+  props.battle ? props.battle.hosting : !floor && !!state.value && game.combatBusy,
+);
+// 同一单位连动时，仅在接纳新记录后清空选择。失败或暂停保留玩家指令。
+const plannerKey = computed(() => {
+  if (!props.battle) return floor ? floor.saveId + '/' + floor.floorId : '';
+  const { actor, flow } = props.battle;
+  return [state.value?.meta.round, actor, flow[flow.length - 1]?.id].join('/');
+});
 
 const resourceRows = computed(() => {
   const unit = actor.value;
@@ -87,14 +141,19 @@ const restartOpen = ref(false);
 // 战斗面板是 Teleport 到 body 的全屏 overlay，此前**没有任何收起入口**，Esc 又被 GamePage
 // 的战斗分支挡掉 —— 玩家被困在战斗里，连 debug 都打不开。这里给一个纯 UI 的最小化：
 // 只隐藏 overlay，**不动任何战斗权威状态**（isInCombat 仍为真，沙盒照常挂在 game-store 上）。
-const collapsed = ref(false);
+const localCollapsed = ref(false);
+const collapsed = computed(() => props.battle?.minimized ?? localCollapsed.value);
 
 function minimize() {
+  if (skipOpen.value || restartOpen.value) return;
+  if (props.battle) return props.battle.minimize();
   if (floor) return floor.close();
-  collapsed.value = true;
+  localCollapsed.value = true;
 }
 function restore() {
-  collapsed.value = false;
+  if (props.battle && hasOpenDialog()) return;
+  if (props.battle) return emit('reopen');
+  localCollapsed.value = false;
 }
 
 /** Esc = 收起（弹窗打开时 AppModal 在 capture 阶段 stopImmediatePropagation，不会误收面板）。 */
@@ -103,27 +162,46 @@ function onKeydown(e: KeyboardEvent) {
   if (skipOpen.value || restartOpen.value) return;
   if (game.isAgentCombat && !collapsed.value) minimize();
 }
-let release: (() => void) | undefined;
+watch(
+  [dialog, collapsed],
+  ([node, hidden], _, onCleanup) => {
+    if (node && !hidden && (floor || props.battle)) onCleanup(ownModalFocus(node, minimize));
+  },
+  { flush: 'post' },
+);
 onMounted(() => {
-  if (floor && dialog.value) release = ownModalFocus(dialog.value, minimize);
-  else if (!floor) window.addEventListener('keydown', onKeydown);
+  if (!floor && !props.battle) window.addEventListener('keydown', onKeydown);
 });
 onBeforeUnmount(() => {
-  release?.();
   window.removeEventListener('keydown', onKeydown);
 });
 
-function confirmStart() {
+function confirmStart(setup?: CombatSetup) {
+  if (props.battle) {
+    if (setup) props.battle.start(setup);
+    return;
+  }
   void game.startCombat();
 }
 
 function confirmSkip() {
   skipOpen.value = false;
+  if (props.battle) {
+    if (ready.value) props.battle.close();
+    else props.battle.abandon();
+    return;
+  }
   game.skipCombat();
+}
+
+function abandon() {
+  restartOpen.value = false;
+  props.battle?.abandon();
 }
 
 async function confirmRestart() {
   restartOpen.value = false;
+  if (props.battle) return props.battle.restart();
   if (floor) {
     const previous = projection.value?.previous;
     if (!locked.value && previous) {
@@ -147,6 +225,7 @@ async function confirmRestart() {
 }
 
 function submitIntent(text: string) {
+  if (props.battle) return props.battle.act(text);
   if (floor) {
     if (locked.value) return;
     floor.fill(text);
@@ -156,6 +235,7 @@ function submitIntent(text: string) {
 }
 
 function continueSettlement(text: string) {
+  if (props.battle) return props.battle.confirm(text);
   game.continueCombatSettlement(text);
 }
 </script>
@@ -163,29 +243,42 @@ function continueSettlement(text: string) {
 <template>
   <Teleport to="body">
     <Transition name="combat-overlay">
-      <div v-if="visible && !collapsed" class="combat-overlay">
+      <div
+        v-if="visible && (battle || !collapsed)"
+        v-show="!collapsed"
+        class="combat-overlay"
+        :class="{ 'is-independent': !!battle }"
+      >
         <div
           ref="dialog"
           class="combat-panel"
-          :class="{ 'is-ready': !floor && game.combatReady }"
+          :class="{ 'is-ready': ready || battle?.locked }"
           role="dialog"
           aria-modal="true"
           aria-label="战斗行动"
           tabindex="-1"
         >
+          <p v-if="battle?.error" class="combat-notice" role="alert">{{ filter(battle.error) }}</p>
+          <div v-if="battle?.locked" class="combat-waiting">
+            <AppButton variant="danger" size="sm" :disabled="locked" @click="skipOpen = true"
+              >放弃战斗</AppButton
+            >
+          </div>
           <!-- ═══ ① 就绪态 ═══ -->
           <CombatReadyPanel
-            v-if="!floor && game.combatReady"
-            :ready="game.combatReady"
+            v-else-if="ready"
+            :ready="ready"
+            :battle="battle"
             @start="confirmStart"
             @skip="skipOpen = true"
           />
 
           <!-- ═══ ③ 结算态 ═══ -->
           <CombatSettlementPanel
-            v-else-if="!floor && game.combatSettlement"
-            :settlement="game.combatSettlement"
+            v-else-if="settlement"
+            :settlement="settlement"
             :state="state"
+            :busy="battle?.busy"
             @continue="continueSettlement"
             @restart="restartOpen = true"
           />
@@ -202,13 +295,13 @@ function continueSettlement(text: string) {
                   >类型 <b>{{ state.meta.combatType }}</b></span
                 >
                 <span v-if="state.meta.environment" class="combat-chip">
-                  环境 <b>{{ state.meta.environment }}</b>
+                  环境 <b>{{ filter(state.meta.environment) }}</b>
                 </span>
                 <span v-if="!floor" class="combat-chip"
                   >坐标 <b>0 ~ {{ state.meta.coordinateRange }}</b></span
                 >
                 <span v-if="regionText" class="combat-chip"
-                  >区域 <b>{{ regionText }}</b></span
+                  >区域 <b>{{ filter(regionText) }}</b></span
                 >
               </div>
               <div class="head-spacer" />
@@ -231,9 +324,9 @@ function continueSettlement(text: string) {
               </button>
             </header>
 
-            <!-- 顶部资源条（当前行动单位） -->
-            <div v-if="resourceRows.length" class="resbar">
-              <span class="resbar-name">{{ actor?.name }}</span>
+            <!-- 换人时重建资源条，避免把上一名行动者的读数滚动到新角色的上限。 -->
+            <div v-if="resourceRows.length" :key="actor?.name" class="resbar">
+              <span class="resbar-name">{{ filter(actor?.name) }}</span>
               <ResourceBar
                 v-for="row in resourceRows"
                 :key="row.label"
@@ -263,9 +356,10 @@ function continueSettlement(text: string) {
                 class="combat-flow"
                 :state="state"
                 :floor="!!floor"
-                :flow="projection?.flow ?? game.combatFlow"
-                :stream="floor ? undefined : game.combatStream"
+                :flow="flow"
+                :stream="floor || battle ? undefined : game.combatStream"
                 :is-thinking="isThinking"
+                :independent="!!battle"
               />
 
               <section class="combat-col" :aria-label="floor ? '在场人物' : '敌方'">
@@ -293,15 +387,26 @@ function continueSettlement(text: string) {
             </p>
             <CombatActionPlanner
               v-if="awaiting"
-              :key="floor ? floor.saveId + '/' + floor.floorId : ''"
+              v-show="!isThinking"
+              :key="plannerKey"
               v-model:target="target"
               :state="state"
               :floor="!!floor"
+              :player-unit="battle?.actor"
               :reason="projection?.reason"
               :blocked="locked"
               @submit="submitIntent"
             />
-            <div v-else class="combat-waiting">敌方行动中…</div>
+            <div v-if="!awaiting || isThinking" class="combat-waiting">
+              <template v-if="battle?.hosting">
+                {{ battle.actor ? '正在裁决…' : '敌方行动中…' }}
+                <AppButton size="sm" variant="ghost" @click="battle.stop()">停止</AppButton>
+              </template>
+              <AppButton v-else-if="battle" size="sm" :disabled="locked" @click="battle.resume()"
+                >继续战斗</AppButton
+              >
+              <template v-else>敌方行动中…</template>
+            </div>
           </template>
         </div>
       </div>
@@ -309,8 +414,9 @@ function continueSettlement(text: string) {
 
     <!-- 收起 / 返回战斗（overlay 之外，任何三态都可用） -->
     <button
-      v-if="!floor && game.isAgentCombat && !collapsed"
+      v-if="!floor && visible && !collapsed"
       class="combat-minimize"
+      :class="{ 'is-independent': !!battle }"
       type="button"
       title="收起战斗面板（Esc），可查看设置 / 调试等其他界面"
       @click="minimize"
@@ -318,8 +424,9 @@ function continueSettlement(text: string) {
       ⌄ 收起
     </button>
     <button
-      v-else-if="!floor && game.isAgentCombat"
+      v-else-if="!floor && visible"
       class="combat-reopen"
+      :class="{ 'is-independent': !!battle }"
       type="button"
       title="返回战斗面板"
       @click="restore"
@@ -328,11 +435,21 @@ function continueSettlement(text: string) {
     </button>
 
     <!-- 跳过战斗确认 -->
-    <AppModal :open="skipOpen" title="跳过战斗" size="sm" @update:open="skipOpen = $event">
-      <p class="combat-confirm-text">跳过后不会获得任何经验，但玩家可以自由编写战斗过程。</p>
+    <AppModal
+      :open="skipOpen"
+      :title="battle && !ready ? '放弃战斗' : '跳过战斗'"
+      size="sm"
+      @update:open="skipOpen = $event"
+    >
+      <p v-if="battle" class="combat-confirm-text">
+        {{ ready ? '跳过后可在对话里继续行动。' : '回到战前，主叙事不会收到本场战报。' }}
+      </p>
+      <p v-else class="combat-confirm-text">跳过后不会获得任何经验，但玩家可以自由编写战斗过程。</p>
       <template #footer>
         <AppButton variant="ghost" size="sm" @click="skipOpen = false">再想想</AppButton>
-        <AppButton variant="primary" size="sm" @click="confirmSkip">跳过战斗</AppButton>
+        <AppButton variant="primary" size="sm" @click="confirmSkip">{{
+          battle && !ready ? '确认放弃' : '跳过战斗'
+        }}</AppButton>
       </template>
     </AppModal>
 
@@ -346,11 +463,15 @@ function continueSettlement(text: string) {
       <p v-if="floor" class="combat-confirm-text">
         将回到本次攻击前的楼层。当前结果仍保留在原分支。
       </p>
+      <p v-else-if="battle" class="combat-confirm-text">
+        重开将回到战斗就绪页。放弃将返回战前剧情。当前战斗仍保留在原分支。
+      </p>
       <p v-else class="combat-confirm-text">
         将回到<b>开战前</b>的状态并重新开始本场战斗。本场战斗中已发生的所有变化（HP/MP/SP、状态、战利品、经验）都会被撤销。
       </p>
       <template #footer>
         <AppButton variant="ghost" size="sm" @click="restartOpen = false">取消</AppButton>
+        <AppButton v-if="battle" variant="ghost" size="sm" @click="abandon">放弃战斗</AppButton>
         <AppButton variant="danger" size="sm" @click="confirmRestart">{{
           floor ? '确认撤回' : '确认重开'
         }}</AppButton>
@@ -370,6 +491,27 @@ function continueSettlement(text: string) {
   align-items: center;
   justify-content: center;
   padding: var(--theme-spacing-md);
+}
+/* 普通对话框和重开确认都须盖住收起与返回按钮。 */
+.combat-overlay.is-independent {
+  z-index: 998;
+}
+.combat-minimize.is-independent,
+.combat-reopen.is-independent {
+  z-index: 999;
+}
+.is-independent .combat-head {
+  padding-inline-end: max(4.75rem, 76px);
+}
+.is-independent .combat-panel:not(.is-ready) {
+  overflow-y: auto;
+}
+.is-independent .combat-grid {
+  min-height: min(9rem, 25dvh);
+}
+.is-independent .axis-wrap {
+  max-height: clamp(8rem, 22dvh, 14rem);
+  overflow: auto;
 }
 .combat-panel {
   --combat-inlay: color-mix(in srgb, var(--theme-primary) 38%, var(--theme-card-border));
@@ -652,6 +794,10 @@ function continueSettlement(text: string) {
   }
   .combat-overlay {
     padding: 0;
+  }
+  /* 结算内容可独立滚动，为右上角固定的收起按钮留出空间。 */
+  .is-independent .combat-panel:has(> .combat-settlement) {
+    padding-block-start: max(2.5rem, 40px);
   }
   .combat-panel,
   .combat-panel.is-ready {

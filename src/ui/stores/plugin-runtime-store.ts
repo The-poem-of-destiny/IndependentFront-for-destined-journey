@@ -21,6 +21,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref, watch, type WatchStopHandle } from 'vue';
 import { createDefaultSaveProfile, getCharacters } from '@engine/persistence/database';
+import { floorBattle } from '@engine/turn/combat/checkpoint';
 import {
   getPluginFiles,
   pluginKvGet,
@@ -263,7 +264,10 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
   const runGuard: PluginRunGuard = () => {
     // 楼层模式下仅真正生成/写入中（game.isGenerating 同步跟随 turn.busy）才视为 BUSY；
     // 静态失败草稿与回复编辑态不锁死 storage.save / ai.context / ai.note（host.commit 由 floor-commands 另检）。
-    if (floor) return game.isGenerating ? 'BUSY' : 'ok';
+    if (floor) {
+      if (game.isGenerating) return 'BUSY';
+      return floorBattle(floor.active?.data) ? 'IN_COMBAT' : 'ok';
+    }
     if (game.isGenerating || game.isRewriting) return 'BUSY';
     if (game.isInCombat) return 'IN_COMBAT';
     return 'ok';
@@ -712,7 +716,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
         }
       }),
       watch(
-        () => (floor ? false : game.isInCombat),
+        () => (floor ? !!floorBattle(floor.active?.data) : game.isInCombat),
         (inCombat, was) => {
           if (inCombat !== was) pushEventAll(inCombat ? 'combat.start' : 'combat.end', {});
         },
@@ -732,7 +736,7 @@ export const usePluginRuntimeStore = defineStore('plugin-runtime', () => {
           () => (floor ? floor.notes : game.messages.length),
           () => (floor ? floor.meta : game.activePlotEvents),
           () => game.isGenerating,
-          () => (floor ? false : game.isInCombat),
+          () => (floor ? !!floorBattle(floor.active?.data) : game.isInCombat),
           () => completedTurn(),
         ],
         () => schedulePush(),

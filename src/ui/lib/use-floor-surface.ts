@@ -21,6 +21,7 @@ import { daypartOf } from './fx-game-state';
 import { emitFloorItemFlight } from './fx-item-flight-bus';
 import { buildSceneImageSeams, runFloorImagePrompt } from './scene-image-seams';
 import { provideFloorUI, type FloorUI } from './floor-ui';
+import { hasOpenDialog } from './modal-focus';
 import { floorCharacters } from './floor-characters';
 import { turnScene } from './turn-overview';
 import type { TurnControls } from './use-turn-controls';
@@ -69,7 +70,7 @@ export function useFloorSurface(session: TurnControls) {
       return floor.view?.notes ?? {};
     },
     get blocked() {
-      return !turn.ready || turn.blocked || turn.revise;
+      return !turn.ready || turn.blocked || turn.revise || !!turn.currentBattle;
     },
     get target() {
       return target.value;
@@ -87,7 +88,13 @@ export function useFloorSurface(session: TurnControls) {
     },
     open(tool, focus = '') {
       if (!turn.ready || (tool === 'debug' && !settings.developerMode)) return;
-      if (tool === 'actions' || tool === 'combat') return;
+      if (tool === 'actions') return;
+      if (tool === 'combat') {
+        if (!turn.battleEnabled || turn.revise || turn.panel || game.activeModal || hasOpenDialog())
+          return;
+        turn.showBattle();
+        return;
+      }
       if (tool === 'audio') {
         music.value = !music.value;
         return;
@@ -209,6 +216,7 @@ export function useFloorSurface(session: TurnControls) {
     },
   );
   const floorInCombat = computed(() => {
+    if (turn.currentBattle?.phase === 'active') return true;
     const world = row(floor.stat.世界);
     const combat = row(floor.stat.战斗);
     if (combat.进行中 === true || world.战斗中 === true) return true;

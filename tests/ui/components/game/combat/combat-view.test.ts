@@ -137,6 +137,10 @@ describe('statusViewsOf / axisTicks / posToPercent', () => {
     expect(axisTicks(4)).toEqual([0, 1, 2, 3, 4]);
     expect(axisTicks(0)).toEqual([0]);
     expect(axisTicks(Number.NaN)).toEqual([0]);
+    const large = axisTicks(10_000_000_000);
+    expect(large).toHaveLength(21);
+    expect(large[0]).toBe(0);
+    expect(large[20]).toBe(10_000_000_000);
   });
 
   it('posToPercent 夹逼到 [0,100]', () => {

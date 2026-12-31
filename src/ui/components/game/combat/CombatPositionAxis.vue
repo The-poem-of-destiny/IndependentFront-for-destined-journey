@@ -8,7 +8,9 @@
 import { computed } from 'vue';
 import type { CombatState, CombatUnit } from '@engine/combat/sandbox/types';
 import { COMBAT_FACING_LABELS, axisTicks, posToPercent } from './combat-view';
+import { useNsfwText } from '../../../composables/useNsfwText';
 
+const filter = useNsfwText();
 const props = defineProps<{ state: CombatState }>();
 
 const UNIT_BOX_BASE_BOTTOM = 26;
@@ -16,7 +18,9 @@ const UNIT_BOX_STACK_STEP = 44;
 
 const range = computed(() => props.state.meta.coordinateRange);
 const ticks = computed(() => axisTicks(range.value));
-const currentName = computed(() => props.state.meta.pendingPlayerUnit ?? null);
+const currentName = computed(
+  () => props.state.meta.pendingPlayerUnit ?? props.state.meta.activeUnit ?? null,
+);
 
 /** 为每个单位按坐标计算同格堆叠序号，避免同位置多单位互相遮挡 */
 const placedUnits = computed(() => {
@@ -81,7 +85,7 @@ function boxStyle(unit: CombatUnit, stackIndex: number): Record<string, string> 
         :class="boxClass(unit)"
         :style="boxStyle(unit, stackIndex)"
       >
-        <div class="ub-name">{{ unit.name }}</div>
+        <div class="ub-name">{{ filter(unit.name) || '未具名' }}</div>
         <div v-if="facingOf(unit)" class="ub-face">{{ facingOf(unit) }}</div>
       </div>
     </div>

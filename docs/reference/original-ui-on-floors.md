@@ -37,7 +37,7 @@
 | 剧情 | 查看创角大纲和原卡事件，核对章节、主线、时间线和事件进度，回退后不显示后续进展 | FloorStoryPanels、session、DebugPanel.plot-threads |
 | 快照、分支和记录 | 标记、分级显示或展开全部楼层，恢复快照后可切回原分支。历史记录只读 | FloorStoryPanels、GamePage.turn、TurnInspector |
 | 变量 | 搜索路径，改字段、数组和自定义对象。试算后确认，撤销只切回本次修改的父楼 | StateEditorPanel.floor、session |
-| 战斗 | 行动入口及独立战斗已暂停。本地攻击不可执行，战斗交给原卡回合 | CombatPanel.floor、TurnActions |
+| 战斗 | 默认保留原卡战斗。「设置 → 剧情系统」可启用[独立战斗](../planning/2026-12-31-combat-on-floors.md)。原战斗就绪、行动与结算界面共用楼层进度，结算页点「继续」后交主叙事更新变量。本地单次攻击保持关闭 | CombatPanel、TurnSession.battle |
 | 正文、美化和更新卡 | 选择带专属对白的核心，核对「输出美化」自动管理规则。整楼与逐节都应保留专属样式。普通对白 `[旅人]("早安。")` 显示头像、名字和细边气泡，换主题时同步变化。缺图显示首字，切档不沿用旧头像。关闭美化或复制时显示 `旅人：「早安。」`，编辑时保留原文 | ChatFlow、BeautifiedNarrative、DialogueCard、DialoguePortrait、StagedNarrative、BeautifierSection、floor-notices、useBeautify |
 | 消息操作、可选行动 | 演出结束后，右键编辑没有后续操作或回复的当前剧情楼，保存后点「重新更新变量」，重复操作不叠加。「重新生成」先回退，再按当前连接和预设组装提示。替换和直发前保护未发文字与赠礼，追加无需确认 | ChatFlow、turn-narrative、GamePage.turn |
 | 消息配图、图鉴 | 暂停自动与手动配图。配图设置、重试和重画入口灰显，保留原设置。仍可查看、收藏、导出或定位已有图片。窄屏从工具页跳回故事 | ChatFlow.floor-images、CgGalleryPanel、GamePage.turn、scene-image-seams |

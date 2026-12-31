@@ -14,7 +14,15 @@ import { projectJournal, readingHistory } from './preset-journal';
 import { z } from 'zod';
 import { advanceFloorThreads } from './floor-plot-threads';
 import { replay, type ReplayRules } from './replay';
-import { applyFloorEdit, type EditDraft, applyLocalAction, type LocalAction } from './actions';
+import {
+  applyFloorEdit,
+  type EditDraft,
+  applyLocalAction,
+  type LocalAction,
+  battleFloor,
+} from './actions';
+import { runBattleStep, type BattleCommand, type BattleHost } from './combat/battle';
+import { ensureBattleContent, floorBattle } from './combat/checkpoint';
 import { deepEqualVars } from '../ejs/ejs-vars-diff';
 import { checkFloorValues } from './floor-backup';
 import { compilePreset, presetVersion, type PresetSelection } from './preset-adapter';
@@ -178,6 +186,33 @@ export class TurnSession {
     return view;
   }
 
+  async battle(
+    saveId: string,
+    expected: Head,
+    command: BattleCommand,
+    host?: BattleHost,
+    options: {
+      ensureCurrent?: () => Promise<unknown>;
+      endpointId?: string;
+      signal?: AbortSignal;
+    } = {},
+  ) {
+    const { signal } = options;
+    const { floor, history } = await this.read(saveId, expected);
+    await this.store.checkedDraft(saveId, expected, null);
+    signal?.throwIfAborted();
+    const base = { ...floor.data, creation: history[0]?.data.creation };
+    const result = await runBattleStep(base, command, host);
+    const data = battleFloor(floor.data, result);
+    if (this.rules.protectedContent) data.runtime.protectedContent = true;
+    // 空串表示跟随默认连接，不能用战前剧情绑定的旧连接替代。
+    if (options.endpointId !== undefined) data.runtime.endpointId = options.endpointId;
+    await options.ensureCurrent?.();
+    if (command.kind === 'start')
+      await this.store.commit(saveId, expected, floor.id, crypto.randomUUID(), data, null, signal);
+    else await this.store.replaceBattle(expected, { ...floor, data }, signal);
+  }
+
   async prepare(args: TurnInput): Promise<Prepared> {
     const { saveId, expected, input, client, mode, retry } = args;
     const card = client.preset?.prompt ?? this.rules.prompt;
@@ -195,6 +230,10 @@ export class TurnSession {
       parent = await this.read(saveId, expected, reply.parentId);
     }
     const base = parent.floor.data;
+    const battle = floorBattle(base);
+    ensureBattleContent(battle);
+    if (battle && (battle.phase !== 'pending' || card.discussion))
+      throw new Error('请先完成独立战斗并确认战报，或回到战前');
     const original = mode === 'resample';
     const journal =
       card.plugin && (card.plugin.background || card.discussion)

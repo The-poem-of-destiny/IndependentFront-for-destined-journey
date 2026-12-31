@@ -11,6 +11,8 @@ import { exportFloorBackup, importFloorBackup } from '@engine/turn/floor-backup'
 import type { ReplayRules } from '@engine/turn/replay';
 import type { TurnVisualProfile } from '@engine/turn/visual-profile';
 import { storyPreview } from '@engine/turn/settle';
+import { floorBattle } from '@engine/turn/combat/checkpoint';
+import type { BattleCommand } from '@engine/turn/combat/battle';
 import { row } from '@engine/turn/actions/shared';
 import { giftInput, type GiftIntent } from '@engine/turn/gift';
 import type { TurnGenerationMode } from '@engine/turn/presets';
@@ -129,6 +131,11 @@ export function useTurnGame() {
   const library = ref(ui.turnSaveId === TURN_LIST);
   const endpoints = computed(() => buildApiEndpoints(settings.settings.apiPool));
   const active = computed(() => view.value?.floor);
+  const currentBattle = computed(() => floorBattle(active.value?.data));
+  const battleEnabled = computed(
+    () => settings.settings.floorCombatMode === 'independent' || !!currentBattle.value,
+  );
+  const hostingBattle = ref(false);
   const status = computed(() => (stage.value ? labels[stage.value] : ''));
   const canCancel = computed(() => stage.value === 'prepare' || stage.value === 'generate');
   const stale = computed(
@@ -138,7 +145,13 @@ export function useTurnGame() {
         draft.value.expected.revision !== view.value?.head.revision),
   );
   const unsaved = computed(() => !!draft.value && !persisted.value);
-  const blocked = computed(() => busy.value || unsaved.value || (!!draft.value && !stale.value));
+  const blocked = computed(
+    () =>
+      busy.value ||
+      unsaved.value ||
+      (!!draft.value && !stale.value) ||
+      (!!currentBattle.value && currentBattle.value.phase !== 'pending'),
+  );
   let controller: AbortController | undefined;
   const sideJobs = new Set<AbortController>();
   let disposed = false;
@@ -264,7 +277,8 @@ export function useTurnGame() {
     library.value = false;
     if (choose || (pending && !stale.value)) {
       const related = stale.value ? undefined : pending;
-      const opening = next.history[0]?.data.creation?.openingPrompt;
+      const opening =
+        !floorBattle(next.floor.data) && next.history[0]?.data.creation?.openingPrompt;
       input.value =
         related?.input ?? (opening && !next.history.some((m) => m.kind === 'story') ? opening : '');
       const binding =
@@ -328,6 +342,78 @@ export function useTurnGame() {
     const migration = await settings.initApiSecrets();
     if (migration.status === 'failed') throw new Error('请先在设置中完成 API 密钥迁移');
     await sources.initialize();
+  }
+
+  /** 发包期间复用同一存档锁和取消信号，每次交还控制权都从已接纳的楼层继续。 */
+  async function playBattle(command: BattleCommand) {
+    await guard(async () => {
+      if (!view.value || !engine || !battleEnabled.value)
+        throw new Error('请先启用独立战斗并打开存档');
+      if (unsaved.value || (draft.value && !stale.value)) throw new Error('请先处理当前草稿');
+      const session = engine;
+      const { saveId } = view.value.floor;
+      const endpointId = selection.value;
+      const rulesAtStart = await requireRules();
+      const job = new AbortController();
+      controller = job;
+      hostingBattle.value = true;
+      const ensureCurrent = async () => {
+        const latest = await requireRules();
+        if (
+          job.signal.aborted ||
+          latest !== rulesAtStart ||
+          session !== engine ||
+          active.value?.saveId !== saveId ||
+          selection.value !== endpointId
+        )
+          throw new Error('战斗已停止');
+      };
+      try {
+        await whenPluginWritesSettled();
+        await ensureCurrent();
+        const options = { ensureCurrent, endpointId, signal: job.signal };
+        if (command.kind === 'confirm') {
+          await session.battle(saveId, view.value.head, command, undefined, options);
+          await read(saveId);
+          return;
+        }
+        await prepareApiSources();
+        const { createFloorCombatHost } = await import('./floor-combat-host');
+        await ensureCurrent();
+        const host = await createFloorCombatHost({
+          saveId,
+          ...options,
+          apiPool: settings.settings.apiPool,
+          context: rulesAtStart.prompt?.context,
+        });
+        let step: BattleCommand = command;
+        // 全员受控、持续召唤等情形不能无限消耗请求。暂停后仍可由玩家手动继续。
+        for (let count = 0; count < 12; count++) {
+          await ensureCurrent();
+          await session.battle(saveId, view.value.head, step, host, options);
+          if (disposed || session !== engine) return;
+          await read(saveId);
+          if (step.kind === 'start') {
+            input.value = '';
+            gift.value = undefined;
+          }
+          const battle = currentBattle.value;
+          if (
+            !battle ||
+            battle.phase !== 'active' ||
+            battle.state.meta.pendingPlayerUnit ||
+            job.signal.aborted
+          )
+            return;
+          step = { kind: 'resume' };
+        }
+        notice.value = '已暂停连续行动，请查看战况后继续。';
+      } catch (e) {
+        if (!job.signal.aborted) throw e;
+      } finally {
+        hostingBattle.value = false;
+      }
+    }, true);
   }
 
   async function clientFor(
@@ -998,13 +1084,20 @@ export function useTurnGame() {
     tab = undefined;
     for (const job of sideJobs) job.abort();
     window.removeEventListener('beforeunload', beforeUnload);
-    if (canCancel.value) controller?.abort();
+    if (canCancel.value || hostingBattle.value) controller?.abort();
     stopSummary();
     if (!busy.value && !background.value) store.close();
   });
 
   return {
     rules,
+    currentBattle,
+    battleEnabled,
+    hostingBattle,
+    playBattle,
+    stopBattle: () => {
+      if (hostingBattle.value) controller?.abort();
+    },
     generatedFloorId,
     draftProfiles,
     interactiveProgression,

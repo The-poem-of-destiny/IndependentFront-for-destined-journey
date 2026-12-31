@@ -1,5 +1,6 @@
 import { isProtectedTurnRuntime, scrubProtectedRuntime } from './protected-runtime';
 import { isPromptReference } from './rule-prompts';
+import { checkBattle } from './combat/checkpoint';
 import { hashMediaBytes } from '../assets/media-hash';
 import { isDirectMode } from '../story/generation-mode';
 import { getActivePackPayload } from '../content/pack-runtime';
@@ -266,6 +267,7 @@ function validate(payload: unknown): asserts payload is Payload {
     ) {
       throw new Error('楼层快照损坏');
     }
+    checkBattle(data.runtime);
     if (
       data.creation !== undefined &&
       (row.id !== '0' || !createdRole.safeParse(data.creation).success)

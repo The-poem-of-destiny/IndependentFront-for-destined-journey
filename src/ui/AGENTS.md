@@ -12,6 +12,8 @@
 
 ## Story v2 / 内容路由速览
 
+- 楼层的战斗模式由「设置 → 剧情系统」的 `floorCombatMode` 控制，默认原卡。`lib/use-floor-battle.ts` 将[独立战斗](../../docs/planning/2026-12-31-combat-on-floors.md)接到原版 `CombatPanel.vue` 的就绪、战斗和结算三态。主持人使用当前剧情连接，结算页的战报和下一步行动交给主叙事。旧档的 `directStructuredCombat` 与此独立。
+
 - 2026-12-27 起，原卡建档由 `lib/create-options.ts` 的 `JOURNEY_STEPS` 决定展示顺序，草稿保留原步骤编号。`CreatePage.vue` 进入时检查配置，在「开局条件」里编辑连接和生成模式。`CreateJourneyFrame.vue` 提供本档预设、工坊和 DLC 入口。`lib/create-dlc.ts` 按当前目录分组，`create-store.ts` 将选择同步到角色和本档 `dlcEntryUids`。详见[新建存档](../../docs/reference/original-ui-on-floors.md#新建存档)。
 
 - 2026-12-21 原卡模式从首页和存档管理进入同一个 `CreatePage.vue`。准备页用 `lib/use-turn-creation.ts` 检查当前包、连接和默认预设。`create-store.ts` 校验创角结果，`lib/turn-creation.ts` 建立第 0 楼，`lib/use-turn-game.ts` 消费本次确认的一次性开场请求。下述旧存档管线只供旧入口使用。

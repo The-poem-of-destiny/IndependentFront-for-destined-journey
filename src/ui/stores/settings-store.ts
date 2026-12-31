@@ -296,6 +296,7 @@ function getDefaults(): UiSettings {
     randomEventsEnabled: true,
     randomEventsFrequency: 1,
     directStructuredCombat: false,
+    floorCombatMode: 'card',
     // 实验性变量协议默认旧协议；与引擎 FALLBACK 一致
     stateProtocol: 'legacy',
     // 露骨内容默认关（安全默认）；与引擎 FALLBACK 一致
@@ -478,6 +479,7 @@ export const useSettingsStore = defineStore('settings', () => {
   // 合并：已存值覆盖默认值（支持未来新增字段自动补默认值）
   const defaults = getDefaults();
   const merged = { ...defaults, ...saved };
+  if (merged.floorCombatMode !== 'independent') merged.floorCombatMode = defaults.floorCombatMode;
   // 旧版本可能在 localStorage 留有试运行开关；新方案无条件启用，加载时主动清掉幽灵键。
   delete (merged as Record<string, unknown>).combatAgentSplitEnabled;
   // 正文演出跟随本轮实际使用的 beat 条目，旧的全局偏好不再参与显示。

@@ -23,10 +23,16 @@ import type {
   CombatUnitAttributes,
 } from '@engine/combat/sandbox/types';
 import { MORALE_STATE_LABELS } from '@engine/types/types';
+import { SKILL_TYPE_LABELS } from '@engine/variables/state-tree-spec';
 
 // ═══════════════════════════════════════════════════════════
 // 集中映射
 // ═══════════════════════════════════════════════════════════
+
+/** 沙盒快照可能来自旧版英文枚举，也可能直接携带原卡的中文名称。 */
+export function combatSkillType(type?: string) {
+  return type === 'active' || type === 'passive' ? SKILL_TYPE_LABELS[type] : type;
+}
 
 /** 五维中文标签（力量/敏捷/体质/智力/精神）—— 战斗面板唯一出处 */
 export const COMBAT_ATTRIBUTE_LABELS: ReadonlyArray<{
@@ -199,10 +205,12 @@ export function slotStatesOf(unit: CombatUnit): Array<{ label: string; remaining
   ];
 }
 
-/** 坐标轴刻度：0..coordinateRange（含端点），range 非法时退化成单格 0 */
+/** 保留端点。大范围只抽样刻度，不按主持人给出的距离创建等量节点。 */
 export function axisTicks(range: number): number[] {
-  const n = Number.isFinite(range) && range > 0 ? Math.floor(range) : 0;
-  return Array.from({ length: n + 1 }, (_, i) => i);
+  const n = Math.floor(range);
+  if (!Number.isSafeInteger(n) || n < 1) return [0];
+  const divisions = Math.min(n, 20);
+  return Array.from({ length: divisions + 1 }, (_, i) => Math.round((i / divisions) * n));
 }
 
 /** 位置（pos）→ 坐标轴百分比（0-100） */
