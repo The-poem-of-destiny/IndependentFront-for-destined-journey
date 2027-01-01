@@ -25,6 +25,7 @@ describe('本机原卡开发入口', () => {
     'content/map-pack',
     'content/random-events',
     'content/remote-assets',
+    'content/novel-backgrounds',
     'worldbooks/system_core',
     'worldbooks/character',
     'defaults/agent-config',
@@ -45,6 +46,9 @@ describe('本机原卡开发入口', () => {
     for (const file of [...files, 'defaults/not-public']) {
       writeFileSync(join(data, file + '.json'), JSON.stringify({ file }));
     }
+    mkdirSync(join(data, 'content/novel-backgrounds'));
+    writeFileSync(join(data, 'content/novel-backgrounds/test-room.webp'), 'RIFF');
+    writeFileSync(join(data, 'content/novel-backgrounds/not_allowed.webp'), 'hidden');
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('未分配测试端口');
@@ -57,28 +61,69 @@ describe('本机原卡开发入口', () => {
   });
 
   function get(path: string, method = 'GET', headers = {}) {
-    return new Promise<{ status: number; body: string; cache?: string }>((resolve, reject) => {
-      request(
-        { host: '127.0.0.1', port, path, method, headers: { host: 'localhost:5173', ...headers } },
-        (res) => {
-          let body = '';
-          res.setEncoding('utf8').on('data', (data) => {
-            body += data;
-          });
-          res.on('end', () =>
-            resolve({ status: res.statusCode!, body, cache: res.headers['cache-control'] }),
-          );
-        },
-      )
-        .on('error', reject)
-        .end();
-    });
+    return new Promise<{ status: number; body: string; cache?: string; type?: string }>(
+      (resolve, reject) => {
+        request(
+          {
+            host: '127.0.0.1',
+            port,
+            path,
+            method,
+            headers: { host: 'localhost:5173', ...headers },
+          },
+          (res) => {
+            let body = '';
+            res.setEncoding('utf8').on('data', (data) => {
+              body += data;
+            });
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode!,
+                body,
+                cache: res.headers['cache-control'],
+                type: res.headers['content-type'],
+              }),
+            );
+          },
+        )
+          .on('error', reject)
+          .end();
+      },
+    );
   }
 
   it('向导、原卡预设和大纲只读同一套明确列出的 JSON', async () => {
     for (const file of files) {
       const response = await get('/data/' + file + '.json?v=1');
-      expect(response).toEqual({ status: 200, body: JSON.stringify({ file }), cache: 'no-store' });
+      expect(response).toEqual({
+        status: 200,
+        body: JSON.stringify({ file }),
+        cache: 'no-store',
+        type: 'application/json; charset=utf-8',
+      });
+    }
+  });
+
+  it('仅本机原卡模式下同源读取合法名称的 WebP', async () => {
+    const path = '/data/content/novel-backgrounds/';
+    expect(await get(path + 'test-room.webp')).toEqual({
+      status: 200,
+      body: 'RIFF',
+      type: 'image/webp',
+      cache: 'no-store',
+    });
+    expect((await get(path + 'test-room.webp', 'POST')).status).toBe(405);
+    expect(
+      (await get(path + 'test-room.webp', 'GET', { origin: 'https://example.invalid' })).status,
+    ).toBe(403);
+    for (const file of [
+      'not_allowed.webp',
+      '../catalog.json',
+      '%2e%2e%2fcatalog.json',
+      'test-room.png',
+      'extra/test-room.webp',
+    ]) {
+      expect((await get(path + file)).status).toBe(404);
     }
   });
 

@@ -254,7 +254,12 @@ const turnHelp = [
   },
   {
     title: '快捷键',
-    rows: [...readingShortcuts, { keys: ['Esc'], text: '先关闭当前窗口，或呼出游戏菜单' }],
+    rows: [
+      ...readingShortcuts,
+      { keys: ['←', '→'], text: '视觉小说里回看上一段或继续阅读' },
+      { keys: ['H'], text: '视觉小说里隐藏或显示界面' },
+      { keys: ['Esc'], text: '先关闭当前窗口，或呼出游戏菜单' },
+    ],
   },
 ];
 </script>

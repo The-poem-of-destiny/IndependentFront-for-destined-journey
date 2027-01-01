@@ -1,4 +1,5 @@
 import { filterNsfwText } from '@engine/content/nsfw-filter';
+import { stripStoryBackgrounds } from '@engine/story/story-backgrounds';
 import { createDefaultSaveProfile } from '@engine/persistence/database';
 import { row, visible } from '@engine/turn/actions/shared';
 import { floorBattle } from '@engine/turn/combat/checkpoint';
@@ -57,7 +58,7 @@ export function floorPluginProjection(
     messages.push({
       id: entry.id,
       role: 'assistant',
-      content: filterNsfwText(text),
+      content: filterNsfwText(stripStoryBackgrounds(text)),
       timestamp,
       turn,
     });

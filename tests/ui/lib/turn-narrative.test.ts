@@ -55,6 +55,65 @@ describe('原卡正文只读展示', () => {
 });
 
 describe('楼层可见文字', () => {
+  it('清除单行背景而保留地点里的路径分隔符，分节和场景各自定位到可见正文', () => {
+    const one = '<bg location="外城 > 河港 > 旅馆" type="旅馆客房" tags="临河, 木质，单间、室内"/>';
+    const two = "<BG type='公会大厅' tags=“任务板，柜台”/>";
+    const raw =
+      '  ' + one + '\r\n𠮷。\n<beat/>\n' + two + '\n门开了。\n<bg tags="河堤"/>\n起风了。';
+    const { content, breaks, backgrounds } = floorStory(raw);
+    expect(content).toBe('𠮷。\n\n门开了。\n起风了。');
+    expect(breaks).toEqual([content.indexOf('门')]);
+    expect(backgrounds).toEqual([
+      {
+        at: 0,
+        location: '外城 > 河港 > 旅馆',
+        type: '旅馆客房',
+        tags: ['临河', '木质', '单间', '室内'],
+      },
+      { at: breaks[0], type: '公会大厅', tags: ['任务板', '柜台'] },
+      { at: content.indexOf('起'), tags: ['河堤'] },
+    ]);
+    expect(floorProse(raw)).not.toMatch(/<bg|河港|任务板|单间|tags=/i);
+    expect(splitTurnNarrative(raw, false, new Set(['bg']))[0].text).not.toMatch(/tags|河港/);
+  });
+
+  it('半截或坏的背景标记不露属性、不吞下一行，不为尾部空场景制造分节', () => {
+    const cue = '<bg location="城 > 河港" type="旅馆" tags="室内"/>';
+    for (let end = 1; end < cue.length; end++) {
+      const draft = floorStory('第一行。\n' + cue.slice(0, end), true);
+      expect(draft.content.trim()).toBe('第一行。');
+      expect(draft.backgrounds).toEqual([]);
+    }
+    const source = '<bg location="未完成\n甲。\n<beat/><bg/>\n乙。<beat/>' + cue;
+    expect(floorStory(source)).toMatchObject({
+      content: '甲。\n\n乙。',
+      breaks: [4],
+      backgrounds: [],
+    });
+    const tooLong = '<bg location="' + '山'.repeat(2000) + '"/>\n路。';
+    expect(floorStory(tooLong)).toMatchObject({ content: '路。', backgrounds: [] });
+  });
+
+  it('忽略隐藏块、对白和卡内的背景；连续标记只应用最后一个，普通旧文不重排', () => {
+    const cue = '<bg location="河堤"/>';
+    const text = [
+      '<think>' + cue + '</think>',
+      '<!--' + cue + '-->',
+      '他说「' + cue + '」。',
+      ...['action_info', 'item_info', 'scene_info', 'char_info', 'voice', 'scene_image'].map(
+        (name) => '<' + name + '>\n' + cue + '\n甲\n</' + name + '>',
+      ),
+    ].join('\n');
+    const story = floorStory(text);
+    expect(story.content).not.toMatch(/河堤|<bg/);
+    expect(story.backgrounds).toEqual([]);
+    expect(floorStory(cue + '\n<bg type="森林"/>\n远山。').backgrounds).toEqual([
+      { at: 0, type: '森林', tags: [] },
+    ]);
+    const old = '  甲\r\n\r\n乙  ';
+    expect(floorStory(old)).toMatchObject({ content: old, backgrounds: [], breaks: [] });
+    expect(floorProse('&lt;bg/&gt;')).toBe('<bg/>');
+  });
   it('回看旧楼、润色或复制不会显示编年史 JSON 和事件回执', () => {
     const raw =
       '甲<character_updates>{"characters":[]}</character_updates><event_trigger name="回执"/>乙';

@@ -165,6 +165,52 @@ describe('BeautifierFrame persistent storage bridge', () => {
       window.dispatchEvent(new MessageEvent('message', { source: element.contentWindow, data }));
     }
 
+    it('静态美化只在栏宽变化时重新传递可用宽度，卸载后取消观察', async () => {
+      let resize!: () => void;
+      const disconnect = vi.fn();
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = callback;
+          }
+          observe() {}
+          disconnect = disconnect;
+        },
+      );
+      try {
+        const { wrapper, element, id } = await mountHardened('block');
+        const post = vi.spyOn(element.contentWindow!, 'postMessage');
+        let width = 327;
+        Object.defineProperty(element, 'clientWidth', { get: () => width });
+        fromFrame(element, { source: 'fated-poem-cage', channel: id, type: 'inner-ready' });
+        expect(post).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'theme',
+            values: expect.objectContaining({ '--theme-beautifier-inline-size': '327px' }),
+          }),
+          '*',
+        );
+        resize();
+        post.mockClear();
+        resize();
+        expect(post).not.toHaveBeenCalled();
+        width = 935;
+        resize();
+        expect(post).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'theme',
+            values: expect.objectContaining({ '--theme-beautifier-inline-size': '935px' }),
+          }),
+          '*',
+        );
+        wrapper.unmount();
+        expect(disconnect).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it('静态卡片切换右键状态后使用新窗口，接收新文档的实际高度', async () => {
       const { wrapper, element, id } = await mountHardened('block');
       await wrapper.setProps({ forwardContextMenu: true });

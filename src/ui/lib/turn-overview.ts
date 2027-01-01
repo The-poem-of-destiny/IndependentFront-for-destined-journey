@@ -34,11 +34,16 @@ function tierName(value: string) {
   return value.split('/').pop()?.trim() ?? '';
 }
 
-export function turnScene({ stat, runtime }: FloorData, filter: Filter, readNews?: unknown) {
+export function turnSetting({ stat }: FloorData, filter: Filter) {
   const text = textOf(filter);
   const world = row(stat.世界);
   const clock = text(world.时间);
-  const time = floorTime(clock);
+  return { clock, time: floorTime(clock), location: text(world.地点), weather: text(world.天气) };
+}
+
+export function turnScene(data: FloorData, filter: Filter, readNews?: unknown) {
+  const { stat, runtime } = data;
+  const text = textOf(filter);
   const people = entries(stat.关系列表).flatMap(({ name, item }) => {
     if (item.在场 !== true) return [];
     const tier = tierName(text(item.生命层级));
@@ -77,10 +82,7 @@ export function turnScene({ stat, runtime }: FloorData, filter: Filter, readNews
     ),
   );
   return {
-    clock,
-    time,
-    location: text(world.地点),
-    weather: text(world.天气),
+    ...turnSetting(data, filter),
     people,
     quests,
     news,

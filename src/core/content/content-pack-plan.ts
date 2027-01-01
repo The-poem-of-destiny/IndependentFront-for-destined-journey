@@ -196,6 +196,9 @@ export function planPackInstall(
   }
   if (pack.characters !== undefined) sections.characters = planOpaqueSection(pack.characters);
   if (pack.turnPresets !== undefined) sections.turnPresets = planOpaqueSection(pack.turnPresets);
+  // 背景整节只随包挂载，安装预览不持有图片字节。
+  if (Array.isArray(pack.novelBackgrounds))
+    sections.novelBackgrounds = planOpaqueSection({ count: pack.novelBackgrounds.length });
 
   // ── agentDefaults / branding 名册/键集（透传，无四态）──
   const agentDefaults: PackInstallPlan['agentDefaults'] | undefined = pack.agentDefaults

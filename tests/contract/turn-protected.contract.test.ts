@@ -48,11 +48,15 @@ it.skipIf(!pack?.turnPresets?.runtime)(
       const result = await store.installProtectedPack(download, { confirmConflicts: true });
       expect(result.ok).toBe(true);
       expect(store.leaseState).toBe('ACTIVE_UNLOCKED');
+      const backgrounds = pack!.novelBackgrounds;
+      expect(getActivePackPayload()?.novelBackgrounds?.length).toBe(backgrounds?.length);
       const stored = await getDatabase().contentPacks.get(pack!.packId);
       expect(stored?.source).toBe('discord');
       expect(stored?.payload).toBeUndefined();
       expect(stored?.encryptedEnvelope?.ciphertextB64.length).toBeGreaterThan(0);
       const exportText = JSON.stringify(await exportAllData());
+      if (backgrounds?.length)
+        expect(exportText.includes(backgrounds[0].webp.slice(0, 128))).toBe(false);
       const section = pack!.turnPresets!;
       const sample = section.runtime!.module.slice(50, 320);
       const source = section.items.find((i) => i.plugin)?.plugin?.modules[0].slice(0, 200);
@@ -63,6 +67,11 @@ it.skipIf(!pack?.turnPresets?.runtime)(
       const resumed = useContentStore();
       await resumed.hydratePackState();
       expect(resumed.leaseState).toBe('ACTIVE_UNLOCKED');
+      if (backgrounds?.length) {
+        const restored = getActivePackPayload()?.novelBackgrounds;
+        expect(restored?.map((row) => row.tag)).toEqual(backgrounds.map((row) => row.tag));
+        expect(restored?.[0].webp === backgrounds[0].webp).toBe(true);
+      }
       const rules = await loadReferenceRules();
       const { draft } = await loadPresetEditor('offline');
       expect(draft.protected).toBe(true);

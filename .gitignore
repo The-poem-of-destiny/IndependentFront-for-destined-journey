@@ -84,3 +84,7 @@ public/audio/**/*.ogg
 public/audio/**/*.wav
 public/audio/**/*.m4a
 public/audio/**/*.flac
+
+# 视觉小说的私有试稿由内容仓打包，禁止把旧工作区留存图发布到引擎仓。
+/src/ui/assets/novel/scenes/
+/src/ui/assets/novel/guild-hall.webp

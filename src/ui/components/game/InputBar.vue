@@ -90,7 +90,21 @@ watch(() => props.modelValue, autoResize, { flush: 'post' });
 onMounted(() => {
   if (controlled.value) autoResize();
 });
-defineExpose({ focusInput: () => textareaRef.value?.focus() });
+defineExpose({
+  focusInput: () => {
+    autoResize();
+    textareaRef.value?.focus();
+  },
+  expandOptions: () => {
+    if (!locked.value && !props.holdOptions) showOptions.value = true;
+  },
+  collapseOptions: () => {
+    const open = showOptions.value;
+    showOptions.value = false;
+    return open;
+  },
+  autoResize,
+});
 
 function handleKeydown(e: KeyboardEvent) {
   // 🔴 输入法选字时按回车是在确认候选词，不是发送（GAME-11）。macOS 的 Chrome/Safari
@@ -99,7 +113,8 @@ function handleKeydown(e: KeyboardEvent) {
   // 保留原卡 Ctrl/Cmd+Enter 快捷键。两种会话均支持 Enter 发送、Shift+Enter 换行。
   if (e.key === 'Enter' && !e.shiftKey && (controlled.value || (!e.ctrlKey && !e.metaKey))) {
     e.preventDefault();
-    handleSend();
+    // 从阅读画面长按回车切到输入栏时，重复按键不能自动发送未提交的草稿。
+    if (!e.repeat) handleSend();
   }
 }
 

@@ -13,6 +13,7 @@ import GamePage from '@ui/components/game/GamePage.vue';
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import { TURN_LIST } from '@ui/lib/turn-route';
 import { useUIStore } from '@ui/stores/ui-store';
+import { useSettingsStore } from '@ui/stores/settings-store';
 import { useThemeStore } from '@ui/stores/theme-store';
 import * as playtestClient from '@ui/lib/playtest-client';
 
@@ -52,17 +53,17 @@ vi.mock('@ui/stores/content-store', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@ui/stores/content-store')>()),
   useContentStore: () => ({ ensurePackLeaseActive: async () => true }),
 }));
-vi.mock('@ui/stores/settings-store', () => ({
-  useSettingsStore: () => ({
-    settings: {
-      apiPool: [
-        { id: 'first', model: '甲' },
-        { id: 'second', model: '乙' },
-      ],
-    },
-    initApiSecrets: async () => ({ status: 'ok' }),
-  }),
-}));
+vi.mock('@ui/stores/settings-store', async () => {
+  const { reactive } = await import('vue');
+  const settings = reactive({
+    readingMode: 'scroll',
+    apiPool: [
+      { id: 'first', model: '甲' },
+      { id: 'second', model: '乙' },
+    ],
+  });
+  return { useSettingsStore: () => ({ settings, initApiSecrets: async () => ({ status: 'ok' }) }) };
+});
 vi.mock('@ui/stores/api-source-store', () => ({
   useApiSourceStore: () => ({ initialize: async () => {} }),
 }));
@@ -82,6 +83,7 @@ let page: VueWrapper;
 
 beforeEach(() => {
   setActivePinia(createPinia());
+  useSettingsStore().settings.readingMode = 'scroll';
   mocks.dbName = 'turn-game-test-' + crypto.randomUUID();
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.generate.mockReset().mockResolvedValue({ status: 'cancelled' });
@@ -177,6 +179,51 @@ async function leaveDraft(stage: 'settle' | 'generate' = 'settle') {
   await store.saveDraft(id, draft);
   return { id, draft, floor };
 }
+
+it('同一存档从顶栏往返视觉小说，保留输入、连接和指针，Esc 先收起行动栏', async () => {
+  const id = await start('direct_cached');
+  const head = (await store.branch(id))!.head;
+  await input().setValue('我先去柜台。');
+  const original = input().element;
+  await button('切换到视觉小说').trigger('click');
+  expect(page.get('.novel-lines').text()).toBe('抵达驿站');
+  expect(page.find('.top-bar').exists()).toBe(false);
+  await button('继续写').trigger('click');
+  await input().setValue('换个问题。');
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await nextTick();
+  expect(page.get('.novel-reader').classes()).not.toContain('is-writing');
+  expect(page.find('[data-menu]').exists()).toBe(false);
+  await button('切回原版').trigger('click');
+  expect(page.find('.novel-reader').exists()).toBe(false);
+  expect(input().element).toBe(original);
+  expect(input().element.value).toBe('换个问题。');
+  expect(endpoint()).toBe('first');
+  expect((await store.branch(id))!.head).toEqual(head);
+  expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('小说末尾打开原有行动选项，直接发送只请求一次且不会被延迟聚焦遮住画面', async () => {
+  await start('direct', ['向旅人问路']);
+  mocks.generate.mockImplementationOnce(
+    ({ signal }) =>
+      new Promise((resolve) => {
+        signal.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+      }),
+  );
+  await button('切换到视觉小说').trigger('click');
+  await page.get('.novel-next').trigger('click');
+  await nextTick();
+  await page.get('select[aria-label="选择行动后的操作"]').setValue('direct');
+  await page.get('.options-popup section button').trigger('click');
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  expect(mocks.generate.mock.calls[0][0].input).toBe('向旅人问路');
+  expect(page.get('.novel-reader').classes()).not.toContain('is-writing');
+  await page.get('.novel-write').trigger('click');
+  await vi.waitFor(() => expect(input().element.disabled).toBe(false));
+  expect(input().element.value).toBe('向旅人问路');
+  localStorage.removeItem('turn-choice-settings-v1');
+});
 
 it('缓存直出档沿用游戏页，进入设置仍保留模式', async () => {
   const ui = useUIStore();
@@ -546,6 +593,39 @@ it.each([true, false])(
     await vi.waitFor(() => expect(page.text()).toContain('已取消'));
   },
 );
+
+it('生成过程中两种阅读模式共用本档 beat 进度，取消后返回原楼和未发行动', async () => {
+  const id = await start('direct_cached');
+  mocks.client.mockImplementationOnce((_pool, endpointId) => ({
+    endpointId,
+    preset: { snapshot: { enabled: ['beat'] } },
+  }));
+  mocks.generate.mockImplementationOnce(
+    ({ signal, onText }) =>
+      new Promise((resolve) => {
+        onText?.('<gametxt>轻叩两声。<beat/>门开了。<beat/>尚在生成。');
+        signal.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+      }),
+  );
+  await input().setValue('敲门');
+  await button('发送').trigger('click');
+  await vi.waitFor(() => expect(page.text()).toContain('轻叩两声。'));
+  await button('切换到视觉小说').trigger('click');
+  expect(page.get('.novel-lines').text()).toBe('轻叩两声。');
+  await page.get('.novel-reader').trigger('click');
+  expect(page.get('.novel-lines').text()).toBe('门开了。');
+  await button('切回原版').trigger('click');
+  expect(page.get('.staged-narrative').attributes('data-stage-revealed')).toBe('2');
+  expect(page.text()).not.toContain('尚在生成');
+  await button('切换到视觉小说').trigger('click');
+  expect(page.get('.novel-lines').text()).toBe('门开了。');
+  await button('取消生成').trigger('click');
+  await vi.waitFor(() => expect(page.text()).toContain('已取消'));
+  expect(page.get('.novel-lines').text()).toBe('抵达驿站');
+  expect(input().element.value).toBe('敲门');
+  expect(mocks.generate).toHaveBeenCalledOnce();
+  expect((await store.branch(id))?.history).toHaveLength(1);
+});
 
 it('同一时刻快捷键和发送按钮只提交一次，取消后保留行动', async () => {
   const id = await start();

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stripStoryBackgrounds } from '../story/story-backgrounds';
 import type { FloorStore, JournalEntry } from './floor-store';
 import type { TurnClient, TurnView } from './session';
 import type { CardPrompt, PromptPlugin, PromptTrace } from './prompt/types';
@@ -46,7 +47,7 @@ function rowsFor(view: TurnView) {
       id,
       kind,
       input: data.input,
-      text: data.text,
+      text: stripStoryBackgrounds(data.text),
       raw: data.raw,
     }));
 }

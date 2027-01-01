@@ -38,7 +38,8 @@ export function createPackServerForwarder(
             },
             503,
           );
-        const timeoutSignal = AbortSignal.timeout(30000);
+        // 与客户端一致，只延长包含图片的整包密文传输。
+        const timeoutSignal = AbortSignal.timeout(path === '/blob' ? 180_000 : 30_000);
         const signal =
           typeof AbortSignal.any === 'function'
             ? AbortSignal.any([c.req.raw.signal, timeoutSignal])

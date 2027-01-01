@@ -1,4 +1,5 @@
 import { plainDialogue } from '@engine/story/beautifier';
+import { backgroundTagEnd } from '@engine/story/story-backgrounds';
 import { splitActionInfo } from './action-panel';
 
 const labels = new Map([
@@ -136,6 +137,12 @@ function project(
     }
     const name = token[2].toLowerCase();
     const close = !!token[1];
+    if (name === 'bg') {
+      // 只在分节前转交单行提示。复制、普通显示和自定义正则都拿不到这些属性。
+      cursor = tags.lastIndex = backgroundTagEnd(source, tags.lastIndex);
+      if (markup) buffer += source.slice(token.index, cursor);
+      continue;
+    }
     const end = tagEnd(source, tags.lastIndex);
     if (end < 0) {
       cursor = streaming || hiddenTag(name) ? source.length : token.index;

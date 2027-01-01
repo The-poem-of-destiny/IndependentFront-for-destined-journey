@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stripStoryBackgrounds } from '../story/story-backgrounds';
 import {
   applyThreadDeclarations,
   applyThreadUpdates,
@@ -146,7 +147,8 @@ export function advanceFloorThreads(
     .filter((name) => advanced.flags.nodes[name])
     .map((name) => ({ name, status: 'resolved' as const }));
   const settled = applyThreadUpdates(advanced.flags, updates, when);
-  const visible = Object.keys(settled.flags.nodes).filter((name) => data.text.includes(name));
+  const prose = stripStoryBackgrounds(data.text);
+  const visible = Object.keys(settled.flags.nodes).filter((name) => prose.includes(name));
   const revealed = applyPlotThreadRevealed(settled.flags, visible);
   if (!advanced.accepted.length && !settled.settled.length && !revealed.revealed.length) return;
   const lastAdvancedTurn = advanced.accepted.length ? turnNo : flags.lastAdvancedTurn;

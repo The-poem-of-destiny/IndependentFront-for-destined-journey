@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 消息显示分区 —— 系统通知总开关 + 八类事件过滤（Q-25 从 SettingsPage.vue 抽出）
+ * 消息显示分区 —— 阅读模式、行动面板样式与系统通知
  */
 import { computed } from 'vue';
 import AppCard from '../shared/AppCard.vue';
@@ -39,7 +39,19 @@ function eventFilterLabel(key: string | number): string {
 <template>
   <section class="section centered">
     <h3>消息显示</h3>
-    <p class="section-desc">选择行动面板样式，以及要在对话中显示的系统通知。</p>
+    <p class="section-desc">选择阅读模式、行动面板样式和要显示的系统通知。</p>
+
+    <AppCard padding="md">
+      <FormSelect
+        v-model="s.readingMode"
+        label="阅读模式"
+        data-testid="reading-mode"
+        :options="[
+          { value: 'scroll', label: '原版' },
+          { value: 'novel', label: '视觉小说' },
+        ]"
+      />
+    </AppCard>
 
     <AppCard padding="md">
       <h4>行动面板样式</h4>

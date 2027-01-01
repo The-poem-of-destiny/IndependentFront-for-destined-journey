@@ -75,7 +75,13 @@ function postToFrame(message: Record<string, unknown>): void {
 }
 
 function themeValues(): Record<string, string> {
-  return collectThemeValues(getComputedStyle(document.documentElement));
+  const values = collectThemeValues(getComputedStyle(document.documentElement));
+  // 嵌入式浏览器缩放时，沙箱内的布局视口可能比外层对话栏宽。
+  const width = frame.value?.clientWidth;
+  if (props.hardened && props.scripts === 'block' && width) {
+    values['--theme-beautifier-inline-size'] = width + 'px';
+  }
+  return values;
 }
 
 function sendTheme(): void {
@@ -183,6 +189,20 @@ watch(
     nextTick(sendTheme);
   },
 );
+
+// 只同步静态卡片的宽度，避免帧回报高度再次触发测量。
+watch(frame, (el, _, onCleanup) => {
+  if (!el || !props.hardened || props.scripts !== 'block' || typeof ResizeObserver === 'undefined')
+    return;
+  let width = el.clientWidth;
+  const observer = new ResizeObserver(() => {
+    if (el.clientWidth === width || !el.clientWidth) return;
+    width = el.clientWidth;
+    sendTheme();
+  });
+  observer.observe(el);
+  onCleanup(() => observer.disconnect());
+});
 
 let themeObserver: MutationObserver | undefined;
 let mounted = false;

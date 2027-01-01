@@ -1,5 +1,5 @@
 /**
- * MessagesSection.vue — 行动面板样式下拉框接线
+ * MessagesSection.vue — 阅读模式和行动面板样式下拉框接线
  *
  * @vitest-environment jsdom
  */
@@ -16,8 +16,29 @@ vi.mock('../../../../src/ui/stores/settings-store', () => ({
 beforeEach(() => {
   for (const k of Object.keys(mockSettings)) delete mockSettings[k];
   Object.assign(mockSettings, {
+    readingMode: 'scroll',
     systemEventsVisible: true,
     systemEventFilters: { craft: true },
+  });
+});
+
+describe('MessagesSection 阅读模式', () => {
+  it('在原版和视觉小说之间双向切换，保留其他消息偏好', async () => {
+    const wrapper = mount(MessagesSection);
+    const select = wrapper.get<HTMLSelectElement>('[data-testid="reading-mode"] select');
+    expect(select.element.labels?.[0]?.textContent).toBe('阅读模式');
+    expect(select.findAll('option').map((option) => option.text())).toEqual(['原版', '视觉小说']);
+    expect(select.element.value).toBe('scroll');
+
+    await select.setValue('novel');
+    expect(mockSettings.readingMode).toBe('novel');
+    await select.setValue('scroll');
+    expect(mockSettings.readingMode).toBe('scroll');
+    expect(mockSettings.systemEventsVisible).toBe(true);
+
+    mockSettings.readingMode = 'novel';
+    await nextTick();
+    expect(select.element.value).toBe('novel');
   });
 });
 

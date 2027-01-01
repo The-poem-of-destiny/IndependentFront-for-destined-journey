@@ -8,6 +8,7 @@ beforeEach(() => {
   vi.stubEnv('POEM_PACK_SERVER_URL', base);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -43,6 +44,7 @@ describe('protected content pack BFF', () => {
     ['POST', 'verify', 'auth/discord/verify'],
     ['POST', 'logout', 'auth/discord/logout'],
   ])('forwards %s /%s without decrypting or forwarding cookies', async (method, path, upstream) => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
     const body = { ok: true, serverTime: 123, envelope: { ciphertextB64: 'opaque' } };
     const fetch = vi.fn(async () => Response.json(body));
     vi.stubGlobal('fetch', fetch);
@@ -54,6 +56,7 @@ describe('protected content pack BFF', () => {
       body: requestBody,
     });
     expect(res.status).toBe(200);
+    expect(timeout).toHaveBeenCalledWith(path === 'blob' ? 180_000 : 30_000);
     expect(await res.json()).toEqual(body);
     expect(fetch).toHaveBeenCalledWith(
       `${base}/api/v1/${upstream}`,

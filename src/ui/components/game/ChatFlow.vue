@@ -15,6 +15,12 @@ import {
   type TurnChatBinding,
 } from '@ui/lib/turn-chat';
 import { useFloorUI } from '@ui/lib/floor-ui';
+import {
+  alignFloorScroll,
+  nearChatEnd,
+  rememberFloorScroll,
+  restoreFloorScroll,
+} from '@ui/lib/floor-scroll';
 import { floorCharacters } from '@ui/lib/floor-characters';
 import type { AgentActivityRun, ChatMessage, SystemEvent } from '@engine/types/types';
 import { isDirectMode } from '@engine/story/generation-mode';
@@ -57,6 +63,8 @@ import { resolveEntrances, type StageRosterEntry } from '../../lib/stage-entranc
 import type { StagePlaybackView } from '../../lib/stage-playback';
 import { hasOpenDialog } from '../../lib/modal-focus';
 import StagedNarrative from './StagedNarrative.vue';
+import NovelReader from './NovelReader.vue';
+import { useNovelReading } from '../../composables/useNovelReading';
 import StateUpdateBlock from './StateUpdateBlock.vue';
 import { shouldShowUpdateBlock } from './state-update-view';
 import StageControls from './StageControls.vue';
@@ -99,6 +107,7 @@ const emit = defineEmits<{
   stop: [];
   'retry-turn': [messageId: string];
   'edit-reply': [];
+  'open-menu': [];
   /** 实机测试「反馈这一段」：宿主打开反馈表单，excerpt 是候选（玩家勾选才会附带） */
   feedback: [payload: { messageId: string; turn?: number; excerpt: PlaytestExcerpt }];
 }>();
@@ -119,6 +128,9 @@ const sceneImages = useSceneImageStore();
 
 const container = ref<HTMLDivElement>();
 const inputBar = ref<InstanceType<typeof InputBar>>();
+const novel = computed(() => !!props.turn && s.readingMode === 'novel');
+const reader = ref<InstanceType<typeof NovelReader>>();
+const writing = ref(false);
 const filter = useNsfwText();
 // 单独依赖 history，原卡的按键、赠礼、流式帧均不重新投影整段历史。
 const history = computed(() => props.turn?.history);
@@ -133,10 +145,14 @@ provide(turnEntranceKey, {
   open(selection) {
     stopFastForward();
     // 编年史的原文按整楼保存，读完前不要透出本楼后续段落。
-    const unread = renderMessages.value.find(
-      (m) => m.role === 'assistant' && staged.viewFor(m)?.finished === false,
-    );
-    selectedEntrance.value = { ...selection, chronicleEnd: unread?.turn ?? history.value?.length };
+    const unread = firstUnread.value;
+    const current =
+      novel.value && !book.atEdge && !book.source?.draft ? readingMessage.value?.turn : undefined;
+    const end = unread?.turn ?? history.value?.length;
+    selectedEntrance.value = {
+      ...selection,
+      chronicleEnd: current === undefined ? end : Math.min(current, end ?? current),
+    };
   },
 });
 watch(
@@ -167,7 +183,9 @@ const preview = computed(() => (props.turn ? draftStory.value?.content : props.s
 const previewStage = computed(() => {
   if (!props.turn) return props.streamingStage;
   const story = draftStory.value;
-  return story ? { breaks: story.breaks, enters: story.enters, closed: false } : undefined;
+  return story
+    ? { breaks: story.breaks, enters: story.enters, backgrounds: story.backgrounds, closed: false }
+    : undefined;
 });
 const expandedIds = ref<Record<string, boolean>>({});
 const pinnedToBottom = ref(true);
@@ -185,7 +203,9 @@ const activityRunsByMessage = computed(() => {
 });
 
 /** 滚到底部（进存档 / 新消息 / 快照回退时调用）。nextTick 等本轮 DOM 落定。 */
+let releaseScroll: (() => void) | undefined;
 function scrollToBottom() {
+  releaseScroll?.();
   pinnedToBottom.value = true;
   nextTick(() => {
     const el = container.value;
@@ -203,16 +223,49 @@ function scrollToFloor(index: number) {
     );
     if (!el || !target) return;
     const padding = parseFloat(getComputedStyle(el).paddingTop) || 0;
-    el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - padding;
+    releaseScroll?.();
+    releaseScroll = alignFloorScroll(el, target, padding);
     handleChatScroll();
   });
 }
 
+function revealComposer() {
+  if (!novel.value) return;
+  pauseReading();
+  reader.value?.restore();
+  writing.value = true;
+  nextTick(() => inputBar.value?.autoResize());
+}
+
 function focusInput() {
+  // “直接发送”也会在下一拍请求焦点，不能因此把已收起的行动栏重新展开。
+  if (novel.value && props.turn?.canCancel) return;
+  revealComposer();
   nextTick(() => inputBar.value?.focusInput());
 }
 
+function openOptions() {
+  revealComposer();
+  nextTick(() => inputBar.value?.expandOptions());
+}
+
+function dismissNovel() {
+  if (!novel.value) return false;
+  if (reader.value?.restore()) return true;
+  if (!writing.value) return false;
+  if (!inputBar.value?.collapseOptions()) writing.value = false;
+  return true;
+}
+
+function locateInHistory(index: number) {
+  if (!novel.value) return scrollToFloor(index);
+  s.readingMode = 'scroll';
+  // 让显式楼层定位晚于切换排版时的滚动位置恢复。
+  nextTick(() => scrollToFloor(index));
+}
+
 function locateLastFloor() {
+  if (novel.value) return;
   if (history.value?.length) scrollToFloor(history.value.length - 1);
   else scrollToBottom();
 }
@@ -223,7 +276,10 @@ watch([() => head.value?.saveId, () => head.value?.id], locateLastFloor);
 watch(
   () => props.turn?.canCancel,
   (canCancel) => {
-    if (canCancel) scrollToBottom();
+    if (canCancel) {
+      writing.value = false;
+      scrollToBottom();
+    }
   },
 );
 
@@ -306,7 +362,7 @@ function eventIconClass(type: string): string {
 function handleChatScroll() {
   const el = container.value;
   if (!el) return;
-  pinnedToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+  pinnedToBottom.value = nearChatEnd(el);
   closeCtxMenu();
 }
 
@@ -346,15 +402,17 @@ const freshMessages = useFreshMessages({
   streamingText: () => preview.value,
 });
 
+// 切回原版时已读气泡不要重新从下方浮入，否则定位时会把动画位移也算进去。
+let restoredIds = new Set<string>();
+
 /** 新消息怎么浮现：整条一次到达 → once；流式过 / 历史 → off */
 function revealFor(msg: ChatMessage): 'off' | 'once' {
-  if (!fxEnabled.value || !freshMessages.isFresh(msg.id)) return 'off';
+  if (restoredIds.has(msg.id) || !fxEnabled.value || !freshMessages.isFresh(msg.id)) return 'off';
   return freshMessages.wasStreamed(msg.id) ? 'off' : 'once';
 }
 
-/** 流式提交的那一条：跳过 msg-enter（草稿里已经看过一遍） */
 function skipsEnter(msg: ChatMessage): boolean {
-  return fxEnabled.value && freshMessages.wasStreamed(msg.id);
+  return restoredIds.has(msg.id) || (fxEnabled.value && freshMessages.wasStreamed(msg.id));
 }
 
 /**
@@ -407,6 +465,12 @@ const staged = useStagedPlayback({
   fresh: freshMessages,
 });
 const { draftView, draftEpoch, holdOptions: holdStageOptions } = staged;
+const firstUnread = computed(() => {
+  if (!staged.active.value) return;
+  return renderMessages.value.find(
+    (m) => m.role === 'assistant' && staged.viewFor(m)?.finished === false,
+  );
+});
 
 /** 草稿行走演出：开关开、正在生成、草稿里有正文（流结束清预览后仍保留，直到正式消息领走） */
 const stagedDraft = computed<PlaybackRecord | null>(() => {
@@ -414,6 +478,65 @@ const stagedDraft = computed<PlaybackRecord | null>(() => {
   if (!stagedEnabled() || !props.isGenerating || record === null) return null;
   return record.state.input.content.trim().length > 0 ? record : null;
 });
+
+// 楼层落盘时 history 可以先于 busy / preview 更新。推进草稿一旦交接，
+// 不能再以无分节的流式预览覆盖正式楼层。
+const plainPreview = computed(() =>
+  props.isGenerating && (!props.turn || !stagedEnabled()) && !stagedDraft.value
+    ? preview.value
+    : undefined,
+);
+
+const readingMessage = computed(() => {
+  if (!novel.value) return;
+  const target = staged.active.value?.target;
+  const list = renderMessages.value;
+  if (target?.kind === 'message') return list.find((msg) => msg.id === target.id);
+  return list[list.length - 1];
+});
+
+const book = useNovelReading({
+  source() {
+    if (!novel.value) return null;
+    const saveId = head.value?.saveId ?? '';
+    const draft = stagedDraft.value;
+    if (draft || plainPreview.value) {
+      return {
+        id: 'draft:' + draftEpoch.value,
+        saveId,
+        content: draft?.state.input.content ?? plainPreview.value ?? '',
+        backgrounds: draft ? draft.state.input.backgrounds : draftStory.value?.backgrounds,
+        depth: 0,
+        view: draft ? draftView.value : null,
+        draft: true,
+        streaming: !draft,
+        handoff: false,
+      };
+    }
+    const msg = readingMessage.value;
+    if (!msg) return null;
+    return {
+      id: msg.id,
+      saveId,
+      content: msg.content,
+      backgrounds: msg.backgrounds,
+      depth: messageDepth(msg.id),
+      view: stagedViewOf(msg),
+      draft: false,
+      streaming: false,
+      handoff: freshMessages.wasStreamed(msg.id),
+    };
+  },
+  rules: () => stageRules.value,
+  showImage: (occurrence) =>
+    s.imageGenMode !== 'off' ||
+    !!sceneImages
+      .byMessage(readingMessage.value?.id ?? '')
+      .some((image) => image.anchorKind === 'marker' && image.occurrence === occurrence),
+  advance: advanceStage,
+  skip: () => skipStage(),
+});
+const holdOptions = computed(() => holdStageOptions.value || (novel.value && !book.atEdge));
 
 function stagedViewOf(msg: ChatMessage): StagePlaybackView | null {
   return staged.viewFor(msg);
@@ -599,6 +722,16 @@ const fastForwarding = ref<'key' | 'button' | null>(null);
 let fastForwardTimer: ReturnType<typeof setInterval> | null = null;
 
 function stepFastForward() {
+  if (novel.value) {
+    if (
+      writing.value ||
+      reader.value?.hidden ||
+      stageYields(null) ||
+      (!book.next() && !book.waiting)
+    )
+      stopFastForward();
+    return;
+  }
   if (hasOpenDialog()) {
     stopFastForward();
     return;
@@ -614,6 +747,7 @@ function stepFastForward() {
 }
 
 function startFastForward(source: 'key' | 'button') {
+  reader.value?.pause();
   fastForwarding.value = source;
   if (fastForwardTimer !== null) return;
   stepFastForward();
@@ -654,6 +788,7 @@ const STAGE_YIELD_SELECTOR = [
   '.system-card-wrapper',
   '.action-panel-card',
   '.dialogue-card',
+  '.novel-rich',
   '.scene-image',
   '.turn-actions',
   '.stage-bar',
@@ -687,22 +822,43 @@ function cancelCtrlHold() {
   if (fastForwarding.value === 'key') stopFastForward();
 }
 
+function pauseReading() {
+  cancelCtrlHold();
+  stopFastForward();
+  reader.value?.pause();
+}
+
+function canFastForward() {
+  return novel.value
+    ? !writing.value && !reader.value?.hidden && (book.canAdvance || book.waiting)
+    : !!staged.active.value;
+}
+
 function onStageKeydown(e: KeyboardEvent) {
   if (e.key === 'Control') {
     if (e.repeat || ctrlHoldTimer !== null || fastForwarding.value === 'key') return;
     if (e.altKey || e.metaKey || e.shiftKey || e.isComposing) return;
-    if (!staged.active.value || stageYields(e.target)) return;
+    if (!canFastForward() || stageYields(e.target)) return;
     ctrlHoldTimer = setTimeout(() => {
       ctrlHoldTimer = null;
-      if (staged.active.value && !stageYields(null)) startFastForward('key');
+      if (canFastForward() && !stageYields(null)) startFastForward('key');
     }, CTRL_HOLD_MS);
     return;
   }
   // 按住 Ctrl 期间按了别的键 = 别的意图（复制、查找、刷新）：取消快进，不抢
   cancelCtrlHold();
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (!staged.active.value) return;
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (novel.value) {
+    if (writing.value || stageYields(e.target)) return;
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ' || e.key.toLowerCase() === 'h')) {
+      e.preventDefault();
+      return;
+    }
+    if (reader.value?.key(e.key)) e.preventDefault();
+    return;
+  }
+  if (!staged.active.value) return;
   if (e.key !== ' ' && e.key !== 'Enter' && e.key !== 'End') return;
   if (stageYields(e.target)) return;
   if (e.key === 'End') {
@@ -719,11 +875,19 @@ function onStageKeyup(e: KeyboardEvent) {
 
 /** 滚轮（含 Ctrl+滚轮缩放）一律取消按住 Ctrl 的快进 */
 function onStageWheel() {
-  if (ctrlHoldTimer !== null || fastForwarding.value === 'key') cancelCtrlHold();
+  if (novel.value) pauseReading();
+  else if (ctrlHoldTimer !== null || fastForwarding.value === 'key') cancelCtrlHold();
 }
 
 function onStageBlur() {
-  cancelCtrlHold();
+  if (novel.value) pauseReading();
+  else cancelCtrlHold();
+}
+
+function onNovelClick(e: MouseEvent) {
+  if (e.button !== 0 || e.defaultPrevented || writing.value) return;
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || stageYields(e.target)) return;
+  reader.value?.key(' ');
 }
 
 function onStageClick(e: MouseEvent) {
@@ -953,7 +1117,7 @@ const UNFINISHED_MESSAGES = {
 
 /** 操作条显示在这条消息下面吗（生成中 / 战斗中整条收起，那时一个都点不了） */
 function showTurnActions(msg: ChatMessage): boolean {
-  if (props.turn) return msg.id === head.value?.id && !holdStageOptions.value;
+  if (props.turn) return msg.id === head.value?.id && !holdOptions.value;
   return (
     !props.turn && latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat
   );
@@ -987,7 +1151,7 @@ function menuFor(msg: ChatMessage) {
 
 /** 这条消息上右键有没有事可做（也决定要不要把美化框里的右键转发上来） */
 function canOpenMenu(msg: ChatMessage): boolean {
-  if (props.turn) return !toolsLocked.value && !holdStageOptions.value;
+  if (props.turn) return !toolsLocked.value && !holdOptions.value;
   if (game.isAgentCombat || props.isGenerating) return false;
   const can = menuFor(msg);
   return can.canRollback || can.canImage || can.canFeedback;
@@ -1256,6 +1420,7 @@ onMounted(() => {
   locateLastFloor();
 });
 onUnmounted(() => {
+  releaseScroll?.();
   chatSize?.disconnect();
   window.removeEventListener('click', handleGlobalClick);
   window.removeEventListener('keydown', handleEsc);
@@ -1269,21 +1434,103 @@ onUnmounted(() => {
   if (pressTimer !== null) clearTimeout(pressTimer);
 });
 
-/**
- * 游戏页要读这一层：Esc 是分层的，游戏菜单在最底下 —— 右键菜单开着时菜单必须让路，
- * 否则一次 Esc 会同时关掉右键菜单并把游戏菜单弹出来。
- */
+// 隐藏原版时卸下正文及其 iframe，保留滚动容器、输入栏和推进器。
+// 在父层收起侧栏、正文宽度变化前记录当前可见的段落。
+let scrollMark:
+  | {
+      id?: string;
+      top: number;
+      end?: number;
+      anchor?: ReturnType<typeof rememberFloorScroll>;
+    }
+  | undefined;
+watch(
+  novel,
+  (enabled) => {
+    if (!enabled) return;
+    releaseScroll?.();
+    releaseScroll = undefined;
+    const message = renderMessages.value[renderMessages.value.length - 1];
+    const el = container.value;
+    scrollMark = {
+      id: head.value?.id,
+      end: message && stagedViewOf(message)?.visibleEnd,
+      top: el?.scrollTop ?? 0,
+      anchor: el && rememberFloorScroll(el),
+    };
+  },
+  { flush: 'sync' },
+);
+watch(novel, (enabled) => {
+  pauseReading();
+  closeCtxMenu();
+  inputBar.value?.collapseOptions();
+  writing.value = false;
+  if (enabled) return;
+  restoredIds = new Set(renderMessages.value.map((m) => m.id));
+  const message = renderMessages.value[renderMessages.value.length - 1];
+  const end = message && stagedViewOf(message)?.visibleEnd;
+  const mark = scrollMark;
+  scrollMark = undefined;
+  if (!mark || mark.id !== head.value?.id) locateLastFloor();
+  else if (end !== mark.end || preview.value) scrollToBottom();
+  else {
+    nextTick(() => {
+      const el = container.value;
+      if (!el || novel.value) return;
+      releaseScroll = restoreFloorScroll(el, mark.anchor);
+      if (!releaseScroll) el.scrollTop = mark.top;
+      handleChatScroll();
+    });
+  }
+  nextTick(() => inputBar.value?.autoResize());
+});
+watch(
+  () => head.value?.saveId,
+  () => {
+    restoredIds.clear();
+    writing.value = false;
+    pauseReading();
+  },
+);
+
+// Esc 先处理消息菜单，再收起阅读中的浮层，最后才打开游戏菜单。
 defineExpose({
   ctxMenuOpen: computed(() => ctxMenu.value !== null),
   focusInput,
-  scrollToFloor,
+  revealComposer,
+  dismissNovel,
+  scrollToFloor: locateInHistory,
   scrollToBottom,
 });
 </script>
 
 <template>
-  <div class="chat-flow">
+  <div class="chat-flow" :class="{ 'novel-flow': novel }">
+    <NovelReader
+      v-if="novel && turn"
+      ref="reader"
+      :book="book"
+      :turn="turn"
+      :message="readingMessage"
+      :first-unread="firstUnread?.turn"
+      :writing="writing"
+      :busy="!!isGenerating"
+      :fast="!!fastForwarding"
+      :status="thinkingText"
+      :choices="!!$slots['after-messages'] && !holdOptions"
+      :forward-context-menu="!!readingMessage && !book.source?.draft && canOpenMenu(readingMessage)"
+      @click="onNovelClick"
+      @contextmenu="readingMessage && !book.source?.draft && onContextMenu($event, readingMessage)"
+      @pause="stopFastForward"
+      @fast-forward="toggleFastForward"
+      @menu="emit('open-menu')"
+      @compose="focusInput"
+      @options="openOptions"
+      @stop="emit('stop')"
+    />
     <div
+      v-show="!novel"
       ref="container"
       class="chat-messages"
       :aria-label="turn ? '当前分支' : undefined"
@@ -1297,12 +1544,16 @@ defineExpose({
         <p class="chat-empty-hint">在下方输入你的行动来推进故事</p>
       </div>
 
-      <template v-for="msg in renderMessages" :key="turn ? msg.role + ':' + msg.id : msg.id">
+      <template
+        v-for="msg in novel ? [] : renderMessages"
+        :key="turn ? msg.role + ':' + msg.id : msg.id"
+      >
         <!-- 用户消息 -->
         <template v-if="msg.role === 'user'">
           <!-- 不挂原生 title：右键提示反复弹在正文上（GAME-22），可见入口改为下方操作条 -->
           <div
             class="bubble-row bubble-row-player"
+            :class="{ 'bubble-row-settled': restoredIds.has(msg.id) }"
             :data-floor-input="turn ? msg.turn : undefined"
             @contextmenu="onContextMenu($event, msg)"
           >
@@ -1594,7 +1845,7 @@ defineExpose({
 
       <!-- 🆕 思考中指示（2026-08-12）：生成态、正文未出时显示当前 Agent 活动 -->
       <div
-        v-if="isGenerating && !preview && !stagedDraft"
+        v-if="!novel && isGenerating && !preview && !stagedDraft"
         class="bubble-row bubble-row-thinking"
         role="status"
         aria-live="polite"
@@ -1606,12 +1857,12 @@ defineExpose({
       </div>
 
       <!-- 🆕 流式正文实时渲染 -->
-      <div v-if="isGenerating && preview && !stagedDraft" class="bubble-row bubble-row-narrative">
+      <div v-if="!novel && plainPreview" class="bubble-row bubble-row-narrative">
         <div class="bubble bubble-narrative-full">
           <BeautifiedNarrative
             :floor="!!turn"
             class="narrative-body streaming-content"
-            :text="preview"
+            :text="plainPreview"
             streaming
             @resize="handleNarrativeResize"
           />
@@ -1621,7 +1872,7 @@ defineExpose({
         演出中的草稿：只放出完整的节；流结束清预览后仍留着，直到正式消息领走进度（不回退、不重放）。
         重试会从头再流 —— draftEpoch 变了整块重挂
       -->
-      <div v-else-if="stagedDraft && draftView" class="bubble-row bubble-row-narrative">
+      <div v-else-if="!novel && stagedDraft && draftView" class="bubble-row bubble-row-narrative">
         <div class="bubble bubble-narrative-full">
           <StagedNarrative
             :key="draftEpoch"
@@ -1639,7 +1890,7 @@ defineExpose({
       </div>
     </div>
 
-    <div v-if="turn && !pinnedToBottom" class="latest-dock">
+    <div v-if="!novel && turn && !pinnedToBottom" class="latest-dock">
       <AppButton variant="secondary" size="sm" @click="scrollToBottom">
         <i class="fa-solid fa-arrow-down" aria-hidden="true" /> 到最新
       </AppButton>
@@ -1647,7 +1898,7 @@ defineExpose({
     <!-- 演出控制条：浮在输入框上沿，只给正在演的那一条；可收起（设置 stagedControlsCollapsed） -->
     <Transition name="stage-dock-fade">
       <StageControls
-        v-if="staged.active.value"
+        v-if="!novel && staged.active.value"
         :can-advance="staged.active.value.view.canAdvance"
         :fast-forwarding="fastForwarding !== null"
         :collapsed="s.stagedControlsCollapsed"
@@ -1701,25 +1952,38 @@ defineExpose({
       </button>
     </div>
 
-    <slot name="before-input" />
-    <InputBar
-      ref="inputBar"
-      :model-value="turn?.input"
-      :hint="turn?.hint"
-      :disabled="turn ? turn.canCancel : isGenerating"
-      :locked="turn?.blocked"
-      :locked-reason="turn ? undefined : inputLockedReason"
-      :send-disabled="!!turn && !turn.canSend"
-      :send-label="turn?.revising ? '生成新分支' : '发送'"
-      :stop-label="turn ? '取消生成' : undefined"
-      :stopping="!turn && game.currentAgentActivityRun?.status === 'stopping'"
-      :hold-options="holdStageOptions"
-      @update:model-value="emit('update:input', $event)"
-      @send="sendInput"
-      @stop="emit('stop')"
-    >
-      <template v-if="$slots['after-messages']" #options><slot name="after-messages" /></template>
-    </InputBar>
+    <div v-show="!novel || writing" class="chat-compose">
+      <div v-if="novel" class="novel-action-bar">
+        <div
+          v-if="readingMessage && showTurnActions(readingMessage)"
+          class="turn-actions current-actions"
+        >
+          <slot name="turn-actions" />
+        </div>
+        <button class="novel-return" type="button" title="收起并保留草稿" @click="writing = false">
+          <i class="fa-solid fa-chevron-down" aria-hidden="true" />收起
+        </button>
+      </div>
+      <slot name="before-input" />
+      <InputBar
+        ref="inputBar"
+        :model-value="turn?.input"
+        :hint="turn?.hint"
+        :disabled="turn ? turn.canCancel : isGenerating"
+        :locked="turn?.blocked"
+        :locked-reason="turn ? undefined : inputLockedReason"
+        :send-disabled="!!turn && !turn.canSend"
+        :send-label="turn?.revising ? '生成新分支' : '发送'"
+        :stop-label="turn ? '取消生成' : undefined"
+        :stopping="!turn && game.currentAgentActivityRun?.status === 'stopping'"
+        :hold-options="holdOptions"
+        @update:model-value="emit('update:input', $event)"
+        @send="sendInput"
+        @stop="emit('stop')"
+      >
+        <template v-if="$slots['after-messages']" #options><slot name="after-messages" /></template>
+      </InputBar>
+    </div>
 
     <CharacterViewerModal
       v-if="selectedEntrance"
@@ -1796,6 +2060,69 @@ defineExpose({
   .stage-dock-fade-enter-active,
   .stage-dock-fade-leave-active {
     transition: none;
+  }
+}
+.chat-compose {
+  display: contents;
+}
+.novel-flow {
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+}
+.novel-flow > .chat-compose {
+  position: absolute;
+  z-index: 2;
+  bottom: max(3vh, env(safe-area-inset-bottom));
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  width: min(90%, 70rem);
+  border: 1px solid var(--theme-card-border);
+  border-radius: var(--theme-radius-md);
+  background: color-mix(in srgb, var(--theme-window-bg) 96%, transparent);
+  box-shadow: 0 1rem 4rem var(--theme-overlay-bg);
+}
+.novel-action-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--theme-spacing-sm);
+  padding: var(--theme-spacing-xs) var(--theme-spacing-md);
+}
+.novel-action-bar .turn-actions {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  min-width: 0;
+  margin: 0;
+}
+.novel-action-bar :deep(.turn-action) {
+  flex-shrink: 0;
+}
+.novel-return {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--theme-spacing-xs);
+  flex: none;
+  min-height: 2.25rem;
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--theme-primary);
+  font: inherit;
+  cursor: pointer;
+}
+@media (max-width: 600px) {
+  .novel-flow > .chat-compose {
+    width: 100%;
+    bottom: env(safe-area-inset-bottom, 0);
+  }
+}
+@media (max-height: 500px) {
+  .novel-flow :deep(.turn-composer) {
+    max-height: 22dvh;
+  }
+  .novel-flow :deep(.input-field) {
+    max-height: 22dvh;
   }
 }
 .chat-flow {
@@ -1957,7 +2284,7 @@ defineExpose({
     animation: none;
   }
 }
-/* 流式提交的正式消息：读者刚在草稿里看完，静默换上，不再从下方升起一次（仅特效层开启时挂此类） */
+/* 流式交接与切回原版时，已显示过的消息不重复入场。 */
 .bubble-row.bubble-row-settled {
   animation: none;
 }

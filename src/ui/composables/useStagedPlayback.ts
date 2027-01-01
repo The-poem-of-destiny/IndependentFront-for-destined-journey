@@ -16,6 +16,7 @@
 import { computed, nextTick, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue';
 import type { BeautifierRule, ChatMessage } from '@engine/types/types';
 import { resolveStoryStage, type StoryStageEnter } from '@engine/story/story-beats';
+import type { StoryBackground } from '@engine/story/story-backgrounds';
 import {
   createStagePlayback,
   deriveStagePlayback,
@@ -32,6 +33,7 @@ import { useMessageKeyedCache } from './useMessageKeyedCache';
 
 /** 流式分节快照（与 game-pipeline 的 StreamingStoryStage 同形，这里只读） */
 export interface StreamingStageSnapshot {
+  readonly backgrounds?: readonly StoryBackground[];
   readonly breaks: readonly number[];
   readonly enters: readonly StoryStageEnter[];
   readonly closed: boolean;
@@ -210,6 +212,7 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
       const input: StagePlaybackInput = {
         content: text,
         breaks: stage.breaks,
+        backgrounds: stage.backgrounds,
         enters: stage.enters,
         closed: stage.closed,
       };
@@ -247,7 +250,7 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
   // ---- 新消息登记 + 草稿交接（sync：赶在本拍渲染之前建好记录，免得先闪一帧整段） ----
   watch(
     () => options.fresh.fresh.value,
-    (fresh) => {
+    (fresh, previous) => {
       if (fresh.size === 0) {
         // 载入存档 / 快照回退：新鲜名单整体清空，演出记录随之作废
         if (records.value.size > 0) records.value = new Map();
@@ -256,7 +259,8 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
       if (!options.enabled()) return;
       let next: Map<string, PlaybackRecord> | null = null;
       for (const msg of options.messages() ?? []) {
-        if (!fresh.has(msg.id) || records.value.has(msg.id) || !isStageCandidate(msg)) continue;
+        // fresh 累积本次会话的消息。只登记本拍新增的，避免关闭时已全文显示的旧楼领走新草稿。
+        if (!fresh.has(msg.id) || previous.has(msg.id) || !isStageCandidate(msg)) continue;
         const input = inputOf(msg);
         let record: PlaybackRecord;
         const handoff = options.fresh.wasStreamed(msg.id) ? draft.value : null;

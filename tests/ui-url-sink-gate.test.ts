@@ -146,6 +146,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
 
   // ═══ :src —— 随包静态资源 ═══
   {
+    file: 'src/ui/components/game/NovelBackdrop.vue',
+    snippet: ':src="active.url"',
+    note: 'novel-landscapes 只返回包内已校验的 WebP 数据、受限本机目录或两张固定资源，模型标签只用来查表',
+  },
+  {
     file: 'src/ui/components/settings/ThemeSection.vue',
     snippet: ':src="previews[`../../assets/themes/previews/${t.id}.webp`]"',
     note: '内置主题 ID 仅索引 Vite 构建时收集的本地游戏截图，不直接用作 URL',

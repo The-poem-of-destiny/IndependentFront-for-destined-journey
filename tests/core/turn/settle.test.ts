@@ -16,6 +16,21 @@ const update = (s: string) => '<UpdateVariable>' + s + '</UpdateVariable>';
 const gain = block('[{"op":"delta","path":"/主角/金钱","value":1}]');
 
 describe('原卡更新区域', () => {
+  it('背景行保留在可编辑正文中，不能单独充当正文、混入回传历史或干预变量更新', () => {
+    const marker = '<bg location="城 > 河港 > 旅馆" type="旅馆客房" tags="临河,室内"/>';
+    const body = marker + '\n一盏油灯亮着。';
+    const raw = '<gametxt>\n' + body + '</gametxt>' + update(gain);
+    expect(editedReply(raw).text).toBe(body);
+    expect(storyPreview(raw)).toBe(body);
+    expect(settle(initial, raw, normalize)).toMatchObject({
+      text: body,
+      stat: { 主角: { 金钱: 11 } },
+    });
+    expect(historyText(raw)).toBe('<gametxt>\n一盏油灯亮着。</gametxt>');
+    expect(() => editedReply('<gametxt><beat/>' + marker + '</gametxt>' + update(gain))).toThrow(
+      '缺少正文',
+    );
+  });
   it('编年史和回执在正文、历史和预览中隐藏，只读取独立区块并保留随后补丁', () => {
     const receipt = '<event_trigger name="港口来信"/>';
     const quoted = '<event_trigger name="示例"/>';

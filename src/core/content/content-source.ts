@@ -27,6 +27,7 @@
 import { lintNsfwMarkup } from './nsfw-filter';
 import { isPresetPlugin } from '../turn/preset-plugin';
 import { validateLoreProtocol } from './lore-protocol';
+import { isNovelBackgroundSection } from './novel-backgrounds';
 import { isWorldBookUid, uidPartition } from './worldbook-uid';
 import { isMediaHashAvailable, hashMediaBytes } from '../assets/media-hash';
 import type {
@@ -332,6 +333,11 @@ export function validatePackOrThrow(pack: unknown): PackValidationNote[] {
   if (pack.remoteAssets !== undefined) {
     notes.push(...validateRemoteAssetsSection(pack.remoteAssets));
   }
+
+  if (pack.novelBackgrounds !== undefined && !isNovelBackgroundSection(pack.novelBackgrounds))
+    notes.push(
+      makeError('bad-novel-backgrounds-section', '视觉小说背景目录、唯一标签、WebP 格式或大小无效'),
+    );
 
   // 对象型分节的统一形状校验
   const objectSectionNames = [

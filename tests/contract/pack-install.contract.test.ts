@@ -12,6 +12,7 @@
  * 基线由 `node:fs` 读 `public/data` 供给（占位内容随引擎打包，D20 裁定不许运行时现算）。
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -96,6 +97,14 @@ describeIf('pack-install 契约（POEM_PACK_FILE 已设）', () => {
     const wb = plan.sections.worldBooks;
     if (wb) {
       expect(wb.added.length + wb.updated.length).toBeGreaterThan(0);
+    }
+    if (pack.novelBackgrounds) {
+      const rows = pack.novelBackgrounds;
+      expect(plan.sections.novelBackgrounds?.updated).toEqual([{ count: rows.length }]);
+      expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
+      expect(new Set(rows.map((r) => r.tag)).size).toBe(rows.length);
+      const digest = createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+      expect(pack.sectionHashes?.novelBackgrounds).toBe('sha256:' + digest);
     }
     expect(plan.notes.filter((n) => n.kind === 'dropped')).toEqual([]);
   });

@@ -249,6 +249,14 @@ function buildInnerFrameDocument(
   hardened: boolean,
 ): string {
   const parts = splitRichDocument(markup);
+  // 静态美化帧跟随正文宽度重排。根 scrollHeight 至少是当前视口高度，
+  // 原样回写只增不减，嵌套帧缩放时甚至会逐帧长到上限。仅把真实溢出计入高度。
+  const fitWidth =
+    scripts === 'block' ? 'html { max-width: var(--theme-beautifier-inline-size, none); }\n' : '';
+  const overflowHeight =
+    scripts === 'block'
+      ? 'root.scrollHeight > root.clientHeight + 1 ? root.scrollHeight : 0'
+      : 'root.scrollHeight';
   const bridgeLiteral = JSON.stringify(bridgeId);
   const sourceLiteral = JSON.stringify(BEAUTIFIER_FRAME_MESSAGE_SOURCE);
   const contextMenuLiteral = forwardContextMenu ? 'true' : 'false';
@@ -271,7 +279,7 @@ function buildInnerFrameDocument(
 <style>
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; min-width: 0; background: transparent; }
-body {
+${fitWidth}body {
   color: var(--theme-text-primary, inherit);
   font-family: var(--theme-font-title, "Noto Serif SC", serif);
   line-height: 1.8;
@@ -502,7 +510,7 @@ const sessionStorage = __beautifierMakeStorage().storage;
       }
     }
     const height = Math.ceil(Math.max(
-      root.scrollHeight,
+      ${overflowHeight},
       root.offsetHeight,
       body ? body.scrollHeight : 0,
       body ? body.offsetHeight : 0,

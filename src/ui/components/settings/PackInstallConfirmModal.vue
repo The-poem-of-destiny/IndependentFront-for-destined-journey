@@ -153,6 +153,9 @@ function noteTitle(kind: 'dropped' | 'degraded' | 'sideEffect'): string {
       {{ errorMessage }}
     </div>
 
+    <h4 v-if="plan?.sections.novelBackgrounds" class="pk-sec-title">
+      视觉小说背景（{{ plan.sections.novelBackgrounds.updated[0]?.count }} 张）
+    </h4>
     <!-- 世界书变化 -->
     <div v-if="plan?.sections.characters">
       <h4 class="pk-sec-title">原生角色资料</h4>

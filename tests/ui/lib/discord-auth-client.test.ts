@@ -32,6 +32,15 @@ function reply(body: object, status = 200) {
 }
 
 describe('Discord opaque session client', () => {
+  it('只延长完整密文包的下载时间', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const fetch = vi.fn(async () => reply({ ok: true }));
+    await authenticatedPackRequest('blob', undefined, fetch);
+    expect(timeout).toHaveBeenLastCalledWith(180_000);
+    await authenticatedPackRequest('latest', undefined, fetch);
+    expect(timeout).toHaveBeenLastCalledWith(30_000);
+  });
+
   it('serializes calls and uses the latest rotated token', async () => {
     let finish!: (response: Response) => void;
     const next = makeDiscordSession();

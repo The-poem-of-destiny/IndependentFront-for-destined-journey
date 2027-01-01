@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue';
 import {
-  compileBeautifierSegments,
   DIALOGUE_CARD_RULE_ID,
-  plainDialogue,
   type BeautifierMatchSegment,
   type BeautifierSegment,
 } from '@engine/story/beautifier';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import type { BeautifierRule } from '@engine/types/types';
-import type { ImageGenMode, ImageRating, SceneImageMarker } from '@engine/types/types-image';
+import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import { floorRenderableRules, useBeautify } from '../../composables/useBeautify';
 import { useFloorUI } from '../../lib/floor-ui';
 import { floorProse } from '../../lib/turn-chat';
@@ -25,20 +23,15 @@ import TurnSeal from './TurnSeal.vue';
 import ActionPanel from './ActionPanel.vue';
 import TurnNarrative from './TurnNarrative.vue';
 import TurnCharacterBlock from './TurnCharacterBlock.vue';
-import { parseTurnCharacterCard, type TurnCharacterCard } from '@ui/lib/turn-character-card';
-import { splitTurnNarrative, turnNarrativeText, type TurnSegment } from '../../lib/turn-narrative';
+import { narrativeParts, type RenderPart } from '../../lib/narrative-parts';
 import DialogueCard from './DialogueCard.vue';
 import { STAGGER_STEP_MS } from './action-panel/entrance-timing';
-import {
-  parseActionPanel,
-  rulesClaimActionInfo,
-  splitActionInfo,
-  type ActionPanel as ActionPanelData,
-} from '../../lib/action-panel';
 
 const props = withDefaults(
   defineProps<{
     text: string;
+    /** 视觉小说已对同一批匹配结果分页。严禁把替换后的文本再次作为规则输入。 */
+    preparedParts?: RenderPart[];
     /** 楼层消息里的模型标记必须先转成纯文本或原生卡片。 */
     floor?: boolean;
     stagedFloor?: boolean;
@@ -102,6 +95,7 @@ const props = withDefaults(
     imageSlice?: { base: number; narrative: string; tail: boolean };
   }>(),
   {
+    preparedParts: undefined,
     rules: undefined,
     force: false,
     streaming: false,
@@ -126,156 +120,23 @@ const emit = defineEmits<{
 
 const { getBeautifierRules, isBeautifierEnabled } = useBeautify(useFloorUI());
 
-/**
- * 🔴 **分段在美化之前，且 always-on、不看美化开关**（D3 / §10.1）。
- *
- * 两个后果都是想要的:
- * - 美化关掉、或流式输出途中，`<scene_image>` 也**绝不会漏成一行尖括号**给玩家看见
- * - 美化规则不会跨过一张插画去匹配（一条规则不该把插图吞进替换里）
- */
-const narrativeSegments = computed(() => splitSceneImageSegments(props.text));
-
-const hasImageSegments = computed(() =>
-  narrativeSegments.value.some((segment) => segment.kind === 'image'),
-);
-
-/**
- * 标记左右那些换行是**正文的字节**，分段器刻意原样留着（它不替渲染层做排版决定）。
- * 这里做那个决定: 标记独占一行时，剥掉之后剩下的首尾换行会各排出一个空段落，把
- * 插画上下各顶开一大块。**只在真的切出了图片段时才收边**，没有标记的正文一个
- * 字节都不动（那是绝大多数消息，行为与改造前逐字节一致）。
- */
-function trimAroundImages(text: string): string {
-  return hasImageSegments.value ? text.replace(/^[\r\n]+|[\r\n]+$/g, '') : text;
-}
-
-/** 美化仍受开关 / 流式约束 —— 这一层没变，变的只是它现在**逐个文本段**跑 */
-function beautify(text: string): BeautifierSegment[] {
-  // Incomplete matches change on nearly every token. Keep streaming output
-  // readable and promote it to rich frames once the committed message arrives;
-  // this also prevents legacy scripts from executing repeatedly mid-generation.
-  if (props.streaming || !beautifierActive()) {
-    return [{ kind: 'text' as const, text }];
-  }
-  return compileBeautifierSegments(text, 'maintext', currentRules.value, {
-    depth: props.depth,
-    protectTags: props.floor,
-  });
-}
-
-const currentRules = computed(() => {
-  const rules = props.rules ?? getBeautifierRules();
-  return props.floor ? floorRenderableRules(rules) : rules;
-});
-
-function beautifierActive(): boolean {
-  return props.force || isBeautifierEnabled();
-}
-
-/**
- * `<action_info>` 面板拆分**常开**（Agent 与直出两种模式都生效），唯一例外：
- * 定稿消息、美化在生效（开关开或 `force`），且当前规则里有一条**启用的、scope 覆盖
- * maintext、深度范围含本条、能把本条正文里一整块 `<action_info>…</action_info>` 从头到尾
- * 匹配下来**的规则（判据见 `rulesClaimActionInfo`）—— 作者写了专门的面板美化，就让位给规则，
- * 整段文本原样交给美化管线。流式中美化本来就不跑，所以照常拆面板，定稿后再交给规则。
- */
-const panelsYieldToRules = computed(
-  () =>
-    !props.streaming &&
-    beautifierActive() &&
-    rulesClaimActionInfo(currentRules.value, props.text, 'maintext', props.depth),
-);
-
-type RenderPart =
-  | { kind: 'character'; card: TurnCharacterCard }
-  | Extract<TurnSegment, { kind: 'card' }>
-  | { kind: 'panel'; panel: ActionPanelData }
-  | { kind: 'prose'; segments: BeautifierSegment[] }
-  | { kind: 'image'; occurrence: number; marker: SceneImageMarker };
-
-/** 面板两侧的换行是标签外的排版字节，剥掉免得排出空段落（同 trimAroundImages 的道理） */
-function trimAroundPanels(text: string): string {
-  return text.replace(/^[\r\n]+|[\r\n]+$/g, '');
-}
-
 const parts = computed<RenderPart[]>(() => {
-  if (!props.text) return [];
-  const out: RenderPart[] = [];
-  const yieldToRules = panelsYieldToRules.value;
-  // 仅将启用的正文规则中明确指定的标签留到匹配时。原生卡片和隐藏块仍由楼层解析器优先处理。
-  const tags = new Set<string>();
-  if (props.floor && !props.streaming && beautifierActive()) {
-    for (const rule of currentRules.value) {
-      if (!rule.enabled || (rule.scope !== 'maintext' && rule.scope !== 'global')) continue;
-      for (const match of rule.pattern.matchAll(/<([a-z][\w:-]*)/gi))
-        tags.add(match[1].toLowerCase());
-    }
-  }
-  for (const segment of narrativeSegments.value) {
-    if (segment.kind === 'image') {
-      out.push({ kind: 'image', occurrence: segment.occurrence, marker: segment.marker });
-      continue;
-    }
-    const text = trimAroundImages(segment.text);
-    if (text === '') continue;
-    if (props.floor) {
-      const ruleTags = tags.size && text.includes('<') ? tags : undefined;
-      for (const part of splitTurnNarrative(text, props.streaming, ruleTags)) {
-        if (part.kind === 'card') {
-          const card = part.character ? parseTurnCharacterCard(part.text) : null;
-          out.push(card ? { kind: 'character', card } : part);
-        } else if (part.kind === 'action' && !yieldToRules) {
-          const panel = parseActionPanel(part.text);
-          if (panel.sections.length) out.push({ kind: 'panel', panel });
-        } else {
-          const body =
-            part.kind === 'action' ? '<action_info>' + part.text + '</action_info>' : part.text;
-          const segments = beautify(body);
-          if (part.kind === 'story') {
-            for (const segment of segments) {
-              if (segment.kind !== 'text') continue;
-              // 保留给规则的标签尚未解码。其余文本只转对白，不能再把字面量当标签解析。
-              segment.text = ruleTags
-                ? turnNarrativeText(segment.text)
-                : plainDialogue(segment.text, props.streaming);
-            }
-          }
-          out.push({ kind: 'prose', segments });
-        }
-      }
-      continue;
-    }
-    if (yieldToRules) {
-      out.push({ kind: 'prose', segments: beautify(text) });
-      continue;
-    }
-    const pieces = splitActionInfo(text, { partial: props.streaming });
-    if (!pieces.some((piece) => piece.kind === 'panel')) {
-      // 没有面板：整段照旧（流式中裁掉的半截残标签除外），与改造前逐字节一致
-      const prose = pieces.map((piece) => (piece.kind === 'text' ? piece.text : '')).join('');
-      const body = props.streaming ? prose : text;
-      if (body) out.push({ kind: 'prose', segments: beautify(body) });
-      continue;
-    }
-    for (const piece of pieces) {
-      if (piece.kind === 'panel') {
-        const panel = parseActionPanel(piece.raw);
-        if (panel.sections.length === 0) continue;
-        // 有「行动者」行的直出战斗逐拍也交给 ActionPanel（它按 view.kind 画成交锋）
-        out.push({ kind: 'panel', panel });
-        continue;
-      }
-      const prose = trimAroundPanels(piece.text);
-      if (prose.trim()) out.push({ kind: 'prose', segments: beautify(prose) });
-    }
-  }
-  return out;
+  if (props.preparedParts) return props.preparedParts;
+  const rules =
+    props.force || isBeautifierEnabled() ? (props.rules ?? getBeautifierRules()) : undefined;
+  return narrativeParts({
+    text: props.text,
+    floor: props.floor,
+    streaming: props.streaming,
+    depth: props.depth,
+    rules: rules && props.floor ? floorRenderableRules(rules) : rules,
+  });
 });
 
 /** 喂给侧链的「所属消息正文」—— 已剥掉全部标记（§8.5 要的就是这个） */
 const strippedNarrative = computed(() => {
   if (props.floor) return floorProse(props.text);
-  return narrativeSegments.value
+  return splitSceneImageSegments(props.text)
     .filter(
       (segment): segment is Extract<typeof segment, { kind: 'text' }> => segment.kind === 'text',
     )
