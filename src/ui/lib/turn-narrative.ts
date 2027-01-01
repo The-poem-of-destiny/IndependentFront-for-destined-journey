@@ -1,5 +1,8 @@
 import { plainDialogue } from '@engine/story/beautifier';
 import { backgroundTagEnd } from '@engine/story/story-backgrounds';
+import type { BeautifierRule } from '@engine/types/types';
+import { WORKSHOP_RULE_ID_PREFIX } from '@engine/workshop/workshop-types';
+import { html } from 'parse5';
 import { splitActionInfo } from './action-panel';
 
 const labels = new Map([
@@ -9,7 +12,7 @@ const labels = new Map([
   ['char_info', '人物'],
   ['skill_visual', '技能'],
 ]);
-const hidden = new Set([
+const hiddenHtml = new Set([
   'style',
   'script',
   'iframe',
@@ -18,6 +21,8 @@ const hidden = new Set([
   'template',
   'head',
   'noscript',
+]);
+const hidden = new Set([
   'updatevariable',
   'jsonpatch',
   'character_updates',
@@ -32,7 +37,10 @@ const hidden = new Set([
   'direct_updates',
 ]);
 const hiddenTag = (name: string) =>
-  hidden.has(name) || /^[a-z][\w-]{0,63}_(?:thinking|after_format)$/i.test(name);
+  hiddenHtml.has(name) ||
+  hidden.has(name) ||
+  /^[a-z][\w-]{0,63}_(?:thinking|after_format)$/i.test(name);
+const voidElement = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
 const block =
   /^(?:p|br|hr|div|li|dt|dd|h[1-6]|section|header|footer|article|aside|tr|table|blockquote|figcaption|summary|details)$/;
 const entities = new Map([
@@ -79,9 +87,89 @@ function tagEnd(text: string, from: number): number {
   return -1;
 }
 
+// 这里只读标签名的有限字面语法，不编译、执行或猜测任意正则。限定展开数量和嵌套层数，
+// 遇到属性、回引或正文的表达式时只取已经完整读出的前缀。
+function literalTagNames(pattern: string, from: number): string[] {
+  const token = /[\w:-]+|\((?:\?:|\?<\w+>)?/y;
+  let i = from;
+  function sequence(depth: number): string[] {
+    let names = [''];
+    while (i < pattern.length) {
+      token.lastIndex = i;
+      const part = token.exec(pattern)?.[0];
+      if (!part) break;
+      i = token.lastIndex;
+      if (part[0] !== '(') {
+        names = names.map((name) => name + part);
+        continue;
+      }
+      if (depth >= 8) break;
+      const choices = sequence(depth + 1);
+      while (pattern[i] === '|' && choices.length < 64) {
+        i++;
+        choices.push(...sequence(depth + 1));
+      }
+      if (pattern[i] !== ')') break;
+      i++;
+      if (pattern[i] === '?') {
+        choices.push('');
+        i++;
+      }
+      if (names.length * choices.length > 64) break;
+      names = names.flatMap((name) => choices.map((suffix) => name + suffix));
+    }
+    return names;
+  }
+  return sequence(0).filter((name) => /^[a-z]/.test(name));
+}
+
+// parse5 的枚举覆盖 HTML 解析器会特殊处理的标签。其余原生元素和楼层协议同样不能
+// 因为被自定义标签包住就自动变成数据字段。
+const reservedTags = new Set<string>([
+  ...Object.values(html.TAG_NAMES).map((tag) => tag.toLowerCase()),
+  ...'abbr audio bdi bdo canvas cite data datalist del dfn ins kbd legend map mark meter output picture progress q samp slot time video'.split(
+    ' ',
+  ),
+  'beat',
+  'scene_image',
+  'gametxt',
+  'statusplaceholderimpl',
+]);
+class FloorMarkers extends Set<string> {
+  readonly containers = new Set<string>();
+}
+
+/** 只收集当前楼层规则点名的标记。完整属性、回引及最终命中由分段编译器判断。 */
+export function floorRuleMarkers(rules: readonly BeautifierRule[], depth = 0): Set<string> {
+  const markers = new FloorMarkers();
+  for (const rule of rules) {
+    if (
+      !rule.enabled ||
+      (rule.scope !== 'maintext' && rule.scope !== 'global') ||
+      (rule.minDepth != null && depth < rule.minDepth) ||
+      (rule.maxDepth != null && depth > rule.maxDepth)
+    )
+      continue;
+    const pattern = rule.pattern.toLowerCase();
+    const workshop = rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX);
+    for (const match of pattern.matchAll(/<(\\?\/)?(?=[a-z(])/g)) {
+      if (pattern.endsWith('(?', match.index)) continue;
+      for (const name of literalTagNames(pattern, match.index + match[0].length)) {
+        markers.add(match[1] ? '/' + name : name);
+        if (workshop && !match[1] && !reservedTags.has(name)) markers.containers.add(name);
+      }
+    }
+    for (const [, hook] of pattern.matchAll(
+      /<!--\s*(?:\\s[*+?]?)?([a-z_][\w:.-]{0,127})(?:\\s[*+?]?)?\s*-->/g,
+    ))
+      markers.add('!' + hook);
+  }
+  return markers;
+}
+
 /** 先在整楼上去掉隐藏片段，再做分节和配图。否则跨段的思考块会在下节重新露出。 */
 export function turnNarrativeMarkup(source: string, streaming = false): string {
-  // 分节时尚未选择美化规则。只保留有闭合标记的候选标签，避免把图片等单标签带进正文。
+  // 分节时尚未选择美化规则。除配对标签外，仅为定稿保留无属性的自闭合标记和具名钩子。
   const paired = new Set<string>();
   for (const match of source.matchAll(/<\/([a-z][\w:-]*)\s*>/gi))
     paired.add(match[1].toLowerCase());
@@ -106,7 +194,30 @@ function project(
   const result: TurnSegment[] = [];
   let card = '';
   let buffer = '';
+  // 有的模板只匹配外壳，由脚本读取内部结构。先记下未点名的子标签，只有外壳在
+  // 同一段里完整闭合后才插回；未闭合的标签不能让后续正文、原生卡片也保留数据。
+  const containers =
+    !markup && !streaming && keepTags instanceof FloorMarkers ? keepTags.containers : undefined;
+  const data: { at: number; token: string }[] = [];
+  let container: { name: string; level: number; start: number } | undefined;
+  const discardIncompleteData = () => {
+    if (container) {
+      data.length = container.start;
+      container = undefined;
+    }
+  };
   const flush = (closed = false) => {
+    discardIncompleteData();
+    if (data.length) {
+      const parts: string[] = [];
+      let at = 0;
+      for (const entry of data) {
+        parts.push(buffer.slice(at, entry.at), entry.token);
+        at = entry.at;
+      }
+      buffer = parts.join('') + buffer.slice(at);
+      data.length = 0;
+    }
     if (card) {
       const text = readable(buffer);
       if (text) {
@@ -132,6 +243,11 @@ function project(
     buffer += source.slice(cursor, token.index);
     if (token[0] === '<!--') {
       const end = source.indexOf('-->', tags.lastIndex);
+      if (!streaming && !card && end !== -1 && (markup || keepTags)) {
+        const comment = source.slice(token.index, end + 3);
+        const hook = /^<!--\s*([a-z_][\w:.-]{0,127})\s*-->$/i.exec(comment);
+        if (hook && (markup || keepTags?.has('!' + hook[1].toLowerCase()))) buffer += comment;
+      }
       cursor = tags.lastIndex = end === -1 ? source.length : end + 3;
       continue;
     }
@@ -148,8 +264,20 @@ function project(
       cursor = streaming || hiddenTag(name) ? source.length : token.index;
       break;
     }
+    const attributes = source.slice(tags.lastIndex, end);
     cursor = tags.lastIndex = end + 1;
     if (hiddenTag(name)) {
+      // 旧版文档拼接规则可引用实际出现的孤立 HTML 闭标签。成对块连同内容由下面的分支整体吞掉。
+      if (
+        close &&
+        !streaming &&
+        !card &&
+        hiddenHtml.has(name) &&
+        (markup || keepTags?.has('/' + name)) &&
+        !attributes.trim()
+      ) {
+        buffer += source.slice(token.index, cursor);
+      }
       if (!close && source[end - 1] !== '/' && name !== 'event_trigger') {
         // 名称只可能来自上面的固定白名单。未闭合时不展示内部内容。
         const stop = new RegExp('</\\s*' + name + '\\s*>', 'ig');
@@ -167,9 +295,34 @@ function project(
         card = close || source[end - 1] === '/' ? '' : name;
       }
     } else if (name === 'action_info') {
+      discardIncompleteData();
       buffer += close ? '</action_info>' : '<action_info>';
-    } else if (!card && keepTags?.has(name) && !source.slice(token.index + 1, end).includes('<')) {
+    } else if (
+      !card &&
+      (keepTags?.has(name) ||
+        (close && keepTags?.has('/' + name)) ||
+        (markup &&
+          !streaming &&
+          !close &&
+          !voidElement.test(name) &&
+          /^\s*\/$/.test(attributes))) &&
+      !attributes.includes('<')
+    ) {
       buffer += source.slice(token.index, cursor);
+      if (containers?.has(name) && source[end - 1] !== '/') {
+        if (!container && !close) container = { name, level: 1, start: data.length };
+        else if (container?.name === name) {
+          container.level += close ? -1 : 1;
+          if (!container.level) container = undefined;
+        }
+      }
+    } else if (
+      container &&
+      !reservedTags.has(name) &&
+      /^[a-z][\w-]{0,63}$/.test(name) &&
+      !attributes.includes('<')
+    ) {
+      data.push({ at: buffer.length, token: source.slice(token.index, cursor) });
     } else if (block.test(name)) {
       if (!buffer.endsWith('\n')) buffer += '\n';
     } else if (close && (name === 'th' || name === 'td' || name === 'span')) {

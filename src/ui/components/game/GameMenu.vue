@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useUIStore } from '../../stores/ui-store';
 import { confirmLeaveGame } from '../../lib/leave-game-guard';
+import { useWorkshopCards } from '../../lib/workshop-cards';
 import AppModal from '../shared/AppModal.vue';
 import {
   activePlaytestSurvey,
@@ -34,6 +35,13 @@ const emit = defineEmits<{
 }>();
 
 const ui = useUIStore();
+const workshopCards = useWorkshopCards();
+
+function manageCards() {
+  if (!workshopCards || props.locked) return;
+  close();
+  workshopCards.editing.value = workshopCards.projects.value[0]?.projectId ?? '';
+}
 
 /** 菜单内的两级：主菜单 / 帮助说明。每次重新打开都回到主菜单。 */
 const panel = ref<'menu' | 'help'>('menu');
@@ -288,6 +296,19 @@ const turnHelp = [
         <span class="menu-item-main">
           <span class="menu-item-label">{{ item.label }}</span>
           <span class="menu-item-hint">{{ item.hint }}</span>
+        </span>
+      </button>
+      <button
+        v-if="turn && workshopCards?.installed.value.length"
+        class="menu-item"
+        data-menu="workshop-cards"
+        :disabled="locked"
+        @click="manageCards"
+      >
+        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
+        <span class="menu-item-main">
+          <span class="menu-item-label">工坊内容</span>
+          <span class="menu-item-hint">管理全局交互权限</span>
         </span>
       </button>
       <button

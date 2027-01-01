@@ -300,6 +300,12 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '同上 srcUrl：组件自己对素材 Blob 调 createObjectURL 得到的本地 blob URL',
   },
 
+  {
+    file: 'src/ui/lib/workshop-card-bridge.ts',
+    snippet: "element.setAttribute('src', url);",
+    note: '只在隔离帧内绑定帧自己创建的 blob URL。图片由宿主按玩家授权的固定清单下载并重编码。',
+  },
+
   // ═══ dom-assign —— 导出下载用的 <a href> ═══
   {
     file: 'src/ui/components/create/CreateStepPlot.vue',

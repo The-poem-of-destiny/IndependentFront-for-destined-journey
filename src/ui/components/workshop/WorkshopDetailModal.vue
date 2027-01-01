@@ -196,10 +196,7 @@ const visibleEntries = computed(() => previewEntries.value.slice(0, entryLimit.v
 /**
  * ★ 每条正则**装进来会变成什么样** —— 用的就是安装时的那个纯函数。
  *
- * 这是本屏比上游多出来的一件事: 上游把 ST 的字段原样搬进 ST，没有东西会丢，
- * 所以它只需展示 pattern/replacement。我们的美化库不是 ST 正则引擎，`promptOnly`、
- * `placement`、`substituteRegex` 这些没有对应物 —— 与其装完再在已装列表里告诉用户
- * 「14 项未导入」，不如**装之前**就在每一条上标出来。
+ * 装前预告规则的显示位置、发给模型的改写及不支持的字段。
  *
  * 复用 `mapWorkshopRegexes` 而不是另写一套判定，是因为两套判定迟早会分家，
  * 而分家的那天用户会看到「装前说好好的、装完说没导入」。逐条单独调用只是为了
@@ -218,12 +215,24 @@ const regexRows = computed(() => {
       indexBase: index,
     });
     const groups = groupWorkshopNotes(droppedNotes);
+    const rule = rules[0];
+    const sending = rule?.workshopTarget === 'prompt';
+    const role = sending ? rule.workshopPromptPlacement : rule?.workshopTarget;
+    const target = role === 'both' ? '玩家和助手' : role === 'user' ? '玩家' : '助手';
+    const stage =
+      rule?.workshopStage === 'source'
+        ? '处理原文'
+        : rule?.workshopStage === 'both'
+          ? '显示与发送'
+          : sending
+            ? '发给模型'
+            : '显示';
     return {
       // 带上序号：上游 JSON 不可信，两条正则共用一个 uuid 时若只用 id 作 key，
       // 展开一条会连带展开另一条（manifest 已去重，这里是第二道保险）
       key: `${entry.id}@${index}`,
       entry,
-      /** 整条被跳过（promptOnly / 表达式编译失败）→ 一条规则都不会产出 */
+      usage: stage + ' · ' + target,
       willInstall: rules.length > 0,
       groups,
       notes: droppedNotes,
@@ -338,7 +347,7 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
               <span class="wk-kv-v">{{ previewEntryCount }} 条（预览）</span>
             </div>
             <div class="wk-kv">
-              <span class="wk-kv-k">正则（美化规则）</span>
+              <span class="wk-kv-k">工坊正则</span>
               <span class="wk-kv-v">{{ regexCount }} 条</span>
             </div>
           </div>
@@ -349,7 +358,7 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
             >
             世界书仅按文本资料读取，不执行其中的 EJS 模板。
             <template v-if="regexCount"
-              >美化规则会装入「输出美化」，按存档启用。楼层正文仅支持静态美化，依赖脚本的交互不会运行。</template
+              >安装后可在「扩展管理 → 工坊内容」为该作品设置全局交互权限。</template
             >
           </p>
         </section>
@@ -442,6 +451,7 @@ const regexDropCount = computed(() => regexRows.value.filter((r) => !r.willInsta
                   >›</span
                 >
                 <span class="wk-row-name">{{ row.entry.scriptName || '未命名正则' }}</span>
+                <span v-if="row.willInstall" class="wk-flag">{{ row.usage }}</span>
                 <span v-if="!row.willInstall" class="wk-flag flag-drop">不会生效</span>
                 <span v-else-if="row.entry.disabled" class="wk-flag flag-off">默认关闭</span>
                 <span v-if="row.groups.sideEffect.length > 0" class="wk-flag flag-side">

@@ -62,7 +62,10 @@ function fixture(text: string, progression = true, rules: BeautifierRule[] = get
     attachTo: document.body,
     global: { plugins: [pinia] },
     props: { turn },
-    slots: { 'after-messages': '<button>向旅人问路</button>' },
+    slots: {
+      'after-messages': '<button>向旅人问路</button>',
+      'turn-actions': '<button class="rollback-test">回退</button>',
+    },
   });
   const body = () => wrapper.get('.novel-lines').text();
   const forward = () => wrapper.get('.novel-next').trigger('click');
@@ -424,6 +427,39 @@ describe('视觉小说共用 ChatFlow 会话', () => {
     expect(wrapper.find('iframe').exists()).toBe(false);
   });
 
+  it('工坊连续保存和回退仍停在原正文的卡片，普通本地操作照常显示', async () => {
+    const { wrapper, turn, advance, body, toggle } = fixture(
+      '门口。\n\n<row>甲</row>\n\n<row>乙</row>',
+      false,
+      [pair],
+    );
+    await advance();
+    await flushPromises();
+    const frame = () => wrapper.get('.novel-lines').getComponent(BeautifierFrame);
+    expect(frame().props('messageId')).toBe('first');
+    const entry = (id: string, parent: string) => ({
+      ...floor(id, '已保存' + id, parent),
+      kind: 'local' as const,
+    });
+    const a = entry('甲', 'first'),
+      b = entry('乙', '甲');
+    const change = (edits: (typeof a)[], keepReadingStory = !!edits.length) =>
+      wrapper.setProps({
+        turn: { ...turn, history: [...turn.history, ...edits], keepReadingStory },
+      });
+    for (const edits of [[a], [a, b], [a], []]) {
+      await change(edits);
+      expect(frame().props('messageId')).toBe('first');
+      expect(frame().props('markup')).toBe('<strong>甲 / 乙</strong>');
+      expect(body()).not.toContain('已保存');
+      expect(wrapper.find('.novel-action-bar .rollback-test').exists()).toBe(true);
+    }
+    await change([a], false);
+    expect(body()).toContain('已保存甲');
+    expect(wrapper.find('iframe').exists()).toBe(false);
+    await toggle();
+    expect(wrapper.get('.chat-messages').text()).toContain('已保存甲');
+  });
   it('开启推进也不会把跨节正则拆开，点击美化内容不推进到下一节', async () => {
     const { wrapper, begin, publish, body, advance, toggle } = fixture('旧楼。', true, [pair]);
     await begin();

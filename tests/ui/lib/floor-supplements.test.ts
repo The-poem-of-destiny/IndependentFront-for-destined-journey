@@ -11,6 +11,7 @@ import { DEFAULT_RANDOM_EVENT_CONFIG } from '@engine/types/types-random-events';
 import type { CardPrompt } from '@engine/turn/prompt/types';
 import type { PluginRecord } from '@engine/types/types-plugin';
 import { floorSupplements } from '@ui/lib/floor-supplements';
+import { clearWorkshopPrompts, registerWorkshopPrompt } from '@ui/lib/workshop-prompts';
 import { floorPluginInputs } from '@ui/lib/plugin-floor-storage';
 import {
   resetPluginRunSignalsForTest,
@@ -24,6 +25,7 @@ import { useBeautify } from '@ui/composables/useBeautify';
 import { createStartingFloor } from '@ui/lib/turn-creation';
 import { workshopBookId, workshopRuleId } from '@engine/workshop/workshop-types';
 import { useSettingsStore } from '@ui/stores/settings-store';
+import { useContentStore } from '@ui/stores/content-store';
 import { useApiSourceStore } from '@ui/stores/api-source-store';
 
 const card: CardPrompt = {
@@ -46,6 +48,8 @@ const next = { id: '另一条', pluginId: 'shop', text: '下次发货' };
 
 beforeEach(async () => {
   setActivePinia(createPinia());
+  // 隔离设置启动时异步读取的默认配置，确保下方对 fetch 的断言只观测本轮请求。
+  vi.spyOn(useContentStore(), 'loadProjectDefaults').mockResolvedValue(null);
   const settings = useSettingsStore().settings;
   settings.memoryRecallCount = 1;
   settings.randomEventsEnabled = false;
@@ -260,6 +264,140 @@ it('从建档到重读楼层，工坊核心、附加世界书与纯规则项目�
     notes.workshopEntriesVersion = 2;
   });
   expect(await read()).toEqual({ core: undefined, lore: '', enabled: [] });
+});
+
+it('仅选择已启用项目下的提示词规则，预览、重抽和主请求使用同一组规则', async () => {
+  const parent = (await store.branch(id))!;
+  const workshop = useWorkshopStore();
+  vi.spyOn(workshop, 'init').mockResolvedValue(undefined);
+  workshop.projects = ['甲', '乙'].map((id) => ({ id }) as (typeof workshop.projects)[number]);
+  const rule = {
+    id: workshopRuleId('甲', '过滤'),
+    name: '过滤',
+    scope: 'maintext' as const,
+    pattern: 'x',
+    flags: '',
+    replacement: '',
+    enabled: true,
+    order: 1,
+    isBuiltin: false,
+    workshopTarget: 'prompt' as const,
+    autoEnable: { worldBookIds: [workshopBookId('甲')] },
+  };
+  const storeRules = useBeautifierStore();
+  const dual = {
+    ...rule,
+    id: workshopRuleId('甲', '双勾'),
+    workshopTarget: 'both' as const,
+    workshopStage: 'both' as const,
+  };
+  const source = {
+    ...rule,
+    id: workshopRuleId('甲', '原文'),
+    workshopTarget: 'user' as const,
+    workshopStage: 'source' as const,
+  };
+  storeRules.userRules = [
+    rule,
+    dual,
+    source,
+    { ...rule, id: workshopRuleId('甲', '用户'), workshopTarget: 'user' },
+    { ...rule, id: workshopRuleId('甲', '禁用'), enabled: false },
+    { ...source, id: workshopRuleId('甲', '编辑后含脚本'), replacement: '<script>run()</script>' },
+    {
+      ...rule,
+      id: workshopRuleId('乙', '未选择'),
+      autoEnable: { worldBookIds: [workshopBookId('乙')] },
+    },
+    { ...rule, id: workshopRuleId('乙', '不匹配') },
+  ];
+  const selected = {
+    ...parent,
+    notes: {
+      ...parent.notes,
+      workshopEntries: [{ uid: workshopBookId('甲'), name: '甲', order: 0, keys: [] }],
+      workshopEntriesVersion: 2,
+    },
+  };
+  const display = useBeautify({ creation: parent.history[0].data.creation, notes: selected.notes });
+  const activeRules = (side: 'user' | 'assistant') =>
+    display
+      .getBeautifierRules(side)
+      .filter((x) => x.enabled)
+      .map((x) => x.id);
+  expect(activeRules('assistant')).toEqual([dual.id]);
+  expect(activeRules('user')).toEqual([
+    dual.id,
+    source.id,
+    workshopRuleId('甲', '用户'),
+    workshopRuleId('甲', '编辑后含脚本'),
+  ]);
+  for (const preview of [false, true]) {
+    const build = floorSupplements(card, preview);
+    expect((await build(selected, '出发', signal, false)).workshopPromptRules).toEqual([
+      rule,
+      dual,
+      source,
+    ]);
+    expect((await build(selected, '出发', signal, {})).workshopPromptRules).toEqual([
+      rule,
+      dual,
+      source,
+    ]);
+    expect((await build(parent, '出发', signal, false)).workshopPromptRules).toBeUndefined();
+  }
+  workshop.projects = [];
+  expect(
+    (await floorSupplements(card)(selected, '出发', signal, false)).workshopPromptRules,
+  ).toBeUndefined();
+});
+
+it('授权帧补充仅交给同档、同楼、同项目的剧情和预览，重抽与讨论不附加新内容', async () => {
+  const parent = (await store.branch(id))!;
+  const workshop = useWorkshopStore();
+  vi.spyOn(workshop, 'init').mockResolvedValue(undefined);
+  workshop.projects = [{ id: '书', name: '夜行' } as (typeof workshop.projects)[number]];
+  const owner = Symbol('当前窗口');
+  let authorized = true;
+  registerWorkshopPrompt({
+    owner,
+    projectId: '书',
+    messageId: parent.floor.id,
+    saveId: id,
+    key: '时段',
+    authorized: () => authorized,
+    text: '夜雾',
+    depth: 2,
+  });
+  const selected = {
+    ...parent,
+    notes: {
+      ...parent.notes,
+      workshopEntries: [{ uid: workshopBookId('书'), name: '夜行', order: 0, keys: [] }],
+      workshopEntriesVersion: 2,
+    },
+  };
+  try {
+    for (const preview of [false, true]) {
+      const build = floorSupplements(card, preview);
+      const active = await build(selected, '等候', signal, false);
+      expect(active.workshopPrompts).toEqual([{ source: '夜行', text: '夜雾', depth: 2 }]);
+      expect(JSON.stringify(active.selection) ?? '').not.toContain('夜雾');
+      expect((await build(selected, '等候', signal, {})).workshopPrompts).toBeUndefined();
+      expect((await build(parent, '等候', signal, false)).workshopPrompts).toBeUndefined();
+    }
+    expect(
+      (await floorSupplements({ ...card, discussion: true })(selected, '讨论', signal, false))
+        .workshopPrompts,
+    ).toBeUndefined();
+    const sent = await floorSupplements(card)(selected, '等候', signal, false);
+    clearWorkshopPrompts(owner);
+    expect(sent.workshopAuthorized?.()).toBe(true);
+    authorized = false;
+    expect(sent.workshopAuthorized?.()).toBe(false);
+  } finally {
+    clearWorkshopPrompts(owner);
+  }
 });
 
 it('主请求和预览均按当前档的工坊核心投影名称，停用或卸载后不再提供', async () => {

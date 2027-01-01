@@ -152,6 +152,24 @@ describe('原卡回合的请求、草稿与分支', () => {
     });
   });
 
+  it('工坊写入与普通表单使用同一编辑流程，来源不受显示名称影响', async () => {
+    await session.edit(
+      saveId,
+      initial,
+      '调整',
+      ({ meta }) => {
+        meta.example = 1;
+      },
+      undefined,
+      'workshop',
+    );
+    const workshop = await current();
+    expect(workshop.floor.data.runtime).toMatchObject({ kind: 'local', localAction: 'workshop' });
+    await session.edit(saveId, workshop.head, '工坊操作 · 测试', ({ meta }) => {
+      meta.example = 2;
+    });
+    expect((await current()).floor.data.runtime.localAction).toBe('edit');
+  });
   it('人物、扩展变量和剧情资料跟随分支，空操作、过期表单和格式错误不改变存档', async () => {
     expect(await session.edit(saveId, initial, '空编辑', () => {})).toBe(false);
     await session.edit(saveId, initial, '调整人物', ({ stat, meta }) => {
@@ -936,6 +954,125 @@ describe('原卡回合的请求、草稿与分支', () => {
     expect(supply.mock.calls[1][3]).toMatchObject({ selection });
     expect((await current()).notes?.pluginNotes).toEqual([second]);
     expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+  });
+
+  it.each(['更新后的背景', undefined])(
+    '草稿的「重新生成」按当前工坊授权重新组装，沿用原行动，当前背景为 %s',
+    async (replacement) => {
+      let text: string | undefined = '旧背景';
+      client.supplements = async (_parent, _input, _signal, replay) => {
+        if (replay || !text) return {};
+        const original = text;
+        return {
+          workshopPrompts: [{ source: '旅店', text, depth: 0 }],
+          workshopAuthorized: () => original === text,
+        };
+      };
+      transport.mockRejectedValueOnce(new Error('断流'));
+      expect((await generate()).status).toBe('draft');
+      const retry = (await store.readDraft(saveId))!;
+      text = replacement;
+      expect((await generate(initial, { mode: 'next', retry, input: '新草稿' })).status).toBe(
+        'saved',
+      );
+      expect(assemble.mock.calls[0][4].workshopPrompts?.[0].text).toBe('旧背景');
+      expect(assemble.mock.calls[1][4].workshopPrompts?.[0].text).toBe(replacement);
+      expect(assemble.mock.calls[1][3]).toBe(retry.input);
+    },
+  );
+
+  it('普通预设即使保留完整请求，按原请求重试和重抽也须复核工坊背景授权', async () => {
+    const base = assemble.getMockImplementation()!;
+    assemble.mockImplementation(async (...args) => {
+      const result = await base(...args);
+      if (args[4].workshopPrompts?.length) {
+        result.messages.unshift({ role: 'user', content: '旧楼背景' });
+        result.trace.sources.unshift({ ids: ['workshop.prompt.0'], estimatedTokens: 8 });
+      }
+      return result;
+    });
+    let allowed = true;
+    client.supplements = async () => ({
+      workshopPrompts: [{ source: '旅店', text: '旧楼背景', depth: 0 }],
+      workshopAuthorized: () => allowed,
+    });
+    transport.mockRejectedValueOnce(new Error('中断'));
+    expect((await generate()).status).toBe('draft');
+    const retry = (await store.readDraft(saveId))!;
+    allowed = false;
+    await expect(generate(initial, { mode: 'resample', retry })).rejects.toThrow('授权已变化');
+    allowed = true;
+    await generate(initial, { mode: 'resample', retry });
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+    const { head } = await current();
+    allowed = false;
+    await expect(generate(head, { mode: 'resample' })).rejects.toThrow('授权已变化');
+    session = new TurnSession(store, rules);
+    await expect(generate(head, { mode: 'resample' })).rejects.toThrow('重新组装');
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('受保护的工坊背景仅在本会话按原请求重抽和重试，不持久化，不挪用下一轮卡片', async () => {
+    client.preset = {
+      prompt: rules.prompt!,
+      snapshot: {
+        name: '保护',
+        model: 'generic',
+        explicit: false,
+        protected: true,
+        enabled: [],
+        patch: { id: 'example', version: 'a', entries: [], values: {} },
+      },
+    };
+    const oldText = '旧楼专用夜雾';
+    const newText = '新楼专用山风';
+    let activeText = oldText;
+    let authorized = true;
+    const base = assemble.getMockImplementation()!;
+    assemble.mockImplementation(async (...args) => {
+      const result = await base(...args);
+      for (const item of args[4].workshopPrompts ?? []) {
+        result.messages.unshift({ role: 'user', content: item.text });
+        result.trace.sources.unshift({ ids: ['workshop.prompt.0'], estimatedTokens: 8 });
+      }
+      return result;
+    });
+    client.supplements = async (_parent, _input, _signal, replay) =>
+      replay
+        ? {}
+        : {
+            workshopPrompts: [{ source: '旅店', text: activeText, depth: 1 }],
+            workshopAuthorized: () => authorized,
+          };
+    client.transport.plan = async ({ messages }) => ({
+      version: 1,
+      groups: [],
+      sampling: { maxTokens: 128 },
+      estimatedTokens: 20,
+      fingerprint: messages.some((m) => m.content === oldText) ? 'a' : 'b',
+    });
+    transport.mockRejectedValueOnce(new Error('断流'));
+    const failed = await generate();
+    if (failed.status !== 'draft') throw Error('应保存失败草稿');
+    const retry = (await store.readDraft(saveId))!;
+    expect(JSON.stringify(retry)).not.toContain(oldText);
+    activeText = newText;
+    await generate(initial, { mode: 'resample', retry });
+    const saved = await current();
+    expect(JSON.stringify(saved.floor.data.runtime)).not.toContain(oldText);
+    expect(transport.mock.calls[1][0]).toEqual(transport.mock.calls[0][0]);
+    await generate(saved.head, { mode: 'resample' });
+    expect(transport.mock.calls[2][0]).toEqual(transport.mock.calls[0][0]);
+    expect(transport.mock.calls[2][0].messages[0].content).toBe(oldText);
+    const head = (await current()).head;
+    authorized = false;
+    await expect(generate(head, { mode: 'resample' })).rejects.toThrow('授权已变化');
+    authorized = true;
+    session = new TurnSession(store, rules);
+    await expect(generate(head, { mode: 'resample' })).rejects.toThrow('重新组装');
+    expect(transport).toHaveBeenCalledTimes(3);
+    await generate(head, { mode: 'next' });
+    expect(transport.mock.calls[3][0].messages[0].content).toBe(newText);
   });
 
   it('导入的历史选择格式损坏时提示重新组装，不向模型发送错误的重抽', async () => {

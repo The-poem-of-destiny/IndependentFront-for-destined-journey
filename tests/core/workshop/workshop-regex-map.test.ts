@@ -9,7 +9,11 @@
 
 import { describe, it, expect } from 'vitest';
 import type { WorkshopNote, WorkshopNoteKind } from '../../../src/core/types/types';
-import { mapWorkshopRegexes, parseFindRegex } from '../../../src/core/workshop/workshop-regex-map';
+import {
+  mapWorkshopRegexes,
+  parseFindRegex,
+  workshopPromptRole,
+} from '../../../src/core/workshop/workshop-regex-map';
 import type { WorkshopSourceRegex } from '../../../src/core/workshop/workshop-types';
 
 /** note 正文拼一串，供 `toContain` 用（note 现在是对象，直接 join 会得到 [object Object]） */
@@ -42,6 +46,35 @@ function regex(over: Partial<WorkshopSourceRegex> = {}): WorkshopSourceRegex {
 }
 
 const CTX = { projectId: 'proj-a', projectName: '命定核心-言灵（重置）' };
+
+it('包含 download 的普通规则仍能用于发送文本', () => {
+  const entry = regex({
+    findRegex: '(download)',
+    replaceString: '$1; 完成',
+    markdownOnly: false,
+    promptOnly: true,
+  });
+  const { rules } = mapWorkshopRegexes([entry], CTX);
+  expect(rules).toHaveLength(1);
+  expect(workshopPromptRole(rules[0])).toBeDefined();
+});
+
+it.each([".load('$1', function(){show()})", '$1$3; (function(){init()})();'])(
+  '裸加载器补丁只在显示阶段生效，旧备份也不会送入模型 %s',
+  (replaceString) => {
+    const entry = regex({
+      findRegex: "\\.load\\('([^']+)'\\)",
+      replaceString,
+      markdownOnly: false,
+    });
+    const { rules } = mapWorkshopRegexes([entry], CTX);
+    expect(rules).toHaveLength(1);
+    expect(rules[0].workshopStage).toBeUndefined();
+    expect(workshopPromptRole({ ...rules[0], workshopStage: 'source' })).toBeUndefined();
+    expect(workshopPromptRole({ ...rules[0], workshopTarget: 'prompt' })).toBeUndefined();
+    expect(mapWorkshopRegexes([{ ...entry, promptOnly: true }], CTX).rules).toHaveLength(0);
+  },
+);
 
 /** 真实样本：6 条 findRegex，实测 2 条裸 / 4 条定界 */
 const REAL_FIND_REGEXES = [
@@ -230,12 +263,31 @@ describe('mapWorkshopRegexes —— ★ 坑 3：replacement 原样，不剥不�
 });
 
 describe('mapWorkshopRegexes —— droppedNotes 必须 loud', () => {
-  it('promptOnly → 整条跳过，不产出规则；★ 归 dropped 不归 degraded', () => {
-    const { rules, droppedNotes } = mapWorkshopRegexes([regex({ promptOnly: true })], CTX);
-    expect(rules).toHaveLength(0);
-    // 它长得像「装了但只在提示词侧生效」，实际一条规则都没产出 —— 真丢弃
-    expect(droppedNotes.map((n) => n.kind)).toEqual(['dropped']);
-    expect(textOfKind(droppedNotes, 'dropped')).toContain('promptOnly');
+  it('promptOnly 独立保存消息方向，不进入显示层或误报提示词缺失', () => {
+    const { rules, droppedNotes } = mapWorkshopRegexes(
+      [[2], [1], [1, 2]].map((placement, i) =>
+        regex({
+          id: String(i),
+          promptOnly: true,
+          markdownOnly: false,
+          placement,
+          replaceString: '',
+        }),
+      ),
+      CTX,
+    );
+    expect(rules.map((r) => r.workshopTarget)).toEqual(['prompt', 'prompt', 'prompt']);
+    expect(rules.map((r) => r.workshopPromptPlacement)).toEqual([undefined, 'user', 'both']);
+    expect(droppedNotes).toEqual([]);
+  });
+
+  it('脚本模板不能作为提示词替换串发送', () => {
+    const result = mapWorkshopRegexes(
+      [regex({ markdownOnly: false, promptOnly: true, replaceString: '<SCRIPT>run()</SCRIPT>' })],
+      CTX,
+    );
+    expect(result.rules).toEqual([]);
+    expect(textOfKind(result.droppedNotes, 'dropped')).toContain('提示词规则不得包含脚本');
   });
 
   it('正则编译失败 → 整条跳过（否则会显示「已启用」却永不生效）', () => {
@@ -290,13 +342,13 @@ describe('mapWorkshopRegexes —— droppedNotes 必须 loud', () => {
     expect(textOfKind(notes, 'dropped')).toContain('substituteRegex=2');
   });
 
-  it('只映射含 AI output placement=2 的规则，避免把 user-only 规则错投到正文', () => {
-    expect(mapWorkshopRegexes([regex({ placement: [2] })], CTX).rules).toHaveLength(1);
-    expect(mapWorkshopRegexes([regex({ placement: [1, 2] })], CTX).rules).toHaveLength(1);
-
-    const userOnly = mapWorkshopRegexes([regex({ placement: [1] })], CTX);
-    expect(userOnly.rules).toHaveLength(0);
-    expect(textOfKind(userOnly.droppedNotes, 'dropped')).toContain('不包含 AI 输出位置 2');
+  it('用户、助手和双向分别映射，双向只产生一条规则，其他位置不误投', () => {
+    const result = mapWorkshopRegexes(
+      [[2], [1], [1, 2], [3]].map((placement, i) => regex({ id: String(i), placement })),
+      CTX,
+    );
+    expect(result.rules.map((r) => r.workshopTarget)).toEqual([undefined, 'user', 'both']);
+    expect(textOfKind(result.droppedNotes, 'dropped')).toContain('placement=[3]');
   });
 
   it('无信息可丢的干净条目 → 零 note（不刷屏，否则真丢弃项会被淹没）', () => {
@@ -304,9 +356,48 @@ describe('mapWorkshopRegexes —— droppedNotes 必须 loud', () => {
     expect(droppedNotes).toEqual([]);
   });
 
-  it('markdownOnly=false → 记「提示词侧未导入」（dropped：那一半是真丢了）', () => {
-    const { droppedNotes } = mapWorkshopRegexes([regex({ markdownOnly: false })], CTX);
-    expect(textOfKind(droppedNotes, 'dropped')).toContain('markdownOnly 为 false');
+  it.each([
+    [false, 'source'],
+    [true, 'both'],
+  ] as const)('两开关同为 %s 时保留一个规则及独立的角色和阶段', (flag, stage) => {
+    const { rules, droppedNotes } = mapWorkshopRegexes(
+      [[2], [1], [1, 2]].map((placement, i) =>
+        regex({
+          id: String(i),
+          placement,
+          markdownOnly: flag,
+          promptOnly: flag,
+          replaceString: i ? '' : '保留$0',
+        }),
+      ),
+      CTX,
+    );
+    expect(rules.map((r) => r.workshopStage)).toEqual([stage, stage, stage]);
+    expect(rules.map((r) => r.workshopTarget)).toEqual([undefined, 'user', 'both']);
+    expect(rules.map(workshopPromptRole)).toEqual(['assistant', 'user', 'both']);
+    expect(rules.map((r) => r.replacement)).toEqual(['保留$0', '', '']);
+    expect(droppedNotes).toEqual([]);
+  });
+
+  it.each(['<script>run()</script>', '<button onClick="run()">点</button>'])(
+    '含脚本的双用途模板保留原样展示，不能进入请求',
+    (replaceString) => {
+      const { rules, droppedNotes } = mapWorkshopRegexes(
+        [false, true].map((flag) => regex({ markdownOnly: flag, promptOnly: flag, replaceString })),
+        CTX,
+      );
+      expect(rules.map((r) => r.replacement)).toEqual([replaceString, replaceString]);
+      expect(rules.map(workshopPromptRole)).toEqual([undefined, undefined]);
+      expect(textOfKind(droppedNotes, 'degraded')).toContain('仅用于显示');
+    },
+  );
+
+  it('旧显示规则没有阶段标记，不能仅凭用户或双向位置增加发送能力', () => {
+    const { rules } = mapWorkshopRegexes(
+      [[2], [1], [1, 2]].map((placement) => regex({ placement })),
+      CTX,
+    );
+    expect(rules.map(workshopPromptRole)).toEqual([undefined, undefined, undefined]);
   });
 
   it('iframe 已支持 script / style / 围栏 / 完整文档，仅未求值宏记降级', () => {
@@ -326,7 +417,7 @@ describe('mapWorkshopRegexes —— droppedNotes 必须 loud', () => {
 
     expect(droppedNotes.filter((n) => n.kind === 'sideEffect')).toHaveLength(0);
     const degraded = textOfKind(droppedNotes, 'degraded');
-    expect(degraded).toContain('2 处 {{...}} 宏');
+    expect(degraded).toContain('1 处 {{...}} 宏');
     expect(degraded).not.toContain('<script>');
     expect(degraded).not.toContain('<style>');
   });
@@ -390,9 +481,9 @@ describe('indexBase —— 装前逐条检视与整批安装必须报同一个�
       replaceString: 'b',
       disabled: false,
       markdownOnly: false,
-      promptOnly: true, // 整条丢弃 → 一定会产出一条带名字的 note
+      promptOnly: false,
       runOnEdit: false,
-      trimStrings: [],
+      trimStrings: ['legacy'], // 检查未映射字段的提示中使用与批量安装相同的序号
       substituteRegex: 0,
       minDepth: null,
       maxDepth: null,

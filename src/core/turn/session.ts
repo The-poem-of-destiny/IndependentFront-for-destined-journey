@@ -3,7 +3,7 @@ import type { FloorData, FloorDraft, FloorStore, Head } from './floor-store';
 import { promptVisualProfiles, type TurnVisualProfile } from './visual-profile';
 import type { TurnRequest, TurnTransport } from './transport';
 import type { PromptPlugin, PromptTrace, TemplateState } from './prompt/types';
-import { assemblePrompt } from './prompt';
+import { assemblePrompt, type TurnSupplements } from './prompt';
 import { CommittedHistory } from './prompt/history-cache';
 import { hashMediaBytes } from '../assets/media-hash';
 import { giftInput, type GiftIntent } from './gift';
@@ -40,7 +40,12 @@ export type TurnClient = Omit<TurnRequest, 'messages'> & {
     signal: AbortSignal,
     replay: false | { selection?: TurnSelection; eventState?: EventState },
   ) => Promise<
-    import('./prompt').TurnSupplements & { eventState?: EventState; selection?: TurnSelection }
+    TurnSupplements & {
+      eventState?: EventState;
+      selection?: TurnSelection;
+      /** 只在本次游戏会话内复核原作品授权，不进楼层和草稿。 */
+      workshopAuthorized?: () => boolean;
+    }
   >;
   transport: TurnTransport;
   context?: number;
@@ -89,7 +94,17 @@ type Prepared = {
   draft: FloorDraft;
   base: FloorData;
   prompt: SavedPrompt;
+  workshopAuthorized?: () => boolean;
 };
+
+type WorkshopSnapshot = {
+  prompts: NonNullable<TurnSupplements['workshopPrompts']>;
+  authorized: () => boolean;
+};
+
+function checkWorkshop(authorized?: () => boolean) {
+  if (authorized && !authorized()) throw new Error('工坊背景资料授权已变化，请重新组装');
+}
 
 function seed() {
   return crypto.getRandomValues(new Uint32Array(1))[0];
@@ -172,6 +187,8 @@ function forStorage(prompt: SavedPrompt): SavedPrompt {
 /** 所有写入都以开始时看到的指针为条件。网络、模板和规则计算不占用存档事务。 */
 export class TurnSession {
   private readonly history = new CommittedHistory();
+  // 普通预设也须复核原授权。受保护预设额外用原背景重建请求，草稿修正与重抽换编号仍能复用。
+  private readonly workshop = new Map<string, WorkshopSnapshot>();
   constructor(
     private readonly store: FloorStore,
     private readonly rules: ReplayRules,
@@ -255,9 +272,20 @@ export class TurnSession {
     const sampling: Record<string, unknown> = { ...card.sampling, ...connection };
     const context = Math.min(card.context, client.context ?? card.context);
     let prompt: SavedPrompt;
+    let background: WorkshopSnapshot | undefined;
+    const workshopKey = ({ request, sources }: SavedPrompt) =>
+      JSON.stringify([saveId, parent.floor.id, request.wire?.fingerprint, sources.seed]);
     if (original) {
       prompt = structuredClone(savedPrompt(retry ? retry.runtime : reply.data.runtime));
       const request = prompt.request;
+      // 只检查实际进入请求的背景。普通预设会直接重放保存的消息，不能绕过撤权检查。
+      if (
+        prompt.sources.sources?.some((p) => p.ids?.some((id) => id.startsWith('workshop.prompt.')))
+      ) {
+        background = this.workshop.get(workshopKey(prompt));
+        if (!background) throw new Error('工坊背景资料已失效，请重新组装');
+        checkWorkshop(background.authorized);
+      }
       // 迁移后只有规则快照的旧楼可以重新结算，但无法证明原网络请求一致。
       if (prompt.protectedContent && !prompt.presetSnapshot?.protected)
         throw new Error('原受保护请求不可用，请重新组装');
@@ -306,6 +334,7 @@ export class TurnSession {
               selection: prompt.selection,
               eventState: prompt.eventState,
             })),
+            ...(background ? { workshopPrompts: background.prompts } : {}),
             journal,
             context: legacy ? client.context : context,
             reserve: request.wire.sampling.maxTokens,
@@ -340,7 +369,15 @@ export class TurnSession {
           )
         : undefined;
       if (cached && !scope) throw new Error('无法核对缓存配置，请通过本机安全连接打开');
-      const extra = await client.supplements?.(parent, draft.input, args.signal, false);
+      const { workshopAuthorized, ...extra } =
+        (await client.supplements?.(parent, draft.input, args.signal, false)) ?? {};
+      if (workshopAuthorized && extra.workshopPrompts?.length) {
+        checkWorkshop(workshopAuthorized);
+        background = {
+          prompts: structuredClone(extra.workshopPrompts),
+          authorized: workshopAuthorized,
+        };
+      }
       const assembled = await assemblePrompt(
         { ...this.rules, prompt: card },
         base,
@@ -402,10 +439,16 @@ export class TurnSession {
       prompt.request.wire = wire;
     }
     await client.preset?.ensureCurrent?.();
+    checkWorkshop(background?.authorized);
     // 只带可持久化的请求数据，不携带连接对象。
     checkFloorValues(prompt);
     draft.runtime = { ...forStorage(prompt) };
-    return { draft, base, prompt, parent };
+    if (background) {
+      this.workshop.set(workshopKey(prompt), background);
+      // 每组最多 8192 字，长档只保留最近的请求，已淘汰的请求须重新组装。
+      if (this.workshop.size > 128) this.workshop.delete(this.workshop.keys().next().value!);
+    }
+    return { draft, base, prompt, parent, workshopAuthorized: background?.authorized };
   }
 
   private settle(prepared: Prepared) {
@@ -486,6 +529,8 @@ export class TurnSession {
     args.onVisualProfiles?.(promptVisualProfiles(prompt.template.locals));
     onStage?.('generate');
     try {
+      const ensureCurrent = args.client.preset?.ensureCurrent;
+      const authorized = prepared.workshopAuthorized;
       const response = await args.client.transport(
         prompt.request,
         signal,
@@ -494,7 +539,12 @@ export class TurnSession {
           draft.raw += delta;
           if (prompt.request.stream !== false) onText?.(draft.raw);
         },
-        args.client.preset?.ensureCurrent,
+        authorized
+          ? async () => {
+              await ensureCurrent?.();
+              checkWorkshop(authorized);
+            }
+          : ensureCurrent,
       );
       if (signal.aborted) return { status: 'cancelled' };
       draft.raw = response.raw;
@@ -699,10 +749,12 @@ export class TurnSession {
     label: string,
     change: (draft: EditDraft) => void,
     editSeed = seed(),
+    source?: 'workshop',
   ) {
     const { floor } = await this.read(saveId, expected);
     const data = applyFloorEdit(this.rules, floor.data, label, change, editSeed);
     if (!data) return false;
+    if (source === 'workshop') data.runtime.localAction = source;
     data.runtime.createdAt = Date.now();
     // 表单仍在面板内，失败后由玩家直接重试，不把表单错误转换成生成草稿。
     await this.store.commit(saveId, expected, floor.id, crypto.randomUUID(), data, null);

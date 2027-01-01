@@ -1,7 +1,7 @@
-import { DIALOGUE_CARD_RULE_ID } from '@engine/story/beautifier';
+import { DIALOGUE_CARD_RULE_ID, type BeautifierMatchSegment } from '@engine/story/beautifier';
 import type { StoryBackground } from '@engine/story/story-backgrounds';
 import type { BeautifierRule } from '@engine/types/types';
-import { narrativeParts, type RenderPart } from './narrative-parts';
+import { narrativeParts, type RenderPart, type WorkshopNarrative } from './narrative-parts';
 import type { StagePlaybackView } from './stage-playback';
 
 export interface NovelSource {
@@ -9,6 +9,7 @@ export interface NovelSource {
   saveId: string;
   content: string;
   backgrounds?: readonly StoryBackground[];
+  workshop?: WorkshopNarrative & { pages?: readonly BeautifierMatchSegment[] };
   depth: number;
   view: StagePlaybackView | null;
   draft: boolean;
@@ -66,7 +67,10 @@ export function novelLines(
   const hints = source.backgrounds ?? [];
   let nextHint = 0;
   let background: StoryBackground | undefined;
-  for (const [section, { start, text }] of visibleSections(source).entries()) {
+  const workshop = source.draft ? undefined : source.workshop;
+  const sections = visibleSections(source);
+  const shownWidgets = new Set<string>();
+  for (const [section, { start, text }] of sections.entries()) {
     const cues = new Map<number, StoryBackground>();
     const firstVisible = text.search(/\S/);
     while (nextHint < hints.length && hints[nextHint].at < start + text.length) {
@@ -92,7 +96,19 @@ export function novelLines(
       background = undefined;
     }
     const breaks = [...cues.keys()];
-    for (const part of narrativeParts({ text, floor: true, streaming, depth, rules, breaks })) {
+    for (const part of narrativeParts(
+      {
+        text,
+        floor: true,
+        streaming,
+        depth,
+        rules,
+        breaks,
+        cards: workshop?.cards,
+        envelope: workshop?.envelope,
+      },
+      shownWidgets,
+    )) {
       if (part.breakAt !== undefined) background = cues.get(part.breakAt);
       if (part.kind === 'image') {
         const occurrence = images++;
@@ -123,6 +139,19 @@ export function novelLines(
           }
         }
       }
+    }
+  }
+  // 缺少标记时的独立页面和聊天一样只挂在本楼末尾，不参与正文匹配、换景或提前揭晓。
+  if (workshop?.pages && !streaming && (!source.view || source.view.finished)) {
+    for (const segment of workshop.pages) {
+      lines.push({
+        section: Math.max(0, sections.length - 1),
+        speaker: '',
+        portrait,
+        mood: '',
+        text: '',
+        rich: { kind: 'prose', segments: [segment] },
+      });
     }
   }
   return lines;

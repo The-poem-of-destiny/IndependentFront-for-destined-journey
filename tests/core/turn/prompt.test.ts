@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FloorData } from '../../../src/core/turn/floor-store';
+import type { BeautifierRule } from '../../../src/core/types/types';
 import { assemblePrompt } from '../../../src/core/turn/prompt';
 import { CommittedHistory } from '../../../src/core/turn/prompt/history-cache';
 import type { CardPrompt, LoreEntry } from '../../../src/core/turn/prompt/types';
@@ -91,6 +92,282 @@ const rules: ReplayRules = {
 const history = [{ kind: 'opening' as const, data: parent }];
 
 describe('按原卡约定组装请求', () => {
+  it('工坊动态背景只占独立用户消息，不进入系统、正文缓存或宏模板', async () => {
+    const cache = { scope: '缓存', history: new CommittedHistory() };
+    const source = '风潮';
+    const text = '旅店 {{user}} <% throw new Error() %>';
+    const entries = [{ ...history[0], id: '首楼' }];
+    const opts = { seed: 3, cache };
+    const baseline = await assemblePrompt(rules, parent, entries, '等候', opts);
+    const injected = await assemblePrompt(rules, parent, entries, '等候', {
+      ...opts,
+      workshopPrompts: [
+        { source, text, depth: 0 },
+        { source, text: '旧时', depth: 50 },
+        { source, text: '现在', depth: 1 },
+      ],
+    });
+    expect(injected.trace.cachedHistory).toBe(1);
+    // 重抽和断流重试依赖实际请求来源识别需要复核的工坊背景。
+    expect(injected.trace.sources.flatMap((item) => item.ids)).toEqual(
+      expect.arrayContaining(['workshop.prompt.0', 'workshop.prompt.1', 'workshop.prompt.2']),
+    );
+    expect(injected.trace.estimatedTokens).toBeGreaterThan(baseline.trace.estimatedTokens);
+    expect(injected.trace.budget?.omittedTokens).toEqual(baseline.trace.budget?.omittedTokens);
+    expect(injected.messages.filter((m) => m.role === 'system')).toEqual(
+      baseline.messages.filter((m) => m.role === 'system'),
+    );
+    const chat = injected.messages.filter((m) => m.role !== 'system');
+    expect(chat.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'user', 'user']);
+    expect(JSON.parse(chat[0].content).内容).toBe('旧时');
+    expect(JSON.parse(chat[2].content)).toEqual({ 来源: '工坊背景资料', 作品: source, 内容: text });
+    expect(JSON.parse(chat[3].content).内容).toBe('现在');
+    expect(chat[4].content).toBe('等候');
+    expect((await assemblePrompt(rules, parent, entries, '等候', opts)).messages).toEqual(
+      baseline.messages,
+    );
+    await expect(
+      assemblePrompt(rules, parent, entries, '等候', {
+        ...opts,
+        context: 304,
+        workshopPrompts: [{ source, text, depth: 1 }],
+      }),
+    ).rejects.toThrow('工坊背景资料超过可用上下文预算');
+  });
+
+  it('预设插件看不到工坊动态背景，无法将它并入系统或玩家输入', async () => {
+    const plugin = {
+      definition: {
+        apiVersion: 1 as const,
+        id: 'sample',
+        version: '1',
+        modules: [
+          `function presetMain({input}) {
+            const current = input.pieces.find(p => p.ids.includes('input'));
+            const content = JSON.stringify(input).includes('背景标记') ? '错误' : '固定前缀';
+            return {pieces:[{role:'system',ids:['preset.start'],content},current],trace:{},originalTokens:1};
+          }`,
+        ],
+      },
+      options: {},
+    };
+    const result = await assemblePrompt(
+      { ...rules, prompt: { ...card, plugin } },
+      parent,
+      history,
+      '等候',
+      { seed: 3, workshopPrompts: [{ source: '样本', text: '背景标记', depth: 5 }] },
+    );
+    expect(result.messages).toEqual([
+      { role: 'system', content: '固定前缀' },
+      { role: 'user', content: expect.stringContaining('背景标记') },
+      { role: 'user', content: '等候' },
+    ]);
+  });
+
+  it('工坊提示词规则在缓存之后按深度重算，用户气泡脚本和助手显示模板不会发送', async () => {
+    const cache = { scope: '稳定分支', history: new CommittedHistory() };
+    const strip: BeautifierRule = {
+      id: '隐藏面板',
+      name: '仅历史',
+      scope: 'maintext',
+      pattern: '<panel>(.*?)</panel>',
+      flags: 'g',
+      replacement: '',
+      enabled: true,
+      order: 1,
+      isBuiltin: false,
+      workshopTarget: 'prompt',
+      maxDepth: 1,
+    };
+    const original = raw.replace('晨光</gametxt>', '晨光<panel>地图</panel></gametxt>');
+    const opening = { id: '首楼', kind: 'opening' as const, data: { ...parent, raw: original } };
+    const later = { id: '次楼', kind: 'story' as const, data: { ...opening.data, input: '乙' } };
+    const ask = (
+      entries: (typeof opening | typeof later)[],
+      workshopPromptRules: BeautifierRule[],
+    ) =>
+      assemblePrompt(rules, parent, entries, '晨光<panel>玩家输入</panel>', {
+        seed: 1,
+        cache,
+        workshopPromptRules,
+      });
+    const targets: BeautifierRule[] = [
+      strip,
+      { ...strip, pattern: '晨光', replacement: '误触发', enabled: false },
+      { ...strip, pattern: '晨光', replacement: '助手气泡', workshopTarget: undefined },
+      { ...strip, pattern: '$', replacement: '<script>副作用()</script>', workshopTarget: 'user' },
+      { ...strip, pattern: '晨光', replacement: '<script>坏备份()</script>' },
+    ];
+    const visible = '<gametxt>晨光<panel>地图</panel></gametxt>';
+    const clean = '<gametxt>晨光</gametxt>';
+    const first = await ask([opening], targets);
+    expect(first.messages.filter((m) => m.role === 'assistant').map((m) => m.content)).toEqual([
+      clean,
+    ]);
+    expect(first.messages.find((m) => m.role === 'user')?.content).toBe(
+      '晨光<panel>玩家输入</panel>',
+    );
+    const next = await ask([opening, later], targets);
+    expect(next.trace.cachedHistory).toBe(1);
+    expect(next.messages.filter((m) => m.role === 'assistant').map((m) => m.content)).toEqual([
+      visible,
+      clean,
+    ]);
+    const off = await ask([opening, later], []);
+    expect(off.trace.cachedHistory).toBe(2);
+    expect(off.messages.filter((m) => m.role === 'assistant').map((m) => m.content)).toEqual([
+      visible,
+      visible,
+    ]);
+    expect(opening.data.raw).toBe(original);
+    expect(later.data.input).toBe('乙');
+  });
+
+  it('仅含面板的历史可整条隐藏，不发送空消息或使上一条挤入深度范围', async () => {
+    const hide: BeautifierRule = {
+      id: '面板',
+      name: '面板',
+      scope: 'maintext',
+      pattern: '^.*$',
+      flags: 's',
+      replacement: '',
+      enabled: true,
+      order: 1,
+      isBuiltin: false,
+      maxDepth: 2,
+      workshopTarget: 'prompt',
+    };
+    const result = await assemblePrompt(
+      rules,
+      parent,
+      [...history, { kind: 'story', data: { raw, input: '前进' } }],
+      '等待',
+      { seed: 1, workshopPromptRules: [hide] },
+    );
+    expect(result.messages.filter((entry) => entry.role !== 'system')).toEqual([
+      { role: 'assistant', content: '<gametxt>晨光</gametxt>' },
+      { role: 'user', content: '前进' },
+      { role: 'user', content: '等待' },
+    ]);
+    await expect(
+      assemblePrompt(rules, parent, history, '等待', {
+        seed: 1,
+        workshopPromptRules: [{ ...hide, workshopPromptPlacement: 'user' }],
+      }),
+    ).rejects.toThrow('本轮玩家输入为空');
+  });
+
+  it('原文先于发送处理，双勾按角色和深度生效一次，不改缓存、输入或原始楼层', async () => {
+    const cache = { scope: '同一分支', history: new CommittedHistory() };
+    const block = '<record>只供本地查看</record>';
+    const input = '晨光' + block;
+    const reply = raw.replace('晨光</gametxt>', input + '</gametxt>');
+    const first = { id: '首楼', kind: 'opening' as const, data: { ...parent, raw: reply } };
+    const next = { id: '次楼', kind: 'story' as const, data: { ...first.data, input } };
+    const source: BeautifierRule = {
+      id: '原文',
+      name: '删除本地标记',
+      scope: 'maintext',
+      pattern: '<record>.*?</record>',
+      flags: 'g',
+      replacement: '',
+      enabled: true,
+      order: 10,
+      isBuiltin: false,
+      workshopStage: 'source',
+      workshopTarget: 'both',
+    };
+    const replace: BeautifierRule = {
+      ...source,
+      id: '双勾',
+      pattern: '晨光(?=</gametxt>|$)',
+      replacement: '晴天$0',
+      order: 0,
+      workshopStage: 'both',
+      maxDepth: 1,
+    };
+    const prompt: BeautifierRule = {
+      ...source,
+      id: '仅发送',
+      pattern: '晴天晨光',
+      replacement: '已送',
+      order: 1,
+      workshopStage: undefined,
+      workshopTarget: 'prompt',
+      workshopPromptPlacement: 'user',
+    };
+    const workshopPromptRules = [
+      prompt,
+      replace,
+      source,
+      { ...source, pattern: '晨光', replacement: '<script>坏备份()</script>' },
+      { ...replace, pattern: '晨光', replacement: '<b onclick="run()">不发送</b>' },
+    ];
+    const ask = async (messages: (typeof first | typeof next)[], active = workshopPromptRules) =>
+      (
+        await assemblePrompt(rules, parent, messages, input, {
+          seed: 1,
+          cache,
+          workshopPromptRules: active,
+        })
+      ).messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => m.content);
+    expect(await ask([first])).toEqual(['<gametxt>晴天晨光</gametxt>', '已送']);
+    expect(await ask([first, next])).toEqual([
+      '<gametxt>晨光</gametxt>',
+      '晨光',
+      '<gametxt>晴天晨光</gametxt>',
+      '已送',
+    ]);
+    expect(await ask([first, next], [])).toEqual([
+      '<gametxt>' + input + '</gametxt>',
+      input,
+      '<gametxt>' + input + '</gametxt>',
+      input,
+    ]);
+    expect(first.data.raw).toBe(reply);
+    expect(next.data.input).toBe(input);
+  });
+
+  it('提示词专用用户规则顺序、捕获和深度含边界，只展开受支持的静态占位符', async () => {
+    const user: BeautifierRule = {
+      id: '用户',
+      name: '用户',
+      scope: 'maintext',
+      pattern: '(晨)(光)',
+      flags: 'g',
+      replacement: '$2$1',
+      enabled: true,
+      order: 1,
+      isBuiltin: false,
+      workshopTarget: 'prompt',
+      workshopPromptPlacement: 'user',
+      minDepth: 0,
+      maxDepth: 0,
+    };
+    const result = await assemblePrompt(rules, parent, history, '晨光', {
+      seed: 1,
+      workshopPromptRules: [
+        {
+          ...user,
+          order: 2,
+          pattern: '光晨',
+          replacement: '{{user}}/<user>/{{match}}/{{getvar::天气}}/<% throw 1 %>',
+        },
+        { ...user, pattern: '[' },
+        user,
+      ],
+    });
+    expect(result.messages.find((m) => m.role === 'user')?.content).toBe(
+      '玩家/玩家/光晨/{{getvar::天气}}/<% throw 1 %>',
+    );
+    expect(result.messages.find((m) => m.role === 'assistant')?.content).toBe(
+      '<gametxt>晨光</gametxt>',
+    );
+  });
+
   it('插件仅在缓存直出剧情收到模式，预览和重抽不依赖本地历史缓存', async () => {
     const plugin = {
       definition: {

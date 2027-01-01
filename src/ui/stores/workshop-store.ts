@@ -69,6 +69,7 @@ import { useBeautifierStore } from './beautifier-store';
 import { useWorldBookStore } from './worldbook-store';
 import { afterCommit, detach } from './db-write';
 import { syncNonFloorWorkshopTokens } from '../lib/workshop-enable';
+import { forgetWorkshopCardAccess } from '../lib/workshop-card-permissions';
 
 // ═══════════════════════════════════════════════════════════
 // 常量与对外形状
@@ -350,6 +351,8 @@ export const useWorkshopStore = defineStore('workshop', () => {
     if (prepared.plan.isUpdate !== plan.isUpdate) throw new Error('安装状态已变更，请重新确认');
     await writeProject(meta.id, async () => {
       checkContext();
+      // 仅在事务提交后、各表发布新投影前撤掉旧权限，覆盖同版本重装。
+      afterCommit(() => forgetWorkshopCardAccess(meta.id));
       await useWorldBookStore().upsertBook({
         id: plan.bookId,
         name: meta.name,
@@ -516,6 +519,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
       return false;
     }
     await writeProject(projectId, async () => {
+      afterCommit(() => forgetWorkshopCardAccess(projectId));
       await useWorldBookStore().deleteBook(workshopBookId(projectId));
       await replaceProjectRules(projectId, []);
       await getDatabase().workshopProjects.delete(projectId);
@@ -545,6 +549,7 @@ export const useWorkshopStore = defineStore('workshop', () => {
 
       await db.workshopProjects.clear();
     });
+    forgetWorkshopCardAccess(null);
     diskProjects.value = [];
     await useWorldBookStore().hydrate?.();
     await useBeautifierStore().hydrate?.();

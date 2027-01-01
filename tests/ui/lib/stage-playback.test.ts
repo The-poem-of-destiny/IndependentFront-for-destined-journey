@@ -6,6 +6,9 @@
  * skipAll 之后后续完整节自动放出。
  */
 import { describe, expect, it } from 'vitest';
+import type { BeautifierRule } from '@engine/types/types';
+import { novelLines } from '@ui/lib/novel-pages';
+import { narrativeParts } from '@ui/lib/narrative-parts';
 import {
   createStagePlayback,
   deriveStagePlayback,
@@ -85,6 +88,162 @@ describe('splitStageSections', () => {
     const grouped = protectStageCards(stage, [rule], 0);
     expect(splitStageSections(grouped).map((s) => s.text)).toEqual([A, pair, B, pair, C]);
     expect(protectStageCards(stage, [rule], 1)).toBe(stage);
+  });
+
+  it('同一标记的主页和挂件只占一份原文，分节和换景落在整组卡片之后', () => {
+    const marker = '<StatusPlaceHolderImpl/>';
+    const host: BeautifierRule = {
+      id: 'workshop-rule:主页',
+      name: '主页',
+      isBuiltin: false,
+      scope: 'maintext',
+      enabled: true,
+      order: 0,
+      flags: 'g',
+      pattern: marker,
+      replacement: '<b>主页</b>',
+    };
+    const editor: BeautifierRule = {
+      ...host,
+      id: 'workshop-rule:编辑',
+      flags: '',
+      workshopSlot: 'append',
+    };
+    const pair = { ...host, id: '跨段卡', pattern: '甲\\s+乙', replacement: '<b>整卡</b>' };
+    const rules = [host, editor, pair];
+    const short = input(marker + '前\n\n后', { closed: true });
+    expect(splitStageSections(protectStageCards(short, rules, 0)).map((s) => s.text)).toEqual([
+      marker + '前',
+      '后',
+    ]);
+    const prefix = '前'.repeat(30);
+    const content = marker + prefix + '甲\n\n乙';
+    const stage = protectStageCards(input(content, { closed: true }), rules, 0);
+    expect(stage.whole).toBe(true);
+    const backgrounds = [marker.length, content.indexOf('甲')].map((at) => ({ at, tags: [] }));
+    const lines = novelLines(
+      {
+        id: '楼',
+        saveId: '档',
+        content,
+        backgrounds,
+        depth: 0,
+        draft: false,
+        streaming: false,
+        handoff: false,
+        view: deriveStagePlayback(createStagePlayback(stage)),
+      },
+      rules,
+      () => false,
+    );
+    expect(lines.map((l) => l.background)).toEqual([undefined, undefined, ...backgrounds]);
+    expect(lines[2].text).toBe(prefix);
+    expect(lines[3].rich).toMatchObject({ segments: [{ ruleId: pair.id, source: '甲\n\n乙' }] });
+  });
+
+  const rewrite: BeautifierRule = {
+    id: 'workshop-rule:改写',
+    name: '改写',
+    isBuiltin: false,
+    scope: 'maintext',
+    enabled: true,
+    order: 0,
+    flags: 'g',
+    pattern: '原文',
+    replacement: '很长很长的文字',
+    workshopStage: 'source',
+  };
+  const across = {
+    ...rewrite,
+    id: '跨段卡',
+    order: 2,
+    pattern: '甲\\s+乙',
+    replacement: '<b>卡</b>',
+  };
+
+  it.each(['很长 很长的文字', '短', '', '欢迎{{user}}'])(
+    '改写为 %j 后按原文保留卡外分节，并将插画后的换景留给下一段',
+    (replacement) => {
+      const rules = [{ ...rewrite, replacement }, across];
+      const content = '原文甲\n\n乙\n\n下一节';
+      const breaks = [content.indexOf('乙'), content.indexOf('下一节')];
+      const stage = protectStageCards(input(content, { closed: true, breaks }), rules, 0);
+      expect(stage.breaks).toEqual([breaks[1]]);
+      const text = '原文<scene_image>远景</scene_image>新景';
+      const at = text.indexOf('新景');
+      const parts = narrativeParts({
+        text,
+        floor: true,
+        streaming: false,
+        depth: 0,
+        rules,
+        breaks: [at],
+      });
+      expect(parts.filter((p) => p.breakAt !== undefined)).toEqual([
+        { kind: 'prose', breakAt: at, segments: [{ kind: 'text', text: '新景' }] },
+      ]);
+    },
+  );
+
+  it('行动面板整体只占一个换景位置，内部改写不影响下一段', () => {
+    const text = '<action_info>原文</action_info>新景一二三四五六七八九十甲乙丙丁戊己庚辛壬癸';
+    const cues = ['新景', '乙', '丙'].map((s) => text.indexOf(s));
+    const rules = [rewrite, { ...across, pattern: '<action_info>(.*?)</action_info>' }];
+    const parts = narrativeParts({
+      text,
+      floor: true,
+      streaming: false,
+      depth: 0,
+      rules,
+      breaks: cues,
+    });
+    expect(parts.filter((p) => p.breakAt !== undefined)).toMatchObject([
+      { breakAt: cues[0], segments: [{ kind: 'text', text: '新景一二三四五六七八九十甲' }] },
+      { breakAt: cues[1], segments: [{ kind: 'text', text: '乙' }] },
+      { breakAt: cues[2], segments: [{ kind: 'text', text: '丙丁戊己庚辛壬癸' }] },
+    ]);
+  });
+
+  it('多段整体改写不从中间切开，替换后的合法段落断点仍返回原文位置', () => {
+    const content = '原文\n\n被合并\n\n保留';
+    const result = protectStageCards(
+      input(content, { closed: true }),
+      [{ ...rewrite, pattern: '原文\\s+被合并', replacement: '短' }],
+      0,
+    );
+    expect(result.breaks).toEqual([content.indexOf('保留')]);
+    expect(result.content).toBe(content);
+  });
+
+  it('同一轮多次改写再经双勾规则替换，后续整卡与未改写正文仍按原位置换景', () => {
+    const rules = [
+      rewrite,
+      {
+        ...rewrite,
+        id: 'workshop-rule:二次',
+        workshopStage: 'both' as const,
+        order: 1,
+        pattern: rewrite.replacement,
+        replacement: '新',
+      },
+      across,
+    ];
+    const content = '原文原文甲\n\n乙原文结尾';
+    const stage = protectStageCards(input(content, { closed: true }), rules, 0);
+    expect(stage.whole).toBe(true);
+    const cues = ['甲', '结尾'].map((s) => content.indexOf(s));
+    const parts = narrativeParts({
+      text: content,
+      floor: true,
+      streaming: false,
+      depth: 0,
+      rules,
+      breaks: cues,
+    });
+    expect(parts.filter((p) => p.breakAt !== undefined)).toMatchObject([
+      { breakAt: cues[0], segments: [{ kind: 'match', ruleId: across.id, source: '甲\n\n乙' }] },
+      { breakAt: cues[1], segments: [{ kind: 'text', text: '结尾' }] },
+    ]);
   });
 
   it('空正文没有节', () => {

@@ -3,6 +3,8 @@ import { getActivePinia } from 'pinia';
 import { isProtectedContentInstalled } from '@engine/content/pack-runtime';
 import { WORKSHOP_BOOK_ID_PREFIX, WORKSHOP_RULE_ID_PREFIX } from '@engine/workshop/workshop-types';
 import { buildCageDocument, CAGE_MESSAGE_SOURCE } from './frame-cage';
+import { workshopCardBridge, type WorkshopFramePolicy } from './workshop-card-bridge';
+import { workshopResourceRuntime } from './workshop-resource-runtime';
 
 export const BEAUTIFIER_FRAME_SANDBOX = 'allow-scripts';
 
@@ -26,7 +28,7 @@ export type BeautifierStorageEntry = readonly [key: string, value: string];
  *   角色卡与工坊文案都能牵着模型正文走，所以这一档不给脚本面：CSP 只放行带 nonce 的
  *   宿主引导脚本，卡片自带的 `<script>` / `onerror=` 一律被**浏览器**拦掉（不是正则
  *   消毒），`connect-src` 收成 `'none'`，共享正则存储也不注入。样式、图片、字体、
- *   媒体照旧，卡片该长什么样还长什么样。
+ *   媒体限本地。已启用的工坊作品可按全局授权另附固定脚本摘要，仍禁止动态代码和外部网络资源。
  */
 export type BeautifierFrameScriptPolicy = 'allow' | 'block';
 
@@ -41,6 +43,8 @@ export type BeautifierFrameScriptPolicy = 'allow' | 'block';
 export interface BeautifierFrameCspOptions {
   hardened?: boolean;
   blockRemote?: boolean;
+  scriptHashes?: readonly string[];
+  handlerHashes?: readonly string[];
 }
 
 function hasActiveWorkshopBeautifierRule(): boolean {
@@ -64,11 +68,11 @@ function hasActiveWorkshopBeautifierRule(): boolean {
 export function buildBeautifierFrameCsp(
   scripts: BeautifierFrameScriptPolicy,
   scriptNonce: string,
-  { hardened = false, blockRemote }: BeautifierFrameCspOptions = {},
+  { hardened = false, blockRemote, scriptHashes, handlerHashes }: BeautifierFrameCspOptions = {},
 ): string {
   const denyRemote =
-    blockRemote ??
-    (scripts === 'block' || isProtectedContentInstalled() || hasActiveWorkshopBeautifierRule());
+    scripts === 'block' ||
+    (blockRemote ?? (isProtectedContentInstalled() || hasActiveWorkshopBeautifierRule()));
   const remote = denyRemote ? '' : hardened ? 'https:' : 'http: https:';
   const remoteSockets = denyRemote ? '' : hardened ? 'https: wss:' : 'http: https: ws: wss:';
   const list = (...parts: string[]) => parts.filter(Boolean).join(' ');
@@ -86,13 +90,24 @@ export function buildBeautifierFrameCsp(
   ];
 
   if (scripts === 'block') {
+    // 两层使用相同的固定脚本清单。不能从已拼入模型输出的 markup 推导此清单。
+    const approved = hardened
+      ? (scriptHashes ?? [])
+          .filter((hash) => /^[A-Za-z0-9+/]{43}=$/.test(hash))
+          .map((hash) => "'sha256-" + hash + "'")
+      : [];
+    const events = hardened
+      ? (handlerHashes ?? [])
+          .filter((hash) => /^[A-Za-z0-9+/]{43}=$/.test(hash))
+          .map((hash) => "'sha256-" + hash + "'")
+      : [];
     return [
       "default-src 'none'",
       ...shared,
       "connect-src 'none'",
       "worker-src 'none'",
-      `script-src 'nonce-${scriptNonce}'`,
-      "script-src-attr 'none'",
+      list("script-src 'nonce-" + scriptNonce + "'", ...approved),
+      events.length ? list("script-src-attr 'unsafe-hashes'", ...events) : "script-src-attr 'none'",
     ].join('; ');
   }
 
@@ -111,6 +126,8 @@ export const BEAUTIFIER_FRAME_CSP = buildBeautifierFrameCsp('allow', '');
 
 export interface BeautifierFrameDocumentOptions {
   markup: string;
+  /** 仅楼层内已安装的工坊模板可获得，且必须走双层受限帧。 */
+  workshop?: WorkshopFramePolicy;
   bridgeId: string;
   forwardContextMenu?: boolean;
   storageEntries?: readonly BeautifierStorageEntry[];
@@ -130,7 +147,26 @@ export interface BeautifierFrameDocumentOptions {
 export interface BeautifierFrameMessage {
   source: typeof BEAUTIFIER_FRAME_MESSAGE_SOURCE;
   bridgeId: string;
-  type: 'ready' | 'height' | 'contextmenu' | 'storage-mutate';
+  type:
+    | 'ready'
+    | 'height'
+    | 'contextmenu'
+    | 'storage-mutate'
+    | 'configure'
+    | 'draft'
+    | 'dialog'
+    | 'workshop-write'
+    | 'workshop-decode'
+    | 'write-denied'
+    | 'workshop-prompt';
+  key?: string;
+  imageIndex?: number;
+  depth?: number;
+  before?: string;
+  after?: string;
+  reason?: 'permission' | 'invalid';
+  text?: string;
+  open?: boolean;
   height?: number;
   x?: number;
   y?: number;
@@ -218,6 +254,9 @@ export function recommendedFrameMinHeight(markup: string): number {
  * downloads, external anchor navigation, and top-level navigation are blocked.
  */
 export function buildBeautifierFrameDocument(options: BeautifierFrameDocumentOptions): string {
+  if (options.workshop && (!options.hardened || options.scripts !== 'block')) {
+    throw new Error('工坊交互需要受限的双层隔离框');
+  }
   if (!options.hardened) return buildInnerFrameDocument(options, false);
   // 牢笼与内层共用同一份 CSP 与同一个 nonce：srcdoc 内层继承牢笼的策略，两份策略取交集，
   // 模型帧（nonce-only）的宿主引导脚本因此仍然放行。规则帧靠 'unsafe-inline'，nonce 无害。
@@ -227,6 +266,8 @@ export function buildBeautifierFrameDocument(options: BeautifierFrameDocumentOpt
     csp: buildBeautifierFrameCsp(scripts, nonce, {
       hardened: true,
       blockRemote: options.blockRemote,
+      scriptHashes: options.workshop?.hashes,
+      handlerHashes: options.workshop?.handlers,
     }),
     inner: buildInnerFrameDocument({ ...options, scripts, scriptNonce: nonce }, true),
     innerMode: 'srcdoc',
@@ -245,6 +286,7 @@ function buildInnerFrameDocument(
     scripts = 'allow',
     scriptNonce,
     blockRemote,
+    workshop,
   }: BeautifierFrameDocumentOptions,
   hardened: boolean,
 ): string {
@@ -266,6 +308,19 @@ function buildInnerFrameDocument(
   const persistStorageLiteral = scripts === 'block' ? 'false' : 'true';
   const nonce = scriptNonce ?? createBeautifierBridgeId();
   const nonceAttribute = scripts === 'block' ? ` nonce="${nonce}"` : '';
+  const interactive = !!(workshop?.hashes.length || workshop?.handlers?.length);
+  const libraries = interactive
+    ? (workshop?.libraries ?? [])
+        .map(
+          (code) =>
+            '<script' +
+            nonceAttribute +
+            '>' +
+            code.replace(/<\/script/gi, '<\\/script') +
+            '\n</script>',
+        )
+        .join('\n')
+    : '';
   const htmlAttributes = /(?:^|\s)lang\s*=/i.test(parts.htmlAttributes)
     ? parts.htmlAttributes
     : `lang="zh-CN" ${parts.htmlAttributes}`.trim();
@@ -275,7 +330,7 @@ function buildInnerFrameDocument(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="${buildBeautifierFrameCsp(scripts, nonce, { hardened, blockRemote })}">
+<meta http-equiv="Content-Security-Policy" content="${buildBeautifierFrameCsp(scripts, nonce, { hardened, blockRemote, scriptHashes: workshop?.hashes, handlerHashes: workshop?.handlers })}">
 <style>
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; min-width: 0; background: transparent; }
@@ -468,7 +523,7 @@ const sessionStorage = __beautifierMakeStorage().storage;
 
   const post = (type, detail = {}) => {
     parent.postMessage({ source, bridgeId, type, ...detail }, '*');
-  };
+  };${workshop ? workshopCardBridge(workshop, inlineScriptLiteral) : ''}
   __beautifierQueueStorageMutation = (mutation) => {
     pendingStorageMutations.push(mutation);
     if (storageFlushScheduled) return;
@@ -592,9 +647,9 @@ const sessionStorage = __beautifierMakeStorage().storage;
   scheduleMeasure();
 })();
 </script>
-${parts.head}
+${libraries}${interactive && workshop ? '<script' + nonceAttribute + '>' + workshopResourceRuntime(workshop, inlineScriptLiteral) + '</script>' : ''}${parts.head}
 </head>
-<body ${parts.bodyAttributes}>${parts.body}</body>
+<body ${parts.bodyAttributes}>${interactive ? '<textarea id="send_textarea" hidden aria-hidden="true" tabindex="-1"></textarea>' : ''}${parts.body}</body>
 </html>`;
 }
 
@@ -606,6 +661,40 @@ export function isBeautifierFrameMessage(
   const data = value as Partial<BeautifierFrameMessage>;
   if (data.source !== BEAUTIFIER_FRAME_MESSAGE_SOURCE || data.bridgeId !== bridgeId) return false;
   if (data.type === 'ready' || data.type === 'height' || data.type === 'contextmenu') return true;
+  if (data.type === 'configure') return true;
+  if (data.type === 'workshop-decode')
+    return (
+      typeof data.imageIndex === 'number' &&
+      Number.isSafeInteger(data.imageIndex) &&
+      data.imageIndex >= 0
+    );
+  if (data.type === 'workshop-prompt')
+    return (
+      typeof data.key === 'string' &&
+      !!data.key.trim() &&
+      data.key.length <= 256 &&
+      typeof data.text === 'string' &&
+      data.text.length <= 8192 &&
+      typeof data.depth === 'number' &&
+      Number.isInteger(data.depth) &&
+      data.depth >= 0 &&
+      data.depth <= 1000
+    );
+  if (data.type === 'write-denied')
+    return data.reason === 'permission' || data.reason === 'invalid';
+  if (data.type === 'workshop-write')
+    return (
+      typeof data.before === 'string' &&
+      !!data.before &&
+      data.before.length <= 262144 &&
+      typeof data.after === 'string' &&
+      !!data.after &&
+      data.after.length <= 262144 &&
+      (data.text === undefined || (typeof data.text === 'string' && data.text.length <= 4096))
+    );
+  if (data.type === 'dialog') return typeof data.open === 'boolean';
+  if (data.type === 'draft')
+    return typeof data.text === 'string' && data.text.length <= 4096 && !!data.text.trim();
   // Q-27: 此前是 `data.sequence! < 1` —— 非空断言与上一行的 Number.isSafeInteger
   // 守卫语义重复，但编译器看不出关联。取到局部变量后收窄是真的收窄。
   const sequence = data.sequence;

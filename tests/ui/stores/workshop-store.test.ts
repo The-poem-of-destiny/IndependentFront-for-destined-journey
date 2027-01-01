@@ -19,6 +19,7 @@ import { setActivePinia, createPinia } from 'pinia';
 import { getDatabase } from '@engine/persistence/database';
 import type { WorkshopProject } from '@engine/types/types';
 import { normalizeWorkshopNotes } from '@engine/workshop/workshop-types';
+import { WORKSHOP_CARD_ACCESS_PREFIX } from '@ui/lib/workshop-card-permissions';
 
 import { worldBookUidStem } from '@engine/content/worldbook-uid';
 import { hashWorkshopContent } from '@engine/workshop/workshop-install-plan';
@@ -50,6 +51,8 @@ import { useWorkshopStore } from '../../../src/ui/stores/workshop-store';
 import { useWorldBookStore } from '../../../src/ui/stores/worldbook-store';
 import { useBeautifierStore } from '../../../src/ui/stores/beautifier-store';
 import { useSettingsStore } from '../../../src/ui/stores/settings-store';
+import { useContentStore } from '@ui/stores/content-store';
+import { useAssetStore } from '@ui/stores/asset-store';
 import { floorSupplements } from '@ui/lib/floor-supplements';
 import { useBeautify } from '@ui/composables/useBeautify';
 import { FloorStore } from '@engine/turn/floor-store';
@@ -237,8 +240,15 @@ async function seedSave(slot: number, enabledWorldBookEntries: unknown[]): Promi
   });
 }
 
-async function freshStore() {
+function setupWorkshopPinia() {
   setActivePinia(createPinia());
+  // 不让设置默认值和安装后素材同步异步重载测试库的空包，意外改变下次安装的授权版本。
+  vi.spyOn(useContentStore(), 'loadProjectDefaults').mockResolvedValue(null);
+  vi.spyOn(useAssetStore(), 'syncRemoteAssets').mockResolvedValue(null);
+}
+
+async function freshStore() {
+  setupWorkshopPinia();
   const store = useWorkshopStore();
   await store.init();
   return store;
@@ -259,7 +269,7 @@ describe('workshop-store', () => {
     await db.workshopProjects.clear();
     await db.beautifierRules.clear();
     await db.saves.clear();
-    setActivePinia(createPinia());
+    setupWorkshopPinia();
   });
 
   afterEach(() => {
@@ -410,13 +420,57 @@ describe('workshop-store', () => {
     expect(store.projects[0].id).toBe('P1');
   });
 
+  it('纯规则项目安装并重读后，提示词、输入和双向目标仍可区分', async () => {
+    publish('targets', {
+      withDownload: false,
+      entries: [],
+      regexes: [
+        regexEntry('send', '仅提示词', {
+          promptOnly: true,
+          markdownOnly: false,
+          placement: [1],
+          replaceString: '',
+        }),
+        regexEntry('display', '仅输入', { placement: [1] }),
+        regexEntry('both', '双向', { placement: [1, 2] }),
+        regexEntry('dual', '同时显示与发送', { promptOnly: true, placement: [1] }),
+        regexEntry('source', '处理原文', {
+          markdownOnly: false,
+          placement: [1, 2],
+          replaceString: '',
+        }),
+      ],
+    });
+    const workshop = await freshStore();
+    await workshop.install('targets');
+    const beauty = useBeautifierStore();
+    beauty.userRules = [];
+    await beauty.hydrate();
+    expect(beauty.userRules.find((r) => r.name === '仅提示词')).toMatchObject({
+      workshopTarget: 'prompt',
+      workshopPromptPlacement: 'user',
+      replacement: '',
+    });
+    expect(beauty.userRules.find((r) => r.name === '仅输入')?.workshopTarget).toBe('user');
+    expect(beauty.userRules.find((r) => r.name === '双向')?.workshopTarget).toBe('both');
+    expect(beauty.userRules.find((r) => r.name === '同时显示与发送')).toMatchObject({
+      workshopStage: 'both',
+      workshopTarget: 'user',
+    });
+    expect(beauty.userRules.find((r) => r.name === '处理原文')).toMatchObject({
+      workshopStage: 'source',
+      workshopTarget: 'both',
+      replacement: '',
+    });
+  });
+
   it('droppedNotes 同时含客户端侧 notes 与计划侧 notes（丢弃必须 loud）', async () => {
     // withDownload:false → 客户端侧 note「取自详情预览」
-    // promptOnly 正则  → 计划侧 note「整条未导入」
+    // 消息位置不支持 → 计划侧 note「整条未导入」
     publish('P2', {
       withDownload: false,
       entries: [['条目甲', '甲的正文']],
-      regexes: [regexEntry('r1', '仅提示词', { promptOnly: true })],
+      regexes: [regexEntry('r1', '未支持的位置', { placement: [3] })],
     });
 
     const store = await freshStore();
@@ -424,11 +478,11 @@ describe('workshop-store', () => {
 
     const notes = normalizeWorkshopNotes((await dbRow('P2'))!.droppedNotes);
     expect(notes.some((n) => n.text.includes('详情预览'))).toBe(true);
-    expect(notes.some((n) => n.text.includes('promptOnly'))).toBe(true);
+    expect(notes.some((n) => n.text.includes('placement=[3]'))).toBe(true);
     // 客户端侧裸串经 normalize 落成结构化 —— 新写入的行不再有裸字符串
     expect(notes.every((n) => typeof n === 'object' && typeof n.kind === 'string')).toBe(true);
     expect(notes.find((n) => n.text.includes('详情预览'))!.kind).toBe('degraded');
-    // promptOnly 那条整条没导入 → 没有规则落库
+    // 该条整条未导入，不落库
     expect(await dbRuleIds('P2')).toEqual([]);
   });
 
@@ -574,10 +628,31 @@ describe('workshop-store', () => {
   });
 
   // ── 更新 ──────────────────────────────────────────────
+  it('同版重装、卸载和账号清理只撤销对应工坊授权，保留其他设置', async () => {
+    const store = await freshStore();
+    publish('A', { regexes: [regexEntry('panel', '交互卡')] });
+    await store.install('A');
+    const a = WORKSHOP_CARD_ACCESS_PREFIX + 'A';
+    const b = WORKSHOP_CARD_ACCESS_PREFIX + 'B';
+    lsBacking.set(a, '授权甲');
+    lsBacking.set(b, '授权乙');
+    lsBacking.set('other', '保留');
+    expect((await store.install('A', { refresh: true })).status).toBe('installed');
+    expect(lsBacking.has(a)).toBe(false);
+    lsBacking.set(a, '再次授权');
+    await store.uninstall('A');
+    expect(lsBacking.has(a)).toBe(false);
+    expect(lsBacking.has(b)).toBe(true);
+    await store.purgeAllInstalledProjects();
+    expect(lsBacking.has(b)).toBe(false);
+    expect(lsBacking.get('other')).toBe('保留');
+  });
+
   it.each(['更新', '卸载'])('%s 中途写入失败时三张表和内存投影都保持原版', async (action) => {
     const store = await freshStore();
     publish('A', { regexes: [regexEntry('old', '原规则')] });
     expect((await store.install('A')).status).toBe('installed');
+    lsBacking.set(WORKSHOP_CARD_ACCESS_PREFIX + 'A', '原授权');
     const db = getDatabase();
     const read = async () => ({
       project: await dbRow('A'),
@@ -620,6 +695,7 @@ describe('workshop-store', () => {
     expect(during).toEqual(before);
     expect(await read()).toEqual(before);
     expect(view()).toEqual(before);
+    expect(lsBacking.get(WORKSHOP_CARD_ACCESS_PREFIX + 'A')).toBe('原授权');
   });
 
   it('无冲突更新直接覆盖：存活 UID 不变，新增独立身份，移除的删掉', async () => {
@@ -772,7 +848,7 @@ describe('workshop-store', () => {
       publish(id, {
         entries: [],
         withDownload: false,
-        regexes: [regexEntry('r', '忽略', { promptOnly: true })],
+        regexes: [regexEntry('r', '忽略', { placement: [3] })],
       });
       const result = await store.install(id, { refresh: true });
       expect(result).toMatchObject({ status: 'failed', error: { kind: 'no_source' } });
@@ -901,7 +977,7 @@ describe('workshop-store', () => {
 
   it('init 幂等：并发/重复调用只跑一次', async () => {
     publish('Q', { entries: [['甲', 'x']] });
-    setActivePinia(createPinia());
+    setupWorkshopPinia();
     const store = useWorkshopStore();
     await Promise.all([store.init(), store.init()]);
     await store.init();
@@ -974,11 +1050,9 @@ describe('workshop-store', () => {
   });
 
   it('P1-2: commitInstall 成功后触发远端资产同步', async () => {
-    const { useAssetStore } = await import('../../../src/ui/stores/asset-store');
     publish('SYNCASSET', { entries: [['角色', '正文']] });
     const store = await freshStore();
-    const assets = useAssetStore();
-    const syncSpy = vi.spyOn(assets, 'syncRemoteAssets').mockResolvedValue(null);
+    const syncSpy = useAssetStore().syncRemoteAssets;
 
     expect((await store.install('SYNCASSET')).status).toBe('installed');
     await vi.waitFor(() => expect(syncSpy).toHaveBeenCalledTimes(1));

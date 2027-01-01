@@ -115,8 +115,7 @@ function handleSave() {
           style="font-family: monospace; font-size: 0.8rem"
         />
         <p v-if="turnCardEnabled" class="form-hint">
-          正文和预览支持 $1、$2 等捕获组与静态 HTML/CSS。规则脚本不会运行，无法使用 fetch 或
-          regexStorage。请内嵌图片，远程资源不会加载。
+          预览支持 $1、$2 等捕获组与静态 HTML/CSS。预览时规则脚本不会运行，也不加载远程资源。
         </p>
         <p v-else class="form-hint">
           支持 $1、$2

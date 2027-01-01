@@ -24,6 +24,7 @@ export interface FloorUI {
     label: string,
     change: (draft: { stat: Fields; meta: Fields }) => void,
     editSeed?: number,
+    source?: 'workshop',
   ): Promise<void>;
   annotate(change: (notes: Fields) => void): Promise<void>;
   gift(intent: GiftIntent): void;

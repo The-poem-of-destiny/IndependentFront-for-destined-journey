@@ -1118,6 +1118,14 @@ export interface BeautifierRule {
   id: string;
   name: string;
   scope: 'maintext' | 'options' | 'summary' | 'thinking' | 'global';
+  /** 缺省保持旧规则的助手显示语义。双向显示只保存一条规则，避免更新时产生副本。 */
+  workshopTarget?: 'user' | 'both' | 'prompt';
+  /** 仅发送的历史格式，缺省只处理助手消息。 */
+  workshopPromptPlacement?: 'user' | 'both';
+  /** 同时用于显示与发送的规则。source 先改写原文副本，both 分别参与显示和提示词阶段。 */
+  workshopStage?: 'source' | 'both';
+  /** 运行时投影的独立挂件，保留同一标记的主卡和其他挂件。 */
+  workshopSlot?: 'append';
   pattern: string;
   flags: string;
   replacement: string;

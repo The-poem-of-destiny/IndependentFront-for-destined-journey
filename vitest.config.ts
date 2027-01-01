@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import { workshopBrowserLibraries } from './workshop-libraries.config';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { cpus } from 'os';
@@ -50,7 +51,7 @@ const cpuCount = cpus().length;
 const maxWorkers = cpuCount > 8 ? Math.floor(cpuCount / 2) : undefined;
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), workshopBrowserLibraries()],
   define: {
     __ENGINE_VERSION__: JSON.stringify(enginePkg.version),
     // 内容-引擎分离波 4 / D14：测试环境默认占位态（无 overlay）。

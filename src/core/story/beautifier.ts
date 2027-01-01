@@ -14,6 +14,13 @@ import type { BeautifierRule, WorldBook } from '../types/types';
 import { reportContentFetch } from '../content/content-source';
 import { isReservedOfficialBeautifierRuleId } from '../content/pack-policy-runtime';
 import { uidPartition } from '../content/worldbook-uid';
+import { WORKSHOP_RULE_ID_PREFIX } from '../workshop/workshop-types';
+import {
+  isWorkshopText,
+  wholeMatchEdge,
+  workshopReplacement,
+} from '../workshop/workshop-replacement';
+import { staticWorkshopOwner, workshopRanges } from './workshop-nesting';
 
 // ========== Helpers ==========
 
@@ -409,6 +416,8 @@ export interface BeautifierTextSegment {
   kind: 'text';
   /** Raw unmatched source. Escaping is deferred to serialization. */
   text: string;
+  /** 外壳仍可能二次匹配。不能把已经展开的称呼交给未获读取授权的脚本。 */
+  containsWorkshopName?: true;
 }
 
 export interface BeautifierMatchSegment {
@@ -430,18 +439,73 @@ export interface BeautifierMatchSegment {
   occurrence: number;
   /** Raw full match and capture groups for structured renderers. */
   source: string;
+  /** 同次匹配可生成多张卡。每张保留原文，只在最后一张之后推进分节和换景位置。 */
+  sharesSourceWithNext?: true;
   captures: string[];
+  /** 具名捕获只作为隔离帧的字符串数据，绝不拼接进可执行代码。 */
+  groups?: Record<string, string | undefined>;
   /** Rule replacement after capture expansion; rule-authored markup is retained verbatim. */
   replacement: string;
 }
 
 export type BeautifierSegment = BeautifierTextSegment | BeautifierMatchSegment;
 
+export function consumedBeautifierSource(segment: BeautifierSegment): string {
+  if (segment.kind === 'text') return segment.text;
+  return segment.sharesSourceWithNext ? '' : segment.source;
+}
+
+interface BeautifierLayout {
+  /** 当前投影位置 → 原文断点，按位置升序。分节按字符计数，换景忽略空白。 */
+  breaks: Map<number, number>;
+  start: number;
+  units: (text: string) => number;
+}
+
+/** 每轮纯文本替换只顺序走一遍断点。不拆开替换词，后续规则仍在替换后的正文上匹配。 */
+function textBreaks(layout: BeautifierLayout) {
+  const { units } = layout;
+  const pending = layout.breaks.entries();
+  const next = new Map<number, number>();
+  let point = pending.next();
+  let position = layout.start;
+  let shift = 0;
+  function keepThrough(end: number) {
+    while (!point.done && point.value[0] <= end) {
+      next.set(point.value[0] + shift, point.value[1]);
+      point = pending.next();
+    }
+  }
+  return {
+    keep(text: string) {
+      position += units(text);
+    },
+    replace(source: string, replacement: string) {
+      keepThrough(position);
+      const size = units(source);
+      position += size;
+      if (source === replacement) return;
+      while (!point.done && point.value[0] < position) point = pending.next();
+      shift += units(replacement) - size;
+    },
+    finish() {
+      keepThrough(Infinity);
+      layout.breaks = next;
+    },
+  };
+}
+
 export interface BeautifierCompileOptions {
+  /** 姓名在使用时才查询，交互卡片的读取范围由当前授权决定。 */
+  workshopUser?: (ruleId: string) => string;
+  /** 用户输入中的物品、任务标记只是文字，不能抢占输入规则的匹配范围。 */
+  userInput?: boolean;
   /** Zero-based conversational depth from the newest user/assistant message. */
   depth?: number;
   /** 楼层正文中的标签交给整块规则，禁止普通词语命中在标签属性中间截断。 */
   protectTags?: boolean;
+  /** 可交互模板只把捕获内容当作数据。模板自身、普通静态规则与原始记录均不改写。 */
+  escapeCaptures?: ReadonlySet<string>;
 }
 
 const CARD_PATTERN = /<\s*(item_info|task_info)\s*>([\s\S]*?)<\s*\/\s*\1\s*>/gi;
@@ -473,16 +537,18 @@ function expandReplacement(
   match: RegExpExecArray,
   input: string,
   matchIndex: number,
+  escaped: boolean,
 ): string {
-  const captures = match.slice(1).map((capture) => String(capture ?? ''));
+  const value = (text: string) => (escaped ? escapeHtml(text) : text);
+  const captures = match.slice(1).map((capture) => value(String(capture ?? '')));
   return template.replace(/\$([$&'`]|\d{1,2}|<[^>]*>)/g, (token, marker: string) => {
     if (marker === '$') return '$';
-    if (marker === '&') return match[0];
-    if (marker === '`') return input.slice(0, matchIndex);
-    if (marker === "'") return input.slice(matchIndex + match[0].length);
+    if (marker === '&') return value(match[0]);
+    if (marker === '`') return value(input.slice(0, matchIndex));
+    if (marker === "'") return value(input.slice(matchIndex + match[0].length));
     if (marker.startsWith('<')) {
       if (!match.groups) return token;
-      return String(match.groups[marker.slice(1, -1)] ?? '');
+      return value(String(match.groups[marker.slice(1, -1)] ?? ''));
     }
 
     const index = Number(marker);
@@ -532,6 +598,8 @@ interface EligibleMatch {
   segmentIndex: number;
   localIndex: number;
   match: RegExpExecArray;
+  keepDelimiter?: boolean;
+  nested?: string;
 }
 
 function projectSegments(segments: BeautifierSegment[]): {
@@ -557,31 +625,51 @@ function findEligibleMatches(
   ranges: TextRange[],
   expression: RegExp,
   protectTags: boolean,
+  staticTemplate?: string,
+  admit?: (found: EligibleMatch) => boolean,
 ): EligibleMatch[] {
+  const eligible: EligibleMatch[] = [];
+  const collect = (range: TextRange, match: RegExpExecArray, keepDelimiter: boolean) => {
+    const found = {
+      keepDelimiter,
+      segmentIndex: range.segmentIndex,
+      localIndex: match.index - range.start,
+      match,
+    };
+    if (admit && !admit(found)) return false;
+    eligible.push(found);
+    return !expression.global;
+  };
   // 按当前投影计算，前序规则留下的占位符可能已经改变了偏移。
   let interior: Uint8Array | undefined;
   if (protectTags && projection.includes('<')) {
-    const tags = /<\/?[a-z][\w:-]*\b(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/gi;
+    const tags =
+      /<!--\s*[a-z_][\w:.-]{0,127}\s*-->|<\/?[a-z][\w:-]*\b(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/gi;
     for (const token of projection.matchAll(tags)) {
       interior ??= new Uint8Array(projection.length);
       interior.fill(1, token.index + 1, token.index + token[0].length);
     }
   }
+  // 行规则可用 (>) 或换行作为前缀。仅在它原样交还标签末尾时允许从这里起匹配。
+  const prefix = staticTemplate?.match(/^\$(\d{1,2})/);
+  const keepsEnd = (m: RegExpExecArray) =>
+    !!(
+      interior?.[m.index] &&
+      !interior[m.index + 1] &&
+      m[0].length > 1 &&
+      m[0][0] === '>' &&
+      (staticTemplate?.startsWith('>') || (prefix && m[Number(prefix[1])] === '>'))
+    );
   if (expression.sticky) {
     const found = findMatches(projection, expression);
-    const eligible: EligibleMatch[] = [];
     for (const match of found) {
       const end = match.index + match[0].length;
       const range = ranges.find(
         ({ start, end: rangeEnd }) => match.index >= start && end <= rangeEnd,
       );
-      if (!range || interior?.[match.index] || interior?.[end]) continue;
-      eligible.push({
-        segmentIndex: range.segmentIndex,
-        localIndex: match.index - range.start,
-        match,
-      });
-      if (!expression.global) break;
+      const keepDelimiter = keepsEnd(match);
+      if (!range || (interior?.[match.index] && !keepDelimiter) || interior?.[end]) continue;
+      if (collect(range, match, keepDelimiter)) break;
     }
     return eligible;
   }
@@ -589,7 +677,6 @@ function findEligibleMatches(
   const flags = expression.global ? expression.flags : `${expression.flags}g`;
   const matcher = new RegExp(expression.source, flags);
   const unicode = matcher.flags.includes('u') || matcher.flags.includes('v');
-  const eligible: EligibleMatch[] = [];
   let overlapScan = 0;
 
   for (const range of ranges) {
@@ -599,13 +686,13 @@ function findEligibleMatches(
       const match = matcher.exec(projection);
       if (!match || match.index > range.end) break;
       const matchEnd = match.index + match[0].length;
-      if (matchEnd <= range.end && !interior?.[match.index] && !interior?.[matchEnd]) {
-        eligible.push({
-          segmentIndex: range.segmentIndex,
-          localIndex: match.index - range.start,
-          match,
-        });
-        if (!expression.global) return eligible;
+      const keepDelimiter = keepsEnd(match);
+      if (
+        matchEnd <= range.end &&
+        (!interior?.[match.index] || keepDelimiter) &&
+        !interior?.[matchEnd]
+      ) {
+        if (collect(range, match, keepDelimiter)) return eligible;
         searchIndex =
           match[0] === ''
             ? advanceStringIndex(projection, matcher.lastIndex, unicode)
@@ -654,15 +741,110 @@ function extractCardSegments(text: string, occurrences: Map<string, number>): Be
   return segments;
 }
 
+/**
+ * 工坊模板若在首尾原样保留同一个自闭合标记，表示在该位置追加或前置一张卡。
+ * 作者规则仍按字面模式和标志分组。运行时独立挂件按标记跟随实际命中的组，
+ * 没有主卡命中时再单独匹配。每张卡独立展开、计数、授权，不重扫生成的 HTML。
+ */
+function workshopSlotOutputs(rules: BeautifierRule[]) {
+  const slots = new Map<string, BeautifierRule[]>();
+  const widgets = new Map<string, BeautifierRule[]>();
+  for (const rule of rules) {
+    if (
+      rule.workshopStage === 'source' ||
+      !rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX) ||
+      !/^<[a-z][\w:-]{0,127}\s*\/>$/i.test(rule.pattern)
+    )
+      continue;
+    const standalone = rule.workshopSlot === 'append';
+    const groups = standalone ? widgets : slots;
+    const key = standalone ? rule.pattern : rule.pattern + rule.flags;
+    const group = groups.get(key);
+    if (group) group.push(rule);
+    else groups.set(key, [rule]);
+  }
+  const outputs = new Map<BeautifierRule, BeautifierRule[]>();
+  for (const group of widgets.values()) {
+    for (const rule of group) outputs.set(rule, rule === group[0] ? group : []);
+  }
+  for (const group of slots.values()) {
+    const extra = widgets.get(group[0].pattern);
+    if (group.length < 2 && !extra) continue;
+    const before: BeautifierRule[] = [];
+    const after: BeautifierRule[] = [];
+    let base: BeautifierRule | undefined;
+    for (const rule of group) {
+      const text = rule.replacement.trim();
+      const prefix = text.startsWith(rule.pattern) ? rule.pattern : wholeMatchEdge(text, 'start');
+      const suffix = text.endsWith(rule.pattern) ? rule.pattern : wholeMatchEdge(text, 'end');
+      if (prefix && !suffix) {
+        after.push({ ...rule, replacement: text.slice(prefix.length).trimStart() });
+      } else if (suffix && !prefix) {
+        before.push({ ...rule, replacement: text.slice(0, -suffix.length).trimEnd() });
+      } else {
+        base ??= rule;
+        continue;
+      }
+      outputs.set(rule, []);
+    }
+    if (extra) after.push(...extra);
+    if (before.length || after.length)
+      outputs.set(base ?? group[0], [...before, ...(base ? [base] : []), ...after]);
+  }
+  return outputs;
+}
+
+function plainWorkshopRule(rule: BeautifierRule) {
+  return (
+    rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX) &&
+    rule.workshopStage &&
+    isWorkshopText(rule.replacement)
+  );
+}
+
 function applyRule(
   segments: BeautifierSegment[],
-  rule: BeautifierRule,
+  outputs: BeautifierRule[],
   expression: RegExp,
   occurrences: Map<string, number>,
-  protectTags: boolean,
+  options: BeautifierCompileOptions,
+  owners: ReadonlyMap<string, string>,
+  literal: Set<BeautifierMatchSegment>,
+  layout?: BeautifierLayout,
 ): BeautifierSegment[] {
-  const { text: projection, ranges } = projectSegments(segments);
-  const eligible = findEligibleMatches(projection, ranges, expression, protectTags);
+  const rule = outputs[0];
+  const staticRule = outputs.length === 1 && owners.has(rule.id);
+  let nesting = staticRule
+    ? workshopRanges(
+        segments,
+        rule,
+        owners,
+        () =>
+          workshopReplacement(
+            rule.replacement,
+            escapeHtml(options.workshopUser?.(rule.id) || '玩家'),
+          ),
+        escapeHtml,
+      )
+    : undefined;
+  // 旧引擎不支持正则索引时，只关闭合帧，不影响原本能独立匹配的规则。
+  if (nesting && !expression.flags.includes('d')) {
+    try {
+      expression = new RegExp(expression.source, expression.flags + 'd');
+    } catch {
+      nesting = undefined;
+    }
+  }
+  const input = nesting?.folded ?? segments;
+  const { text: projection, ranges } = projectSegments(input);
+  const eligible = findEligibleMatches(
+    projection,
+    ranges,
+    expression,
+    !!options.protectTags,
+    staticRule ? rule.replacement : undefined,
+    nesting?.admit,
+  );
   if (eligible.length === 0) return segments;
 
   const bySegment = new Map<number, EligibleMatch[]>();
@@ -672,44 +854,95 @@ function applyRule(
     else bySegment.set(found.segmentIndex, [found]);
   }
 
+  const tracking =
+    layout?.breaks.size && outputs.some(plainWorkshopRule) ? textBreaks(layout) : undefined;
   const next: BeautifierSegment[] = [];
-  segments.forEach((segment, segmentIndex) => {
+  input.forEach((segment, segmentIndex) => {
     if (segment.kind === 'match') {
+      tracking?.keep(
+        literal.has(segment) ? segment.replacement : consumedBeautifierSource(segment),
+      );
       next.push(segment);
       return;
     }
-
-    const found = bySegment.get(segmentIndex);
-    if (!found) {
-      appendText(next, segment.text);
-      return;
-    }
-
+    const children = nesting?.children.get(segmentIndex) ?? [];
+    let index = 0;
     let cursor = 0;
-    for (const { localIndex, match } of found) {
-      appendText(next, segment.text.slice(cursor, localIndex));
+    const appendUntil = (end: number) => {
+      tracking?.keep(segment.text.slice(cursor, end));
+      while (index < children.length && children[index].end <= end) {
+        const child = children[index++];
+        if (child.start < cursor) continue;
+        appendText(next, segment.text.slice(cursor, child.start));
+        next.push(child.segment);
+        cursor = child.end;
+      }
+      appendText(next, segment.text.slice(cursor, end));
+    };
+    for (const { localIndex, match, keepDelimiter, nested } of bySegment.get(segmentIndex) ?? []) {
+      appendUntil(localIndex + (keepDelimiter ? 1 : 0));
       const captures = match.slice(1).map((capture) => String(capture ?? ''));
-      next.push({
-        kind: 'match',
-        ruleId: rule.id,
-        ruleName: rule.name,
-        origin: 'rule',
-        occurrence: nextOccurrence(occurrences, rule.id),
-        source: match[0],
-        captures,
-        replacement: expandReplacement(rule.replacement, match, segment.text, localIndex),
-      });
+      let previousCard: BeautifierMatchSegment | undefined;
+      let written = '';
+      for (const rule of outputs) {
+        // 主卡的 g、i 不扩大挂件的范围。每个挂件只在首个完全相同的标记上出现。
+        if (
+          rule.workshopSlot === 'append' &&
+          (match[0] !== rule.pattern || occurrences.has(rule.id))
+        )
+          continue;
+        const community = rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX);
+        // 双通道词语与原文处理直接替换文本，后续规则仍能匹配。富模板继续走隔离帧。
+        const plain = plainWorkshopRule(rule);
+        const usesName = community && /(?<!\$)<user>|\{\{user\}\}/i.test(rule.replacement);
+        const user = usesName ? options.workshopUser?.(rule.id) || '玩家' : '玩家';
+        const template = community
+          ? workshopReplacement(rule.replacement, plain ? user : escapeHtml(user))
+          : rule.replacement;
+        const replacement = expandReplacement(
+          nested ?? template,
+          match,
+          segment.text,
+          localIndex,
+          !plain && !!options.escapeCaptures?.has(rule.id),
+        );
+        if (tracking && plain) written += replacement;
+        if (plain && !usesName) {
+          appendText(next, replacement);
+          continue;
+        }
+        const part: BeautifierMatchSegment = {
+          kind: 'match',
+          ruleId: rule.id,
+          ruleName: rule.name,
+          origin: 'rule',
+          occurrence: nextOccurrence(occurrences, rule.id),
+          source: keepDelimiter ? match[0].slice(1) : match[0],
+          captures,
+          ...(match.groups ? { groups: match.groups } : {}),
+          replacement: keepDelimiter ? replacement.slice(1) : replacement,
+        };
+        // 带称呼的纯文本也先保留为不透明片段，以免后续脚本通过捕获读到玩家名。
+        if (plain) literal.add(part);
+        else {
+          if (previousCard) previousCard.sharesSourceWithNext = true;
+          previousCard = part;
+        }
+        next.push(part);
+      }
+      if (tracking) tracking.replace(match[0], previousCard ? written + match[0] : written);
       cursor = localIndex + match[0].length;
     }
-    appendText(next, segment.text.slice(cursor));
+    appendUntil(segment.text.length);
   });
 
+  tracking?.finish();
   return next;
 }
 
 /**
  * Compile raw narrative into unmatched text and one structured segment per matched rule occurrence.
- * Rules run in ascending order and can only consume unmatched text; prior replacements stay opaque.
+ * 规则通常只消费未命中的文本。同作品静态外框可包住完整的内层匹配，不重扫生成的 HTML。
  */
 export function compileBeautifierSegments(
   text: string,
@@ -717,8 +950,22 @@ export function compileBeautifierSegments(
   rules: BeautifierRule[],
   options: BeautifierCompileOptions = {},
 ): BeautifierSegment[] {
+  return compileBeautifierLayout(text, scope, rules, options).segments;
+}
+
+/** 需要分节或换景时同时返回投影后的断点，不改动调用方的原始断点。 */
+export function compileBeautifierLayout(
+  text: string,
+  scope: string,
+  rules: BeautifierRule[],
+  options: BeautifierCompileOptions,
+  sourceLayout?: BeautifierLayout,
+) {
+  const layout = sourceLayout && { ...sourceLayout };
   const occurrences = new Map<string, number>();
-  let segments = extractCardSegments(text, occurrences);
+  let segments: BeautifierSegment[] = options.userInput
+    ? [{ kind: 'text', text }]
+    : extractCardSegments(text, occurrences);
   const depth = options.depth ?? 0;
   const active = rules
     .filter(
@@ -728,23 +975,50 @@ export function compileBeautifierSegments(
         (rule.minDepth === undefined || depth >= rule.minDepth) &&
         (rule.maxDepth === undefined || depth <= rule.maxDepth),
     )
-    .sort((left, right) => left.order - right.order);
+    .sort(
+      (left, right) =>
+        Number(right.workshopStage === 'source') - Number(left.workshopStage === 'source') ||
+        Number(left.workshopSlot === 'append') - Number(right.workshopSlot === 'append') ||
+        left.order - right.order,
+    );
 
+  const slots = workshopSlotOutputs(active);
+  const owners = new Map<string, string>();
+  const literal = new Set<BeautifierMatchSegment>();
+  for (const r of active) {
+    const owner = staticWorkshopOwner(r, options.escapeCaptures);
+    if (owner && !slots.has(r)) owners.set(r.id, owner);
+  }
   for (const rule of active) {
+    const outputs = slots.get(rule) ?? [rule];
+    if (!outputs.length || (rule.workshopSlot === 'append' && occurrences.has(rule.id))) continue;
     try {
       segments = applyRule(
         segments,
-        rule,
+        outputs,
         new RegExp(rule.pattern, rule.flags),
         occurrences,
-        !!options.protectTags,
+        options,
+        owners,
+        literal,
+        layout,
       );
     } catch {
       // Invalid rules are inert and do not block the remaining pipeline.
     }
   }
 
-  return segments;
+  if (!literal.size) return { segments, breaks: layout?.breaks };
+  const visible: BeautifierSegment[] = [];
+  for (const part of segments) {
+    if (part.kind === 'text') appendText(visible, part.text);
+    else if (literal.has(part)) {
+      appendText(visible, part.replacement);
+      const last = visible[visible.length - 1];
+      if (part.replacement && last?.kind === 'text') last.containsWorkshopName = true;
+    } else visible.push(part);
+  }
+  return { segments: visible, breaks: layout?.breaks };
 }
 
 /** Serialize compiled segments to the legacy HTML string consumed by existing callers. */

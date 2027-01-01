@@ -39,6 +39,8 @@ import WorkshopSubmitModal from './WorkshopSubmitModal.vue';
 import WorkshopAdminModal from './WorkshopAdminModal.vue';
 import WorkshopDetailModal from './WorkshopDetailModal.vue';
 import WorkshopInstalledList from './WorkshopInstalledList.vue';
+import WorkshopCardAccess from './WorkshopCardAccess.vue';
+import { useWorkshopCardAccessStore } from '../../stores/workshop-card-access-store';
 import WorkshopConflictModal from './WorkshopConflictModal.vue';
 import { isWorkshopConfigured } from '../../lib/workshop-client';
 import { describeFailure, describeLoginFailure } from './failure-text';
@@ -54,6 +56,7 @@ const emit = defineEmits<{ changed: []; busy: [value: boolean] }>();
 const ui = useUIStore();
 const workshop = useWorkshopStore();
 const social = useWorkshopSocialStore();
+const access = useWorkshopCardAccessStore();
 
 /**
  * 社区源是否已配置（D41）。
@@ -441,8 +444,8 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
       </p>
 
       <p v-else class="wk-intro">
-        创意工坊的项目由社区投稿，未经本引擎审核。装上之后，它的世界书条目会进入
-        <strong>创意工坊</strong> 分区（与内置内容彼此隔离），正则会进入「输出美化」规则库。
+        创意工坊的项目由社区投稿，未经本引擎审核。可在已安装项目旁管理「交互权限」，或前往「扩展管理
+        → 工坊内容」。
         <template v-if="!embedded">返回「扩展管理」可按存档启用项目。</template>
         世界书作为文本资料使用，不执行其中的模板脚本。
       </p>
@@ -518,8 +521,18 @@ const pendingName = computed(() => pending.value?.prepared.input.project.name ??
           @check="checkUpdate"
           @uninstall="askUninstall"
         >
-          <template #selection="{ project }"><slot name="selection" :project="project" /></template>
+          <template #selection="{ project }">
+            <slot name="selection" :project="project" />
+            <AppButton
+              v-if="!webPreviewLocked && access.projects.some((p) => p.projectId === project.id)"
+              variant="secondary"
+              :disabled="busyId === project.id"
+              @click="access.editing = project.id"
+              >交互权限</AppButton
+            >
+          </template>
         </WorkshopInstalledList>
+        <WorkshopCardAccess v-if="access.editing !== undefined" />
       </section>
 
       <p class="sr-only" role="status" aria-live="polite">{{ liveMessage }}</p>

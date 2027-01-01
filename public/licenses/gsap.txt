@@ -1,0 +1,4 @@
+Standard 'no charge' license: https://gsap.com/standard-license.
+
+ * @license Copyright 2025, GreenSock. All rights reserved.
+ * Subject to the terms at https://gsap.com/standard-license.

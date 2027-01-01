@@ -15,6 +15,8 @@ import {
   type TurnChatBinding,
 } from '@ui/lib/turn-chat';
 import { useFloorUI } from '@ui/lib/floor-ui';
+import { useWorkshopCards } from '@ui/lib/workshop-cards';
+import { currentWorkshopPage } from '@ui/lib/workshop-pages';
 import {
   alignFloorScroll,
   nearChatEnd,
@@ -24,6 +26,7 @@ import {
 import { floorCharacters } from '@ui/lib/floor-characters';
 import type { AgentActivityRun, ChatMessage, SystemEvent } from '@engine/types/types';
 import { isDirectMode } from '@engine/story/generation-mode';
+import { WORKSHOP_RULE_ID_PREFIX } from '@engine/workshop/workshop-types';
 import { escapeHtml } from '@engine/story/beautifier';
 import { resolveStoryStage } from '@engine/story/story-beats';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
@@ -70,6 +73,8 @@ import { shouldShowUpdateBlock } from './state-update-view';
 import StageControls from './StageControls.vue';
 import AppButton from '../shared/AppButton.vue';
 import BeautifiedNarrative from './BeautifiedNarrative.vue';
+import BeautifierFrame from './BeautifierFrame.vue';
+import WorkshopUserMessage from './WorkshopUserMessage.vue';
 import TurnActivityLedger from './TurnActivityLedger.vue';
 import {
   isForegroundSavingMemory,
@@ -116,6 +121,7 @@ const settings = useSettingsStore();
 const s = settings.settings;
 const game = useGameStore();
 const floor = useFloorUI();
+const workshopCards = useWorkshopCards();
 const roster = computed(() =>
   props.turn
     ? floor?.active
@@ -171,9 +177,40 @@ watch(
   },
 );
 const rewrites = computed(() => props.turn?.rewrites);
+const { getBeautifierRules, isBeautifierEnabled } = useBeautify(floor);
+// 扣物、手动编辑等本地操作产生的记录不是模型回复，不应二次触发工坊卡片。
+const localRules = computed(() =>
+  getBeautifierRules().filter((rule) => !rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX)),
+);
+const stageRules = computed(() =>
+  isBeautifierEnabled()
+    ? floorRenderableRules(
+        getBeautifierRules(),
+        workshopCards?.interactive.value,
+        workshopCards?.cards.value,
+      )
+    : undefined,
+);
+const workshopPage = computed(() =>
+  history.value && stageRules.value && workshopCards
+    ? currentWorkshopPage(
+        history.value,
+        stageRules.value,
+        workshopCards.cards.value,
+        filter,
+        rewrites.value,
+      )
+    : undefined,
+);
 const renderMessages = computed<ReturnType<typeof turnChatMessages>>(() =>
   history.value
-    ? turnChatMessages(history.value, filter, rewrites.value, floor?.notes?.pluginNotices)
+    ? turnChatMessages(
+        history.value,
+        filter,
+        rewrites.value,
+        floor?.notes?.pluginNotices,
+        stageRules.value,
+      )
     : (props.messages ?? []),
 );
 const draftStory = computed(() =>
@@ -450,10 +487,6 @@ function mentionsFor(msg: ChatMessage): { names: readonly string[]; index: NameI
  */
 const stagedEnabled = () =>
   props.turn ? props.turn.interactiveProgression === true : isDirectMode(game.generationMode);
-const { getBeautifierRules, isBeautifierEnabled } = useBeautify(floor);
-const stageRules = computed(() =>
-  isBeautifierEnabled() ? floorRenderableRules(getBeautifierRules()) : undefined,
-);
 const staged = useStagedPlayback({
   enabled: stagedEnabled,
   floorRules: () => stageRules.value,
@@ -492,7 +525,12 @@ const readingMessage = computed(() => {
   const target = staged.active.value?.target;
   const list = renderMessages.value;
   if (target?.kind === 'message') return list.find((msg) => msg.id === target.id);
-  return list[list.length - 1];
+  // 卡片保存后只更新当前状态。保留原正文页码和交互入口，操作回执仍在聊天中可见。
+  let index = list.length - 1;
+  if (props.turn?.keepReadingStory) {
+    while (index > 0 && (list[index].localAction || list[index].role === 'user')) index--;
+  }
+  return list[index];
 });
 
 const book = useNovelReading({
@@ -520,6 +558,13 @@ const book = useNovelReading({
       saveId,
       content: msg.content,
       backgrounds: msg.backgrounds,
+      workshop: msg.localAction
+        ? undefined
+        : {
+            cards: workshopCards,
+            envelope: msg.floor?.envelope,
+            pages: workshopPage.value?.id === msg.id ? workshopPage.value.matches : undefined,
+          },
       depth: messageDepth(msg.id),
       view: stagedViewOf(msg),
       draft: false,
@@ -527,7 +572,10 @@ const book = useNovelReading({
       handoff: freshMessages.wasStreamed(msg.id),
     };
   },
-  rules: () => stageRules.value,
+  rules: () =>
+    readingMessage.value?.localAction && !stagedDraft.value && !plainPreview.value
+      ? stageRules.value?.filter((rule) => !rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX))
+      : stageRules.value,
   showImage: (occurrence) =>
     s.imageGenMode !== 'off' ||
     !!sceneImages
@@ -1019,6 +1067,28 @@ const latestUserMsg = computed<ChatMessage | undefined>(() => {
   return undefined;
 });
 
+const userRules = computed(() => {
+  if (!props.turn || !floor || !isBeautifierEnabled() || !latestUserMsg.value) return [];
+  // 用户输入和回答同时入档。仅绑定输入的规则从最后一次提交输入算起，
+  // 双向规则仍按会话的用户、助手共同序列计数。
+  const offset = messageDepth(latestUserMsg.value.id);
+  return floorRenderableRules(
+    getBeautifierRules('user'),
+    workshopCards?.interactive.value,
+    workshopCards?.cards.value,
+  )
+    .filter((rule) => rule.enabled)
+    .map((rule) =>
+      rule.workshopTarget !== 'user' || !offset
+        ? rule
+        : {
+            ...rule,
+            minDepth: rule.minDepth === undefined ? undefined : rule.minDepth + offset,
+            maxDepth: rule.maxDepth === undefined ? undefined : rule.maxDepth + offset,
+          },
+    );
+});
+
 function activityRunsForMessage(messageId: string) {
   return activityRunsByMessage.value.get(messageId) ?? [];
 }
@@ -1117,7 +1187,11 @@ const UNFINISHED_MESSAGES = {
 
 /** 操作条显示在这条消息下面吗（生成中 / 战斗中整条收起，那时一个都点不了） */
 function showTurnActions(msg: ChatMessage): boolean {
-  if (props.turn) return msg.id === head.value?.id && !holdOptions.value;
+  if (props.turn) {
+    const anchor =
+      novel.value && props.turn.keepReadingStory ? readingMessage.value?.id : head.value?.id;
+    return msg.id === anchor && !holdOptions.value;
+  }
   return (
     !props.turn && latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat
   );
@@ -1559,9 +1633,20 @@ defineExpose({
           >
             <div class="bubble bubble-player">
               <span class="bubble-prefix">你:</span>
-              <!-- 内容先过 escapeHtml()，再只把换行还原成 <br>。别把 escapeHtml 摘掉 -->
-              <!-- eslint-disable-next-line vue/no-v-html -->
-              <span class="bubble-text" v-html="escapeHtml(msg.content).replace(/\n/g, '<br>')" />
+              <WorkshopUserMessage
+                v-if="userRules.length"
+                :message-id="msg.id"
+                :text="msg.content"
+                :rules="userRules"
+                :depth="messageDepth(msg.id)"
+                :forward-context-menu="canOpenMenu(msg)"
+                @resize="handleNarrativeResize"
+              />
+              <template v-else>
+                <!-- 内容先过 escapeHtml()，再只把换行还原成 <br>。别把 escapeHtml 摘掉 -->
+                <!-- eslint-disable-next-line vue/no-v-html -->
+                <span class="bubble-text" v-html="escapeHtml(msg.content).replace(/\n/g, '<br>')" />
+              </template>
               <span v-if="msg.timestamp" class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
             </div>
           </div>
@@ -1675,6 +1760,8 @@ defineExpose({
               class="narrative-body"
               :view="stagedViewOf(msg)!"
               :content="msg.content"
+              :envelope="msg.floor?.envelope"
+              :workshop-rules="turn && !msg.localAction ? stageRules : undefined"
               :settled-end="stagedSettledEnd(msg)"
               :instant="!!fastForwarding || staged.recordFor(msg)?.state.showAll"
               :entrances="messageEntrances(msg).bySection"
@@ -1696,6 +1783,8 @@ defineExpose({
               :floor="!!turn"
               class="narrative-body"
               :text="msg.content"
+              :envelope="msg.floor?.envelope"
+              :rules="msg.localAction ? localRules : undefined"
               :depth="messageDepth(msg.id)"
               :forward-context-menu="canOpenMenu(msg)"
               :message-id="msg.id"
@@ -1709,6 +1798,25 @@ defineExpose({
               :seal="sealFor(msg)"
               @resize="handleNarrativeResize"
             />
+            <template
+              v-if="
+                workshopPage?.id === msg.id && (!stagedViewOf(msg) || stagedViewOf(msg)?.finished)
+              "
+            >
+              <BeautifierFrame
+                v-for="part in workshopPage.matches"
+                :key="part.ruleId"
+                :markup="part.replacement"
+                :rule-name="part.ruleName"
+                :message-id="msg.id"
+                :workshop="workshopCards?.cards.value.get(part.ruleId)"
+                :match="part"
+                scripts="block"
+                hardened
+                :forward-context-menu="canOpenMenu(msg)"
+                @resize="handleNarrativeResize"
+              />
+            </template>
             <span v-if="msg.timestamp" class="bubble-time">{{ formatTime(msg.timestamp) }}</span>
             <template v-if="msg.floor && (!stagedViewOf(msg) || stagedViewOf(msg)?.finished)">
               <details v-if="msg.floor.summary" class="floor-summary">

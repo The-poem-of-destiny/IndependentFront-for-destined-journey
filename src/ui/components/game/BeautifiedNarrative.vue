@@ -10,7 +10,9 @@ import type { BeautifierRule } from '@engine/types/types';
 import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import { floorRenderableRules, useBeautify } from '../../composables/useBeautify';
 import { useFloorUI } from '../../lib/floor-ui';
+import { useWorkshopCards } from '../../lib/workshop-cards';
 import { floorProse } from '../../lib/turn-chat';
+import type { StoryEnvelope } from '../../lib/floor-display';
 import { beautifierHardened } from '../../lib/beautifier-hardening';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import BeautifierFrame from './BeautifierFrame.vue';
@@ -34,6 +36,7 @@ const props = withDefaults(
     preparedParts?: RenderPart[];
     /** 楼层消息里的模型标记必须先转成纯文本或原生卡片。 */
     floor?: boolean;
+    envelope?: StoryEnvelope;
     stagedFloor?: boolean;
     rules?: BeautifierRule[];
     force?: boolean;
@@ -97,6 +100,7 @@ const props = withDefaults(
   {
     preparedParts: undefined,
     rules: undefined,
+    envelope: undefined,
     force: false,
     streaming: false,
     forwardContextMenu: false,
@@ -118,7 +122,24 @@ const emit = defineEmits<{
   resize: [height: number];
 }>();
 
-const { getBeautifierRules, isBeautifierEnabled } = useBeautify(useFloorUI());
+const floorUI = useFloorUI();
+const { getBeautifierRules, isBeautifierEnabled } = useBeautify(floorUI);
+const cards = useWorkshopCards();
+// 只有本分支已入档的正文能使用工坊授权。编辑预览、未采用的尝试和流式草稿不接入。
+const cardSession = computed(() =>
+  props.floor &&
+  !props.rules &&
+  !props.force &&
+  !props.streaming &&
+  props.messageId &&
+  floorUI?.view?.history.some((entry) => entry.id === props.messageId)
+    ? cards
+    : undefined,
+);
+
+function workshopCard(segment: BeautifierMatchSegment) {
+  return segment.origin === 'rule' ? cardSession.value?.cards.value.get(segment.ruleId) : undefined;
+}
 
 const parts = computed<RenderPart[]>(() => {
   if (props.preparedParts) return props.preparedParts;
@@ -129,7 +150,16 @@ const parts = computed<RenderPart[]>(() => {
     floor: props.floor,
     streaming: props.streaming,
     depth: props.depth,
-    rules: rules && props.floor ? floorRenderableRules(rules) : rules,
+    rules:
+      rules && props.floor
+        ? floorRenderableRules(
+            rules,
+            cardSession.value?.interactive.value,
+            cardSession.value?.cards.value,
+          )
+        : rules,
+    cards: cardSession.value,
+    envelope: props.rules || props.force ? undefined : props.envelope,
   });
 });
 
@@ -308,7 +338,7 @@ function isNativeMatch(segment: BeautifierMatchSegment): boolean {
  *
  * 隔离框够不到宿主是一回事，**该不该给这条正文脚本执行 + 网络出口**是另一回事：
  * 模型正文会被世界书 / 角色卡 / 工坊文案里的注入牵着走，而 story 预设的卡片本来就只有
- * div/b/span + 内联 style，不需要脚本。规则片段（用户自己装的）保持全开不变。
+ * div/b/span + 内联 style，不需要脚本。楼层授权只增加已核对的工坊固定脚本。
  */
 function scriptPolicy(segment: BeautifierMatchSegment): 'allow' | 'block' {
   return props.floor || segment.origin === 'model' ? 'block' : 'allow';
@@ -399,6 +429,9 @@ function paragraphs(text: string): string[] {
           :class="blockInkClass"
           :scripts="scriptPolicy(segment)"
           :hardened="hardened"
+          :workshop="workshopCard(segment)"
+          :message-id="messageId"
+          :match="segment"
           @resize="emit('resize', $event)"
         />
         <div

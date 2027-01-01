@@ -10,20 +10,28 @@ import {
   missingWorkshopEntries,
   workshopCoreUid,
 } from '@engine/turn/creation';
-import { workshopBookId } from '@engine/workshop/workshop-types';
+import { workshopBookId, workshopRuleId } from '@engine/workshop/workshop-types';
+import { workshopPromptRole } from '@engine/workshop/workshop-regex-map';
 import { row } from '@engine/turn/actions/shared';
 import type { CardPrompt } from '@engine/turn/prompt/types';
 import type { TurnClient } from '@engine/turn/session';
 import { useSettingsStore } from '../stores/settings-store';
 import { useWorldBookStore } from '../stores/worldbook-store';
 import { useWorkshopStore } from '../stores/workshop-store';
+import { useBeautifierStore } from '../stores/beautifier-store';
 import { buildWorkshopEnableOptions, floorWorkshopProjectIds } from './workshop-enable';
+import { selectedWorkshopPrompts } from './workshop-prompts';
 import { readPluginInputs } from './plugin-run-signals';
 import { memoryLine, recallFloorMemories, recallSettings } from './floor-recall';
 import { floorEventOffers } from './floor-events';
 import { turnScene } from './turn-overview';
 
 const plain = (value: unknown) => filterNsfwText(JSON.stringify(value)).replace(/</g, '\\u003c');
+
+// 单独构造回调，避免保留本轮组装作用域中的楼层与历史记录。
+function workshopAuthorization(checks: (() => boolean)[]) {
+  return () => checks.every((check) => check());
+}
 
 /** 在选定父楼后读取，预览和同条件重抽不额外调用向量服务。 */
 export function floorSupplements(
@@ -33,6 +41,7 @@ export function floorSupplements(
   const settings = useSettingsStore().settings;
   const books = useWorldBookStore();
   const workshop = useWorkshopStore();
+  const beautifier = useBeautifierStore();
   return async (parent, input, signal, replay) => {
     const floor = parent.floor;
     const meta = row(floor.data.runtime.meta);
@@ -53,11 +62,24 @@ export function floorSupplements(
       if (entry?.content !== undefined) selected.add(entry.uid);
     const workshopEntries = floorWorkshopSelection(creation, parent.notes);
     const workshopBooks = new Set<string>();
+    const workshopPromptRules = [];
     if (workshopEntries.length) {
       await workshop.init();
       const options = buildWorkshopEnableOptions(workshop.projects, books.books);
-      for (const id of floorWorkshopProjectIds(options, { workshopEntries }))
-        workshopBooks.add(workshopBookId(id));
+      for (const id of floorWorkshopProjectIds(options, { workshopEntries })) {
+        const book = workshopBookId(id);
+        workshopBooks.add(book);
+        const prefix = workshopRuleId(id, '');
+        for (const rule of beautifier.userRules) {
+          if (
+            rule.enabled &&
+            rule.id.startsWith(prefix) &&
+            rule.autoEnable?.worldBookIds?.includes(book) &&
+            workshopPromptRole(rule)
+          )
+            workshopPromptRules.push(rule);
+        }
+      }
       const installedIds = new Set(workshop.projects.map((project) => project.id));
       const missing = missingWorkshopEntries(creation, parent.notes, installedIds);
       if (missing.missingCore || missing.missingEntries.length) {
@@ -149,8 +171,24 @@ export function floorSupplements(
       !card.discussion && Object.keys(pluginStatePayload).length
         ? plain(pluginStatePayload)
         : undefined;
+    // 重抽由会话校验原背景，不能把当前帧的临时背景混进上一次请求。
+    const checks: (() => boolean)[] = [];
+    const workshopPrompts =
+      !card.discussion && !replay && workshopBooks.size
+        ? selectedWorkshopPrompts(floor.saveId, parent.history, workshopBooks, checks).map(
+            ({ projectId, text, depth }) => ({
+              depth,
+              source: workshop.projects.find((p) => p.id === projectId)?.name ?? '工坊',
+              text,
+            }),
+          )
+        : [];
     return {
       ...extra,
+      ...(workshopPrompts.length
+        ? { workshopPrompts, workshopAuthorized: workshopAuthorization(checks) }
+        : {}),
+      ...(workshopPromptRules.length ? { workshopPromptRules } : {}),
       ...(workshopCoreName ? { workshopCoreName } : {}),
       ...(pluginState ? { pluginState } : {}),
       ...(matches.length ? { memories: [plain({ 记忆: matches })] } : {}),

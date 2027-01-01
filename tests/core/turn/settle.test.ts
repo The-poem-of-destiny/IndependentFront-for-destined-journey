@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   discussionText,
   editedReply,
+  floorDisplayMarkers,
   floorResponseMetadata,
   historyText,
   settle,
@@ -14,6 +15,64 @@ const normalize = (v: Record<string, unknown>) => v;
 const block = (json: string) => '<JSONPatch>' + json + '</JSONPatch>';
 const update = (s: string) => '<UpdateVariable>' + s + '</UpdateVariable>';
 const gain = block('[{"op":"delta","path":"/主角/金钱","value":1}]');
+
+describe('楼层显示标记', () => {
+  const slot = '<StatusPlaceHolderImpl/>';
+  const hook = '<!--OPEN_PANEL-->';
+  const patch = update(block('[]'));
+  it('从接纳的正文和独立尾段投影原标记，不改变结算、历史或编辑结果', () => {
+    const raw =
+      '<recorder_output><recorder_thinking><gametxt>样例</gametxt>' +
+      slot +
+      '</recorder_thinking><recorder_body><tp>夜</tp><GameTxt>甲' +
+      hook +
+      '乙</GameTxt></recorder_body><recorder_after_format>' +
+      patch +
+      '<summary>摘要</summary>' +
+      slot +
+      '</recorder_after_format></recorder_output>';
+    const saved = settle(initial, raw, normalize);
+    expect(saved.text).toBe('甲乙');
+    expect(floorDisplayMarkers(raw, saved.text)).toEqual({
+      text: '甲' + hook + '乙' + slot,
+      envelope: { open: '<GameTxt>', close: '</GameTxt>' },
+    });
+    expect(editedReply(raw).text).toBe('甲乙');
+    expect(historyText(raw)).not.toContain(hook);
+    expect(storyPreview(raw)).toBe('甲乙');
+  });
+
+  it('补丁、思考、代码示例、注释、选项和摘要内的标记不触发，也不构造原文缺失的外壳', () => {
+    const fake = '<gametxt>假</gametxt>' + slot + hook;
+    const raw =
+      '<think>' +
+      fake +
+      '</think><example>' +
+      fake +
+      '</example>甲' +
+      slot +
+      '乙' +
+      update(block(JSON.stringify([{ op: 'replace', path: '/主角/名字', value: fake }])));
+    expect(floorDisplayMarkers(raw, '甲乙')).toEqual({ text: '甲' + slot + '乙' });
+    const plain =
+      '<!--' +
+      slot +
+      '--><gametxt>正文</gametxt><summary>' +
+      slot +
+      hook +
+      '</summary><options>' +
+      slot +
+      '</options>' +
+      patch;
+    expect(floorDisplayMarkers(plain, '正文')).toEqual({
+      text: '正文',
+      envelope: { open: '<gametxt>', close: '</gametxt>' },
+    });
+    expect(floorDisplayMarkers('甲乙' + patch, '甲乙')).toEqual({ text: '甲乙' });
+    expect(floorDisplayMarkers(raw, '改写')).toBeUndefined();
+    expect(floorDisplayMarkers('<think>' + slot + patch, '正文')).toBeUndefined();
+  });
+});
 
 describe('原卡更新区域', () => {
   it('背景行保留在可编辑正文中，不能单独充当正文、混入回传历史或干预变量更新', () => {

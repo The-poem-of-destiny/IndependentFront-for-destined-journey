@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import type { WorkshopCard } from '../../lib/workshop-cards';
+import { creationPagePattern } from '../../lib/workshop-pages';
+import type { BeautifierMatchSegment } from '@engine/story/beautifier';
+import { WORKSHOP_RULE_ID_PREFIX } from '@engine/workshop/workshop-types';
+import { notify } from '../../stores/store-utils';
+import { clearWorkshopPrompts } from '../../lib/workshop-prompts';
 import {
   BEAUTIFIER_FRAME_MESSAGE_SOURCE,
   BEAUTIFIER_FRAME_SANDBOX,
@@ -27,12 +33,19 @@ const props = withDefaults(
     scripts?: BeautifierFrameScriptPolicy;
     /** 加固档（见 `lib/beautifier-hardening.ts`）：去掉 `http:` / `ws:` 并套 relay 牢笼帧。 */
     hardened?: boolean;
+    workshop?: WorkshopCard;
+    messageId?: string;
+    user?: boolean;
+    match?: BeautifierMatchSegment;
   }>(),
   {
     ruleName: '',
     forwardContextMenu: false,
     scripts: 'allow',
     hardened: false,
+    workshop: undefined,
+    messageId: undefined,
+    match: undefined,
   },
 );
 
@@ -47,18 +60,69 @@ const frame = ref<HTMLIFrameElement>();
 const bridgeId = ref(createBeautifierBridgeId());
 const minimumHeight = computed(() => recommendedFrameMinHeight(props.markup));
 const height = ref(Math.max(64, minimumHeight.value));
+const dialog = ref(false);
+const dialogHeight = ref('min(80dvh, 900px)');
+const initialStat = shallowRef(props.workshop?.stat?.());
+const initialVariables = shallowRef(props.workshop?.variables?.());
+const saving = ref(false);
+const promptOwner = Symbol('workshop-frame');
+const interactive = computed(
+  () => !!(props.workshop?.hashes.length || props.workshop?.handlers?.length),
+);
+const messageIndex = computed(() =>
+  props.messageId ? props.workshop?.messageIndex?.(props.messageId) : undefined,
+);
+const matchData = computed(() => {
+  if (props.workshop?.extensionMatch) return JSON.stringify(props.workshop.extensionMatch);
+  const m = props.match;
+  if (!m || m.origin !== 'rule' || !interactive.value) return undefined;
+  return JSON.stringify({ source: m.source, captures: m.captures, groups: m.groups });
+});
+const recordData = computed(() =>
+  props.messageId && props.workshop?.records
+    ? JSON.stringify(props.workshop.records(props.messageId))
+    : undefined,
+);
 const storageEntries = shallowRef<BeautifierStorageEntry[] | null>(null);
 
-const title = computed(() => (props.ruleName ? `美化内容：${props.ruleName}` : '美化内容'));
+const title = computed(() => {
+  const label =
+    props.workshop || props.match?.ruleId.startsWith(WORKSHOP_RULE_ID_PREFIX)
+      ? '工坊内容'
+      : '美化内容';
+  return props.ruleName ? `${label}：${props.ruleName}` : label;
+});
+// 游戏忙碌会临时禁用右键菜单。此时重载工坊文档会中断正在确认的写入，并清除本次请求的背景资料。
+const relayContextMenu = computed(() => !!props.workshop || props.forwardContextMenu);
 const srcdoc = computed(() => {
   if (storageEntries.value === null) return '';
   return buildBeautifierFrameDocument({
     markup: props.markup,
     bridgeId: bridgeId.value,
-    forwardContextMenu: props.forwardContextMenu,
+    forwardContextMenu: relayContextMenu.value,
     storageEntries: storageEntries.value,
     scripts: props.scripts,
     hardened: props.hardened,
+    workshop: props.workshop && {
+      hashes: props.workshop.hashes,
+      handlers: props.workshop.handlers,
+      libraries: props.workshop.libraries,
+      resources: props.workshop.resources,
+      imageUrls: props.workshop.imageUrls,
+      opening:
+        props.workshop.page?.kind === 'entry' &&
+        props.workshop.page.pattern === creationPagePattern,
+      records: recordData.value ? JSON.parse(recordData.value) : undefined,
+      match: matchData.value ? JSON.parse(matchData.value) : undefined,
+      messageIndex: messageIndex.value,
+      prompts: !!props.workshop.prompt,
+      user: props.user,
+      stat: initialStat.value,
+      variables: initialVariables.value,
+      write: !!props.workshop.commit,
+      images: !!props.workshop.images,
+      configure: !!props.workshop.configure,
+    },
   });
 });
 
@@ -68,6 +132,28 @@ const srcdoc = computed(() => {
  * 之前丢掉的主题与存储状态由就绪时那一次 theme + storage-reset 补齐。非加固档行为不变。
  */
 let innerReady = false;
+let imageSession: ReturnType<NonNullable<WorkshopCard['images']>>;
+
+// 软键盘、操作栏和窄屏标签都会缩小聊天区。只在卡片弹窗打开时跟踪可用空间。
+watch(dialog, (open, _, cleanup) => {
+  const el = frame.value;
+  if (!open || !el) return;
+  const viewport = el.closest('.chat-messages');
+  const fit = () => {
+    // 上下各留 8px，底部另给「到最新」的按钮留出 48px，与滚动边距对齐。
+    if (viewport?.clientHeight)
+      dialogHeight.value = Math.min(900, Math.max(1, viewport.clientHeight - 64)) + 'px';
+    void nextTick(() => {
+      if (dialog.value && el === frame.value)
+        el.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+    });
+  };
+  fit();
+  if (!viewport || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(fit);
+  observer.observe(viewport);
+  cleanup(() => observer.disconnect());
+});
 
 function postToFrame(message: Record<string, unknown>): void {
   if (props.hardened && !innerReady) return;
@@ -130,15 +216,85 @@ async function commitStorage(mutations: readonly BeautifierStorageMutation[]): P
   }
 }
 
+function sendStat() {
+  const stat = props.workshop?.stat?.();
+  if (!stat || !innerReady) return;
+  postToFrame({
+    source: BEAUTIFIER_FRAME_MESSAGE_SOURCE,
+    bridgeId: bridgeId.value,
+    type: 'workshop-state',
+    variables: props.workshop?.variables?.(),
+    stat,
+  });
+}
+// 组件原位换作品时，先让下方的文档监听器撤销旧窗口，再向已就绪的当前窗口同步。
+watch([() => props.workshop?.stat?.(), () => props.workshop?.variables?.()], sendStat, {
+  flush: 'post',
+});
+
 function onFrameReady(): void {
+  if (innerReady && props.workshop) return;
   innerReady = true;
   sendTheme();
   if (storageSession) sendStorageReset(storageSession.snapshot());
+  if (
+    props.workshop?.stat?.() !== initialStat.value ||
+    props.workshop?.variables?.() !== initialVariables.value
+  )
+    sendStat();
+  const id = bridgeId.value;
+  imageSession = props.workshop?.images?.((url, blob) => {
+    if (!mounted || id !== bridgeId.value) return;
+    postToFrame({
+      source: BEAUTIFIER_FRAME_MESSAGE_SOURCE,
+      bridgeId: id,
+      type: 'workshop-image',
+      url,
+      blob,
+    });
+  });
+  if (imageSession)
+    postToFrame({
+      source: BEAUTIFIER_FRAME_MESSAGE_SOURCE,
+      bridgeId: id,
+      type: 'workshop-images-ready',
+    });
+}
+
+async function writeVariables(card: WorkshopCard, before: string, after: string, draft?: string) {
+  if (saving.value) return;
+  const id = bridgeId.value;
+  const current = () => mounted && id === bridgeId.value && props.workshop === card;
+  saving.value = true;
+  try {
+    if (
+      !card.commit ||
+      !props.messageId ||
+      document.activeElement !== frame.value ||
+      before !== card.variables?.()
+    )
+      throw new Error('工坊写入请求已失效');
+    await card.commit(props.messageId, before, after, current, draft);
+    if (!current()) return;
+    postToFrame({
+      source: BEAUTIFIER_FRAME_MESSAGE_SOURCE,
+      bridgeId: id,
+      type: 'workshop-saved',
+      variables: card.variables?.(),
+    });
+    notify('工坊更改已保存', 'info');
+  } catch (error) {
+    if (!current()) return;
+    notify(error instanceof Error ? error.message : '未能保存工坊更改', 'error');
+    resetDocument();
+  } finally {
+    if (current()) saving.value = false;
+  }
 }
 
 function onMessage(event: MessageEvent): void {
   // 加固档下来源是牢笼帧窗口：它就是这个 iframe 元素的 contentWindow，校验照旧。
-  if (event.source !== frame.value?.contentWindow) return;
+  if (!frame.value?.contentWindow || event.source !== frame.value.contentWindow) return;
   if (props.hardened && isBeautifierCageInnerReady(event.data, bridgeId.value)) {
     // 美化帧自己的 `ready` 通常先到；牢笼的 inner-ready 只是兜底，已就绪就不重复补发。
     if (!innerReady) onFrameReady();
@@ -151,13 +307,87 @@ function onMessage(event: MessageEvent): void {
     return;
   }
 
+  const card = props.workshop;
+  if (card && innerReady) {
+    if (event.data.type === 'workshop-decode' && event.data.imageIndex !== undefined) {
+      const url = card.imageUrls?.[event.data.imageIndex];
+      if (url) imageSession?.decode(url);
+      return;
+    }
+    if (
+      event.data.type === 'workshop-prompt' &&
+      props.messageId &&
+      event.data.key &&
+      event.data.text !== undefined &&
+      event.data.depth !== undefined
+    ) {
+      card.prompt?.(
+        promptOwner,
+        props.messageId,
+        event.data.key,
+        event.data.text,
+        event.data.depth,
+      );
+      return;
+    }
+    if (
+      event.data.type === 'workshop-write' &&
+      card.commit &&
+      event.data.before &&
+      event.data.after
+    ) {
+      void writeVariables(card, event.data.before, event.data.after, event.data.text);
+      return;
+    }
+    if (
+      event.data.type === 'write-denied' &&
+      document.activeElement === frame.value &&
+      !saving.value
+    ) {
+      if (event.data.reason === 'permission') card.requestWrite?.();
+      notify(
+        event.data.reason === 'permission'
+          ? '请先在工坊内容中允许申请保存'
+          : '工坊变量无效，未保存',
+        'error',
+      );
+      resetDocument();
+      return;
+    }
+    if (event.data.type === 'configure' && document.activeElement === frame.value) {
+      card.configure?.();
+    }
+    if (event.data.type === 'draft' && event.data.text) {
+      const added =
+        !saving.value && document.activeElement === frame.value && card.draft?.(event.data.text);
+      if (card.page?.kind === 'entry' && card.page.pattern === creationPagePattern) {
+        postToFrame({
+          source: BEAUTIFIER_FRAME_MESSAGE_SOURCE,
+          bridgeId: bridgeId.value,
+          type: 'workshop-draft',
+          added: !!added,
+        });
+      }
+      return;
+    }
+    if (event.data.type === 'dialog' && interactive.value && dialog.value !== event.data.open) {
+      if (event.data.open && document.activeElement !== frame.value) return;
+      dialog.value = !!event.data.open;
+      if (!dialog.value) void nextTick(() => frame.value?.scrollIntoView?.({ block: 'nearest' }));
+    }
+  }
+
   if (event.data.type === 'storage-mutate' && event.data.mutations) {
     void commitStorage(event.data.mutations);
     return;
   }
 
   if (event.data.type === 'height' && Number.isFinite(event.data.height)) {
-    const nextHeight = Math.min(6000, Math.max(minimumHeight.value, Math.ceil(event.data.height!)));
+    if (dialog.value) return;
+    // 完整文档的预估高度只用于首帧，收起的卡片应当可以恢复自身高度。
+    const measured = Math.ceil(event.data.height!);
+    const minimum = props.workshop && measured > 0 ? 1 : minimumHeight.value;
+    const nextHeight = Math.min(6000, Math.max(minimum, measured));
     if (nextHeight === height.value) return;
     height.value = nextHeight;
     emit('resize', nextHeight);
@@ -165,6 +395,7 @@ function onMessage(event: MessageEvent): void {
   }
 
   if (event.data.type === 'contextmenu') {
+    if (props.workshop && !props.forwardContextMenu) return;
     const el = frame.value;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -179,15 +410,33 @@ function onMessage(event: MessageEvent): void {
   }
 }
 
+function resetDocument() {
+  imageSession?.stop();
+  imageSession = undefined;
+  clearWorkshopPrompts(promptOwner);
+  saving.value = false;
+  if (storageSession) storageEntries.value = storageSession.snapshot();
+  innerReady = false;
+  dialog.value = false;
+  initialStat.value = props.workshop?.stat?.();
+  initialVariables.value = props.workshop?.variables?.();
+  bridgeId.value = createBeautifierBridgeId();
+  height.value = Math.max(64, minimumHeight.value);
+  nextTick(sendTheme);
+}
 watch(
-  () => [props.markup, props.forwardContextMenu, props.hardened] as const,
-  () => {
-    if (storageSession) storageEntries.value = storageSession.snapshot();
-    innerReady = false;
-    bridgeId.value = createBeautifierBridgeId();
-    height.value = Math.max(64, minimumHeight.value);
-    nextTick(sendTheme);
-  },
+  [
+    () => props.markup,
+    relayContextMenu,
+    () => props.hardened,
+    () => props.workshop,
+    () => props.messageId,
+    () => props.user,
+    messageIndex,
+    recordData,
+    matchData,
+  ],
+  resetDocument,
 );
 
 // 只同步静态卡片的宽度，避免帧回报高度再次触发测量。
@@ -241,6 +490,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  imageSession?.stop();
+  clearWorkshopPrompts(promptOwner);
   mounted = false;
   window.removeEventListener('message', onMessage);
   themeObserver?.disconnect();
@@ -262,7 +513,13 @@ onUnmounted(() => {
     credentialless
     referrerpolicy="no-referrer"
     loading="lazy"
-    :style="{ height: `${height}px` }"
+    :data-workshop-dialog="dialog || undefined"
+    :aria-busy="saving || undefined"
+    :inert="saving"
+    :style="{
+      height: dialog ? dialogHeight : `${height}px`,
+      colorScheme: workshop ? 'light' : undefined,
+    }"
     @load="sendTheme"
   />
 </template>
@@ -275,5 +532,8 @@ onUnmounted(() => {
   border: 0;
   overflow: hidden;
   background: transparent;
+}
+.beautifier-frame[data-workshop-dialog] {
+  scroll-margin-bottom: 48px;
 }
 </style>

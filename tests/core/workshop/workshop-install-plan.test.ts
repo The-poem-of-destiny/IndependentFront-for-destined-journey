@@ -440,10 +440,10 @@ describe('planInstall —— droppedNotes 汇总', () => {
   });
 
   it('正则侧的丢弃项汇总进来，且保留 kind', () => {
-    const plan = planInstall(input([source('a')], [rx({ promptOnly: true })]), FRESH);
+    const plan = planInstall(input([source('a')], [rx({ placement: [3] })]), FRESH);
     expect(plan.rules).toHaveLength(0);
     expect(plan.droppedNotes.map((n) => n.kind)).toEqual(['dropped']);
-    expect(noteText(plan)).toContain('promptOnly');
+    expect(noteText(plan)).toContain('placement=[3]');
   });
 
   it('正则侧的 iframe 降级不被算成丢弃', () => {

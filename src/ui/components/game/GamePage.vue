@@ -34,6 +34,8 @@ import MiniPlayer from './MiniPlayer.vue';
 import { LOCAL_COMBAT_ENABLED } from '@engine/turn/actions/combat';
 import CombatPanel from './combat/CombatPanel.vue';
 import GameMenu from './GameMenu.vue';
+import WorkshopCardAccess from '../workshop/WorkshopCardAccess.vue';
+import { provideWorkshopCards } from '../../lib/workshop-cards';
 import PlaytestFeedbackModal from './PlaytestFeedbackModal.vue';
 import PlaytestSurveyModal from '../shared/PlaytestSurveyModal.vue';
 import type { PlaytestExcerpt, PlaytestReportCategory } from '@engine/types/types-playtest';
@@ -71,6 +73,7 @@ watch(
   { flush: 'post' },
 );
 const { floor, scene, music: showMiniPlayer } = useFloorSurface(session);
+const workshopCards = provideWorkshopCards(floor, () => !!turn.gift);
 const { wanxiang, atlas } = useWanxiang(scene, floor);
 const menuOpen = ref(false);
 const surveyOpen = ref(false);
@@ -347,6 +350,7 @@ function onModalOpenChange(open: boolean) {
     </template>
 
     <MiniPlayer :open="showMiniPlayer" @close="showMiniPlayer = false" />
+    <WorkshopCardAccess v-if="workshopCards.editing.value !== undefined" />
     <GameMenu
       :open="menuOpen"
       turn

@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   compileBeautifierSegments,
+  consumedBeautifierSource,
   serializeBeautifierSegments,
   type BeautifierMatchSegment,
 } from '../../../src/core/story/beautifier';
@@ -29,6 +30,100 @@ function matches(segments: ReturnType<typeof compileBeautifierSegments>): Beauti
 }
 
 describe('compileBeautifierSegments', () => {
+  it('固定占位符的工坊附加卡和主卡各用自己的片段，安装先后不改变前后位置', () => {
+    const slot = '<PanelSlot/>';
+    const rule = (name: string, replacement: string, order: number) =>
+      activeRule({ id: 'workshop-rule:' + name, pattern: slot, replacement, order });
+    const main = rule('主', '<main>正文</main>', 1);
+    const left = rule('前', '<div>前</div>' + slot, 2);
+    const right = rule('后', slot + '\n<section>后</section>', 0);
+    for (const order of [0, 3]) {
+      const found = matches(
+        compileBeautifierSegments(slot + '间隔' + slot, 'maintext', [
+          main,
+          left,
+          { ...right, order },
+        ]),
+      );
+      expect(found.map((m) => [m.ruleId, m.occurrence, m.replacement])).toEqual(
+        [0, 1].flatMap((index) => [
+          [left.id, index, '<div>前</div>'],
+          [main.id, index, '<main>正文</main>'],
+          [right.id, index, '<section>后</section>'],
+        ]),
+      );
+      expect(found.every((m) => m.source === slot && !m.captures.length)).toBe(true);
+      expect(found.map(consumedBeautifierSource)).toEqual(['', '', slot, '', '', slot]);
+    }
+    expect(right.replacement).toBe(slot + '\n<section>后</section>');
+  });
+
+  it('附加卡服从深度与开关，不合并竞争替换或重扫前一条生成的内容', () => {
+    const slot = '<Hook/>';
+    const main = activeRule({ id: 'workshop-rule:a', pattern: slot, replacement: '<b>正文</b>' });
+    const add = activeRule({
+      id: 'workshop-rule:b',
+      pattern: slot,
+      order: 1,
+      replacement: '$&<div>附加</div>',
+      maxDepth: 0,
+    });
+    const ids = (rules: BeautifierRule[], depth = 0) =>
+      matches(compileBeautifierSegments(slot, 'maintext', rules, { depth })).map((m) => m.ruleId);
+    expect(ids([main, add])).toEqual([main.id, add.id]);
+    expect(ids([main, add], 1)).toEqual([main.id]);
+    expect(ids([main, { ...add, enabled: false }])).toEqual([main.id]);
+    expect(ids([main, { ...add, replacement: '另一套正文' }])).toEqual([main.id]);
+    expect(ids([main, { ...add, id: '普通规则' }])).toEqual([main.id]);
+    expect(ids([main, { ...add, pattern: '正文' }])).toEqual([main.id]);
+    expect(ids([main, { ...add, replacement: '<code>' + slot + '</code>' }])).toEqual([main.id]);
+  });
+
+  it('独立挂件只跟随首个精确标记，普通模板按原标志竞争和重复', () => {
+    const pattern = '<Panel/>';
+    const panel = activeRule({ id: 'workshop-rule:主', pattern, flags: 'gi', order: 1 });
+    const addon = { ...panel, id: 'workshop-rule:附加', replacement: '$&<b>附加</b>' };
+    const rival = { ...panel, id: 'workshop-rule:竞争', flags: 'g', order: 2 };
+    const widget = activeRule({
+      id: 'workshop-rule:独立',
+      pattern,
+      flags: '',
+      workshopSlot: 'append',
+      maxDepth: 1,
+    });
+    const ids = (rules: BeautifierRule[], depth = 0) =>
+      matches(
+        compileBeautifierSegments('<panel/>' + pattern + pattern, 'maintext', rules, { depth }),
+      ).map((s) => s.ruleId);
+    const pair = [panel.id, addon.id];
+    const raw = '<panel/>' + pattern + pattern;
+    const parts = compileBeautifierSegments(raw, 'maintext', [widget, panel, addon, rival]);
+    expect(parts.map(consumedBeautifierSource).join('')).toBe(raw);
+    expect(ids([widget, panel, addon, rival])).toEqual([...pair, ...pair, widget.id, ...pair]);
+    expect(ids([widget, panel, addon, rival], 2)).toEqual([...pair, ...pair, ...pair]);
+    expect(ids([{ ...widget, enabled: false }, panel])).toEqual([panel.id, panel.id, panel.id]);
+    expect(ids([widget, { ...panel, flags: 'i' }, rival])).toEqual([
+      panel.id,
+      rival.id,
+      widget.id,
+      rival.id,
+    ]);
+    expect(ids([widget, { ...panel, flags: 'y' }])).toEqual([widget.id]);
+  });
+
+  it('保护标记时，具名注释只能整段匹配，内部文字不会被前序规则拆走', () => {
+    const rules = [
+      activeRule({ id: 'word', pattern: 'ACTION_SLOT', order: 0 }),
+      activeRule({ id: 'hook', pattern: '<!--ACTION_SLOT-->', order: 1 }),
+    ];
+    const result = matches(
+      compileBeautifierSegments('<!--ACTION_SLOT--> ACTION_SLOT', 'maintext', rules, {
+        protectTags: true,
+      }),
+    );
+    expect(result.map((match) => match.ruleId)).toEqual(['hook', 'word']);
+  });
+
   it('retains duplicate rich matches as distinct stable occurrences', () => {
     const segments = compileBeautifierSegments(
       'before <card>A</card> middle <card>A</card> after',
@@ -82,6 +177,28 @@ describe('compileBeautifierSegments', () => {
 
     expect(match.captures).toEqual(['<img src=x onerror=alert(1)>']);
     expect(match.replacement).toBe('<div><img src=x onerror=alert(1)></div>');
+  });
+
+  it('只转义获准交互规则的所有替换来源，保留作者模板、原文和原始捕获', () => {
+    const text = '<前>[<b title="&">]<后>';
+    const rules = [
+      activeRule({
+        pattern: '\\[(?<value>.+)\\]',
+        replacement: "<em>$1|$<value>|$&|$`|$'|$$</em>",
+      }),
+    ];
+    const [match] = matches(
+      compileBeautifierSegments(text, 'maintext', rules, { escapeCaptures: new Set(['rule']) }),
+    );
+    const value = '&lt;b title=&quot;&amp;&quot;&gt;';
+    expect(match.replacement).toBe(`<em>${value}|${value}|[${value}]|&lt;前&gt;|&lt;后&gt;|$</em>`);
+    expect(match.captures).toEqual(['<b title="&">']);
+    expect(match.source).toBe('[<b title="&">]');
+    expect(
+      matches(
+        compileBeautifierSegments(text, 'maintext', rules, { escapeCaptures: new Set(['other']) }),
+      )[0].replacement,
+    ).toContain('<em><b title="&">');
   });
 
   it('supports double-digit and special JavaScript replacement tokens', () => {

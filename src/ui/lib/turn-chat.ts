@@ -2,15 +2,18 @@ import type { TurnVisualProfile } from '@engine/turn/visual-profile';
 import type { TurnView } from '@engine/turn/session';
 import type { FloorNotice } from '@engine/turn/floor-notices';
 import { row } from '@engine/turn/actions/shared';
-import type { ChatMessage } from '@engine/types/types';
+import type { BeautifierRule, ChatMessage } from '@engine/types/types';
 import { extractStoryBeats } from '@engine/story/story-beats';
 import { extractStoryBackgrounds, type StoryBackground } from '@engine/story/story-backgrounds';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import { turnNarrativeMarkup, turnNarrativeText } from './turn-narrative';
+import { floorDisplayProjector, type StoryEnvelope } from './floor-display';
 
 /** 原卡输入由会话持有，赠礼、重编、失败草稿等场景都不能由输入栏自行清空。 */
 export interface TurnChatBinding {
   history: TurnView['history'];
+  /** 工坊卡片写入产生的本地回执不取代玩家正在阅读的正文。 */
+  keepReadingStory?: boolean;
   hasChildren?: boolean;
   input: string;
   blocked: boolean;
@@ -27,8 +30,10 @@ export interface TurnChatBinding {
 }
 
 type ChatLine = ChatMessage & {
+  localAction?: boolean;
   backgrounds?: readonly StoryBackground[];
   floor?: {
+    envelope?: StoryEnvelope;
     label: string;
     location: string;
     summary: string;
@@ -105,29 +110,33 @@ export function turnChatMessages(
   filter: (text?: string) => string,
   rewrites?: Record<string, string>,
   pluginNotices?: unknown,
+  rules?: readonly BeautifierRule[],
 ): ChatLine[] {
   const lines: ChatLine[] = [];
   const plugins = pluginMessages(pluginNotices, filter);
-  history.forEach(({ id, kind, data, presentation }, turn) => {
+  const project = floorDisplayProjector(rules);
+  // 本地操作有气泡但不占对话深度。与聊天窗口、生成历史和可编辑的当前正文保持一致。
+  let depth = 0;
+  for (let turn = history.length - 1; turn >= 0; turn--) {
+    const { id, kind, data, presentation } = history[turn];
     const input = filter(data.input);
     const timestamp = presentation?.createdAt ?? 0;
-    if (input) {
-      lines.push({ id: 'input:' + id, role: 'user', content: input, timestamp, turn });
-    }
     const rewritten = rewrites?.[id];
     const hasRewrite = typeof rewritten === 'string' && !!rewritten.trim();
-    const { content, breaks, enters, backgrounds } = floorStory(
-      filter(hasRewrite ? rewritten : data.text),
-    );
+    const visible = filter(hasRewrite ? rewritten : data.text);
+    const display = kind === 'story' && !hasRewrite ? project?.(data, depth, visible) : undefined;
+    const { content, breaks, enters, backgrounds } = floorStory(display?.text ?? visible);
     lines.push({
       id,
       role: 'assistant',
+      ...(kind === 'local' ? { localAction: true } : {}),
       content,
       ...(backgrounds.length ? { backgrounds } : {}),
       timestamp,
       ...(kind === 'story' ? { storyTurnStatus: 'accepted', stage: { breaks, enters } } : {}),
       turn,
       floor: {
+        ...(display?.envelope ? { envelope: display.envelope } : {}),
         label: data.creation
           ? '角色创建'
           : turn === 0
@@ -150,6 +159,11 @@ export function turnChatMessages(
         changeCount: presentation?.changeCount,
       },
     });
-  });
-  return lines;
+    if (input) {
+      lines.push({ id: 'input:' + id, role: 'user', content: input, timestamp, turn });
+    }
+    if (kind !== 'local') depth++;
+    if (input) depth++;
+  }
+  return lines.reverse();
 }

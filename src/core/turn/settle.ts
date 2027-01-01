@@ -192,11 +192,11 @@ function thinkingExampleEnd(
 
 function parse(
   source: string,
-  mode: 'story' | 'preview' | 'discussion' = 'story',
+  mode: 'story' | 'preview' | 'discussion' | 'display' = 'story',
   requireBody = false,
   capture?: { tag: FloorMetadataTag; blocks: string[] },
 ) {
-  const partial = mode !== 'story';
+  const partial = mode === 'preview' || mode === 'discussion';
   const raw = stripUnopenedThinking(source);
   const operations: unknown[] = [];
   const warnings: string[] = [];
@@ -261,6 +261,13 @@ function parse(
       }
       if (end < 0) throw new Error('注释或代码示例未闭合');
       tokens.lastIndex = end + close.length;
+      // 仅显示投影可保留无正文的命名钩子。思考、示例和补丁内部由各自分支跳过。
+      if (
+        mode === 'display' &&
+        tag === '<!--' &&
+        /^\s*[a-z_][\w:.-]{0,127}\s*$/i.test(raw.slice(token.index + 4, end))
+      )
+        continue;
       if (
         updateStart < 0 &&
         (tag === '<!--' ||
@@ -388,8 +395,42 @@ function parse(
     choices,
     warnings,
     history: text,
-    text: (story?.[1] ?? plain.replace(/<StatusPlaceHolderImpl\s*\/>/gi, '')).trim(),
+    text: (
+      story?.[1] ??
+      (mode === 'display' ? plain : plain.replace(/<StatusPlaceHolderImpl\s*\/>/gi, ''))
+    ).trim(),
   };
+}
+
+// 只接受正文外独立存在的空标记，忽略摘要、选项和时间地点里的举例。
+function displayEdges(text: string) {
+  const outer = text
+    .replace(/<(tp|summary|options|action_options)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<\/?[a-z][\w-]{0,63}_(?:output|body|after_format)\s*>/gi, '');
+  const marker = /<!--\s*[a-z_][\w:.-]{0,127}\s*-->|<StatusPlaceHolderImpl\s*\/>/gi;
+  if (outer.replace(marker, '').trim()) return '';
+  return outer.match(marker)?.join('') ?? '';
+}
+
+/** 只为已接纳楼层找回原文实有的标记。解析失败或与楼层正文不一致时沿用已保存文字。 */
+export function floorDisplayMarkers(raw: string, expected: string) {
+  try {
+    const { history, text } = parse(raw, 'display');
+    const wrapper = /(<gametxt\s*>)[\s\S]*?(<\/gametxt\s*>)/i.exec(history);
+    const body = text.replace(/<!--\s*[a-z_][\w:.-]{0,127}\s*-->/gi, '');
+    const plain = wrapper ? body : body.replace(/<StatusPlaceHolderImpl\s*\/>/gi, '');
+    if (!expected || plain.trim() !== expected) return;
+    if (!wrapper) return { text };
+    return {
+      text:
+        displayEdges(history.slice(0, wrapper.index)) +
+        text +
+        displayEdges(history.slice(wrapper.index + wrapper[0].length)),
+      envelope: { open: wrapper[1], close: wrapper[2] },
+    };
+  } catch {
+    return;
+  }
 }
 
 /** 只消费本轮独立区块，跳过正文、思考、代码示例、其他元数据和补丁字符串。 */

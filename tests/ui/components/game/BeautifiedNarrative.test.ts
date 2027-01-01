@@ -9,10 +9,13 @@ import { useFxEnabled } from '../../../../src/ui/lib/fx-gate';
 import { buildNameIndex } from '../../../../src/ui/lib/narrative-names';
 import { ASSET_STUB } from './action-panel/fixtures';
 import { setBeautifierHardened } from '../../../../src/ui/lib/beautifier-hardening';
-import { floorProse, floorStory } from '@ui/lib/turn-chat';
+import { floorProse, floorStory, turnChatMessages, type TurnChatBinding } from '@ui/lib/turn-chat';
+import { computeConversationalDepths } from '@ui/lib/chat-depth';
 import { splitStageSections } from '@ui/lib/stage-playback';
 import { resolveStoryStage } from '@engine/story/story-beats';
 import { getBuiltinRules } from '@engine/story/beautifier';
+import * as floorUi from '@ui/lib/floor-ui';
+import * as workshop from '@ui/lib/workshop-cards';
 
 const state = vi.hoisted(() => ({
   enabled: true,
@@ -57,7 +60,16 @@ function mountNarrative(text: string, extra: Record<string, unknown> = {}) {
       stubs: {
         BeautifierFrame: {
           name: 'BeautifierFrame',
-          props: ['markup', 'ruleName', 'forwardContextMenu', 'scripts', 'hardened'],
+          props: [
+            'markup',
+            'ruleName',
+            'forwardContextMenu',
+            'scripts',
+            'hardened',
+            'workshop',
+            'messageId',
+            'match',
+          ],
           template:
             '<div class="frame-stub" :data-rule="ruleName" :data-scripts="scripts">{{ markup }}</div>',
         },
@@ -215,6 +227,302 @@ describe('BeautifiedNarrative', () => {
     const wrapper = mountNarrative(story.content, { floor: true });
     expect(wrapper.find('.frame-stub').exists()).toBe(false);
     expect(wrapper.text()).toBe('技能描述');
+  });
+
+  it('保留带前后缀、分支和回引的标签名，孤立词语不能截断属性', () => {
+    state.rules = [
+      rule({ id: 'word', order: 0, pattern: '冬日', replacement: '误命中' }),
+      rule({
+        pattern: '<sig-(rune|charm)\\b([^>]*)>([\\s\\S]*?)<\\/sig-\\1>',
+        replacement: '<b>$1·$3</b>',
+      }),
+      rule({
+        id: 'suffix',
+        pattern: '<(?:left|right)_part>(.+?)<\\/(?:left|right)_part>',
+        replacement: '<i>$1</i>',
+      }),
+    ];
+    const story = floorStory(
+      '页首<beat/><sig-rune name="冬日">甲<think>隐藏</think></sig-rune>' +
+        '<sig-charm>乙</sig-charm><right_part>丙</right_part><sig-extra>尾声</sig-extra>',
+    );
+    expect(floorProse(story.content)).toBe('页首\n\n甲乙丙尾声');
+    for (const text of [story.content, story.content.slice(story.breaks[0])]) {
+      const wrapper = mountNarrative(text, { floor: true, messageId: 'accepted' });
+      const frames = wrapper.findAllComponents({ name: 'BeautifierFrame' });
+      expect(frames.map((frame) => frame.props('markup'))).toEqual([
+        '<b>rune·甲</b>',
+        '<b>charm·乙</b>',
+        '<i>丙</i>',
+      ]);
+      expect(frames.every((frame) => frame.props('messageId') === 'accepted')).toBe(true);
+      expect(frames[0].props('match')).toMatchObject({ captures: ['rune', ' name="冬日"', '甲'] });
+      expect(wrapper.text()).toContain('尾声');
+      expect(wrapper.text()).not.toMatch(/隐藏|sig-|冬日/);
+    }
+  });
+
+  it('定稿中只让在当前深度生效的规则认领自闭合标记、具名注释和真实的文档尾段', () => {
+    state.rules = [
+      rule({
+        id: 'marker',
+        pattern: '<panel-slot\\s*\\/>',
+        replacement: '<b>入口</b>',
+        maxDepth: 1,
+      }),
+      rule({ id: 'hook', pattern: '<!--OPEN_PANEL-->', replacement: '<b>钩子</b>', maxDepth: 1 }),
+      rule({
+        id: 'footer',
+        pattern: 'tail<\\/script>(?=\\s*<\\/body>)',
+        replacement: '<b>页尾</b>',
+        maxDepth: 1,
+      }),
+    ];
+    const story = floorStory('甲<panel-slot /><!--OPEN_PANEL-->乙tail</script></body>');
+    expect(floorProse(story.content)).toBe('甲乙tail');
+    const mounted = mountNarrative(story.content, { floor: true, depth: 1 });
+    expect(mounted.findAll('.frame-stub').map((frame) => frame.text())).toEqual([
+      '<b>入口</b>',
+      '<b>钩子</b>',
+      '<b>页尾</b>',
+    ]);
+    expect(mounted.text()).not.toMatch(/panel-slot|OPEN_PANEL|script|body/);
+    for (const extra of [{ depth: 2 }, { streaming: true }, { rules: [] }]) {
+      const plain = mountNarrative(story.content, { floor: true, ...extra });
+      expect(plain.find('.frame-stub').exists()).toBe(false);
+      expect(plain.text()).toBe('甲乙tail');
+    }
+  });
+
+  it('正文外壳二次匹配不能把已展开的称呼交给未获读取权的交互卡片', () => {
+    const id = 'workshop-rule:book:body';
+    const reader = rule({
+      id,
+      pattern: '<gametxt>([\\s\\S]*?)<\\/gametxt>',
+      replacement: '<b>$1</b><script>go()</script>',
+    });
+    state.rules = [
+      rule({
+        id: 'workshop-rule:words:name',
+        pattern: '来客',
+        replacement: '{{user}}',
+        workshopStage: 'both',
+      }),
+      reader,
+    ];
+    const floor = vi.spyOn(floorUi, 'useFloorUI').mockReturnValue({
+      view: { history: [{ id: 'f' }] },
+    } as unknown as floorUi.FloorUI);
+    const card = { hashes: ['approved'] } as workshop.WorkshopCard;
+    const cards = vi.spyOn(workshop, 'useWorkshopCards').mockReturnValue({
+      workshopUser: () => '归客',
+      cards: { value: new Map([[id, card]]) },
+      interactive: { value: new Set([id]) },
+    } as unknown as ReturnType<typeof workshop.useWorkshopCards>);
+    const props = {
+      floor: true,
+      messageId: 'f',
+      envelope: { open: '<gametxt>', close: '</gametxt>', ruleIds: [id] },
+    };
+    try {
+      const denied = mountNarrative('来客到访', props);
+      expect(denied.find('.frame-stub').exists()).toBe(false);
+      expect(denied.text()).toContain('归客到访');
+      denied.unmount();
+      const ordinary = mountNarrative('普通正文', props);
+      expect(ordinary.get('.frame-stub').text()).toContain('普通正文');
+      ordinary.unmount();
+      card.stat = () => '{}';
+      const allowed = mountNarrative('来客到访', props);
+      expect(allowed.get('.frame-stub').text()).toContain('归客到访');
+      allowed.unmount();
+    } finally {
+      cards.mockRestore();
+      floor.mockRestore();
+    }
+  });
+
+  it('已接纳回复只将原有正文外壳投给剩余文字，分节、插画、原生卡片与已命中内容各自保留', () => {
+    const rules = [
+      rule({
+        id: 'workshop-rule:book:body',
+        pattern: '<gametxt>([\\s\\S]*?)<\\/gametxt>',
+        replacement: '<b>$1</b>',
+      }),
+      rule({
+        id: 'workshop-rule:book:slot',
+        pattern: '<StatusPlaceHolderImpl/>',
+        replacement: '<b>面板</b>',
+      }),
+      rule({ id: 'workshop-rule:book:hook', pattern: '<!--PANEL-->', replacement: '<b>入口</b>' }),
+      rule({ id: 'workshop-rule:book:word', pattern: '独立', replacement: '<em>原规则</em>' }),
+    ];
+    state.rules = rules;
+    const text =
+      '甲<beat/>乙<item_info>物品</item_info>丙<scene_image>不可见图意</scene_image>丁独立戊';
+    const raw =
+      '<think>私有</think><gametxt>' +
+      text +
+      '<!--PANEL--></gametxt>' +
+      '<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable><StatusPlaceHolderImpl/>';
+    const history: TurnChatBinding['history'] = [
+      {
+        id: 's',
+        saveId: 'save',
+        parentId: 'p',
+        kind: 'story',
+        data: { raw, text, input: '', contentId: 'sample' },
+      },
+    ];
+    const filter = (s?: string) => s ?? '';
+    const original = turnChatMessages(history, filter)[0];
+    const line = turnChatMessages(history, filter, undefined, undefined, rules)[0];
+    expect(original.content).not.toMatch(/gametxt|PANEL|StatusPlace/);
+    expect(line.stage?.breaks).toEqual(original.stage?.breaks);
+    expect(floorProse(line.content)).toEqual(floorProse(original.content));
+    expect(JSON.stringify(line)).not.toMatch(/私有|JSONPatch|UpdateVariable/);
+    const extra = {
+      floor: true,
+      messageId: line.id,
+      envelope: line.floor?.envelope,
+      imageMode: 'manual',
+    };
+    const mounted = mountNarrative(line.content, extra);
+    expect(mounted.get('.sheet').text()).toContain('物品');
+    expect(mounted.findAll('.scene-image-stub')).toHaveLength(1);
+    expect(mounted.findAll('.frame-stub').map((f) => f.text())).toEqual([
+      '<b>甲\n\n乙</b>',
+      '<b>丙</b>',
+      '<b>丁</b>',
+      '<em>原规则</em>',
+      '<b>戊</b>',
+      '<b>入口</b>',
+      '<b>面板</b>',
+    ]);
+    const first = mountNarrative(line.content.slice(0, line.stage?.breaks[0]).trim(), extra);
+    expect(first.get('.frame-stub').text()).toBe('<b>甲</b>');
+    state.rules = [rule({ ...rules[0], pattern: '<gametxt>不匹配</gametxt>' })];
+    const plain = mountNarrative('甲', extra);
+    expect(plain.find('.frame-stub').exists()).toBe(false);
+    expect(plain.text()).toBe('甲');
+  });
+
+  it('外壳只适用已启用且在深度内的工坊助手规则。过滤和改写均不能复现原文', () => {
+    const text = '原文';
+    const raw = '<gametxt>原文</gametxt><UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+    const history: TurnChatBinding['history'] = ['a', 'b'].map((id) => ({
+      id,
+      saveId: 'save',
+      parentId: 'p',
+      kind: 'story',
+      data: { raw, text, input: '输入', contentId: 'sample' },
+    }));
+    const filter = (s?: string) => s ?? '';
+    const active = rule({
+      id: 'workshop-rule:test:body',
+      pattern: '<gametxt>(.+)</gametxt>',
+      maxDepth: 1,
+    });
+    const project = (over: Partial<BeautifierRule> = {}) =>
+      turnChatMessages(history, filter, undefined, undefined, [{ ...active, ...over }]);
+    expect(project().map((row) => row.id)).toEqual(['input:a', 'a', 'input:b', 'b']);
+    expect(
+      project()
+        .filter((row) => row.floor?.envelope)
+        .map((row) => row.id),
+    ).toEqual(['b']);
+    for (const over of [
+      { id: 'custom' },
+      { enabled: false },
+      { workshopTarget: 'user' },
+      { workshopTarget: 'prompt' },
+    ] as const) {
+      expect(project(over).some((row) => row.floor?.envelope)).toBe(false);
+    }
+    const rewritten = turnChatMessages(history, filter, { b: '改写' }, undefined, [active]);
+    expect(rewritten[rewritten.length - 1]?.floor?.envelope).toBeUndefined();
+    const filtered = turnChatMessages(
+      history,
+      (s) => (s === '原文' ? '已过滤' : (s ?? '')),
+      undefined,
+      undefined,
+      [active],
+    );
+    expect(JSON.stringify(filtered)).not.toContain('原文');
+    history[1].data.raw = '原文<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+    expect(project().some((line) => line.floor?.envelope)).toBe(false);
+  });
+
+  it('保存和背包操作的本地记录不挤走仅在最新正文启用的工坊卡片', () => {
+    const story = {
+      text: '原文',
+      raw: '<gametxt>原文</gametxt><UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>',
+      input: '出发',
+      contentId: 'test',
+    };
+    const local = { text: '保存', raw: '', input: '', contentId: 'test' };
+    const history: TurnChatBinding['history'] = [
+      { id: 'a', saveId: 's', parentId: 'p', kind: 'story', data: story },
+      { id: 'b', saveId: 's', parentId: 'a', kind: 'local', data: local },
+      { id: 'c', saveId: 's', parentId: 'b', kind: 'local', data: local },
+    ];
+    const current = rule({
+      id: 'workshop-rule:test:body',
+      pattern: '<gametxt>(.+)</gametxt>',
+      maxDepth: 0,
+    });
+    const project = () =>
+      turnChatMessages(history, (s) => s ?? '', undefined, undefined, [current]);
+    expect(
+      project()
+        .filter((m) => m.floor?.envelope)
+        .map((m) => m.id),
+    ).toEqual(['a']);
+    expect(Object.fromEntries(computeConversationalDepths(project()))).toEqual({
+      'input:a': 1,
+      a: 0,
+    });
+    history.push({ id: 'd', saveId: 's', parentId: 'c', kind: 'story', data: story });
+    expect(
+      project()
+        .filter((m) => m.floor?.envelope)
+        .map((m) => m.id),
+    ).toEqual(['d']);
+    expect(computeConversationalDepths(project()).get('a')).toBe(2);
+  });
+
+  it('具名分支和允许空白的钩子使用完整标记，未声明的钩子不进入通配规则', () => {
+    state.rules = [
+      rule({
+        pattern: '<(?<slot>north|south)_gate\\s*\\/>\\s*<!--\\s*OPEN_PANEL\\s*-->',
+        replacement: '<i>$<slot></i>',
+      }),
+      rule({ id: 'fallback', order: 2, pattern: '<!--.*?-->', replacement: '<b>误命中</b>' }),
+    ];
+    const source = '<south_gate /> <!-- OPEN_PANEL --><!--UNCLAIMED-->';
+    const wrapper = mountNarrative(floorStory(source).content, { floor: true });
+    expect(wrapper.findAll('.frame-stub').map((frame) => frame.text())).toEqual(['<i>south</i>']);
+  });
+
+  it('保留钩子时，脚本正文、普通注释、原生卡片、思考和插画内容不参加匹配', () => {
+    state.rules = [
+      rule({
+        id: 'private',
+        pattern: '隐藏|<!--OPEN_PANEL-->|<panel-slot\\/>|tail<\\/script>',
+        replacement: '泄露',
+      }),
+      rule({ id: 'visible', pattern: '(可见)', replacement: '<b>$1</b>' }),
+    ];
+    const raw = [
+      '可见<!-- 隐藏 -->',
+      '<think>隐藏<panel-slot/></think><script>隐藏tail</script></body>',
+      '<style>隐藏</style><scene_info>桥<!--OPEN_PANEL--><panel-slot/></scene_info>',
+      '<scene_image>隐藏<panel-slot/></scene_image>',
+    ].join('');
+    const wrapper = mountNarrative(floorStory(raw).content, { floor: true });
+    expect(wrapper.findAll('.frame-stub').map((frame) => frame.text())).toEqual(['<b>可见</b>']);
+    expect(wrapper.get('.sheet').text()).toContain('桥');
+    expect(wrapper.text()).not.toMatch(/泄露|隐藏|panel-slot|OPEN_PANEL/);
   });
 
   it('流式、美化关闭和规则不匹配时不泄漏标签，不把转义文字重新解释为标记', () => {

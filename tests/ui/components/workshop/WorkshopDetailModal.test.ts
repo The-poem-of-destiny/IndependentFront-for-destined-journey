@@ -197,10 +197,8 @@ describe('WorkshopDetailModal 装前检视', () => {
     wrapper.unmount();
   });
 
-  it('★ promptOnly 的正则装前就标「不会生效」，并计入顶部提要', async () => {
-    // promptOnly 在 mapWorkshopRegexes 里是整条跳过 —— 装完一条规则都不会有。
-    // 与其装完在已装列表里说「1 项未导入」，不如装之前就在这一条上说清楚。
-    fetchMock.mockResolvedValue(detail([entry()], [regex({ promptOnly: true })]));
+  it('不支持的消息位置在装前标「不会生效」，并计入顶部提要', async () => {
+    fetchMock.mockResolvedValue(detail([entry()], [regex({ placement: [3] })]));
     const wrapper = await open();
     expect(document.body.querySelector('.wk-predrop')?.textContent).toContain('1');
     expect(document.body.querySelector('.flag-drop')?.textContent).toContain('不会生效');
@@ -208,9 +206,35 @@ describe('WorkshopDetailModal 装前检视', () => {
   });
 
   it('正常正则不带「不会生效」，也不出顶部提要', async () => {
+    fetchMock.mockResolvedValue(detail([entry()], [regex(), regex({ promptOnly: true })]));
     const wrapper = await open();
     expect(document.body.querySelector('.wk-predrop')).toBeNull();
     expect(document.body.querySelector('.flag-drop')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it('区分原文、显示、发送和双勾规则，作用阶段与消息方向独立', async () => {
+    fetchMock.mockResolvedValue(
+      detail(
+        [],
+        [
+          regex({ placement: [1, 2] }),
+          regex({ markdownOnly: true, placement: [1] }),
+          regex({ promptOnly: true }),
+          regex({ markdownOnly: true, promptOnly: true, placement: [1, 2] }),
+        ],
+      ),
+    );
+    const wrapper = await open();
+    const usage = [...document.body.querySelectorAll('.wk-flag')].map((x) => x.textContent);
+    expect(usage).toEqual(
+      expect.arrayContaining([
+        '处理原文 · 玩家和助手',
+        '显示 · 玩家',
+        '发给模型 · 助手',
+        '显示与发送 · 玩家和助手',
+      ]),
+    );
     wrapper.unmount();
   });
 

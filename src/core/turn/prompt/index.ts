@@ -1,4 +1,7 @@
 import type { FloorData } from '../floor-store';
+import type { BeautifierRule } from '../../types/types';
+import { workshopPromptRole } from '../../workshop/workshop-regex-map';
+import { replaceWorkshopText } from '../../workshop/workshop-replacement';
 import type { JournalProjection } from '../preset-journal';
 import type { ReplayRules } from '../replay';
 import type { OutputTool } from '../transport';
@@ -39,6 +42,10 @@ import { floorTime } from '../floor-context';
 import { rulePrompts } from '../rule-prompts';
 
 export type TurnSupplements = {
+  /** 仅本轮已启用的原文和提示词正则。显示专用模板不流入提示词。 */
+  workshopPromptRules?: readonly BeautifierRule[];
+  /** 已授权帧的临时背景。与预设指令、历史和本轮玩家输入各自独立。 */
+  workshopPrompts?: readonly { source: string; text: string; depth: number }[];
   /** 建档时选作核心的工坊项目仍在本档启用时，使用已装版本的名称。 */
   workshopCoreName?: string;
   /** 从启用工坊角色条目静态提取的视觉配置，合并入本轮模板 locals 供首次登场渲染。 */
@@ -96,6 +103,87 @@ function historyMessages(
   }
   entries.push({ role: 'user', content: input, ids: ['input'] });
   return entries;
+}
+
+/** 只改本次请求里的消息副本。缓存复用清洗后的原文，深度、启用情况和规则顺序每次重算。 */
+function applyWorkshopPromptRules(
+  past: Piece[],
+  rules: TurnSupplements['workshopPromptRules'],
+  user: string,
+) {
+  if (!rules?.length) return;
+  const active = [];
+  // 两项都不勾的规则先处理原文，双勾规则与仅发送规则随后按作者顺序处理一次。
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    const placement = workshopPromptRole(rule);
+    if (!placement) continue;
+    try {
+      active.push({ rule, placement, pattern: new RegExp(rule.pattern, rule.flags) });
+    } catch {
+      // 旧备份可能包含安装后编辑坏的规则，单条失败不影响其他消息。
+      continue;
+    }
+  }
+  active.sort(
+    (a, b) =>
+      Number(b.rule.workshopStage === 'source') - Number(a.rule.workshopStage === 'source') ||
+      a.rule.order - b.rule.order,
+  );
+  // 先按原序列计深度。整个面板被隐藏后不向服务商发送空消息，也不让更早的消息顶替它的深度。
+  let depth = -1;
+  for (let index = past.length - 1; index >= 0; index--) {
+    const message = past[index];
+    const id = message.ids[0];
+    if (id !== 'input' && !id.startsWith('history.')) continue;
+    depth++;
+    let content = message.content;
+    for (const { rule, pattern, placement } of active) {
+      if (!content) break;
+      if (placement !== 'both' && placement !== message.role) continue;
+      if (depth < (rule.minDepth ?? 0) || depth > (rule.maxDepth ?? Infinity)) continue;
+      pattern.lastIndex = 0;
+      content = replaceWorkshopText(content, pattern, rule.replacement, user);
+    }
+    if (content === message.content) continue;
+    if (content.trim()) message.content = content;
+    else if (id === 'input') throw new Error('工坊提示词正则处理后，本轮玩家输入为空');
+    else past.splice(index, 1);
+  }
+}
+
+function workshopBackground(prompts: TurnSupplements['workshopPrompts']) {
+  return (prompts ?? []).flatMap(({ source, text, depth }, index) => {
+    const body = filterNsfwText(text);
+    if (!body.trim()) return [];
+    const data = { 来源: '工坊背景资料', 作品: filterNsfwText(source).slice(0, 128), 内容: body };
+    const piece: Piece = {
+      role: 'user',
+      content: JSON.stringify(data).replace(/</g, '\\u003c'),
+      ids: ['workshop.prompt.' + index],
+    };
+    return [{ depth, piece }];
+  });
+}
+
+/** 在模板和预设插件处理完后插入独立数据，不让脚本指定角色、覆盖输入或改动固定前缀。 */
+function insertWorkshopBackground(
+  pieces: Piece[],
+  background: ReturnType<typeof workshopBackground>,
+) {
+  if (!background.length) return;
+  const input = pieces.findIndex((p) => p.ids.includes('input'));
+  const positions = [input];
+  for (let index = input - 1; index >= 0; index--) {
+    if (pieces[index].ids.every((id) => id.startsWith('history.'))) positions.push(index);
+  }
+  // 本轮输入始终留在这些补充之后。没有更早的可见历史时停在最早的对话位置。
+  const insertions = background.map(({ depth, piece }) => ({
+    index: positions[Math.min(Math.max(depth - 1, 0), positions.length - 1)],
+    piece,
+  }));
+  for (const { index, piece } of insertions.reverse().sort((a, b) => b.index - a.index))
+    pieces.splice(index, 0, piece);
 }
 
 function project(source: string) {
@@ -360,6 +448,8 @@ export async function assemblePrompt(
     if (text === undefined) throw new Error('未能完成模板 ' + key);
     p.content = p.ids.includes('lore.' + card.projection) ? visibleStatus(text, options) : text;
   }
+  // 不改变世界书命中，也不把用户安装的替换串送入宏和模板执行。
+  applyWorkshopPromptRules(past, options.workshopPromptRules, card.user);
   const explicit = nsfwEnabled();
   if (!explicit) {
     for (const p of allPieces()) p.content = applyNsfwMode(p.content, false);
@@ -412,7 +502,10 @@ export async function assemblePrompt(
   const cost = (p: Piece) => estimateTokens(p.content) + 4;
   const context = options.context ?? card.context;
   const output = options.reserve ?? Number(card.sampling.maxTokens);
-  const limit = context - output;
+  const background = workshopBackground(options.workshopPrompts);
+  const backgroundCost = background.reduce((sum, item) => sum + cost(item.piece), 0);
+  const limit = context - output - backgroundCost;
+  if (backgroundCost && limit <= 0) throw new Error('工坊背景资料超过可用上下文预算');
   let originalTokens = 0;
   if (!card.plugin) {
     const fixedTokens = allPieces().reduce((n, p) => n + cost(p), 0);
@@ -456,11 +549,17 @@ export async function assemblePrompt(
     throw new Error('本轮输入位置不唯一');
   if (battle && pieces.filter((p) => p.ids.includes('battle')).length !== 1)
     throw new Error('战报未能完整加入请求，请检查预设或上下文长度');
+  insertWorkshopBackground(pieces, background);
   trace.sources = pieces.map((p) => ({ ids: p.ids, estimatedTokens: cost(p) }));
   const total = trace.sources.reduce((n, p) => n + p.estimatedTokens, 0);
-  if (!Number.isFinite(limit) || total > limit) throw new Error('组装后的消息超过上下文预算');
+  if (!Number.isFinite(limit) || total > context - output)
+    throw new Error('组装后的消息超过上下文预算');
   trace.estimatedTokens = total;
-  trace.budget = { context, output, omittedTokens: Math.max(0, originalTokens - total) };
+  trace.budget = {
+    context,
+    output,
+    omittedTokens: Math.max(0, originalTokens + backgroundCost - total),
+  };
   trace.reads = [...new Set(trace.reads)];
   trace.writes = [...new Set(trace.writes)];
   const messages = filterNsfwMessages(
