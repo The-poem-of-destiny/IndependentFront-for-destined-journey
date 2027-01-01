@@ -152,6 +152,24 @@ describe('原卡回合的请求、草稿与分支', () => {
     });
   });
 
+  it('工坊写入与普通表单使用同一编辑流程，来源不受显示名称影响', async () => {
+    await session.edit(
+      saveId,
+      initial,
+      '调整',
+      ({ meta }) => {
+        meta.example = 1;
+      },
+      undefined,
+      'workshop',
+    );
+    const workshop = await current();
+    expect(workshop.floor.data.runtime).toMatchObject({ kind: 'local', localAction: 'workshop' });
+    await session.edit(saveId, workshop.head, '工坊操作 · 测试', ({ meta }) => {
+      meta.example = 2;
+    });
+    expect((await current()).floor.data.runtime.localAction).toBe('edit');
+  });
   it('人物、扩展变量和剧情资料跟随分支，空操作、过期表单和格式错误不改变存档', async () => {
     expect(await session.edit(saveId, initial, '空编辑', () => {})).toBe(false);
     await session.edit(saveId, initial, '调整人物', ({ stat, meta }) => {

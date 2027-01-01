@@ -16,6 +16,13 @@ import { turnChatMessages, type TurnChatBinding } from '@ui/lib/turn-chat';
 import { workshopTemplate } from '@ui/lib/workshop-template';
 import { workshopDependencyUrls } from '@ui/lib/workshop-dependencies';
 import { combinePageRecords } from '@ui/lib/workshop-page-records';
+import { narrativeParts } from '@ui/lib/narrative-parts';
+import { novelLines } from '@ui/lib/novel-pages';
+import {
+  createStagePlayback,
+  deriveStagePlayback,
+  stepStagePlayback,
+} from '@ui/lib/stage-playback';
 
 const url = 'https://assets.example.org/v3/status/index.html';
 const source = (location: string) =>
@@ -41,7 +48,7 @@ function entry(name = '入口', location = url) {
     replacement: source(location),
   });
 }
-function layer(r: BeautifierRule, projectId = r.name): WorkshopLayer {
+function layer(r: BeautifierRule, projectId = r.name): WorkshopLayer & { rule: BeautifierRule } {
   const deps = workshopDependencyUrls(r.replacement);
   return {
     rule: r,
@@ -212,6 +219,108 @@ describe('旧页面的固定载入协议', () => {
     expect(split.hits(statusPageMarker, 1).map((x) => x.ruleId)).toEqual([ext.id]);
     e.card.hashes = [];
     expect(render([host, ext], [h, e]).hits(statusPageMarker, 1)).toHaveLength(0);
+  });
+  it.each(['', 'g', 'gi'])('直连状态页保留作者标志 %j，未授权联动与独立编辑各显示一次', (flags) => {
+    const host = rule('主页', { pattern: statusPageMarker, flags, replacement: source(url) });
+    const detached = rule('未联动');
+    const editor = rule('编辑');
+    const attached = rule('已联动');
+    const layers = [
+      layer(host),
+      { ...layer(detached), linked: false },
+      { ...layer(editor), independent: true },
+      layer(attached),
+    ];
+    for (const ordered of [layers, [...layers].reverse()]) {
+      const { cards, projected, hits } = render(
+        ordered.map((l) => l.rule),
+        ordered,
+      );
+      const extras = ordered
+        .filter((l) => l.rule === detached || l.rule === editor)
+        .map((l) => l.rule.id);
+      const expected = [host.id, ...extras];
+      expect(cards.get(host.id)?.hashes).toEqual([host.name, attached.name]);
+      expect(projected.find((r) => r.id === host.id)?.flags).toBe(flags);
+      expect(hits(statusPageMarker).map((m) => m.ruleId)).toEqual(expected);
+      expect(hits(statusPageMarker + statusPageMarker).map((m) => m.ruleId)).toEqual(
+        flags ? [...expected, host.id] : expected,
+      );
+      expect(hits(statusPageMarker, 3)).toEqual([]);
+      const story = {
+        id: 'a',
+        kind: 'story',
+        data: { text: '正文', raw: '<gametxt>正文</gametxt>' },
+      };
+      const current = () =>
+        currentWorkshopPage([story] as TurnChatBinding['history'], projected, cards, (s) => s);
+      expect(current()?.matches.map((m) => m.ruleId)).toEqual(expected);
+      story.data.raw +=
+        statusPageMarker + '<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+      expect(current()).toBeUndefined();
+      story.data.raw = story.data.raw.replace(statusPageMarker, statusPageMarker.toLowerCase());
+      const inline = hits(statusPageMarker.toLowerCase()).map((m) => m.ruleId);
+      expect(inline).toEqual(flags.includes('i') ? [host.id] : []);
+      expect([...inline, ...(current()?.matches.map((m) => m.ruleId) ?? [])]).toEqual(expected);
+    }
+  });
+  it('插画隔开的正文各自匹配主页，独立扩展只在本次渲染的首次命中出现', () => {
+    const host = rule('主页', { pattern: statusPageMarker, flags: 'g', replacement: source(url) });
+    const editor = rule('编辑');
+    const { projected } = render(
+      [editor, host],
+      [{ ...layer(editor), independent: true }, layer(host)],
+    );
+    const parts = () =>
+      narrativeParts({
+        text: statusPageMarker + '<scene_image>插画</scene_image>' + statusPageMarker,
+        floor: true,
+        streaming: false,
+        depth: 0,
+        rules: projected,
+      }).flatMap((p) =>
+        p.kind === 'prose' ? p.segments.flatMap((s) => (s.kind === 'match' ? [s.ruleId] : [])) : [],
+      );
+    expect(parts()).toEqual([host.id, editor.id, host.id]);
+    expect(parts()).toEqual([host.id, editor.id, host.id]);
+  });
+  it('视觉小说按整条消息去重独立入口，重新阅读和后续消息仍可各显示一次', () => {
+    const host = rule('主页', { pattern: statusPageMarker, flags: 'g', replacement: source(url) });
+    const editor = rule('编辑');
+    const { projected } = render(
+      [editor, host],
+      [{ ...layer(editor), independent: true }, layer(host)],
+    );
+    const first = statusPageMarker + '前'.repeat(30) + '\n\n';
+    const content = first + statusPageMarker;
+    const state = createStagePlayback({
+      content,
+      breaks: [first.length],
+      enters: [],
+      closed: true,
+    });
+    const view = deriveStagePlayback(stepStagePlayback(state, { type: 'advance' }));
+    expect(view.revealedCount).toBe(2);
+    const read = (id: string) =>
+      novelLines(
+        {
+          id,
+          saveId: 's',
+          content,
+          depth: 0,
+          view,
+          draft: false,
+          streaming: false,
+          handoff: false,
+        },
+        projected,
+        () => false,
+      ).flatMap(({ rich }) =>
+        rich?.kind === 'prose'
+          ? rich.segments.flatMap((s) => (s.kind === 'match' ? [s.ruleId] : []))
+          : [],
+      );
+    for (const id of ['m1', 'm1', 'm2']) expect(read(id)).toEqual([host.id, editor.id, host.id]);
   });
   it('合帧只能交付双方都允许的历史和主页自己的图片，不能叠加历史额度', () => {
     const h = layer(entry()),

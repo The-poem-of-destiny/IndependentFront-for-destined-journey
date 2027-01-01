@@ -16,6 +16,9 @@
 import { computed } from 'vue';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import { floorProse } from '../../lib/turn-chat';
+import { narrativeParts } from '../../lib/narrative-parts';
+import { useWorkshopCards } from '../../lib/workshop-cards';
+import type { BeautifierRule } from '@engine/types/types';
 import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import type { NameIndex } from '../../lib/narrative-names';
 import type { StoryEnvelope } from '../../lib/floor-display';
@@ -30,6 +33,8 @@ const props = withDefaults(
     content: string;
     floor?: boolean;
     envelope?: StoryEnvelope;
+    /** 只接收已入档正文按当前授权投影后的规则。 */
+    workshopRules?: BeautifierRule[];
     instant?: boolean;
     /** 本实例挂载前读者已看到的正文末尾偏移；起点在它之前的节静默显示 */
     settledEnd?: number;
@@ -56,6 +61,7 @@ const props = withDefaults(
     stillEntrances: () => new Set(),
     messageId: undefined,
     envelope: undefined,
+    workshopRules: undefined,
     turn: 0,
     depth: 0,
     forwardContextMenu: false,
@@ -80,6 +86,31 @@ function textOf(section: StageSection): string {
   if (props.view.visibleEnd >= section.end) return section.text;
   return props.content.slice(section.start, props.view.visibleEnd).replace(/\s+$/, '');
 }
+
+// 只预编译可能共享独立入口的可见节。其余正文仍由各节自行渲染。
+const cards = useWorkshopCards();
+const prepared = computed(() => {
+  const rules = props.workshopRules;
+  const widgets = rules?.filter((r) => r.workshopSlot === 'append');
+  if (!props.floor || !props.messageId || !widgets?.length) return;
+  const shownWidgets = new Set<string>();
+  return revealed.value.map((section) => {
+    const text = textOf(section);
+    if (!widgets.some((r) => text.includes(r.pattern))) return;
+    return narrativeParts(
+      {
+        text,
+        floor: true,
+        streaming: false,
+        depth: props.depth,
+        rules,
+        cards,
+        envelope: props.envelope,
+      },
+      shownWidgets,
+    );
+  });
+});
 
 const imageCounts = computed(() => {
   if (props.messageId === undefined) return new Map<number, number>();
@@ -153,6 +184,7 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
         class="stage-section"
         :floor="floor"
         :envelope="envelope"
+        :prepared-parts="prepared?.[section.index]"
         :text="textOf(section)"
         :depth="depth"
         :forward-context-menu="forwardContextMenu"

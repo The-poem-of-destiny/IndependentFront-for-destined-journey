@@ -10,6 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
+import { workshopRuleId } from '@engine/workshop/workshop-types';
+import type { BeautifierRule } from '@engine/types/types';
+import { statusPageMarker } from '@ui/lib/workshop-pages';
 import StagedNarrative from '../../../../src/ui/components/game/StagedNarrative.vue';
 import {
   createStagePlayback,
@@ -68,6 +71,52 @@ function mountStaged(advanced: boolean, messageId?: string) {
     global: { stubs: { SceneImageSegment: SceneImageStub } },
   });
 }
+
+describe('StagedNarrative 工坊入口', () => {
+  it('逐节推进只在首次命中挂载编辑入口，重新展开仍保留每节的主页', async () => {
+    const host: BeautifierRule = {
+      id: workshopRuleId('主页', 'panel'),
+      name: '主页',
+      enabled: true,
+      isBuiltin: false,
+      order: 1,
+      scope: 'maintext',
+      flags: 'g',
+      pattern: statusPageMarker,
+      replacement: '<b>主页</b>',
+    };
+    const editor: BeautifierRule = {
+      ...host,
+      id: workshopRuleId('编辑', 'panel'),
+      name: '编辑',
+      flags: '',
+      workshopSlot: 'append',
+      replacement: '<b>编辑</b>',
+    };
+    const first = statusPageMarker + '前'.repeat(30) + '\n\n';
+    const content = first + statusPageMarker;
+    const state = createStagePlayback({
+      content,
+      breaks: [first.length],
+      enters: [],
+      closed: true,
+    });
+    const view = deriveStagePlayback(state);
+    const advanced = deriveStagePlayback(stepStagePlayback(state, { type: 'advance' }));
+    const wrapper = mount(StagedNarrative, {
+      props: { floor: true, content, view, messageId: 'm1', workshopRules: [editor, host] },
+      global: { stubs: { BeautifierFrame: true } },
+    });
+    const frames = () =>
+      wrapper.findAllComponents({ name: 'BeautifierFrame' }).map((w) => w.props('ruleName'));
+    expect(frames()).toEqual(['主页', '编辑']);
+    await wrapper.setProps({ view: advanced });
+    expect(frames()).toEqual(['主页', '编辑', '主页']);
+    await wrapper.setProps({ view });
+    expect(frames()).toEqual(['主页', '编辑']);
+    wrapper.unmount();
+  });
+});
 
 describe('StagedNarrative 插画计数', () => {
   it('楼层分节配图不把核心标签属性带给侧链', () => {

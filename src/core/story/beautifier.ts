@@ -439,6 +439,8 @@ export interface BeautifierMatchSegment {
   occurrence: number;
   /** Raw full match and capture groups for structured renderers. */
   source: string;
+  /** 同次匹配可生成多张卡。每张保留原文，只在最后一张之后推进分节和换景位置。 */
+  sharesSourceWithNext?: true;
   captures: string[];
   /** 具名捕获只作为隔离帧的字符串数据，绝不拼接进可执行代码。 */
   groups?: Record<string, string | undefined>;
@@ -447,6 +449,51 @@ export interface BeautifierMatchSegment {
 }
 
 export type BeautifierSegment = BeautifierTextSegment | BeautifierMatchSegment;
+
+export function consumedBeautifierSource(segment: BeautifierSegment): string {
+  if (segment.kind === 'text') return segment.text;
+  return segment.sharesSourceWithNext ? '' : segment.source;
+}
+
+interface BeautifierLayout {
+  /** 当前投影位置 → 原文断点，按位置升序。分节按字符计数，换景忽略空白。 */
+  breaks: Map<number, number>;
+  start: number;
+  units: (text: string) => number;
+}
+
+/** 每轮纯文本替换只顺序走一遍断点。不拆开替换词，后续规则仍在替换后的正文上匹配。 */
+function textBreaks(layout: BeautifierLayout) {
+  const { units } = layout;
+  const pending = layout.breaks.entries();
+  const next = new Map<number, number>();
+  let point = pending.next();
+  let position = layout.start;
+  let shift = 0;
+  function keepThrough(end: number) {
+    while (!point.done && point.value[0] <= end) {
+      next.set(point.value[0] + shift, point.value[1]);
+      point = pending.next();
+    }
+  }
+  return {
+    keep(text: string) {
+      position += units(text);
+    },
+    replace(source: string, replacement: string) {
+      keepThrough(position);
+      const size = units(source);
+      position += size;
+      if (source === replacement) return;
+      while (!point.done && point.value[0] < position) point = pending.next();
+      shift += units(replacement) - size;
+    },
+    finish() {
+      keepThrough(Infinity);
+      layout.breaks = next;
+    },
+  };
+}
 
 export interface BeautifierCompileOptions {
   /** 姓名在使用时才查询，交互卡片的读取范围由当前授权决定。 */
@@ -696,10 +743,12 @@ function extractCardSegments(text: string, occurrences: Map<string, number>): Be
 
 /**
  * 工坊模板若在首尾原样保留同一个自闭合标记，表示在该位置追加或前置一张卡。
- * 仅合并相同字面模式和标志的匹配，每张卡仍独立展开、计数、授权，不重扫生成的 HTML。
+ * 作者规则仍按字面模式和标志分组。运行时独立挂件按标记跟随实际命中的组，
+ * 没有主卡命中时再单独匹配。每张卡独立展开、计数、授权，不重扫生成的 HTML。
  */
 function workshopSlotOutputs(rules: BeautifierRule[]) {
   const slots = new Map<string, BeautifierRule[]>();
+  const widgets = new Map<string, BeautifierRule[]>();
   for (const rule of rules) {
     if (
       rule.workshopStage === 'source' ||
@@ -707,23 +756,24 @@ function workshopSlotOutputs(rules: BeautifierRule[]) {
       !/^<[a-z][\w:-]{0,127}\s*\/>$/i.test(rule.pattern)
     )
       continue;
-    const key = rule.pattern + rule.flags;
-    const group = slots.get(key);
+    const standalone = rule.workshopSlot === 'append';
+    const groups = standalone ? widgets : slots;
+    const key = standalone ? rule.pattern : rule.pattern + rule.flags;
+    const group = groups.get(key);
     if (group) group.push(rule);
-    else slots.set(key, [rule]);
+    else groups.set(key, [rule]);
   }
   const outputs = new Map<BeautifierRule, BeautifierRule[]>();
+  for (const group of widgets.values()) {
+    for (const rule of group) outputs.set(rule, rule === group[0] ? group : []);
+  }
   for (const group of slots.values()) {
-    if (group.length < 2) continue;
+    const extra = widgets.get(group[0].pattern);
+    if (group.length < 2 && !extra) continue;
     const before: BeautifierRule[] = [];
     const after: BeautifierRule[] = [];
     let base: BeautifierRule | undefined;
     for (const rule of group) {
-      if (rule.workshopSlot === 'append') {
-        after.push(rule);
-        outputs.set(rule, []);
-        continue;
-      }
       const text = rule.replacement.trim();
       const prefix = text.startsWith(rule.pattern) ? rule.pattern : wholeMatchEdge(text, 'start');
       const suffix = text.endsWith(rule.pattern) ? rule.pattern : wholeMatchEdge(text, 'end');
@@ -737,10 +787,19 @@ function workshopSlotOutputs(rules: BeautifierRule[]) {
       }
       outputs.set(rule, []);
     }
+    if (extra) after.push(...extra);
     if (before.length || after.length)
       outputs.set(base ?? group[0], [...before, ...(base ? [base] : []), ...after]);
   }
   return outputs;
+}
+
+function plainWorkshopRule(rule: BeautifierRule) {
+  return (
+    rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX) &&
+    rule.workshopStage &&
+    isWorkshopText(rule.replacement)
+  );
 }
 
 function applyRule(
@@ -751,6 +810,7 @@ function applyRule(
   options: BeautifierCompileOptions,
   owners: ReadonlyMap<string, string>,
   literal: Set<BeautifierMatchSegment>,
+  layout?: BeautifierLayout,
 ): BeautifierSegment[] {
   const rule = outputs[0];
   const staticRule = outputs.length === 1 && owners.has(rule.id);
@@ -794,9 +854,14 @@ function applyRule(
     else bySegment.set(found.segmentIndex, [found]);
   }
 
+  const tracking =
+    layout?.breaks.size && outputs.some(plainWorkshopRule) ? textBreaks(layout) : undefined;
   const next: BeautifierSegment[] = [];
   input.forEach((segment, segmentIndex) => {
     if (segment.kind === 'match') {
+      tracking?.keep(
+        literal.has(segment) ? segment.replacement : consumedBeautifierSource(segment),
+      );
       next.push(segment);
       return;
     }
@@ -804,6 +869,7 @@ function applyRule(
     let index = 0;
     let cursor = 0;
     const appendUntil = (end: number) => {
+      tracking?.keep(segment.text.slice(cursor, end));
       while (index < children.length && children[index].end <= end) {
         const child = children[index++];
         if (child.start < cursor) continue;
@@ -816,10 +882,18 @@ function applyRule(
     for (const { localIndex, match, keepDelimiter, nested } of bySegment.get(segmentIndex) ?? []) {
       appendUntil(localIndex + (keepDelimiter ? 1 : 0));
       const captures = match.slice(1).map((capture) => String(capture ?? ''));
+      let previousCard: BeautifierMatchSegment | undefined;
+      let written = '';
       for (const rule of outputs) {
+        // 主卡的 g、i 不扩大挂件的范围。每个挂件只在首个完全相同的标记上出现。
+        if (
+          rule.workshopSlot === 'append' &&
+          (match[0] !== rule.pattern || occurrences.has(rule.id))
+        )
+          continue;
         const community = rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX);
         // 双通道词语与原文处理直接替换文本，后续规则仍能匹配。富模板继续走隔离帧。
-        const plain = community && rule.workshopStage && isWorkshopText(rule.replacement);
+        const plain = plainWorkshopRule(rule);
         const usesName = community && /(?<!\$)<user>|\{\{user\}\}/i.test(rule.replacement);
         const user = usesName ? options.workshopUser?.(rule.id) || '玩家' : '玩家';
         const template = community
@@ -832,6 +906,7 @@ function applyRule(
           localIndex,
           !plain && !!options.escapeCaptures?.has(rule.id),
         );
+        if (tracking && plain) written += replacement;
         if (plain && !usesName) {
           appendText(next, replacement);
           continue;
@@ -849,13 +924,19 @@ function applyRule(
         };
         // 带称呼的纯文本也先保留为不透明片段，以免后续脚本通过捕获读到玩家名。
         if (plain) literal.add(part);
+        else {
+          if (previousCard) previousCard.sharesSourceWithNext = true;
+          previousCard = part;
+        }
         next.push(part);
       }
+      if (tracking) tracking.replace(match[0], previousCard ? written + match[0] : written);
       cursor = localIndex + match[0].length;
     }
     appendUntil(segment.text.length);
   });
 
+  tracking?.finish();
   return next;
 }
 
@@ -869,6 +950,18 @@ export function compileBeautifierSegments(
   rules: BeautifierRule[],
   options: BeautifierCompileOptions = {},
 ): BeautifierSegment[] {
+  return compileBeautifierLayout(text, scope, rules, options).segments;
+}
+
+/** 需要分节或换景时同时返回投影后的断点，不改动调用方的原始断点。 */
+export function compileBeautifierLayout(
+  text: string,
+  scope: string,
+  rules: BeautifierRule[],
+  options: BeautifierCompileOptions,
+  sourceLayout?: BeautifierLayout,
+) {
+  const layout = sourceLayout && { ...sourceLayout };
   const occurrences = new Map<string, number>();
   let segments: BeautifierSegment[] = options.userInput
     ? [{ kind: 'text', text }]
@@ -885,6 +978,7 @@ export function compileBeautifierSegments(
     .sort(
       (left, right) =>
         Number(right.workshopStage === 'source') - Number(left.workshopStage === 'source') ||
+        Number(left.workshopSlot === 'append') - Number(right.workshopSlot === 'append') ||
         left.order - right.order,
     );
 
@@ -897,7 +991,7 @@ export function compileBeautifierSegments(
   }
   for (const rule of active) {
     const outputs = slots.get(rule) ?? [rule];
-    if (!outputs.length) continue;
+    if (!outputs.length || (rule.workshopSlot === 'append' && occurrences.has(rule.id))) continue;
     try {
       segments = applyRule(
         segments,
@@ -907,13 +1001,14 @@ export function compileBeautifierSegments(
         options,
         owners,
         literal,
+        layout,
       );
     } catch {
       // Invalid rules are inert and do not block the remaining pipeline.
     }
   }
 
-  if (!literal.size) return segments;
+  if (!literal.size) return { segments, breaks: layout?.breaks };
   const visible: BeautifierSegment[] = [];
   for (const part of segments) {
     if (part.kind === 'text') appendText(visible, part.text);
@@ -923,7 +1018,7 @@ export function compileBeautifierSegments(
       if (part.replacement && last?.kind === 'text') last.containsWorkshopName = true;
     } else visible.push(part);
   }
-  return visible;
+  return { segments: visible, breaks: layout?.breaks };
 }
 
 /** Serialize compiled segments to the legacy HTML string consumed by existing callers. */

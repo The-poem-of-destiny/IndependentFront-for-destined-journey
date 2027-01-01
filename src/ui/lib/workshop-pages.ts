@@ -9,6 +9,7 @@ import { isWorkshopLoadExtension } from '@engine/workshop/workshop-replacement';
 
 // 原卡把标记换为加载器，再对加载器做正则替换。这里只解析安装模板，绝不解释聊天中的加载器。
 export const statusPageMarker = '<StatusPlaceHolderImpl/>';
+const insensitiveStatusMarker = new RegExp(statusPageMarker, 'i');
 export const creationPagePattern = '<customized>\\s*([\\s\\S]*?)\\s*</customized>';
 const pages = [
   { name: 'status', pattern: statusPageMarker, maxDepth: 2 },
@@ -124,7 +125,7 @@ export function currentWorkshopPage(
   const { kind, data, id } = last;
   const opening = kind === 'opening' && data.creation && data.raw === CUSTOM_START_GREETING;
   if (!opening && (kind !== 'story' || !data.raw)) return;
-  const pages = rules.filter((rule) => {
+  let pages = rules.filter((rule) => {
     if (!rule.enabled || rule.workshopTarget === 'user' || rule.workshopTarget === 'prompt')
       return false;
     const card = cards.get(rule.id),
@@ -139,6 +140,9 @@ export function currentWorkshopPage(
   if (!opening) {
     const visible = floorDisplayProjector(pages)?.(data, 0, data.text)?.text ?? data.text;
     if (visible.includes(statusPageMarker)) return;
+    // 大小写变体只占用开启 i 的直连主页。精确匹配的独立挂件仍需补入口。
+    if (insensitiveStatusMarker.test(visible)) pages = pages.filter((r) => !r.flags.includes('i'));
+    if (!pages.length) return;
   }
   const text = opening ? CUSTOM_START_GREETING : statusPageMarker;
   const matches = compileBeautifierSegments(text, 'maintext', pages, {

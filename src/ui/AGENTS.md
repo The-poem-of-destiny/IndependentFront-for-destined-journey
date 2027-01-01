@@ -274,6 +274,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   ├── workshop-resource-runtime.ts ← 帧内仅读取获准的文件，不接受帧自选地址
 │   ├── workshop-card-runtime.ts     ← 隔离文档内的酒馆接口与状态副本，批量提交写入申请
 │   ├── workshop-card-variables.ts   ← 写入复核、合并确认和本地楼层，物品交由 workshop-card-inventory
+│   ├── workshop-card-projection.ts  ← 两种状态读取共用的可见字段过滤
+│   ├── workshop-card-preview.ts     ← 作品变量增删改、列表变化与新增物品的确认明细
 │   ├── workshop-prompts.ts          ← 按当前楼、作品、帧登记临时背景。请求副本和重抽需复核
 │   ├── workshop-pages.ts            ← 旧页面加载器、追加扩展和当前已接纳楼的独立入口
 │   ├── workshop-page-runtime.ts     ← 旧页面接口，配合 workshop-page-records / filter 读取获准的历史片段

@@ -2,8 +2,10 @@ import { z } from 'zod';
 import { ITEM_TYPES, RARITY_LEVELS } from '@engine/content/field-enums';
 import { deepEqualVars } from '@engine/ejs/ejs-vars-diff';
 import { discardPlan, unequipPlan } from '@engine/turn/actions/inventory';
-import { integer, row, safeKey, type Row } from '@engine/turn/actions/shared';
+import { integer, row, type Row } from '@engine/turn/actions/shared';
 import { applyPatches } from '@engine/turn/patch';
+import { workshopPreviewValue } from './workshop-card-preview';
+import { workshopKeyVisible } from './workshop-card-projection';
 
 // 新物品只能进入背包。省略数量的单件物品按一件处理，不接收位置、隐藏标记或其他私有字段。
 const newItem = z.strictObject({
@@ -22,13 +24,7 @@ function fields(value: unknown): Row {
 }
 
 function checkName(name: string, filter: (s: string) => string) {
-  if (
-    !safeKey(name) ||
-    name.trim() !== name ||
-    filter(name) !== name ||
-    /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name)
-  )
-    throw new Error('物品名称无法完整显示，已取消修改');
+  if (!workshopKeyVisible(name, filter)) throw new Error('物品名称无法完整显示，已取消修改');
 }
 
 function consume(hero: Row, name: string, quantity: number) {
@@ -90,7 +86,15 @@ export function workshopInventory(
           throw new Error('新增背包物品格式错误');
         added = true;
         actual[name] = item.data;
-        details.push(`新增「${name}」× ${item.data.数量}（${item.data.品质} · ${item.data.类型}）`);
+        const { 数量, 品质, 类型, ...extra } = item.data;
+        details.push(`新增「${name}」× ${数量}（${品质} · ${类型}）`);
+        if (Object.keys(extra.效果 ?? {}).some((key) => !workshopKeyVisible(key, filter)))
+          throw new Error('新增物品效果名称无法完整显示');
+        for (const [field, value] of Object.entries(extra)) {
+          const { text, masked } = workshopPreviewValue(value, filter);
+          if (masked) throw new Error('新增物品含有隐藏文字，无法完整确认');
+          details.push(`「${name}」${field}  ${text}`);
+        }
         continue;
       }
       const { 数量, ...item } = fields(prev[name]);

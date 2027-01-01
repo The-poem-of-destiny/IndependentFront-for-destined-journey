@@ -749,10 +749,12 @@ export class TurnSession {
     label: string,
     change: (draft: EditDraft) => void,
     editSeed = seed(),
+    source?: 'workshop',
   ) {
     const { floor } = await this.read(saveId, expected);
     const data = applyFloorEdit(this.rules, floor.data, label, change, editSeed);
     if (!data) return false;
+    if (source === 'workshop') data.runtime.localAction = source;
     data.runtime.createdAt = Date.now();
     // 表单仍在面板内，失败后由玩家直接重试，不把表单错误转换成生成草稿。
     await this.store.commit(saveId, expected, floor.id, crypto.randomUUID(), data, null);

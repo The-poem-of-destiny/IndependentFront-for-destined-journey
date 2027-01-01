@@ -1,9 +1,10 @@
 import { toRaw } from 'vue';
 import { deepEqualVars } from '@engine/ejs/ejs-vars-diff';
 import { applyFloorEdit } from '@engine/turn/actions';
-import { row, safeKey, type Row } from '@engine/turn/actions/shared';
+import { row, type Row } from '@engine/turn/actions/shared';
 import { changesBetween } from '@engine/turn/changes';
 import type { FloorUI } from './floor-ui';
+import { workshopKeyVisible } from './workshop-card-projection';
 
 type Filter = (text: string) => string;
 
@@ -17,14 +18,7 @@ function visible(value: unknown, filter: Filter) {
     throw new Error('不能编辑含隐藏文字的主角字段');
   if (!value || typeof value !== 'object') return;
   for (const [name, child] of Object.entries(value)) {
-    if (
-      !safeKey(name) ||
-      name.startsWith('$') ||
-      name.trim() !== name ||
-      filter(name) !== name ||
-      /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(name)
-    )
-      throw new Error('主角字段含有私有或无法完整显示的名称');
+    if (!workshopKeyVisible(name, filter)) throw new Error('主角字段含有私有或无法完整显示的名称');
     visible(child, filter);
   }
 }

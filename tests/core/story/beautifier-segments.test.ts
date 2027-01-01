@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   compileBeautifierSegments,
+  consumedBeautifierSource,
   serializeBeautifierSegments,
   type BeautifierMatchSegment,
 } from '../../../src/core/story/beautifier';
@@ -52,6 +53,7 @@ describe('compileBeautifierSegments', () => {
         ]),
       );
       expect(found.every((m) => m.source === slot && !m.captures.length)).toBe(true);
+      expect(found.map(consumedBeautifierSource)).toEqual(['', '', slot, '', '', slot]);
     }
     expect(right.replacement).toBe(slot + '\n<section>后</section>');
   });
@@ -75,6 +77,38 @@ describe('compileBeautifierSegments', () => {
     expect(ids([main, { ...add, id: '普通规则' }])).toEqual([main.id]);
     expect(ids([main, { ...add, pattern: '正文' }])).toEqual([main.id]);
     expect(ids([main, { ...add, replacement: '<code>' + slot + '</code>' }])).toEqual([main.id]);
+  });
+
+  it('独立挂件只跟随首个精确标记，普通模板按原标志竞争和重复', () => {
+    const pattern = '<Panel/>';
+    const panel = activeRule({ id: 'workshop-rule:主', pattern, flags: 'gi', order: 1 });
+    const addon = { ...panel, id: 'workshop-rule:附加', replacement: '$&<b>附加</b>' };
+    const rival = { ...panel, id: 'workshop-rule:竞争', flags: 'g', order: 2 };
+    const widget = activeRule({
+      id: 'workshop-rule:独立',
+      pattern,
+      flags: '',
+      workshopSlot: 'append',
+      maxDepth: 1,
+    });
+    const ids = (rules: BeautifierRule[], depth = 0) =>
+      matches(
+        compileBeautifierSegments('<panel/>' + pattern + pattern, 'maintext', rules, { depth }),
+      ).map((s) => s.ruleId);
+    const pair = [panel.id, addon.id];
+    const raw = '<panel/>' + pattern + pattern;
+    const parts = compileBeautifierSegments(raw, 'maintext', [widget, panel, addon, rival]);
+    expect(parts.map(consumedBeautifierSource).join('')).toBe(raw);
+    expect(ids([widget, panel, addon, rival])).toEqual([...pair, ...pair, widget.id, ...pair]);
+    expect(ids([widget, panel, addon, rival], 2)).toEqual([...pair, ...pair, ...pair]);
+    expect(ids([{ ...widget, enabled: false }, panel])).toEqual([panel.id, panel.id, panel.id]);
+    expect(ids([widget, { ...panel, flags: 'i' }, rival])).toEqual([
+      panel.id,
+      rival.id,
+      widget.id,
+      rival.id,
+    ]);
+    expect(ids([widget, { ...panel, flags: 'y' }])).toEqual([widget.id]);
   });
 
   it('保护标记时，具名注释只能整段匹配，内部文字不会被前序规则拆走', () => {

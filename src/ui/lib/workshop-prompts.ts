@@ -1,7 +1,7 @@
 import { workshopBookId } from '@engine/workshop/workshop-types';
 
 type Scope = { projectId: string; saveId: string; messageId: string };
-type Prompt = { text: string; depth: number; authorized: () => boolean };
+type Prompt = { text: string; depth: number; authorized: () => boolean; branch?: AbortSignal };
 type Registration = Scope & Prompt & { owner: symbol; key: string };
 type Owner = Scope & { entries: Map<string, Prompt> };
 
@@ -17,8 +17,9 @@ function validId(value: string) {
 }
 
 export function registerWorkshopPrompt(input: Registration): void {
-  if (!input || typeof input.owner !== 'symbol' || !input.authorized()) return;
-  const { owner, projectId, saveId, messageId, key, text, depth, authorized } = input;
+  if (!input || typeof input.owner !== 'symbol' || input.branch?.aborted || !input.authorized())
+    return;
+  const { owner, projectId, saveId, messageId, key, text, depth, authorized, branch } = input;
   if (
     ![projectId, saveId, messageId, key].every(validId) ||
     typeof text !== 'string' ||
@@ -47,7 +48,7 @@ export function registerWorkshopPrompt(input: Registration): void {
   let length = text.length;
   for (const [other, prompt] of entries) if (other !== key) length += prompt.text.length;
   if (length > MAX_TEXT) return;
-  entries.set(key, { text, depth, authorized });
+  entries.set(key, { text, depth, authorized, branch });
   if (!current) owners.set(owner, { projectId, saveId, messageId, entries });
 }
 
@@ -76,7 +77,9 @@ export function selectedWorkshopPrompts(
     )
       continue;
     for (const entry of slot.entries.values()) {
-      if (length + entry.text.length > MAX_TEXT || !entry.authorized()) continue;
+      // 回退到同一条正文也会换分支。旧帧未完成卸载时不得沿用局部背景。
+      if (entry.branch?.aborted || length + entry.text.length > MAX_TEXT || !entry.authorized())
+        continue;
       length += entry.text.length;
       // 正文和授权检查分开交付。跨楼复核不依赖旧卡片仍挂载，也不把回调带进提示词。
       checks?.push(entry.authorized);

@@ -18,6 +18,7 @@ import { useNsfwText } from '../composables/useNsfwText';
 import { buildWorkshopEnableOptions, floorWorkshopProjectIds } from './workshop-enable';
 import { createWorkshopImageCache } from './workshop-card-images';
 import { commitWorkshopVariables, workshopVariables } from './workshop-card-variables';
+import { workshopVisibleState } from './workshop-card-projection';
 import { composeWorkshopCards, type WorkshopLayer } from './workshop-composition';
 import type { WorkshopFramePolicy } from './workshop-card-bridge';
 import type { WorkshopResource } from './workshop-resources';
@@ -37,8 +38,8 @@ export function workshopStat(
   const hero = row(stat.主角);
   const useCreated = createdName?.trim() && !(typeof hero.姓名 === 'string' && hero.姓名.trim());
   const snapshot = {
-    主角: useCreated ? { ...hero, 姓名: createdName } : stat.主角,
-    命运点数: stat.命运点数,
+    主角: workshopVisibleState(useCreated ? { ...hero, 姓名: createdName } : stat.主角, filter),
+    命运点数: workshopVisibleState(stat.命运点数, filter),
   };
   const json = JSON.stringify(snapshot, (_, value) =>
     typeof value === 'string' ? filter(value) : value,
@@ -109,6 +110,7 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
         project: Project;
         grant?: Access;
         controller: AbortController;
+        permission: AbortController;
         cards: WorkshopCard[];
       }
     >(),
@@ -116,12 +118,15 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
   let cache = createWorkshopImageCache();
 
   function reset() {
-    for (const entry of runtime.values()) entry.controller.abort();
+    for (const entry of runtime.values()) {
+      entry.controller.abort();
+      entry.permission.abort();
+    }
     runtime.clear();
     cache.dispose();
   }
 
-  function activate(project: Project, grant?: Access) {
+  function activate(project: Project, grant?: Access, permission = new AbortController()) {
     const { projectId } = project;
     const controller = new AbortController();
     const { signal } = controller;
@@ -144,8 +149,8 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
       const opening = rule.page?.kind === 'entry' && rule.page.pattern === creationPagePattern;
       const writable =
         interactive && !opening && grant?.permissions.write && grant?.permissions.read;
-      // 授权属于当前游戏页的项目与规则。换档、撤权、停用项目会中止信号，单张卡片卸载不影响重抽。
-      const promptAuthorized = promptPermission(signal, rule);
+      // 原请求重抽复核作品授权。仅切换分支会销毁当前帧，但不撤销同档原请求的授权。
+      const promptAuthorized = promptPermission(permission.signal, rule);
       const images =
         settings.remoteAssetsEnabled !== false && grant?.permissions.images && rule.urls.length;
       // 按固定清单并发下载、逐张交付。授权对象不保留图片数据。
@@ -214,6 +219,7 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
                   key,
                   text: filter(text),
                   depth,
+                  branch: signal,
                   authorized: promptAuthorized,
                 });
               }
@@ -263,7 +269,7 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
         draft: interactive ? appendDraft : undefined,
       };
     });
-    runtime.set(projectId, { project, grant, controller, cards });
+    runtime.set(projectId, { project, grant, controller, permission, cards });
   }
 
   const owner = Symbol('workshop-resources');
@@ -277,17 +283,34 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
   );
   onScopeDispose(() => access.useResources(owner, []));
 
-  // 切楼、普通笔记或别的作品改授权，不要让整段历史中的 iframe 重载。
+  // 向前追加楼层、普通笔记或别的作品改授权时保留已有帧。
   watch(
-    [projects, access.grants, () => floor.saveId, () => settings.remoteAssetsEnabled],
-    ([list, , saveId, remote], before) => {
+    [
+      projects,
+      access.grants,
+      () => floor.saveId,
+      () => settings.remoteAssetsEnabled,
+      () => floor.floorId,
+    ],
+    ([list, , saveId, remote, head], before) => {
       if (before.length && (saveId !== before[2] || remote !== before[3])) {
         reset();
         cache = createWorkshopImageCache();
       }
+      // 本地操作不占消息深度，回退或切到兄弟分支后可能仍渲染同一条正文。
+      const previous = before[4];
+      const checkout =
+        previous && previous !== head && !floor.view?.history.some((row) => row.id === previous);
       for (const [id, entry] of runtime) {
-        if (list.includes(entry.project) && access.grants.get(id) === entry.grant) continue;
+        if (list.includes(entry.project) && access.grants.get(id) === entry.grant) {
+          if (checkout) {
+            entry.controller.abort();
+            activate(entry.project, entry.grant, entry.permission);
+          }
+          continue;
+        }
         entry.controller.abort();
+        entry.permission.abort();
         runtime.delete(id);
       }
       for (const project of list) {
@@ -325,7 +348,9 @@ export function createWorkshopCards(floor: FloorUI, hasGift: () => boolean) {
   // 静态正文只向玩家自己显示称呼。已执行脚本的卡片必须有主角读取权。
   function workshopUser(ruleId: string) {
     if (interactive.value.has(ruleId) && !cards.value.get(ruleId)?.stat) return '玩家';
-    const name = row(floor.stat.主角).姓名;
+    const hero = row(floor.stat.主角);
+    if (hero._隐藏) return '玩家';
+    const name = hero.姓名;
     return filter(typeof name === 'string' && name.trim() ? name : floor.creation?.name) || '玩家';
   }
   return { installed, projects, editing, cards, interactive, workshopUser };

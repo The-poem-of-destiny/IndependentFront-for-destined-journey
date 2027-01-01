@@ -16,7 +16,7 @@
 
 import { panelBlockRanges } from '@engine/story/story-beats';
 import type { StoryBackground } from '@engine/story/story-backgrounds';
-import { compileBeautifierSegments } from '@engine/story/beautifier';
+import { compileBeautifierLayout, consumedBeautifierSource } from '@engine/story/beautifier';
 import type { BeautifierRule } from '@engine/types/types';
 
 /** 登场标记（对应 `<beat enter="名"/>`，`at` 为剥标记后正文里的字符偏移）。
@@ -108,18 +108,24 @@ export function protectStageCards(
 ): StagePlaybackInput {
   const cuts = input.breaks.length ? input.breaks : paragraphBreaks(input.content);
   if (!cuts.length) return input;
-  const segments = compileBeautifierSegments(input.content, 'maintext', rules, {
-    depth,
-    protectTags: true,
-  });
+  const original = new Map(cuts.map((at) => [at, at]));
+  const { segments, breaks: projected } = compileBeautifierLayout(
+    input.content,
+    'maintext',
+    rules,
+    { depth, protectTags: true },
+    { breaks: original, start: 0, units: (text) => text.length },
+  );
+  // 按替换后的位置判断是否落在卡内，播放游标和分节仍使用原文坐标。
+  const positions = [...(projected ?? original)];
   const breaks: number[] = [];
   let cursor = 0;
   let index = 0;
   for (const segment of segments) {
-    const end = cursor + (segment.kind === 'match' ? segment.source : segment.text).length;
-    while (index < cuts.length && cuts[index] <= end) {
-      const cut = cuts[index++];
-      if (segment.kind === 'text' || cut === end || cut === cursor) breaks.push(cut);
+    const end = cursor + consumedBeautifierSource(segment).length;
+    while (index < positions.length && positions[index][0] <= end) {
+      const [cut, source] = positions[index++];
+      if (segment.kind === 'text' || cut === end || cut === cursor) breaks.push(source);
     }
     cursor = end;
   }

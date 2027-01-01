@@ -837,9 +837,15 @@ export function useTurnGame() {
       await task(current, engine);
     }, strict);
   }
-  const edit = (label: string, change: (draft: EditDraft) => void, editSeed?: number) =>
+  const edit = (
+    label: string,
+    change: (draft: EditDraft) => void,
+    editSeed?: number,
+    source?: 'workshop',
+  ) =>
     writeFloor(async ({ floor, head }, session) => {
-      if (await session.edit(floor.saveId, head, label, change, editSeed)) await read(floor.saveId);
+      if (await session.edit(floor.saveId, head, label, change, editSeed, source))
+        await read(floor.saveId);
     }, true);
 
   async function annotate(change: (notes: Record<string, unknown>) => void) {

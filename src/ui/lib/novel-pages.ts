@@ -69,6 +69,7 @@ export function novelLines(
   let background: StoryBackground | undefined;
   const workshop = source.draft ? undefined : source.workshop;
   const sections = visibleSections(source);
+  const shownWidgets = new Set<string>();
   for (const [section, { start, text }] of sections.entries()) {
     const cues = new Map<number, StoryBackground>();
     const firstVisible = text.search(/\S/);
@@ -95,16 +96,19 @@ export function novelLines(
       background = undefined;
     }
     const breaks = [...cues.keys()];
-    for (const part of narrativeParts({
-      text,
-      floor: true,
-      streaming,
-      depth,
-      rules,
-      breaks,
-      cards: workshop?.cards,
-      envelope: workshop?.envelope,
-    })) {
+    for (const part of narrativeParts(
+      {
+        text,
+        floor: true,
+        streaming,
+        depth,
+        rules,
+        breaks,
+        cards: workshop?.cards,
+        envelope: workshop?.envelope,
+      },
+      shownWidgets,
+    )) {
       if (part.breakAt !== undefined) background = cues.get(part.breakAt);
       if (part.kind === 'image') {
         const occurrence = images++;

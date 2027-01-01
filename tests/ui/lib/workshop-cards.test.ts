@@ -17,6 +17,7 @@ import {
   settleConfirm,
 } from '@ui/lib/confirm-dialog';
 import { createWorkshopCards, workshopStat } from '@ui/lib/workshop-cards';
+import { clearWorkshopPrompts, selectedWorkshopPrompts } from '@ui/lib/workshop-prompts';
 import { forgetWorkshopCardAccess } from '@ui/lib/workshop-card-permissions';
 import {
   type WorkshopCardPermissions,
@@ -260,10 +261,28 @@ describe('楼层工坊卡片授权', () => {
     expect(JSON.parse(stat())).toEqual({ 主角: { 背包: { 地图: 1 } }, 命运点数: 0 });
     floor.stat.命运点数 = 37;
     expect(JSON.parse(stat()).命运点数).toBe(37);
-    expect(workshopStat({ 主角: { 名字: '待过滤' } }, () => '已过滤')).toBe(
+    expect(workshopStat({ 主角: { 名字: '待过滤' } }, (s) => s.replace('待过滤', '已过滤'))).toBe(
       '{"主角":{"名字":"已过滤"}}',
     );
     expect(workshopStat({ 主角: 'a'.repeat(262144) }, (s) => s)).toBe('{}');
+  });
+  it('只读卡片按层过滤隐藏对象、数组成员和非公开键，不因建档称呼补回隐藏主角', async () => {
+    const { session, floor, authorize, card } = setup();
+    await authorize();
+    const hidden = { _隐藏: true, 描述: '未解锁' };
+    const hero = {
+      背包: { 木片: { 数量: 1, _备注: '私有' }, 暗格: hidden, 秘密钥匙: { 数量: 2 } },
+      装备: { _隐藏: true, 头冠: { 描述: '未解锁' } },
+      传记: [hidden, { 公开: true, $内部: 42 }, null, 0, false],
+    };
+    const filter = (text: string) => text.replace('秘密', '');
+    expect(JSON.parse(workshopStat({ 主角: hero }, filter, '旅人'))).toEqual({
+      主角: { 姓名: '旅人', 背包: { 木片: { 数量: 1 } }, 传记: [{ 公开: true }, null, 0, false] },
+    });
+    Object.assign(floor.stat.主角, { _隐藏: true, 姓名: '未解锁' });
+    expect(JSON.parse(card().stat!())).toEqual({ 命运点数: 0 });
+    expect(session.workshopUser(id)).toBe('玩家');
+    expect(workshopStat({ 主角: hidden }, filter, '旅人')).toBe('{}');
   });
   it('关闭单条美化只停用该条渲染，交互权限保留且始终可撤回', async () => {
     const { beauty, authorize, session, card } = setup();
@@ -467,6 +486,54 @@ describe('楼层工坊卡片授权', () => {
     expect(floor.fill).not.toHaveBeenCalled();
     expect(activeConfirm.value).toBeNull();
   });
+  it.each(['回退', '平行分支'])(
+    '%s 时销毁同一正文上的旧卡片和背景，原请求仍可复核授权',
+    async (mode) => {
+      const { floor, card, authorize, beauty } = setup();
+      beauty.userRules[0].replacement = '<script>setExtensionPrompt("天气","晴")</script>';
+      const story = { id: '正文', kind: 'story' };
+      const a = { id: '本地甲', kind: 'local' };
+      const b = { id: '本地乙', kind: 'local' };
+      const state = Object.assign(floor, {
+        view: { history: [story] },
+        floorId: story.id,
+      });
+      await authorize({ ...all, prompts: true });
+      const owner = Symbol();
+      const current = (checks?: (() => boolean)[]) =>
+        selectedWorkshopPrompts(
+          state.saveId,
+          state.view.history,
+          new Set([workshopBookId('map')]),
+          checks,
+        );
+      const original = card();
+      try {
+        state.view = { history: [story, a] };
+        state.floorId = a.id;
+        expect(card()).toBe(original);
+        original.prompt!(owner, story.id, '天气', '晴', 1);
+        const checks: (() => boolean)[] = [];
+        expect(current(checks)).toEqual([{ projectId: 'map', text: '晴', depth: 1 }]);
+        state.view = { history: mode === '回退' ? [story] : [story, b] };
+        state.floorId = mode === '回退' ? story.id : b.id;
+        expect(card()).not.toBe(original);
+        expect(current()).toEqual([]);
+        expect(original.stat!()).toBe('{}');
+        expect(original.draft!('过期行动')).toBe(false);
+        original.prompt!(owner, story.id, '天气', '旧分支', 1);
+        expect(current()).toEqual([]);
+        expect(checks[0]()).toBe(true);
+        card().prompt!(owner, story.id, '天气', '新分支', 1);
+        expect(current()[0].text).toBe('新分支');
+        await authorize(off);
+        expect(checks[0]()).toBe(false);
+        expect(current()).toEqual([]);
+      } finally {
+        clearWorkshopPrompts(owner);
+      }
+    },
+  );
   it('保存成功产生本地楼并卸载原卡，确认时包含的行动仍在原会话追加一次', async () => {
     const { floor, authorize, card } = setup();
     let current = true;

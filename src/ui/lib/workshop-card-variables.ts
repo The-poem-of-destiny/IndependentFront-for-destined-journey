@@ -4,6 +4,8 @@ import { workshopBookId } from '@engine/workshop/workshop-types';
 import { confirmDialog } from './confirm-dialog';
 import type { FloorUI } from './floor-ui';
 import { workshopInventory } from './workshop-card-inventory';
+import { workshopVariableDetails } from './workshop-card-preview';
+import { workshopVisibleState } from './workshop-card-projection';
 import { workshopSection } from './workshop-card-section';
 
 type Fields = Record<string, unknown>;
@@ -46,7 +48,8 @@ export function workshopVariables(
 ): string {
   try {
     const { message, chat } = stored(floor.meta, workshopBookId(projectId));
-    const { 主角, 命运点数 } = floor.stat;
+    const 主角 = workshopVisibleState(floor.stat.主角, filter);
+    const 命运点数 = workshopVisibleState(floor.stat.命运点数, filter);
     const snapshot = {
       message: { ...message, stat_data: { ...message.stat_data, 主角, 命运点数 } },
       chat,
@@ -153,18 +156,6 @@ function label(text: string) {
     .slice(0, 48);
 }
 
-function describe(scope: string, a: Fields, b: Fields, filter: Filter): string[] {
-  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(
-    (k) => !deepEqualVars(a[k], b[k]),
-  );
-  if (!keys.length) return [];
-  const names = keys
-    .slice(0, 3)
-    .map((key) => label(filter(key)))
-    .join('、');
-  return [scope + ' · ' + names + (keys.length > 3 ? '等 ' + keys.length + ' 项' : '')];
-}
-
 interface WriteRequest {
   floor: FloorUI;
   projectId: string;
@@ -261,9 +252,9 @@ export async function commitWorkshopVariables({
     const { stat_data: oldExtensions, ...oldFields } = prior.message;
     const { stat_data: newExtensions, ...newFields } = data.message;
     details.push(
-      ...describe('作品扩展', oldExtensions, newExtensions, filter),
-      ...describe('消息变量', oldFields, newFields, filter),
-      ...describe('聊天变量', prior.chat, data.chat, filter),
+      ...workshopVariableDetails('作品扩展', oldExtensions, newExtensions, filter),
+      ...workshopVariableDetails('消息变量', oldFields, newFields, filter),
+      ...workshopVariableDetails('聊天变量', prior.chat, data.chat, filter),
     );
     preserve(original, prior, data);
     if (JSON.stringify(data).length > limit) throw new Error('工坊变量过大');
@@ -302,5 +293,6 @@ export async function commitWorkshopVariables({
       if (!workshopVariables(draft, projectId, filter)) throw new Error('工坊变量保存后将超出限制');
     },
     edit?.seed,
+    'workshop',
   );
 }

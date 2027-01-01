@@ -525,7 +525,12 @@ const readingMessage = computed(() => {
   const target = staged.active.value?.target;
   const list = renderMessages.value;
   if (target?.kind === 'message') return list.find((msg) => msg.id === target.id);
-  return list[list.length - 1];
+  // 卡片保存后只更新当前状态。保留原正文页码和交互入口，操作回执仍在聊天中可见。
+  let index = list.length - 1;
+  if (props.turn?.keepReadingStory) {
+    while (index > 0 && (list[index].localAction || list[index].role === 'user')) index--;
+  }
+  return list[index];
 });
 
 const book = useNovelReading({
@@ -1182,7 +1187,11 @@ const UNFINISHED_MESSAGES = {
 
 /** 操作条显示在这条消息下面吗（生成中 / 战斗中整条收起，那时一个都点不了） */
 function showTurnActions(msg: ChatMessage): boolean {
-  if (props.turn) return msg.id === head.value?.id && !holdOptions.value;
+  if (props.turn) {
+    const anchor =
+      novel.value && props.turn.keepReadingStory ? readingMessage.value?.id : head.value?.id;
+    return msg.id === anchor && !holdOptions.value;
+  }
   return (
     !props.turn && latestTurnMsg.value?.id === msg.id && !props.isGenerating && !game.isAgentCombat
   );
@@ -1752,6 +1761,7 @@ defineExpose({
               :view="stagedViewOf(msg)!"
               :content="msg.content"
               :envelope="msg.floor?.envelope"
+              :workshop-rules="turn && !msg.localAction ? stageRules : undefined"
               :settled-end="stagedSettledEnd(msg)"
               :instant="!!fastForwarding || staged.recordFor(msg)?.state.showAll"
               :entrances="messageEntrances(msg).bySection"

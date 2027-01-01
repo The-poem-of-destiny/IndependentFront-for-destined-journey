@@ -12,6 +12,8 @@ import { floorDisplayProjector, type StoryEnvelope } from './floor-display';
 /** 原卡输入由会话持有，赠礼、重编、失败草稿等场景都不能由输入栏自行清空。 */
 export interface TurnChatBinding {
   history: TurnView['history'];
+  /** 工坊卡片写入产生的本地回执不取代玩家正在阅读的正文。 */
+  keepReadingStory?: boolean;
   hasChildren?: boolean;
   input: string;
   blocked: boolean;

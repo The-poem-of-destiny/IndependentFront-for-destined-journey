@@ -300,8 +300,8 @@ describe('工坊变量的楼层授权与写入', () => {
     expect(details).toEqual([
       '消耗「木片」× 1（2 → 1）',
       '获得 60 命运点（510 → 570）',
-      '作品扩展 · 历史',
-      '聊天变量 · stat_data',
+      '作品扩展 · 新增 /历史（1 项）  ["兑换木片"]',
+      '聊天变量 · 新增 /stat_data  {"自定义":"保留"}',
     ]);
     expect(snapshot()).toBe(earlier);
     settleConfirm(true);
@@ -320,6 +320,35 @@ describe('工坊变量的楼层授权与写入', () => {
     await store.checkout(saveId, view.head, at);
     await refresh();
     expect(snapshot()).toBe(earlier);
+  });
+  it('交互变量只投影可见物品，不能同名覆盖隐藏条目，正常扣物保留原始私有数据', async () => {
+    await stock();
+    const hidden = { _隐藏: true, 描述: '尚未揭晓', 数量: 2 };
+    await floor.edit('隐藏背包条目', ({ stat }) => {
+      const bag = row(row(stat.主角).背包);
+      bag.暗格 = hidden;
+      bag.隐藏片段钥匙 = { 数量: 1 };
+      row(bag.木片)._内部 = ['未解锁'];
+    });
+    const vars = exchange();
+    expect(vars.message.stat_data.主角.背包).toEqual({
+      木片: { 类型: '材料', 品质: '普通', 数量: 1, 描述: '可见' },
+    });
+    const invalid = structuredClone(vars);
+    invalid.message.stat_data.主角.背包.暗格 = { 类型: '材料', 品质: '普通', 数量: 1 };
+    await expect(inventoryRequest(invalid)).rejects.toThrow('新增背包物品');
+    expect(activeConfirm.value).toBeNull();
+    const done = inventoryRequest(vars);
+    expect(JSON.stringify(activeConfirm.value?.options)).not.toMatch(
+      /暗格|尚未揭晓|未解锁|隐藏片段/,
+    );
+    settleConfirm(true);
+    await done;
+    expect(row(floor.stat.主角).背包).toEqual({
+      木片: { 类型: '材料', 品质: '普通', 数量: 1, 描述: '可见隐藏片段', _内部: ['未解锁'] },
+      暗格: hidden,
+      隐藏片段钥匙: { 数量: 1 },
+    });
   });
   it('物品兑换需额外授权，单独加点或混入新增道具和角色字段都会整批拒绝', async () => {
     await stock();
@@ -397,15 +426,23 @@ describe('工坊变量的楼层授权与写入', () => {
       类型: '消耗品',
       品质: '唯一',
       描述: '一张凭证',
-      标签: [],
-      效果: {},
+      标签: ['旅行'],
+      效果: { 出示: '通行' },
     };
     const add = inventoryRequest(vars);
-    expect(activeConfirm.value?.options.details).toEqual(['新增「通行证」× 1（唯一 · 消耗品）']);
+    expect(activeConfirm.value?.options.details).toEqual([
+      '新增「通行证」× 1（唯一 · 消耗品）',
+      '「通行证」标签  ["旅行"]',
+      '「通行证」效果  {"出示":"通行"}',
+      '「通行证」描述  "一张凭证"',
+    ]);
     settleConfirm(true);
     await add;
     const after = JSON.parse(snapshot());
-    expect(after.message.stat_data.主角.背包.通行证.数量).toBe(1);
+    expect(after.message.stat_data.主角.背包.通行证).toEqual({
+      ...vars.message.stat_data.主角.背包.通行证,
+      数量: 1,
+    });
     delete after.message.stat_data.主角.背包.通行证;
     const remove = inventoryRequest(after);
     expect(activeConfirm.value?.options.details).toEqual(['消耗「通行证」× 1（1 → 0）']);
@@ -415,6 +452,120 @@ describe('工坊变量的楼层授权与写入', () => {
     expect(view.history).toHaveLength(4);
     expect(snapshot()).toEqual(JSON.stringify(after));
   });
+  it('新增物品的标签、说明和效果必须可完整确认，取消后不保留任何物品', async () => {
+    await stock();
+    const previous = snapshot();
+    const vars = JSON.parse(previous);
+    const bag = vars.message.stat_data.主角.背包;
+    const item = { 类型: '材料', 品质: '普通' };
+    for (const extra of [
+      { 标签: ['矿石隐藏片段'] },
+      { 描述: '隐藏片段' },
+      { 效果: { 隐藏片段: '未公开' } },
+      { 效果: { _隐藏: '未公开' } },
+      { 效果: { 装备: '隐藏片段' } },
+    ]) {
+      bag.辉石 = { ...item, ...extra };
+      await expect(inventoryRequest(vars)).rejects.toThrow('新增物品');
+      expect(activeConfirm.value).toBeNull();
+    }
+    bag.辉石 = { ...item, 效果: { 装备: '体力 -5' } };
+    const done = inventoryRequest(vars);
+    expect(activeConfirm.value?.options.details).toContain('「辉石」效果  {"装备":"体力 -5"}');
+    settleConfirm(false);
+    await expect(done).rejects.toThrow('取消');
+    await refresh();
+    expect(snapshot()).toBe(previous);
+  });
+  it('同一份地图追加、清空和改名的预览可区分，取消不写，确认只改指定位置', async () => {
+    const vars = JSON.parse(snapshot());
+    vars.chat.map_markers = [{ name: '木桥' }, { name: '驿站' }];
+    vars.chat.设置 = { 图标: '圆形', 路线: null };
+    const init = edit(vars);
+    settleConfirm(true);
+    await init;
+    const previous = snapshot();
+    const write = vi.spyOn(floor, 'edit');
+    const append = JSON.parse(previous);
+    append.chat.map_markers.push({ name: '港口' });
+    const pending = edit(append);
+    expect(activeConfirm.value?.options.details).toEqual([
+      '聊天变量 · 追加 /map_markers（2 → 3 项，从第 3 项起）  [] → [{"name":"港口"}]',
+    ]);
+    settleConfirm(false);
+    await expect(pending).rejects.toThrow('取消');
+    const clear = JSON.parse(previous);
+    clear.chat.map_markers = [];
+    const reset = edit(clear);
+    expect(activeConfirm.value?.options.details).toEqual([
+      '聊天变量 · 清空 /map_markers（2 → 0 项，从第 1 项起）  [{"name":"木桥"},{"name":"驿站"}] → []',
+    ]);
+    settleConfirm(false);
+    await expect(reset).rejects.toThrow('取消');
+    expect(write).not.toHaveBeenCalled();
+    await refresh();
+    expect(snapshot()).toBe(previous);
+    vars.chat.map_markers[0].name = '石桥';
+    vars.chat.设置.图标 = '方形';
+    delete vars.chat.设置.路线;
+    vars.chat.设置['路/线~'] = false;
+    const update = edit(vars);
+    expect(activeConfirm.value?.options.details).toEqual([
+      '聊天变量 · 修改 /map_markers（2 → 2 项，从第 1 项起）  [{"name":"木桥"}] → [{"name":"石桥"}]',
+      '聊天变量 · 修改 /设置/图标  "圆形" → "方形"',
+      '聊天变量 · 删除 /设置/路线  null',
+      '聊天变量 · 新增 /设置/路~1线~0  false',
+    ]);
+    settleConfirm(true);
+    await update;
+    expect(write).toHaveBeenCalledWith(
+      '工坊操作 · 测试作品',
+      expect.any(Function),
+      undefined,
+      'workshop',
+    );
+    await refresh();
+    expect(JSON.parse(snapshot())).toEqual(vars);
+    expect(view.history).toHaveLength(3);
+  });
+  it('先过滤键名、嵌套值和控制符再摘录，保存作品变量仍保留原文', async () => {
+    const vars = JSON.parse(snapshot());
+    vars.chat['路/隐藏片段'] = '不应显示';
+    vars.chat.日志 = [{ 隐藏片段: '不应显示', 事件: '见到隐藏片段旅人\u202e' }];
+    const done = edit(vars);
+    const details = activeConfirm.value?.options.details;
+    expect(details).toEqual([
+      '聊天变量 · 新增（字段名含隐藏文字，已隐藏该项）',
+      '聊天变量 · 新增 /日志（1 项）  [{"事件":"见到旅人\\u{202e}"}]（含已过滤内容）',
+    ]);
+    settleConfirm(true);
+    await done;
+    expect(JSON.parse(snapshot('甲', (s) => s)).chat).toEqual(vars.chat);
+  });
+  it('大历史只预览变动区间，长文本突出差异，批量操作明确统计省略项并完整保存', async () => {
+    const vars = JSON.parse(snapshot());
+    vars.chat.历史 = Array.from({ length: 1000 }, (_, i) => '旧记录' + i + '甲'.repeat(100));
+    vars.chat.长文 = '前'.repeat(1000) + '原值' + '后'.repeat(1000);
+    const init = edit(vars);
+    expect(activeConfirm.value?.options.details?.[0]).toContain('后略');
+    settleConfirm(true);
+    await init;
+    vars.chat.历史.unshift('新记录');
+    vars.chat.长文 = vars.chat.长文.replace('原值', '现值');
+    for (let i = 1; i <= 50; i++) vars.chat['设置' + i] = i;
+    const done = edit(vars);
+    const details = activeConfirm.value?.options.details;
+    expect(details?.[0]).toBe(
+      '聊天变量 · 插入 /历史（1000 → 1001 项，从第 1 项起）  [] → ["新记录"]',
+    );
+    expect(details?.[1]).toMatch(/前略.*原值.*→.*现值.*后略/);
+    expect(details).toContain('聊天变量 · 中间省略了新增 4 项');
+    expect(details?.[details.length - 1]).toBe('聊天变量 · 新增 /设置50  50');
+    settleConfirm(true);
+    await done;
+    await refresh();
+    expect(JSON.parse(snapshot())).toEqual(vars);
+  });
   it('一批扣点与变量只编辑一次，同一正文可连续操作，重新读档、下一回合与回退均使用正确快照', async () => {
     expect(JSON.parse(snapshot())).toEqual({
       message: { stat_data: { 主角: { 姓名: '旅人', 背包: { 灯: 1 } }, 命运点数: 510 } },
@@ -423,7 +574,7 @@ describe('工坊变量的楼层授权与写入', () => {
     const first = edit(next());
     expect(activeConfirm.value?.options.details).toEqual([
       '扣除 100 命运点（510 → 410）',
-      '聊天变量 · style',
+      '聊天变量 · 新增 /style  {"mode":"自定","text":"在桥边轻声讲述"}',
     ]);
     expect(view.history).toHaveLength(1);
     settleConfirm(true);
@@ -436,7 +587,10 @@ describe('工坊变量的楼层授权与写入', () => {
     vars.message.stat_data.事件 = { 记录: { 问题: '前往哪座桥' } };
     vars.message.备注 = '可读';
     const second = edit(vars);
-    expect(activeConfirm.value?.options.details).toEqual(['作品扩展 · 事件', '消息变量 · 备注']);
+    expect(activeConfirm.value?.options.details).toEqual([
+      '作品扩展 · 新增 /事件  {"记录":{"问题":"前往哪座桥"}}',
+      '消息变量 · 新增 /备注  "可读"',
+    ]);
     settleConfirm(true);
     await second;
     await refresh();

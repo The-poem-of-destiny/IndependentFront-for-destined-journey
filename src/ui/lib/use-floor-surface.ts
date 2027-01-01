@@ -75,9 +75,9 @@ export function useFloorSurface(session: TurnControls) {
     get target() {
       return target.value;
     },
-    async edit(label, change, editSeed) {
+    async edit(label, change, editSeed, source) {
       if (floor.blocked) throw new Error('请先结束当前操作');
-      await turn.edit(label, change, editSeed);
+      await turn.edit(label, change, editSeed, source);
     },
     annotate: turn.annotate,
     gift(intent) {
