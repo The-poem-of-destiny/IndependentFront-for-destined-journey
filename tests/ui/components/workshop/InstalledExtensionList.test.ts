@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
 import InstalledExtensionList from '../../../../src/ui/components/workshop/InstalledExtensionList.vue';
 import { useWorkshopStore } from '../../../../src/ui/stores/workshop-store';
@@ -52,6 +53,7 @@ function save(saveId: string, name: string, tokens: string[]) {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia());
   vi.clearAllMocks();
   h.workshop.uninstall.mockImplementation(async () => true);
   h.confirmDialog.mockImplementation(async () => true);
@@ -93,6 +95,7 @@ describe('InstalledExtensionList', () => {
     const text = wrapper.text();
 
     expect(text).toContain('已安装的社区扩展');
+    expect(text).toContain('工坊内容');
     expect(text).not.toContain('暂未开放');
     expect(text).toContain('社区扩展一');
     expect(text).toContain('已装 v1.2.0');

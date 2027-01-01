@@ -1,5 +1,10 @@
 /// <reference types="vite/client" />
 
+declare module 'virtual:workshop-*' {
+  const source: string;
+  export default source;
+}
+
 /**
  * 引擎版本（D26/D40）—— 由 `vite.config.ts` 与 `vitest.config.ts` 的 `define` 注入，
  * 值取自 `package.json` 的 `version`。内容包的 `minEngineVersion` 拿它做门

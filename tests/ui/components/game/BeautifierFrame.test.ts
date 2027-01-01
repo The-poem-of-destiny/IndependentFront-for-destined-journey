@@ -1,6 +1,8 @@
 /** @vitest-environment jsdom */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { ref } from 'vue';
+import type { WorkshopCard } from '@ui/lib/workshop-cards';
 import type { BeautifierStorageMutation } from '../../../../src/ui/lib/beautifier-frame';
 import BeautifierFrame from '../../../../src/ui/components/game/BeautifierFrame.vue';
 
@@ -139,7 +141,7 @@ describe('BeautifierFrame persistent storage bridge', () => {
   });
 
   describe('加固档（relay 牢笼）', () => {
-    async function mountHardened(scripts: 'allow' | 'block' = 'allow') {
+    async function mountHardened(scripts: 'allow' | 'block' = 'allow', workshop?: WorkshopCard) {
       const wrapper = mount(BeautifierFrame, {
         attachTo: document.body,
         props: {
@@ -147,6 +149,7 @@ describe('BeautifierFrame persistent storage bridge', () => {
           ruleName: 'Hardened rule',
           hardened: true,
           scripts,
+          workshop,
         },
       });
       await flushPromises();
@@ -164,6 +167,244 @@ describe('BeautifierFrame persistent storage bridge', () => {
       // relay 模式下宿主看到的来源是牢笼窗口 —— 正是这个 iframe 元素的 contentWindow。
       window.dispatchEvent(new MessageEvent('message', { source: element.contentWindow, data }));
     }
+
+    it('工坊完整文档展开后可缩回实际内容高度，保留其他文档的最低高度', async () => {
+      const { wrapper } = await mountHardened('block', { projectId: 'map', hashes: [] });
+      await wrapper.setProps({ ruleName: '旅行日志' });
+      expect(wrapper.get('iframe').attributes('title')).toBe('工坊内容：旅行日志');
+      await wrapper.setProps({ markup: '<html><body><details>正文</details></body></html>' });
+      const resize = async (height: number) => {
+        const iframe = wrapper.get('iframe');
+        const id = JSON.parse(
+          iframe.attributes('srcdoc')!.match(/const config = (\{.*\});\n/)![1],
+        ).channel;
+        fromFrame(iframe.element as HTMLIFrameElement, {
+          source: 'fated-poem-beautifier',
+          bridgeId: id,
+          type: 'height',
+          height,
+        });
+        await flushPromises();
+        return (iframe.element as HTMLIFrameElement).style.height;
+      };
+      expect(await resize(690)).toBe('690px');
+      expect(await resize(95)).toBe('95px');
+      await wrapper.setProps({ workshop: undefined });
+      expect(wrapper.get('iframe').attributes('title')).toBe('美化内容：旅行日志');
+      expect(await resize(95)).toBe('240px');
+      wrapper.unmount();
+    });
+
+    it('只含固定事件的工坊规则也能读取当前匹配并打开卡内弹窗', async () => {
+      const { wrapper } = await mountHardened('block', {
+        projectId: 'map',
+        hashes: [],
+        handlers: ['a'.repeat(43) + '='],
+      });
+      await wrapper.setProps({
+        match: {
+          kind: 'match',
+          ruleId: 'test',
+          ruleName: '星图',
+          occurrence: 0,
+          origin: 'rule',
+          source: '原始匹配',
+          captures: ['星图内容'],
+          replacement: '<button>打开</button>',
+        },
+      });
+      const iframe = wrapper.get('iframe').element as HTMLIFrameElement;
+      const config = JSON.parse(iframe.srcdoc.match(/const config = (\{.*\});\n/)![1]);
+      expect(config.inner).toContain('星图内容');
+      const header = { source: 'fated-poem-beautifier', bridgeId: config.channel };
+      fromFrame(iframe, { ...header, type: 'ready' });
+      iframe.focus();
+      fromFrame(iframe, { ...header, type: 'dialog', open: true });
+      await flushPromises();
+      expect(iframe.dataset.workshopDialog).toBe('true');
+      wrapper.unmount();
+    });
+
+    it('只接受已就绪、获得焦点的当前工坊帧，弹窗关闭恢复卡片高度，撤权换窗口', async () => {
+      const draft = vi.fn();
+      const { wrapper, id, element } = await mountHardened('block', {
+        projectId: 'map',
+        hashes: ['a'.repeat(43) + '='],
+        draft,
+      });
+      const message = {
+        source: 'fated-poem-beautifier',
+        bridgeId: id,
+        type: 'draft',
+        text: '去观星',
+      };
+      const original = element.style.height;
+      const viewport = element.parentElement!;
+      viewport.classList.add('chat-messages');
+      Object.defineProperty(viewport, 'clientHeight', { value: 600, configurable: true });
+      fromFrame(element, message);
+      fromFrame(element, { ...message, type: 'ready' });
+      fromFrame(element, message);
+      expect(draft).not.toHaveBeenCalled();
+      element.focus();
+      fromFrame(element, { ...message, bridgeId: 'old' });
+      window.dispatchEvent(new MessageEvent('message', { source: window, data: message }));
+      fromFrame(element, { ...message, type: 'dialog', open: true });
+      await flushPromises();
+      expect(element.style.height).toBe('536px');
+      fromFrame(element, { ...message, type: 'height', height: 999 });
+      fromFrame(element, { ...message, type: 'dialog', open: false });
+      fromFrame(element, message);
+      await flushPromises();
+      expect(element.style.height).toBe(original);
+      expect(draft).toHaveBeenCalledExactlyOnceWith('去观星');
+      const oldWindow = element.contentWindow;
+      await wrapper.setProps({ workshop: undefined });
+      const next = wrapper.get('iframe').element as HTMLIFrameElement;
+      expect(next).not.toBe(element);
+      next.focus();
+      window.dispatchEvent(new MessageEvent('message', { source: oldWindow, data: message }));
+      expect(draft).toHaveBeenCalledOnce();
+      expect(storage.open).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+
+    it('已就绪的卡片按张收到图片与最新状态，楼层刷新不重载，撤权后拒收迟到资源', async () => {
+      const stat = ref('{"命运点数":9}');
+      const images = vi.fn<(send: (url: string, blob: Blob) => void) => void>();
+      const { wrapper, id, element } = await mountHardened('block', {
+        projectId: 'map',
+        hashes: ['a'.repeat(43) + '='],
+        images,
+        stat: () => stat.value,
+      });
+      const post = vi.spyOn(element.contentWindow!, 'postMessage');
+      const ready = { source: 'fated-poem-beautifier', bridgeId: id, type: 'ready' };
+      stat.value = '{"命运点数":8}';
+      await flushPromises();
+      expect(images).not.toHaveBeenCalled();
+      fromFrame(element, ready);
+      fromFrame(element, ready);
+      expect(images).toHaveBeenCalledOnce();
+      expect(post).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'workshop-state', stat: stat.value }),
+        '*',
+      );
+      stat.value = '{"命运点数":7}';
+      await flushPromises();
+      expect(post).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'workshop-state', stat: stat.value }),
+        '*',
+      );
+      expect(wrapper.get('iframe').element).toBe(element);
+      const send = images.mock.calls[0][0];
+      const blob = new Blob(['x']);
+      send('https://example.org/first.png', blob);
+      expect(post).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'workshop-image',
+          url: 'https://example.org/first.png',
+          blob,
+        }),
+        '*',
+      );
+      await wrapper.setProps({ workshop: undefined });
+      const next = wrapper.get('iframe').element as HTMLIFrameElement;
+      const nextPost = vi.spyOn(next.contentWindow!, 'postMessage');
+      send('https://example.org/late.png', blob);
+      expect(nextPost).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+
+    it('页面只能按序号解码本规则的清单图，切换文档清除等待任务', async () => {
+      const session = { decode: vi.fn(), stop: vi.fn() };
+      const url = 'https://example.org/map.avif';
+      const { wrapper, element, id } = await mountHardened('block', {
+        projectId: 'page',
+        hashes: ['a'.repeat(43) + '='],
+        imageUrls: [url],
+        images: () => session,
+      });
+      const message = { source: 'fated-poem-beautifier', bridgeId: id };
+      fromFrame(element, { ...message, type: 'ready' });
+      fromFrame(element, { ...message, type: 'workshop-decode', imageIndex: 1 });
+      fromFrame(element, { ...message, type: 'workshop-decode', imageIndex: 0, bridgeId: 'old' });
+      expect(session.decode).not.toHaveBeenCalled();
+      fromFrame(element, {
+        ...message,
+        type: 'workshop-decode',
+        imageIndex: 0,
+        url: 'https://example.org/other.avif',
+      });
+      expect(session.decode).toHaveBeenCalledWith(url);
+      await wrapper.setProps({ workshop: undefined });
+      expect(session.stop).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    });
+
+    it('复用组件换作品时，旧窗口不会收到新作品获准读取的角色状态', async () => {
+      const hashes = ['a'.repeat(43) + '='];
+      const { wrapper, element, id } = await mountHardened('block', { projectId: 'a', hashes });
+      const oldPost = vi.spyOn(element.contentWindow!, 'postMessage');
+      fromFrame(element, { source: 'fated-poem-beautifier', bridgeId: id, type: 'ready' });
+      const stat = ref('{"命运点数":12}');
+      await wrapper.setProps({ workshop: { projectId: 'b', hashes, stat: () => stat.value } });
+      const next = wrapper.get('iframe').element as HTMLIFrameElement;
+      expect(next).not.toBe(element);
+      expect(oldPost).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'workshop-state' }),
+        '*',
+      );
+      const nextPost = vi.spyOn(next.contentWindow!, 'postMessage');
+      const config = JSON.parse(next.srcdoc.match(/const config = (\{.*\});\n/)![1]);
+      fromFrame(next, { source: 'fated-poem-beautifier', bridgeId: config.channel, type: 'ready' });
+      stat.value = '{"命运点数":11}';
+      await flushPromises();
+      expect(nextPost).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'workshop-state', stat: stat.value }),
+        '*',
+      );
+      wrapper.unmount();
+    });
+
+    it('写入切换忙碌状态时工坊文档和待提交的操作保持有效，右键按实时开关转发', async () => {
+      const commit = vi.fn(async (_message, _before, _after, current: () => boolean) => {
+        await wrapper.setProps({ forwardContextMenu: false });
+        currentInTransaction = current();
+      });
+      let currentInTransaction = false;
+      const { wrapper, element, id, srcdoc } = await mountHardened('block', {
+        projectId: 'map',
+        hashes: ['a'.repeat(43) + '='],
+        variables: () => '{}',
+        commit,
+      });
+      await wrapper.setProps({ messageId: '当前楼', forwardContextMenu: true });
+      const iframe = wrapper.get('iframe').element as HTMLIFrameElement;
+      expect(iframe).not.toBe(element);
+      const doc = iframe.srcdoc;
+      expect(doc).not.toBe(srcdoc);
+      const next = JSON.parse(doc.match(/const config = (\{.*\});\n/)![1]).channel;
+      expect(next).not.toBe(id);
+      const header = { source: 'fated-poem-beautifier', bridgeId: next };
+      const menu = vi.fn();
+      iframe.addEventListener('contextmenu', menu);
+      fromFrame(iframe, { ...header, type: 'ready' });
+      iframe.focus();
+      fromFrame(iframe, { ...header, type: 'contextmenu' });
+      fromFrame(iframe, { ...header, type: 'workshop-write', before: '{}', after: '{"a":1}' });
+      await flushPromises();
+      expect(commit).toHaveBeenCalledOnce();
+      expect(currentInTransaction).toBe(true);
+      expect(wrapper.get('iframe').element).toBe(iframe);
+      expect(iframe.srcdoc).toBe(doc);
+      fromFrame(iframe, { ...header, type: 'contextmenu' });
+      expect(menu).toHaveBeenCalledOnce();
+      await wrapper.setProps({ forwardContextMenu: true });
+      fromFrame(iframe, { ...header, type: 'contextmenu' });
+      expect(menu).toHaveBeenCalledTimes(2);
+      wrapper.unmount();
+    });
 
     it('静态美化只在栏宽变化时重新传递可用宽度，卸载后取消观察', async () => {
       let resize!: () => void;

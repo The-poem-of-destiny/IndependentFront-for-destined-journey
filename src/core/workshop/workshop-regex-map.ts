@@ -1,7 +1,7 @@
 /**
  * workshop-regex-map.ts — ST 正则 → BeautifierRule（Phase 1 / P1-1，D16）
  *
- * 决策（D16）: **原样安装、默认启用、不做任何剥离。**
+ * 存储保留原始模板与作者开关，显示、发送和脚本执行权限分别处理。
  * 不剥 `<script>`、不剥 `<style>`、不改写 `replaceString` 一个字节。
  * 已知后果已确认接受，逐条记入 `droppedNotes` 由 UI 如实展示 —— 见文件末尾
  * `noteKnownConsequences()`。
@@ -20,9 +20,7 @@
  *    `findRegex` 含上游宏时改变匹配式；完整公共语料的三个非零条目都不含这种宏，
  *    因而不能把惰性元数据误报成兼容性损失。
  *
- * 3. 捕获组方言**已核实兼容**，不要「顺手转写」。2026-08-02 的完整公开语料
- *    含 99 条正则、最高使用 `$39`；结构化编译器保持原生 JS replacement 语义。
- *    **`replacement` 原样搬。**
+ * 3. 捕获与宏在使用时展开。安装原样保留 replacement，避免改动脚本授权依据。
  *
  * 纯度约束: 无 I/O、无 Dexie、无 Vue、无浏览器全局。唯一的「副作用」是
  * `new RegExp()` 试编译，用于把编译不过的规则挡在库外（`processRules()` 对
@@ -31,7 +29,7 @@
  * 设计: docs/planning/2026-07-31-creative-workshop-compat-design.md D16
  */
 
-import type { WorkshopNote } from '../types/types';
+import type { BeautifierRule, WorkshopNote } from '../types/types';
 import type { BeautifierRuleDraft, WorkshopSourceRegex } from './workshop-types';
 import {
   WORKSHOP_RULE_GROUP_PREFIX,
@@ -40,9 +38,31 @@ import {
   workshopNote,
   workshopRuleId,
 } from './workshop-types';
+import { isWorkshopLoadExtension } from './workshop-replacement';
 
 /** JS 正则合法 flag 字符（含 ES2022 的 `d` 与 ES2024 的 `v`） */
 const VALID_REGEX_FLAGS = 'dgimsuvy';
+
+/** 脚本模板仍可在授权的显示层运行。安装、编辑或恢复备份后都不能作为请求替换串。 */
+const scriptTemplate =
+  /<script\b|<[a-z][^<>]*\s(?:(?:on[\w:-]+|srcdoc)\s*=|(?:href|src|action)\s*=\s*["']?\s*javascript:)/i;
+
+/** 仅在有明确阶段依据时允许改写请求。不能按旧规则的显示方向推断其发送意图。 */
+export function workshopPromptRole(rule: BeautifierRule) {
+  if (
+    rule.workshopTarget !== 'prompt' &&
+    rule.workshopStage !== 'source' &&
+    rule.workshopStage !== 'both'
+  )
+    return undefined;
+  if (
+    scriptTemplate.test(rule.replacement) ||
+    isWorkshopLoadExtension(rule.pattern, rule.replacement)
+  )
+    return undefined;
+  if (rule.workshopTarget === 'prompt') return rule.workshopPromptPlacement ?? 'assistant';
+  return rule.workshopTarget ?? 'assistant';
+}
 
 export interface ParsedFindRegex {
   pattern: string;
@@ -138,14 +158,14 @@ function noteKnownConsequences(name: string, replacement: string, notes: Worksho
     /\b(?:window\s*\.\s*(?:parent|top|opener)|parent\s*\.|top\s*\.\s*document|opener\s*\.)/.test(
       replacement,
     ) ||
-    /\b(?:SillyTavern|getContext|getVariables|setVariables|tavern_events|SlashCommandParser|eventSource)\b/.test(
+    /\b(?:SillyTavern|getContext|getVariables|setVariables|setExtensionPrompt|tavern_events|SlashCommandParser|eventSource)\b/.test(
       replacement,
     )
   ) {
     notes.push(
       workshopNote(
         'degraded',
-        `「${name}」依赖父页面或酒馆 API：隔离框只提供空数据兼容面，不开放应用 DOM、存档或模型调用`,
+        `「${name}」依赖父页面或酒馆 API。交互卡片可追加行动草稿，读取状态、写入变量或补充对话背景需另行授权。不能直接操作应用页面或调用模型`,
       ),
     );
   }
@@ -159,12 +179,12 @@ function noteKnownConsequences(name: string, replacement: string, notes: Worksho
     );
   }
 
-  const macros = replacement.match(/\{\{[^}]+\}\}/g);
+  const macros = replacement.match(/\{\{(?!(?:match|user)\}\})[^}]+\}\}/gi);
   if (macros && macros.length > 0) {
     notes.push(
       workshopNote(
         'degraded',
-        `「${name}」replacement 含 ${macros.length} 处 {{...}} 宏：已装上，但美化管线无宏替换环节，将原样输出`,
+        `「${name}」replacement 含 ${macros.length} 处 {{...}} 宏未受支持，将原样输出`,
       ),
     );
   }
@@ -187,11 +207,6 @@ function noteDroppedFields(name: string, entry: WorkshopSourceRegex, notes: Work
   if (entry.trimStrings.length > 0) {
     drop(`「${name}」丢弃 trimStrings（${entry.trimStrings.length} 项）：本引擎无裁剪串环节`);
   }
-  // markdownOnly=false 意味着上游同时改写提示词侧，而美化库是纯显示层 ——
-  // 显示侧装上了，提示词侧那一半是真丢了，故仍是 dropped
-  if (!entry.markdownOnly) {
-    drop(`「${name}」markdownOnly 为 false：提示词侧改写未导入，仅作用于显示层`);
-  }
 }
 
 /**
@@ -203,15 +218,14 @@ function noteDroppedFields(name: string, entry: WorkshopSourceRegex, notes: Work
  * | `replaceString` | `replacement`（**原样**，不转写捕获组、不剥标签） |
  * | `disabled` | `enabled`（取反） |
  * | `scriptName` | `name` |
- * | `markdownOnly` | `scope: 'maintext'` |
- * | `placement` | 只接 AI output `2`；不含 2 的规则不进入 assistant renderer |
+ * | `markdownOnly` / `promptOnly` | 单勾限定阶段，双勾分别处理显示与发送，均不勾则先处理两者的原文副本 |
+ * | `placement` | 1 为用户，2 为助手，同时出现时两侧共用同一条规则 |
  * | `minDepth` / `maxDepth` | `minDepth` / `maxDepth`（零基、含边界） |
  * | — | `isBuiltin: false` · `group: '创意工坊 · <项目名>'` |
  * | — | `autoEnable.worldBookIds: ['workshop:<projectId>']`（装了才启用，卸载即失效） |
  *
- * **整条跳过**的两种情况:
- * - `promptOnly: true` —— 美化库是显示层，无提示词侧改写通道，装进来只会是一条
- *   永远看不到效果的规则
+ * **整条跳过**的情况:
+ * - 没有可支持的消息位置，或试图把脚本模板作为提示词发送
  * - `pattern` 编译失败 —— `processRules()` 对编译失败静默跳过，装进来会显示
  *   「已启用」却永不生效
  */
@@ -228,18 +242,6 @@ export function mapWorkshopRegexes(
     // 项目内的真实序号：单条调用时靠 indexBase 补回来，整批调用时 indexBase=0
     const index = indexBase + localIndex;
     const name = entry.scriptName.trim() || `未命名正则 ${index + 1}`;
-
-    // ⚠️ return 分支都是**整条不产出规则** → 货真价实的 dropped。
-    //    尤其 promptOnly：它长得像「装了但只在提示词侧生效」，实际是一条规则都没有。
-    if (entry.promptOnly) {
-      droppedNotes.push(
-        workshopNote(
-          'dropped',
-          `「${name}」整条未导入（promptOnly）：美化库是显示层，无提示词侧改写通道`,
-        ),
-      );
-      return;
-    }
 
     const { pattern, flags } = parseFindRegex(entry.findRegex);
     if (!pattern) {
@@ -258,26 +260,50 @@ export function mapWorkshopRegexes(
       return;
     }
 
-    // 当前输出 renderer 只消费 AI output（ST placement=2）。不能把唯一的
-    // user-only 规则错误地应用到任意 assistant 正文；[1,2] 仍保留其 output 一侧。
-    if (!entry.placement.includes(2)) {
+    const user = entry.placement.includes(1);
+    const assistant = entry.placement.includes(2);
+    if (!user && !assistant) {
       droppedNotes.push(
         workshopNote(
           'dropped',
-          `「${name}」整条未导入：placement=[${entry.placement.join(',')}] 不包含 AI 输出位置 2`,
+          `「${name}」整条未导入：placement=[${entry.placement.join(',')}] 不含用户或助手消息`,
         ),
       );
       return;
     }
 
+    const promptOnly = entry.promptOnly && !entry.markdownOnly;
+    const stage =
+      entry.markdownOnly === entry.promptOnly
+        ? entry.markdownOnly
+          ? 'both'
+          : 'source'
+        : undefined;
+    const blocked =
+      (promptOnly || !!stage) &&
+      (scriptTemplate.test(entry.replaceString) ||
+        isWorkshopLoadExtension(pattern, entry.replaceString));
+    if (blocked) {
+      if (promptOnly) {
+        droppedNotes.push(workshopNote('dropped', `「${name}」整条未导入：提示词规则不得包含脚本`));
+        return;
+      }
+      droppedNotes.push(
+        workshopNote('degraded', `「${name}」模板含脚本，仅用于显示，不改写发给模型的消息`),
+      );
+    }
+    const placement = user ? (assistant ? 'both' : 'user') : undefined;
     rules.push({
       id: workshopRuleId(ctx.projectId, entry.id),
       name,
-      // 美化库是显示层，工坊正则一律落在正文作用域
       scope: 'maintext',
+      ...(promptOnly
+        ? { workshopTarget: 'prompt', workshopPromptPlacement: placement }
+        : placement && { workshopTarget: placement }),
+      ...(stage && !blocked && { workshopStage: stage }),
       pattern,
       flags,
-      // ⚠️ 原样搬（D16 坑 3）：捕获组方言已核实兼容，不转写、不剥 script/style
+      // 捕获与宏仅在使用时展开。
       replacement: entry.replaceString,
       enabled: !entry.disabled,
       order: orderBase + index,

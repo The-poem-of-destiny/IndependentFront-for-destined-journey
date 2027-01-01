@@ -38,6 +38,58 @@ const custom: BeautifierRule = {
 };
 
 describe('视觉小说只分页已渲染、已揭晓的内容', () => {
+  it('工坊外壳不挤占换景位置，注释插槽独立成页，交互捕获仍按数据转义', () => {
+    const body = {
+      ...custom,
+      id: 'workshop-rule:book:body',
+      pattern: '<gametxt>([^]*)</gametxt>',
+      replacement: '<b>$1</b>',
+    };
+    const hook = {
+      ...custom,
+      id: 'workshop-rule:book:hook',
+      pattern: '<!--PANEL-->',
+      replacement: '<i>入口</i>',
+    };
+    const data = source('甲 &amp; 乙\n<bg location="林间"/>\n<!--PANEL-->丙');
+    data.workshop = {
+      envelope: { open: '<gametxt>', close: '</gametxt>', ruleIds: [body.id] },
+      cards: { interactive: { value: new Set([body.id]) } } as NonNullable<
+        NovelSource['workshop']
+      >['cards'],
+    };
+    const lines = novelLines(data, [body, hook], () => false);
+    expect(lines.map((l) => l.rich)).toMatchObject([
+      { segments: [{ ruleId: body.id, replacement: expect.stringContaining('&amp;') }] },
+      { segments: [{ ruleId: hook.id }] },
+      { segments: [{ ruleId: body.id }] },
+    ]);
+    expect(lines[1].background?.location).toBe('林间');
+    expect(novelPages(lines, 1, 1)).toHaveLength(3);
+  });
+  it('授权的独立页只在已接纳且揭晓完毕的正文末尾出现一次', () => {
+    const text = '第一节<beat/>第二节';
+    const data = source(text);
+    const page = {
+      kind: 'match' as const,
+      ruleId: 'workshop-rule:book:page',
+      origin: 'rule' as const,
+      ruleName: '状态页',
+      source: '<status/>',
+      occurrence: 0,
+      captures: [],
+      replacement: '<b>页面</b>',
+    };
+    data.workshop = { pages: [page] };
+    const view = deriveStagePlayback(createStagePlayback({ ...floorStory(text), closed: true }));
+    const rich = (source: NovelSource) =>
+      novelLines(source, [], () => false).flatMap((l) => l.rich ?? []);
+    expect(rich({ ...data, draft: true })).toEqual([]);
+    expect(rich({ ...data, streaming: true })).toEqual([]);
+    expect(rich({ ...data, view })).toEqual([]);
+    expect(rich(data)).toEqual([{ kind: 'prose', segments: [page] }]);
+  });
+
   it('同一节的标题隐藏、上下文断言和非全局规则不会随背景重复匹配', () => {
     const data = source(
       '<bg location="公会大厅"/>\n\n  章节开头\n大厅。\n\n<bg location="旧水闸"/>\n旧水闸。\n河边有人。',

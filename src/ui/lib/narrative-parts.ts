@@ -1,13 +1,22 @@
 import {
   compileBeautifierSegments,
   plainDialogue,
+  type BeautifierTextSegment,
+  type BeautifierMatchSegment,
   type BeautifierSegment,
 } from '@engine/story/beautifier';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import type { BeautifierRule } from '@engine/types/types';
 import type { SceneImageMarker } from '@engine/types/types-image';
 import { parseTurnCharacterCard, type TurnCharacterCard } from './turn-character-card';
-import { splitTurnNarrative, turnNarrativeText, type TurnSegment } from './turn-narrative';
+import {
+  floorRuleMarkers,
+  splitTurnNarrative,
+  turnNarrativeText,
+  type TurnSegment,
+} from './turn-narrative';
+import type { StoryEnvelope } from './floor-display';
+import type { useWorkshopCards } from './workshop-cards';
 import {
   parseActionPanel,
   rulesClaimActionInfo,
@@ -22,7 +31,12 @@ export type RenderPart =
   | { kind: 'prose'; segments: BeautifierSegment[] }
   | { kind: 'image'; occurrence: number; marker: SceneImageMarker };
 
-interface NarrativeSource {
+export interface WorkshopNarrative {
+  cards?: ReturnType<typeof useWorkshopCards>;
+  envelope?: StoryEnvelope;
+}
+
+interface NarrativeSource extends WorkshopNarrative {
   text: string;
   floor: boolean;
   streaming: boolean;
@@ -77,7 +91,10 @@ function readingBreaks(
 }
 
 /** 匹配卡按原文长度整体前进，卡内断点无效。普通文本在转对白前按断点分组。 */
-function readingParts(breaks?: Map<number, number>) {
+function readingParts(
+  breaks: Map<number, number> | undefined,
+  project: (part: BeautifierTextSegment) => BeautifierMatchSegment | undefined,
+) {
   const out: ReadingPart[] = [];
   let position = 0;
   function emit(part: RenderPart, size = 1) {
@@ -89,14 +106,24 @@ function readingParts(breaks?: Map<number, number>) {
   }
   function prose(segments: BeautifierSegment[], plain: (text: string) => string) {
     if (!breaks) {
-      for (const segment of segments)
-        if (segment.kind === 'text') segment.text = plain(segment.text);
+      for (const [index, segment] of segments.entries()) {
+        if (segment.kind !== 'text') continue;
+        const projected = project(segment);
+        if (projected) segments[index] = projected;
+        else segment.text = plain(segment.text);
+      }
       out.push({ kind: 'prose', segments });
       return;
     }
     for (const segment of segments) {
       if (segment.kind === 'match') {
         emit({ kind: 'prose', segments: [segment] }, textUnits(segment.source));
+        continue;
+      }
+      const projected = project(segment);
+      if (projected) {
+        // 还原的外壳只用于匹配，不能占用原文的换景位置。
+        emit({ kind: 'prose', segments: [projected] }, textUnits(segment.text));
         continue;
       }
       const { text } = segment;
@@ -122,7 +149,30 @@ function readingParts(breaks?: Map<number, number>) {
 /** 先按原消息（交互推进时按已放出的整节）匹配规则，阅读器只能对结果分页。 */
 export function narrativeParts(props: NarrativeSource): ReadingPart[] {
   if (!props.text) return [];
-  const { rules } = props;
+  const { rules, cards, envelope } = props;
+  const options = {
+    depth: props.depth,
+    protectTags: props.floor,
+    workshopUser: cards?.workshopUser,
+    escapeCaptures: cards?.interactive.value,
+  };
+  // 只对原生面板、插画、已有规则匹配之后剩余的可见正文还原外壳。
+  const envelopeRules =
+    props.floor && !props.streaming && envelope && rules
+      ? rules.filter((rule) => envelope.ruleIds.includes(rule.id))
+      : [];
+  function matchEnvelope({ text, containsWorkshopName }: BeautifierTextSegment) {
+    if (!envelope || !envelopeRules.length || !text.trim() || text.includes('<')) return;
+    const source = envelope.open + text + envelope.close;
+    const allowed =
+      containsWorkshopName && cards
+        ? envelopeRules.filter(
+            (r) => !cards.interactive.value.has(r.id) || cards.cards.value.get(r.id)?.stat,
+          )
+        : envelopeRules;
+    const [result] = compileBeautifierSegments(source, 'maintext', allowed, options);
+    if (result?.kind === 'match' && result.source === source) return result;
+  }
   // 插画始终先切开，避免在流式 / 关闭美化时漏出标记，或被跨段正则吞掉。
   const narrativeSegments = splitSceneImageSegments(props.text);
   const hasImageSegments = narrativeSegments.some((segment) => segment.kind === 'image');
@@ -138,10 +188,7 @@ export function narrativeParts(props: NarrativeSource): ReadingPart[] {
     if (props.streaming || !rules) {
       return [{ kind: 'text' as const, text }];
     }
-    return compileBeautifierSegments(text, 'maintext', rules, {
-      depth: props.depth,
-      protectTags: props.floor,
-    });
+    return compileBeautifierSegments(text, 'maintext', rules, options);
   }
   // 有完整覆盖面板的规则时，让自定义规则优先于内置面板。
   const yieldToRules =
@@ -149,17 +196,13 @@ export function narrativeParts(props: NarrativeSource): ReadingPart[] {
   function trimAroundPanels(text: string): string {
     return text.replace(/^[\r\n]+|[\r\n]+$/g, '');
   }
-  const tags = new Set<string>();
-  if (props.floor && !props.streaming && rules) {
-    for (const rule of rules) {
-      if (!rule.enabled || (rule.scope !== 'maintext' && rule.scope !== 'global')) continue;
-      for (const match of rule.pattern.matchAll(/<([a-z][\w:-]*)/gi))
-        tags.add(match[1].toLowerCase());
-    }
-  }
+  const tags =
+    props.floor && !props.streaming && rules && props.text.includes('<')
+      ? floorRuleMarkers(rules, props.depth)
+      : new Set<string>();
   const breaks =
     props.floor && props.breaks?.length ? readingBreaks(props, tags, narrativeSegments) : undefined;
-  const { out, emit, prose } = readingParts(breaks);
+  const { out, emit, prose } = readingParts(breaks, matchEnvelope);
   for (const segment of narrativeSegments) {
     if (segment.kind === 'image') {
       emit({ kind: 'image', occurrence: segment.occurrence, marker: segment.marker });

@@ -4,7 +4,7 @@
 与 `node_modules/@fortawesome/fontawesome-free`，构建时由 Vite 输出到 `dist/assets/`）。
 四者的许可证全文随应用一起分发，位于 `public/licenses/`，在运行的应用里可通过
 `/licenses/<文件名>` 直接访问；首页「关于」弹窗（`AboutSection.vue`，由 `HomePage.vue` 原位打开）
-列出了字体与图标这一份清单。下文「分发中的运行时库」里的 JS 库许可证全文也在同一目录，
+列出了字体与图标这一份清单。下文「分发中的运行时库」里的 JS 库许可文件也在同一目录，
 但不在「关于」弹窗里列出（见该节说明）。
 
 > 📌 2026-11-20 更正：本段原写「设置页「关于」分区」。「关于」早已改为首页弹窗，
@@ -42,12 +42,39 @@ three.js 用于首页 Astral Drift 动态背景，并通过动态导入成为独
 MIT、BSD-3-Clause、Apache-2.0 都不要求界面内可见署名（只要求随分发附上版权声明与许可证全文），
 所以这些库不进「关于」弹窗；许可证全文随 `public/` 原样进入构建产物，运行时可经 `/licenses/<文件名>` 访问。
 
+### 工坊正则兼容
+
+2027-01-01 按 `package-lock.json` 和已安装的 npm 包核对。Acorn、parse5 和 parse5 依赖的
+entities 用于解析脚本和 HTML。其余库随前端分发，供工坊内容在独立的浏览器环境中使用。
+Vue、Pinia、OpenSeadragon 的许可文件见上表。
+
+| 库         | 版本   | 版权方                                   | 许可证                                                             | 随应用分发的文件                                 |
+| ---------- | ------ | ---------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| Acorn      | 8.18.0 | Acorn contributors                       | MIT                                                                | [acorn.txt](public/licenses/acorn.txt)           |
+| parse5     | 8.0.1  | Ivan Nikulin                             | MIT                                                                | [parse5.txt](public/licenses/parse5.txt)         |
+| entities   | 8.0.0  | Felix Böhm                               | BSD-2-Clause                                                       | [entities.txt](public/licenses/entities.txt)     |
+| jQuery     | 3.7.1  | OpenJS Foundation and other contributors | MIT                                                                | [jquery.txt](public/licenses/jquery.txt)         |
+| Lodash     | 4.18.1 | OpenJS Foundation and other contributors | MIT                                                                | [lodash.txt](public/licenses/lodash.txt)         |
+| Cropper.js | 1.5.13 | Chen Fengyuan                            | MIT                                                                | [cropperjs.txt](public/licenses/cropperjs.txt)   |
+| Immer      | 11.1.8 | Michel Weststrate                        | MIT                                                                | [immer.txt](public/licenses/immer.txt)           |
+| JSON5      | 2.2.3  | Aseem Kishore and others                 | MIT                                                                | [json5.txt](public/licenses/json5.txt)           |
+| klona      | 2.0.6  | Luke Edwards                             | MIT                                                                | [klona.txt](public/licenses/klona.txt)           |
+| Scheduler  | 0.27.0 | Meta Platforms, Inc. and affiliates      | MIT                                                                | [scheduler.txt](public/licenses/scheduler.txt)   |
+| Vue Router | 4.6.4  | Eduardo San Martin Morote                | MIT                                                                | [vue-router.txt](public/licenses/vue-router.txt) |
+| Zod        | 4.4.3  | Colin McDonnell                          | MIT                                                                | [zod.txt](public/licenses/zod.txt)               |
+| GSAP       | 3.13.0 | GreenSock                                | [Standard 'no charge' license](https://gsap.com/standard-license/) | [gsap.txt](public/licenses/gsap.txt)             |
+
+GSAP 的 npm 包未附独立的 LICENSE 文件。`gsap.txt` 保留了 `package.json` 的许可标识与
+`dist/gsap.min.js` 文件头的版权及许可声明，完整条款见表中的官方链接。其余文件均为上游许可证全文。
+
 ### 升级依赖之后
 
-1. 重新 `cp` 上表各库的 LICENSE（及 Dexie 的 NOTICE）到 `public/licenses/`，**逐字复制，不要手改年份**；
-   用 `diff --strip-trailing-cr <新文件> <源文件>` 确认为空。
+1. 重新 `cp` 各库的 LICENSE（及 Dexie 的 NOTICE）到 `public/licenses/`，**逐字复制，不要手改年份**；
+   用 `diff --strip-trailing-cr <新文件> <源文件>` 确认为空。GSAP 单独核对上面两处声明。
 2. 按 `package-lock.json` 更新上表的版本列与「实测」日期。
-3. `npm run build` 之后从 sourcemap 重新导出实际打进产物的包清单，与上表对照，有新增的包就照同样方式补许可证：
+3. 核对 `src/ui/lib/workshop-libraries.ts` 和 `workshop-libraries.config.ts` 中的工坊库。
+   以原始文本或虚拟模块引入的发行版可能不会在 sourcemap 中列出原包名。
+4. `npm run build` 之后从 sourcemap 重新导出实际打进产物的包清单，与上表对照，有新增的包就照同样方式补许可证：
 
 ```bash
 node -e "const fs=require('fs'),d='dist-ui/assets',s=new Set();for(const f of fs.readdirSync(d))if(f.endsWith('.map'))for(const x of JSON.parse(fs.readFileSync(d+'/'+f,'utf8')).sources||[]){const i=x.lastIndexOf('node_modules/');if(i>=0){const p=x.slice(i+13).split('/');s.add(p[0][0]=='@'?p[0]+'/'+p[1]:p[0])}}console.log([...s].sort().join('\n'))"
@@ -108,6 +135,8 @@ Node.js 的版本即打包机当时的 node 版本，记录在 zip 内 `app/buil
 只打包用到的两套：`fontawesome.css` + `solid.css` + `regular.css`（截至 2026-08-18 复核：
 `src/` 下 `fa-solid` 237 处、`fa-regular` 4 处，数字仅作量级参考，会随 UI 变动）。
 **不引 `brands.css`** —— 全仓零处使用，省掉 `fa-brands-400.woff2`。
+
+工坊隔离文档按需使用同一发行包的实心和常规图标。构建时把相对字体路径替换成内联的 WOFF2 数据，保留 CSS 中的原始版权声明。
 
 ## 刻意**没有**自托管的字体
 

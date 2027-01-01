@@ -539,7 +539,8 @@ src/core/                    ← 核心引擎
   │                                    🔴 2026-10-05: `plot_pre_check.npc` FULL→KEYS —— 它的模板首次真渲染
   │                                    `{{CHARACTER_STATE}}`（此格此前是空转的），拿到名册做「复用/新开」判断
   ├── story/beautifier.ts                 ← [Phase 7e+10i] 输出美化正则管道（纯函数，编译失败静默跳过不阻断）。
-  │                                    执行边界在 UI 那个网络可用的 opaque iframe，不在本层
+  │                                    仅编译分段。工坊脚本与外部资源授权由 UI 的隔离帧和宿主管理。
+  ├── story/workshop-nesting.ts            ← 同作品静态外框的范围、子卡片和独立文本插槽
   │
   ├── types/types-map.ts                  ← [地图 v1 / ADR-31] 地图类型分册（MapPack/MapTile/MapSaveFlags/MapRoute）
   ├── map/map-pack.ts                   ← [地图 v1] coerceMapPack 容错解析（永不抛，坏包回退 EMPTY_MAP_PACK）
@@ -804,7 +805,9 @@ src/core/                    ← 核心引擎
   │                                        `networkAdded` 只在 update 给）+ `computePluginContentHash`
   ├── workshop/workshop-types.ts             ← [工坊 P1] WorkshopProject / 载荷与安装计划类型 + 常量
   ├── workshop/workshop-manifest.ts          ← [工坊 P1] ★纯函数：上游 JSON → 内部形状（容忍字段增删，丢弃项记 droppedNotes）
-  ├── workshop/workshop-regex-map.ts         ← [工坊 P1] ★纯函数：ST 正则 → BeautifierRule（裸 pattern 与 /p/flags 两形态都吃）
+  ├── workshop/workshop-regex-map.ts         ← ST 正则映射、消息位置、原文与显示/发送阶段分流
+  ├── workshop/workshop-replacement.ts       ← 捕获、称呼、整段替换和纯文字规则的共用语义
+  ├── workshop/workshop-markup.ts            ← 工坊模板 HTML 解析和遍历，供编译与嵌套范围检查共用
   ├── workshop/workshop-install-plan.ts      ← [工坊 P1] ★纯同步 planInstall：uid 分区内重新发号 / 条目转换 / 按名匹配更新 / 冲突与丢弃收集
   ├── workshop/workshop-diff.ts              ← [工坊 P4] ★纯函数 diffInstallPlan：更新前的「这一版会改什么」
   │                                    输入是**已算好的计划**而非重拉详情 —— 预告与提交在结构上同源

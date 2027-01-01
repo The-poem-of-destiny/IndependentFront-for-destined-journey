@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { workshopBrowserLibraries } from './workshop-libraries.config';
 import vue from '@vitejs/plugin-vue';
 import { createPublicKey, type KeyObject } from 'node:crypto';
 import { resolve, relative, isAbsolute } from 'path';
@@ -121,6 +122,7 @@ export default defineConfig({
   },
   plugins: [
     vue(),
+    workshopBrowserLibraries(),
     {
       name: 'strict-pack-signing-pubkey-gate',
       configResolved(resolvedConfig) {

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -272,5 +272,45 @@ describe('许可与署名（OFL 1.1 + CC BY 4.0）', () => {
     for (const proprietary of ['Monaco', 'Consolas', 'Palatino', 'KaiTi']) {
       expect(notices).toContain(proprietary);
     }
+  });
+});
+
+describe('工坊正则兼容库的分发声明', () => {
+  const notices = read('THIRD-PARTY-NOTICES.md');
+  const normalized = (file: string) => read(file).replace(/\r\n/g, '\n');
+
+  it.each([
+    ['acorn', 'LICENSE'],
+    ['parse5', 'LICENSE'],
+    ['entities', 'LICENSE'],
+    ['jquery', 'LICENSE.txt'],
+    ['lodash', 'LICENSE'],
+    ['cropperjs', 'LICENSE'],
+    ['immer', 'LICENSE'],
+    ['json5', 'LICENSE.md'],
+    ['klona', 'license'],
+    ['scheduler', 'LICENSE'],
+    ['vue-router', 'LICENSE'],
+    ['zod', 'LICENSE'],
+  ])('%s 随应用分发上游许可证全文', (name, license) => {
+    // parse5 可能使用与顶层不同版本的 entities。
+    const nested = 'node_modules/parse5/node_modules/entities';
+    const dir =
+      name === 'entities' && existsSync(join(REPO_ROOT, nested)) ? nested : `node_modules/${name}`;
+    const file = `public/licenses/${name}.txt`;
+    expect(normalized(file)).toBe(normalized(join(dir, license)));
+    expect(notices).toContain(`(${file})`);
+  });
+
+  it('GSAP 保留原包许可标识、版权声明及官方条款链接', () => {
+    const { license } = JSON.parse(read('node_modules/gsap/package.json'));
+    const source = normalized('node_modules/gsap/dist/gsap.min.js');
+    const notice = normalized('public/licenses/gsap.txt');
+    expect(notice).toContain(license);
+    expect(notice).toContain(
+      source.match(/^ \* @license .+\n \* Subject to the terms at .+/m)?.[0],
+    );
+    expect(notices).toContain('(public/licenses/gsap.txt)');
+    expect(notices).toContain("[Standard 'no charge' license](https://gsap.com/standard-license/)");
   });
 });

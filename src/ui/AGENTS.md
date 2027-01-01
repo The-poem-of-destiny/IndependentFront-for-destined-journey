@@ -267,6 +267,21 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   ├── workshop-cover.ts            ← [工坊 P4] 封面候选链（wsrv.nl 代理 → 原图；组件按序试）
 │   ├── workshop-upstream-error.ts   ← [工坊 P4] Cloudflare 平台错误（1027 额度/1102 资源/429）优先于业务错误
 │   ├── workshop-enable.ts           ← [工坊] 楼层档按 `workshop:<项目 id>` 引用，兼容旧条目 UID 集合
+│   ├── workshop-cards.ts            ← 当前游戏页的卡片、状态和行动回填，切档销毁旧入口
+│   ├── workshop-template.ts         ← 固定模板编译，与 workshop-markup / modules / libraries 协作
+│   ├── workshop-composition.ts      ← 同作品静态槽与授权尾部扩展，组合能力取交集
+│   ├── workshop-dependencies.ts     ← 固定 HTTPS 入口和数据清单，配合 workshop-resources 校验摘要
+│   ├── workshop-resource-runtime.ts ← 帧内仅读取获准的文件，不接受帧自选地址
+│   ├── workshop-card-runtime.ts     ← 隔离文档内的酒馆接口与状态副本，批量提交写入申请
+│   ├── workshop-card-variables.ts   ← 写入复核、合并确认和本地楼层，物品交由 workshop-card-inventory
+│   ├── workshop-prompts.ts          ← 按当前楼、作品、帧登记临时背景。请求副本和重抽需复核
+│   ├── workshop-pages.ts            ← 旧页面加载器、追加扩展和当前已接纳楼的独立入口
+│   ├── workshop-page-runtime.ts     ← 旧页面接口，配合 workshop-page-records / filter 读取获准的历史片段
+│   ├── floor-display.ts             ← 按深度和当前规则恢复已接纳正文的原有外壳与占位符
+│   ├── narrative-parts.ts           ← 聊天与视觉小说共用正文编译，卡片在换景分页前匹配一次
+│   ├── workshop-card-bridge.ts      ← 双层受限帧内的工坊兼容接口、弹窗和图片替换
+│   ├── workshop-card-images.ts      ← 固定 HTTPS 图像清单、限流下载、重编码与内存缓存
+│   ├── workshop-card-permissions.ts ← 安装事务提交和账号清理后，撤回旧作品的本机授权
 │   ├── image-client.ts              ← [图像 v1] 文生图上游的**唯一网络接触点**（照 workshop-client.ts：
 │   │                                   判别联合永不抛穿 + 超时 + 取消）
 │   │                                   🔴 成功路径**只准 arrayBuffer()，永远不许 json()/text()**：
@@ -811,6 +826,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   🔴 name 保**原始字符串**、`===` 匹配：不 trim / 不折大小写 / 不 NFKC
 │   │                                      （铁律 1）。角色名真源在别处，这边偷偷改名只会让预设查不中；
 │   │                                      改名走 rename()（删旧建新），原地 upsert 会留下孤儿记录
+│   ├── workshop-card-access-store.ts ← 「工坊内容」本机全局授权。只记作品版本、模板和依赖校验值及权限，不进存档
 │   ├── workshop-store.ts            ← [工坊 P1] 安装、更新、卸载共用三表事务。查更新保留已装项目的分类与名称
 │   ├── plugin-store.ts              ← 🆕 [插件 v1 / 2026-11-15] 注册表与生命周期：本地目录列表（`plugin-client`）、安装计划、
 │   │                                   安装 / 更新 / 卸载、按存档启用 / 停用（确认只记本机 `saveConsents`）、本机生效判定
@@ -1649,7 +1665,8 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │       │                                 执行走 `workshop-store.uninstall`）；刻意不放查更新 / 更新
 │       ├── CommunityExtensionSettings.vue
 │       │                               ← 按楼层存档勾选已装项目，含纯美化项目。优先当前存档，其次最近存档
-│       ├── WorkshopPage.vue         ← 创意工坊子页面（浏览/安装/更新/卸载/投稿，不放启用设置）
+│       ├── WorkshopPage.vue         ← 创意工坊子页面（浏览/安装/更新/卸载/投稿，不放存档启用设置）
+│       ├── WorkshopCardAccess.vue   ← 工坊内容、创意工坊已装项目和游戏菜单共用的全局交互权限
 │       ├── WorkshopBrowseModal.vue    ← 搜索 + 服务端排序（5 模式）+ 恒定四标签筛选 + 骨架屏
 │       ├── WorkshopDetailModal.vue    ← 装前检视：条目/正则逐条展开
 │       │                                 ★ 正则行的处置预告复用 `mapWorkshopRegexes`

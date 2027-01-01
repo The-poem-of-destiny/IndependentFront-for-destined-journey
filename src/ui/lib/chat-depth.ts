@@ -9,14 +9,16 @@ import { isDiscardedAttempt } from './turn-recovery';
  * 界面上它们已折叠、提示词组装也不交给模型，按深度门控的美化规则应与玩家看到的一致。
  */
 export function computeConversationalDepths(
-  messages: readonly Pick<ChatMessage, 'id' | 'role' | 'storyTurnStatus'>[],
+  messages: readonly (Pick<ChatMessage, 'id' | 'role' | 'storyTurnStatus'> & {
+    localAction?: boolean;
+  })[],
 ): Map<string, number> {
   const depths = new Map<string, number>();
   let depth = 0;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message.role !== 'user' && message.role !== 'assistant') continue;
-    if (isDiscardedAttempt(message)) continue;
+    if (message.localAction || isDiscardedAttempt(message)) continue;
     depths.set(message.id, depth);
     depth += 1;
   }

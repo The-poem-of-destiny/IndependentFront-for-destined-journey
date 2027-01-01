@@ -39,6 +39,7 @@
  */
 
 import { defineStore, getActivePinia } from 'pinia';
+import { forgetWorkshopCardAccess } from '../lib/workshop-card-permissions';
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import {
   getActivePackPayload,
@@ -742,6 +743,7 @@ async function purgeSessionProtectedArtifacts(isDisposed?: () => boolean): Promi
       if (ruleIds.length > 0) await db.beautifierRules.bulkDelete(ruleIds);
       await db.workshopProjects.clear();
     });
+    forgetWorkshopCardAccess(null);
     if (!isDisposed?.() && getActivePinia?.()) {
       const [{ useWorkshopStore }, { useWorldBookStore }, { useBeautifierStore }] =
         await Promise.all([

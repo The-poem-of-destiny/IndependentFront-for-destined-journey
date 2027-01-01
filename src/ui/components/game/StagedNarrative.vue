@@ -18,6 +18,7 @@ import { splitSceneImageSegments } from '@engine/image/image-segments';
 import { floorProse } from '../../lib/turn-chat';
 import type { ImageGenMode, ImageRating } from '@engine/types/types-image';
 import type { NameIndex } from '../../lib/narrative-names';
+import type { StoryEnvelope } from '../../lib/floor-display';
 import type { StagePlaybackView, StageSection } from '../../lib/stage-playback';
 import BeautifiedNarrative from './BeautifiedNarrative.vue';
 import CharacterEntrance from './CharacterEntrance.vue';
@@ -28,6 +29,7 @@ const props = withDefaults(
     /** 整条正文（剥过 `<beat/>`），用于插画计数与名字首现定位 */
     content: string;
     floor?: boolean;
+    envelope?: StoryEnvelope;
     instant?: boolean;
     /** 本实例挂载前读者已看到的正文末尾偏移；起点在它之前的节静默显示 */
     settledEnd?: number;
@@ -53,6 +55,7 @@ const props = withDefaults(
     entrances: () => new Map(),
     stillEntrances: () => new Set(),
     messageId: undefined,
+    envelope: undefined,
     turn: 0,
     depth: 0,
     forwardContextMenu: false,
@@ -149,6 +152,7 @@ function sealOf(section: StageSection): 'off' | 'still' | 'pressed' {
       <BeautifiedNarrative
         class="stage-section"
         :floor="floor"
+        :envelope="envelope"
         :text="textOf(section)"
         :depth="depth"
         :forward-context-menu="forwardContextMenu"

@@ -15,6 +15,8 @@ import {
   workshopRuleId,
 } from '@engine/workshop/workshop-types';
 import AppButton from '../shared/AppButton.vue';
+import WorkshopCardAccess from './WorkshopCardAccess.vue';
+import { useWorkshopCardAccessStore } from '../../stores/workshop-card-access-store';
 import { confirmDialog } from '../../lib/confirm-dialog';
 import { listPluginSaves } from '../../lib/floor-plugin-saves';
 import { buildWorkshopEnableOptions, floorWorkshopProjectIds } from '../../lib/workshop-enable';
@@ -28,6 +30,7 @@ const workshop = useWorkshopStore();
 const worldbooks = useWorldBookStore();
 const beautifier = useBeautifierStore();
 const ui = useUIStore();
+const access = useWorkshopCardAccessStore();
 
 /** 正在卸载的项目 id —— 同一时间只处理一个，避免两次确认交错 */
 const busyId = ref('');
@@ -104,8 +107,8 @@ async function onUninstall(project: WorkshopProject) {
 <template>
   <div class="installed-list" data-testid="installed-extensions">
     <div class="installed-head">
-      <h4>已安装的社区扩展</h4>
-      <p>这里可以查看已装版本并在本地卸载。卸载会影响所有存档。</p>
+      <h4>工坊内容</h4>
+      <p>管理已安装的社区扩展。交互权限和卸载对本机所有存档生效。</p>
     </div>
 
     <ul class="installed-rows">
@@ -127,17 +130,29 @@ async function onUninstall(project: WorkshopProject) {
           </div>
           <p v-if="row.notes" class="installed-notes">{{ row.notes }}</p>
         </div>
-        <AppButton
-          variant="ghost"
-          size="sm"
-          :disabled="busyId !== ''"
-          :loading="busyId === row.project.id"
-          @click="onUninstall(row.project)"
-        >
-          {{ busyId === row.project.id ? '卸载中…' : '卸载' }}
-        </AppButton>
+        <div class="installed-actions">
+          <AppButton
+            v-if="access.projects.some((p) => p.projectId === row.project.id)"
+            variant="secondary"
+            size="sm"
+            :disabled="!!busyId"
+            @click="access.editing = row.project.id"
+          >
+            交互权限
+          </AppButton>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            :disabled="busyId !== ''"
+            :loading="busyId === row.project.id"
+            @click="onUninstall(row.project)"
+          >
+            {{ busyId === row.project.id ? '卸载中…' : '卸载' }}
+          </AppButton>
+        </div>
       </li>
     </ul>
+    <WorkshopCardAccess v-if="access.editing !== undefined" />
   </div>
 </template>
 
@@ -184,6 +199,7 @@ async function onUninstall(project: WorkshopProject) {
 
 .installed-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--theme-spacing-md);
   padding: var(--theme-spacing-sm) var(--theme-spacing-md);
@@ -197,7 +213,17 @@ async function onUninstall(project: WorkshopProject) {
   flex: 1;
   flex-direction: column;
   gap: var(--theme-spacing-xs);
-  min-width: 0;
+  min-width: min(100%, 12rem);
+}
+
+.installed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--theme-spacing-sm);
+  margin-inline-start: auto;
+}
+.installed-actions > * {
+  min-height: 36px;
 }
 
 .installed-name {

@@ -10,6 +10,9 @@
  */
 import { collectActiveSignalsFromEntries, resolveAutoEnable } from '@engine/story/beautifier';
 import type { BeautifierRule } from '@engine/types/types';
+import type { WorkshopCard } from '../lib/workshop-cards';
+import { workshopTemplate } from '../lib/workshop-template';
+import { localSettingsPage, statusPageMarker } from '../lib/workshop-pages';
 import { useSettingsStore } from '../stores/settings-store';
 import { useGameStore } from '../stores/game-store';
 import { useBeautifierStore } from '../stores/beautifier-store';
@@ -20,20 +23,76 @@ import {
   floorWorkshopProjectIds,
   selectedWorkshopProjectIds,
 } from '../lib/workshop-enable';
-import { workshopBookId } from '@engine/workshop/workshop-types';
+import { WORKSHOP_RULE_ID_PREFIX, workshopBookId } from '@engine/workshop/workshop-types';
+import { hasWorkshopValue, isWorkshopLoadExtension } from '@engine/workshop/workshop-replacement';
 import { getActivePackPayload } from '@engine/content/pack-runtime';
 import type { FloorUI } from '../lib/floor-ui';
 import { floorWorkshopSelection, withoutWorkshopSnapshots } from '@engine/turn/creation';
 
-/** 楼层禁止脚本。若正文只供脚本读取，分节和展示都保留原文，以免只剩空壳。 */
-export function floorRenderableRules(rules: BeautifierRule[]): BeautifierRule[] {
-  const capture = /\$(?:[1-9&]|<)/;
-  return rules.filter(
-    ({ replacement }) =>
-      !/<script\b/i.test(replacement) ||
-      !capture.test(replacement) ||
-      capture.test(replacement.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')),
-  );
+/** 默认回退到纯文本。只有已授权的常量脚本可通过受控数据入口读取捕获值。 */
+export function floorRenderableRules(
+  rules: BeautifierRule[],
+  interactive?: ReadonlySet<string>,
+  cards?: ReadonlyMap<string, WorkshopCard>,
+): BeautifierRule[] {
+  return rules.flatMap((rule) => {
+    const card = cards?.get(rule.id);
+    const active = rule.enabled && interactive?.has(rule.id);
+    const composed = active ? card?.replacement : undefined;
+    const page = card?.page;
+    if (page?.kind === 'entry' || page?.kind === 'extension') {
+      if (!active) return [];
+      if (page.kind === 'entry') {
+        if (!card?.resources?.some((r) => r.kind === 'html' && r.url === page.url)) return [];
+        return [
+          {
+            ...rule,
+            pattern: page.pattern,
+            flags: '',
+            maxDepth: Math.min(rule.maxDepth ?? Infinity, page.maxDepth),
+            replacement: composed ?? workshopTemplate(rule.replacement).replacement,
+          },
+        ];
+      }
+      if (page.attached) return [];
+      return [
+        {
+          ...rule,
+          pattern: statusPageMarker,
+          flags: '',
+          maxDepth: Math.min(rule.maxDepth ?? Infinity, 2),
+          workshopStage: undefined,
+          workshopSlot: 'append' as const,
+          replacement: localSettingsPage + workshopTemplate(page.template).replacement,
+        },
+      ];
+    }
+    if (
+      rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX) &&
+      isWorkshopLoadExtension(rule.pattern, rule.replacement)
+    )
+      return [];
+    if (composed) return [{ ...rule, replacement: composed }];
+    const template = rule.replacement;
+    if (!/<script\b/i.test(template)) return [rule];
+    const hasCapture = rule.id.startsWith(WORKSHOP_RULE_ID_PREFIX)
+      ? hasWorkshopValue
+      : (value: string) => /\$(?:[1-9&]|<)/.test(value);
+    if (rule.enabled && interactive?.has(rule.id)) {
+      const plan = workshopTemplate(template);
+      if (
+        plan.scripts.length &&
+        (!hasCapture(template) ||
+          plan.scripts.some((body) => body.includes('globalThis.__workshopCapture(')) ||
+          hasCapture(plan.replacement.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')))
+      )
+        return [{ ...rule, replacement: plan.replacement }];
+    }
+    return !hasCapture(template) ||
+      hasCapture(template.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, ''))
+      ? [rule]
+      : [];
+  });
 }
 
 /** 游戏与设置共用第零楼的内置条目选择。工坊项目另按当前笔记处理。 */
@@ -71,7 +130,7 @@ export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
    * 存于 save.metadata.enabledWorldBookEntries。规则按**启用的世界书条目 uid**
    * 匹配激活（与 BeautifierSection 同源信号）。
    */
-  function getBeautifierRules(): BeautifierRule[] {
+  function getBeautifierRules(target: 'assistant' | 'user' = 'assistant'): BeautifierRule[] {
     const preset = beautifier.presetRules;
     const user = beautifier.userRules;
 
@@ -132,7 +191,11 @@ export function useBeautify(floor?: Pick<FloorUI, 'creation' | 'notes'>) {
     return [
       ...effective,
       ...scopedUserRules.filter((r) => scopedById.has(r.id) && !overridden.has(r.id)),
-    ];
+    ].filter((r) =>
+      target === 'user'
+        ? r.workshopTarget === 'user' || r.workshopTarget === 'both'
+        : r.workshopTarget !== 'user' && r.workshopTarget !== 'prompt',
+    );
   }
 
   function isBeautifierEnabled(): boolean {
