@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, proxyRefs, ref, watch } from 'vue
 import { rememberPlaytestLastSession, useTurnControls } from '../../lib/use-turn-controls';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { row } from '@engine/turn/actions/shared';
+import { stripStoryBackgrounds } from '@engine/story/story-backgrounds';
 import TurnDialogs from './TurnDialogs.vue';
 import TurnComposer from './TurnComposer.vue';
 import TurnChoices from './TurnChoices.vue';
@@ -101,7 +102,7 @@ function openFeedbackFromMenu() {
       excerpt: lastStory
         ? {
             playerInput: filter(lastStory.data.input),
-            narrative: filter(lastStory.data.text),
+            narrative: filter(stripStoryBackgrounds(lastStory.data.text)),
           }
         : null,
     };

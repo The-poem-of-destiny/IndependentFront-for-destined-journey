@@ -1,6 +1,7 @@
 import { computed, proxyRefs, ref, shallowRef, watch } from 'vue';
 import type { BeautifierRule } from '@engine/types/types';
 import { novelLines, novelPages, type NovelSource } from '../lib/novel-pages';
+import { readArrival, readBackground } from '../lib/novel-route';
 
 interface Options {
   source: () => NovelSource | null;
@@ -34,6 +35,8 @@ export function useNovelReading(options: Options) {
     for (let i = 1; i < revealedCount; i++) {
       if (sections[i].start !== prev.view.sections[i].start) return input;
     }
+    const cues = (item: NovelSource) => item.backgrounds?.filter(({ at }) => at < visibleEnd);
+    if (JSON.stringify(cues(input)) !== JSON.stringify(cues(prev))) return input;
     return prev;
   });
   const lines = computed(() => {
@@ -148,6 +151,9 @@ export function useNovelReading(options: Options) {
     canAdvance,
     waiting,
     atEdge,
+    arrival: (hero: string, origin: string) => readArrival(pages.value, index.value, hero, origin),
+    background: (origin: string, hero: string) =>
+      readBackground(pages.value, index.value, origin, hero),
     previous,
     next,
     skip,

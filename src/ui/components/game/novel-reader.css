@@ -1,6 +1,4 @@
 .novel-reader {
-  --novel-landscape: url('../../assets/novel/academy.webp');
-  --novel-landscape-water: url('../../assets/novel/waterside.webp');
   --ink: var(--theme-content-bg);
   --letter: var(--theme-text-primary);
   --glint: color-mix(in srgb, var(--theme-primary) 62%, var(--letter));

@@ -1,4 +1,6 @@
 import { applyPatches } from './patch';
+import { stripStoryBackgrounds } from '../story/story-backgrounds';
+import { extractStoryBeats } from '../story/story-beats';
 
 type Stat = Record<string, unknown>;
 type FloorMetadataTag = 'character_updates' | 'event_trigger';
@@ -416,12 +418,16 @@ export function discussionText(raw: string): string {
 /** 编辑只读取展示字段和校验协议边界，不应用指令或触发原卡自动化。 */
 export function editedReply(raw: string) {
   const { text, choices } = parse(raw);
-  if (!text) throw new Error('缺少正文');
+  if (!hasStoryBody(text)) throw new Error('缺少正文');
   return { text, choices };
 }
 
 export function historyText(raw: string): string {
-  return parse(raw).history;
+  return stripStoryBackgrounds(parse(raw).history);
+}
+
+export function hasStoryBody(text: string) {
+  return !!extractStoryBeats(stripStoryBackgrounds(text)).content.trim();
 }
 
 /** 整楼格式通过后按顺序应用命令，保留原始操作和原卡的转换记录。 */

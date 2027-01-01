@@ -112,6 +112,7 @@ export function useTurnGame() {
   );
   const correction = ref('');
   const draftProfiles = shallowRef<Record<string, TurnVisualProfile>>();
+  const draftParentId = ref<string>();
   const preview = ref('');
   const generatedFloorId = ref('');
   const interactiveProgression = ref(false);
@@ -202,6 +203,7 @@ export function useTurnGame() {
       stage.value = undefined;
       preview.value = '';
       draftProfiles.value = undefined;
+      draftParentId.value = undefined;
       controller = undefined;
       busy.value = false;
       if (disposed && !background.value) store.close();
@@ -671,6 +673,9 @@ export function useTurnGame() {
       if (signal.aborted || !engine || disposed) return;
       const startedAt = Date.now();
       const parentHistoryLen = view.value?.history.length ?? 1;
+      // 回合落盘和预览收起可能相隔一帧。预览一直从本次请求的父楼起读。
+      draftParentId.value =
+        previous?.parent ?? (mode === 'next' ? floor.id : (floor.parentId ?? undefined));
       emitPluginTurnSignal({ type: 'turn.start', saveId: floor.saveId });
       let savedTurn = false;
       let outcome: TurnOutcome | undefined;
@@ -1100,6 +1105,7 @@ export function useTurnGame() {
     },
     generatedFloorId,
     draftProfiles,
+    draftParentId,
     interactiveProgression,
     mediaSaveId,
     compatible,

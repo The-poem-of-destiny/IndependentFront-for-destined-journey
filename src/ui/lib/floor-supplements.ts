@@ -1,4 +1,5 @@
 import { getActivePackPayload } from '@engine/content/pack-runtime';
+import { stripStoryBackgrounds } from '@engine/story/story-backgrounds';
 import { filterNsfwText } from '@engine/content/nsfw-filter';
 import { floorMemories, floorPlot } from '@engine/turn/floor-context';
 import { projectPlotThreadSurface } from '@engine/plot/plot-threads';
@@ -43,7 +44,7 @@ export function floorSupplements(
         .slice(-2)
         .flatMap((entry) => [
           entry.data.input,
-          String(row(parent.notes?.rewrites)[entry.id] ?? entry.data.text),
+          stripStoryBackgrounds(String(row(parent.notes?.rewrites)[entry.id] ?? entry.data.text)),
         ]),
       input,
     ].join('\n');

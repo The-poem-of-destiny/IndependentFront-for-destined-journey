@@ -129,6 +129,7 @@ export function useTurnControls(chatFlow: Ref<Chat | null>, showStory: () => voi
       history: view.value.history,
       interactiveProgression: game.interactiveProgression.value,
       draftProfiles: game.draftProfiles.value,
+      draftParentId: game.draftParentId?.value,
       hasChildren: hasChildren.value,
       generatedFloorId:
         game.mediaSaveId.value === active.value?.saveId &&

@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { background, installScenes, pixel } from '../../../helpers/novel-backgrounds';
+import { installRuntimePack } from '@engine/content/pack-runtime';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { h, nextTick } from 'vue';
@@ -10,7 +12,9 @@ import { useAssetStore } from '../../../../src/ui/stores/asset-store';
 import { useGameStore } from '../../../../src/ui/stores/game-store';
 
 enableAutoUnmount(afterEach);
+beforeEach(() => installScenes());
 afterEach(() => {
+  installRuntimePack(undefined, false);
   setActivePinia(undefined);
   vi.restoreAllMocks();
 });
@@ -37,14 +41,141 @@ function setup() {
 }
 
 describe('视觉小说布景', () => {
-  it('只按地点选择内置布景，无存档时不借用其他应用的图', () => {
+  it('只有室外背景受已知时间和天气影响，切换地点不重读同一幅立绘', async () => {
+    const { library, global, load, release } = setup();
+    library.assets = [asset('hero', '旅人')];
+    const wrapper = mount(NovelBackdrop, {
+      props: { ...props, location: '公会大厅', hour: 23, weather: '大雨' },
+      global,
+    });
+    await flushPromises();
+    const portrait = wrapper.get('.novel-standee').element;
+    expect(wrapper.get('.novel-landscape').classes()).toEqual(['novel-landscape', 'guild-hall']);
+    await wrapper.setProps({ location: '旧水闸' });
+    expect(wrapper.get('.novel-landscape').classes()).toEqual(
+      expect.arrayContaining(['canal-sluice', 'night', 'overcast']),
+    );
+    await wrapper.setProps({ location: '学院区', hour: 18, weather: '小雪' });
+    expect(wrapper.get('.novel-landscape').classes()).toEqual(
+      expect.arrayContaining(['clocktower-west', 'twilight', 'mist']),
+    );
+    await wrapper.setProps({ location: '旅店' });
+    expect(wrapper.get('.novel-landscape').classes()).toEqual(['novel-landscape', 'inn-keys']);
+    await wrapper.setProps({ location: '未知室内' });
+    expect(wrapper.get('.novel-landscape').classes()).toEqual(['novel-landscape', 'neutral']);
+    expect(wrapper.find('.novel-landscape img').exists()).toBe(false);
+    expect(wrapper.get('.novel-standee').element).toBe(portrait);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(release).not.toHaveBeenCalled();
+  });
+  it('只按地点选择当前内容包的布景，无存档时不借用其他应用的图', () => {
     const { library, load } = setup();
     library.assets = [asset('hero', '旅人')];
     const wrapper = mount(NovelBackdrop, { props: { ...props, location: '城外·码头' } });
-    expect(wrapper.classes()).toContain('waterside');
+    expect(wrapper.classes()).toContain('freight-pier');
     expect(wrapper.attributes('aria-hidden')).toBe('true');
-    expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.get('.novel-landscape img').attributes('src')).toBe(
+      'data:image/webp;base64,' + pixel,
+    );
+    expect(wrapper.find('.novel-standee').exists()).toBe(false);
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it('只挂载当前背景并应用竖屏取景，同一布景切换天气不重新读图', async () => {
+    const wrapper = mount(NovelBackdrop, {
+      props: { ...props, location: '时钟塔城', showPortrait: false },
+    });
+    const picture = () => wrapper.get<HTMLImageElement>('.novel-landscape img');
+    const first = picture().element;
+    expect(wrapper.findAll('img')).toHaveLength(1);
+    expect(first.getAttribute('src')).toBe('data:image/webp;base64,' + pixel);
+    expect(first.style.getPropertyValue('--portrait-x')).toBe('63%');
+    await picture().trigger('load');
+    await wrapper.setProps({ location: '学院区', weather: '浓雾' });
+    expect(picture().element).toBe(first);
+    expect(picture().classes()).toContain('ready');
+    expect(wrapper.get('.novel-landscape').classes()).toContain('mist');
+    await wrapper.setProps({ location: '河港区-分驻所大厅' });
+    expect(wrapper.findAll('img')).toHaveLength(1);
+    expect(picture().element.style.getPropertyValue('--portrait-x')).toBe('78%');
+    expect(picture().element).not.toBe(first);
+    expect(wrapper.get('.novel-landscape').classes()).not.toContain('mist');
+  });
+
+  it('解码后才显示背景，快速换景忽略旧图的解码结果，当前图解码失败回退到星盘', async () => {
+    const wrapper = mount(NovelBackdrop, {
+      props: { ...props, location: '公会大厅', showPortrait: false },
+    });
+    const picture = () => wrapper.get<HTMLImageElement>('.novel-landscape img');
+    let finish!: () => void;
+    picture().element.decode = () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    await picture().trigger('load');
+    expect(picture().classes()).not.toContain('ready');
+    await wrapper.setProps({ location: '石板街' });
+    finish();
+    await flushPromises();
+    expect(picture().classes()).not.toContain('ready');
+    picture().element.decode = () => Promise.resolve();
+    await picture().trigger('load');
+    await flushPromises();
+    expect(picture().classes()).toContain('ready');
+    await wrapper.setProps({ location: '旧水闸' });
+    picture().element.decode = () => Promise.reject(new Error('解码失败'));
+    await picture().trigger('load');
+    await flushPromises();
+    expect(wrapper.classes()).toContain('neutral');
+    expect(wrapper.find('.novel-landscape img').exists()).toBe(false);
+  });
+
+  it('快速回翻时旧节点的事件不生效，加载失败使用星盘，再次到达重试', async () => {
+    const wrapper = mount(NovelBackdrop, {
+      props: { ...props, location: '旧水闸', showPortrait: false, hour: 23 },
+    });
+    const picture = () => wrapper.get('.novel-landscape img');
+    const stale = picture();
+    await wrapper.setProps({ location: '旅店' });
+    const slow = picture();
+    await wrapper.setProps({ location: '旧水闸' });
+    expect(picture().element).not.toBe(stale.element);
+    await stale.trigger('error');
+    await slow.trigger('load');
+    expect(picture().classes()).not.toContain('ready');
+    await picture().trigger('load');
+    expect(picture().classes()).toContain('ready');
+    await wrapper.setProps({ location: '河岸' });
+    await picture().trigger('error');
+    expect(wrapper.classes()).toContain('neutral');
+    expect(wrapper.get('.novel-landscape').classes()).toEqual(['novel-landscape', 'neutral']);
+    expect(wrapper.find('.novel-landscape img').exists()).toBe(false);
+    await wrapper.setProps({ location: '旧水闸' });
+    await wrapper.setProps({ location: '河岸' });
+    await picture().trigger('load');
+    expect(wrapper.classes()).toContain('river-levee');
+    expect(picture().classes()).toContain('ready');
+  });
+
+  it('同名换包重试已失败的图片，锁定后不保留过渡中的图片', async () => {
+    const wrapper = mount(NovelBackdrop, {
+      props: { ...props, location: '公会大厅', showPortrait: false },
+      global: { stubs: { transition: false } },
+    });
+    const picture = () => wrapper.get<HTMLImageElement>('.novel-landscape img');
+    const first = picture().element;
+    await picture().trigger('error');
+    expect(wrapper.find('img').exists()).toBe(false);
+    installScenes([background('guild-hall', '新大厅', 38), background('inn-room', '旅馆客房')]);
+    await nextTick();
+    expect(picture().element).not.toBe(first);
+    expect(picture().element.style.getPropertyValue('--portrait-x')).toBe('38%');
+    await picture().trigger('load');
+    await wrapper.setProps({ location: '旅馆客房' });
+    installRuntimePack(undefined, true);
+    await nextTick();
+    expect(wrapper.findAll('img')).toHaveLength(0);
+    expect(wrapper.classes()).toContain('neutral');
   });
 
   it('普通对白和舞台共用同一名册，各自优先使用已关联的本地头像或立绘', async () => {

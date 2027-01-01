@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { effectiveMaxRating } from '@engine/image/image-prompt';
+import { splitLocationSegments } from '@engine/map/map-index';
 import { floorBattle } from '@engine/turn/combat/checkpoint';
+import { floorTime } from '@engine/turn/floor-context';
 import type { NovelReading } from '../../composables/useNovelReading';
 import { useNsfwText } from '../../composables/useNsfwText';
-import { useFloorUI } from '../../lib/floor-ui';
+import { useFloorRecord, useFloorUI } from '../../lib/floor-ui';
 import { hasOpenDialog } from '../../lib/modal-focus';
-import { turnHero, turnScene } from '../../lib/turn-overview';
+import { inheritedLocation, readingAnchor } from '../../lib/novel-route';
+import { turnHero, turnSetting } from '../../lib/turn-overview';
+import { turnNarrativeText } from '../../lib/turn-narrative';
+import { floorWeather } from '../../lib/wanxiang';
 import { floorProse, type TurnChatBinding, type turnChatMessages } from '../../lib/turn-chat';
 import { useSettingsStore } from '../../stores/settings-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
@@ -17,6 +22,7 @@ const props = defineProps<{
   book: NovelReading;
   turn: TurnChatBinding;
   message?: ReturnType<typeof turnChatMessages>[number];
+  firstUnread?: number;
   writing: boolean;
   busy: boolean;
   status: string;
@@ -41,7 +47,13 @@ const inBattle = computed(() => {
   const battle = floorBattle(data.value);
   return !!battle && battle.phase !== 'pending';
 });
-const scene = computed(() => data.value?.stat && turnScene(data.value, filter));
+const page = computed(() => props.book.page);
+const source = computed(() => props.book.source);
+const messageId = computed(() => (source.value?.draft ? undefined : props.message?.id));
+const tail = computed(
+  () =>
+    !!messageId.value && props.book.atEdge && (!source.value?.view || source.value.view.finished),
+);
 const hero = computed(
   () =>
     data.value?.stat &&
@@ -51,16 +63,74 @@ const hero = computed(
       props.turn.history[0]?.data.creation?.name ?? floor?.rules?.prompt?.user,
     ),
 );
-const location = computed(() => scene.value?.location || props.message?.floor?.location || '');
+// 正在读的故事和活动头可以不同。只取当前分支中允许揭晓的那一楼，不从未来的报告借用地点。
+const measured = ref(false);
+const anchor = computed(() => {
+  const input = source.value;
+  if (!measured.value || !input) return;
+  const id = input.draft ? (props.turn.draftParentId ?? props.message?.id) : input.id;
+  if (!id) return;
+  const row = readingAnchor(
+    props.turn.history,
+    id,
+    input.draft || (tail.value && !!page.value),
+    props.firstUnread,
+  );
+  return row?.saveId === input.saveId ? row : undefined;
+});
+const { record } = useFloorRecord(floor, () => anchor.value?.id ?? '');
+const scene = computed(() => {
+  const entry = anchor.value;
+  if (!entry) return;
+  const snapshot = record.value;
+  const data =
+    snapshot?.id === entry.id && snapshot.saveId === entry.saveId ? snapshot.data : undefined;
+  const world = data?.stat ? turnSetting(data, filter) : undefined;
+  const report = turnNarrativeText(filter(entry.presentation?.location ?? ''));
+  const [before, path] = report.split(/[@＠]/, 2);
+  const [reportedPlace] = (path ?? before).split(/[|｜]/, 1);
+  const clock =
+    world?.clock ||
+    turnNarrativeText(filter(entry.presentation?.clock ?? '')) ||
+    (path ? before.trim() : '');
+  const time = world?.time ?? floorTime(clock);
+  const short = /^([01]?\d|2[0-3]):[0-5]\d$/.exec(clock);
+  const weather =
+    world?.weather.trim() ||
+    filter(
+      floorWeather(
+        entry.kind === 'local' && data
+          ? props.turn.history.slice(0, props.turn.history.indexOf(entry) + 1)
+          : [entry],
+        data?.runtime ?? {},
+      ),
+    );
+  return {
+    location: world?.location.trim() || reportedPlace.trim(),
+    clock,
+    time,
+    hour: time?.hour ?? (short ? Number(short[1]) : undefined),
+    weather,
+    keepArrival: entry.kind === 'story' && inheritedLocation(data),
+  };
+});
+const heroName = computed(
+  () => hero.value?.name ?? props.turn.history[0]?.data.creation?.name ?? '',
+);
+const background = computed(() =>
+  props.book.background(scene.value?.location ?? '', heroName.value),
+);
+const location = computed(() => {
+  if (background.value) return background.value.location;
+  const start = scene.value?.location ?? '';
+  if (tail.value && start && anchor.value?.id === messageId.value && !scene.value?.keepArrival)
+    return start;
+  return props.book.arrival(heroName.value, start) ?? start;
+});
 const place = computed(() => {
-  const parts = location.value
-    .split('-')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const parts = splitLocationSegments(location.value).reverse();
   const clock = scene.value?.time;
-  const time = clock
-    ? pad(clock.hour) + ':' + pad(clock.minute)
-    : scene.value?.clock || props.message?.floor?.clock;
+  const time = clock ? pad(clock.hour) + ':' + pad(clock.minute) : scene.value?.clock;
   return {
     title: parts.pop() || '冒险之途',
     detail: [...parts.slice(-2), time].filter(Boolean).join(' · '),
@@ -90,13 +160,6 @@ function pad(n: number) {
 
 const hidden = ref(false);
 const automatic = ref(false);
-const page = computed(() => props.book.page);
-const source = computed(() => props.book.source);
-const messageId = computed(() => (source.value?.draft ? undefined : props.message?.id));
-const tail = computed(
-  () =>
-    !!messageId.value && props.book.atEdge && (!source.value?.view || source.value.view.finished),
-);
 const tailImage = computed(
   () =>
     tail.value &&
@@ -226,6 +289,8 @@ onMounted(() => {
     if (reader.value) observer.observe(reader.value);
   }
   measure();
+  // 首次实测前的默认页宽可能把尚未读到的末段挤到第一页，不能让它成为退场动画的起点。
+  measured.value = true;
 });
 onBeforeUnmount(() => observer?.disconnect());
 defineExpose({ key, restore, hidden, pause });
@@ -238,7 +303,15 @@ defineExpose({ key, restore, hidden, pause });
     aria-label="视觉小说"
     :class="{ 'is-clear': hidden, 'is-writing': writing }"
   >
-    <NovelBackdrop :speaker="page?.portrait ?? ''" :location="location" :show-portrait="true" />
+    <NovelBackdrop
+      v-if="measured"
+      :speaker="page?.portrait ?? ''"
+      :location="location"
+      :background="background?.scenery"
+      :show-portrait="true"
+      :hour="scene?.hour"
+      :weather="scene?.weather"
+    />
     <div v-show="!hidden" class="novel-shade" aria-hidden="true"></div>
     <header v-show="!hidden" class="novel-hud" @mousedown.prevent>
       <div class="novel-place">

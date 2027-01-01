@@ -1,16 +1,67 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useDialoguePortrait } from '../../lib/dialogue-portrait';
+import {
+  landscapeForScene,
+  landscapeRevision,
+  loadLocalLandscapes,
+  type NovelScenery,
+} from '../../lib/novel-landscapes';
+import { sceneryForLocation } from '../../lib/novel-scenery';
+import { wanxiangWeather } from '../../lib/wanxiang';
 import AssetMedia from '../shared/AssetMedia.vue';
 
-const props = defineProps<{ speaker: string; showPortrait: boolean; location: string }>();
+const props = defineProps<{
+  speaker: string;
+  showPortrait: boolean;
+  location: string;
+  background?: NovelScenery;
+  hour?: number;
+  weather?: string;
+}>();
 
-// 地点只选择内置布景，不能作为图片地址。立绘bg 是整幅人像，不能叠在布景上。
-const waterside = computed(() =>
-  /港口|港湾|码头|渡口|水闸|桥墩|河岸|河畔|河道|江岸|湖畔|湖岸|海岸|海湾|海滩|海域/.test(
-    props.location,
-  ),
+// 首次打开阅读器时才读取本地开发目录。立绘bg 是整幅人像，不能叠在布景上。
+onMounted(loadLocalLandscapes);
+const scenery = computed(() => props.background ?? sceneryForLocation(props.location));
+const image = ref<HTMLImageElement>();
+const imageState = ref<'loading' | 'ready' | 'failed'>('loading');
+watch([scenery, landscapeRevision], () => {
+  imageState.value = 'loading';
+});
+// load 只表示数据到齐。等浏览器解码完再撤下上一幅，避免换景瞬间露出暗底。
+function holdPrevious(element: Element, done: () => void) {
+  if (!element.querySelector('img') || imageState.value !== 'loading') return done();
+  watch([scenery, imageState, landscapeRevision], () => done(), { once: true, flush: 'post' });
+}
+async function imageSettled(event: Event) {
+  const node = image.value;
+  if (!node || event.target !== node) return;
+  let ready = event.type === 'load';
+  if (ready && node.decode) {
+    try {
+      await node.decode();
+    } catch {
+      ready = false;
+    }
+  }
+  // 快速回翻到同一地点也会创建新节点，晚到的解码结果只能归属原节点。
+  if (node === image.value) imageState.value = ready ? 'ready' : 'failed';
+}
+const active = computed(() =>
+  imageState.value === 'failed' ? undefined : landscapeForScene(scenery.value),
 );
+const displayed = computed(() => (active.value ? scenery.value : 'neutral'));
+const light = computed(() => {
+  if (!active.value?.daylight) return;
+  const hour = props.hour;
+  const sky = wanxiangWeather(props.weather ?? '');
+  return {
+    night: hour !== undefined && (hour < 5 || hour >= 20),
+    twilight: hour !== undefined && ((hour >= 5 && hour < 7) || (hour >= 17 && hour < 20)),
+    overcast: sky === 'cloud' || sky === 'rain' || sky === 'storm',
+    mist: sky === 'fog' || sky === 'snow',
+  };
+});
 const standee = ['立绘'] as const;
 const portrait = useDialoguePortrait(() => (props.showPortrait ? props.speaker : ''), standee);
 // 切换时立即卸载前一个素材位，避免在新图读取和解码期间显示上一人的脸。
@@ -25,7 +76,23 @@ watch(key, () => {
 </script>
 
 <template>
-  <div class="novel-backdrop" :class="{ waterside }" aria-hidden="true">
+  <div class="novel-backdrop" :class="displayed" aria-hidden="true">
+    <!-- 内容源更换或锁定时销毁整段过渡，不保留上一幅已解密图片。 -->
+    <Transition :key="landscapeRevision" name="novel-scene" mode="in-out" @enter="holdPrevious">
+      <div :key="scenery" class="novel-landscape" :class="[displayed, light]">
+        <img
+          v-if="active"
+          ref="image"
+          :src="active.url"
+          :style="{ '--portrait-x': active.portraitX + '%' }"
+          :class="{ ready: imageState === 'ready' }"
+          alt=""
+          decoding="async"
+          @load="imageSettled"
+          @error="imageSettled"
+        />
+      </div>
+    </Transition>
     <div
       v-if="portrait"
       :key="key"
@@ -47,19 +114,87 @@ watch(key, () => {
   overflow: hidden;
   pointer-events: none;
   user-select: none;
-  background-color: var(--theme-window-bg);
-  background-image: var(--novel-landscape, none);
-  background-position: center 51%;
-  background-size: cover;
-  background-repeat: no-repeat;
+  background: radial-gradient(
+    ellipse at 60% 35%,
+    color-mix(in srgb, var(--theme-primary) 20%, var(--theme-window-bg)),
+    var(--theme-window-bg) 75%
+  );
 }
-.waterside {
-  background-image: var(--novel-landscape-water, var(--novel-landscape, none));
+.novel-landscape {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
 }
-.novel-backdrop::before {
+.novel-landscape img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 51%;
+  opacity: 0;
+  transition: opacity var(--motion-duration-base) var(--motion-ease-enter);
+}
+.novel-landscape img.ready {
+  opacity: 1;
+}
+.novel-landscape.night {
+  --exposure: 0.65;
+  --chroma: 0.92;
+}
+.novel-landscape.night::after {
   content: '';
   position: absolute;
   inset: 0;
+  background: var(--theme-mp);
+  mix-blend-mode: color;
+  opacity: 0.44;
+}
+.novel-landscape.twilight {
+  --exposure: 0.85;
+  --chroma: 1.12;
+}
+.novel-landscape.overcast {
+  --cloud: 0.9;
+  --haze: 0.78;
+}
+.novel-landscape.mist {
+  --clarity: 0.78;
+  --haze: 0.65;
+}
+.novel-landscape:is(.night, .twilight, .overcast, .mist) {
+  filter: brightness(calc(var(--exposure, 1) * var(--cloud, 1)))
+    saturate(calc(var(--chroma, 1) * var(--haze, 1))) contrast(var(--clarity, 1));
+}
+.novel-landscape.neutral {
+  background: url('../../assets/themes/obsidian/gilded-orrery-field-v3.webp') center / cover
+    no-repeat;
+  opacity: 0.55;
+}
+.novel-scene-enter-active {
+  transition: opacity var(--motion-duration-base) var(--motion-ease-enter);
+}
+.novel-scene-leave-active {
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-exit);
+}
+.novel-landscape.neutral.novel-scene-enter-from,
+.novel-landscape.novel-scene-leave-to {
+  opacity: 0;
+}
+:root[data-reduced-motion='true'] .novel-landscape,
+:root[data-reduced-motion='true'] .novel-landscape img {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .novel-landscape,
+  .novel-landscape img {
+    transition: none;
+  }
+}
+.novel-landscape::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--theme-overlay-bg) 55%, transparent),
@@ -85,10 +220,12 @@ watch(key, () => {
   object-position: center top;
   filter: drop-shadow(0 7px 19px color-mix(in srgb, var(--theme-overlay-bg) 48%, transparent));
 }
-@media (max-width: 880px) {
-  .novel-backdrop {
-    background-position: 60% center;
+@media (max-width: 880px), (orientation: portrait) {
+  .novel-landscape img {
+    object-position: var(--portrait-x) center;
   }
+}
+@media (max-width: 880px) {
   .novel-standee {
     left: 43%;
     top: 4%;
@@ -101,9 +238,6 @@ watch(key, () => {
     top: 6%;
     width: 122%;
     height: 122%;
-  }
-  .waterside {
-    background-position: 51% center;
   }
 }
 @media (max-height: 535px) and (orientation: landscape) {

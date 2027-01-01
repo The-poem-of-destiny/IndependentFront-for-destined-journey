@@ -11,10 +11,12 @@ import {
 } from '@ui/lib/stage-playback';
 
 function source(text: string): NovelSource {
+  const { content, backgrounds } = floorStory(text);
   return {
     id: 'second',
     saveId: 'save',
-    content: floorStory(text).content,
+    content,
+    backgrounds,
     depth: 0,
     view: null,
     draft: false,
@@ -36,6 +38,100 @@ const custom: BeautifierRule = {
 };
 
 describe('视觉小说只分页已渲染、已揭晓的内容', () => {
+  it('同一节的标题隐藏、上下文断言和非全局规则不会随背景重复匹配', () => {
+    const data = source(
+      '<bg location="公会大厅"/>\n\n  章节开头\n大厅。\n\n<bg location="旧水闸"/>\n旧水闸。\n河边有人。',
+    );
+    const heading = { ...custom, pattern: '^[^\\n]+\\n', replacement: '' };
+    const lines = novelLines(data, [heading], () => false);
+    expect(lines.map((l) => [l.background?.location, l.text])).toEqual([
+      ['公会大厅', '大厅。'],
+      ['旧水闸', '旧水闸。\n河边有人。'],
+    ]);
+    const asserted = novelLines(
+      data,
+      [{ ...custom, pattern: '(?<=大厅。\\n\\n)旧水闸。', replacement: '<b>$&</b>' }],
+      () => false,
+    );
+    expect(asserted[1]).toMatchObject({
+      background: { location: '旧水闸' },
+      rich: { kind: 'prose', segments: [{ source: '旧水闸。' }] },
+    });
+    const single = novelLines(
+      data,
+      [{ ...custom, pattern: '。', flags: '', replacement: '<b>$&</b>' }],
+      () => false,
+    );
+    expect(single.filter((l) => l.rich)).toHaveLength(1);
+    const inserted = novelLines(
+      data,
+      [{ ...custom, pattern: '(?=旧水闸。)', replacement: '<b>目的地</b>' }],
+      () => false,
+    );
+    expect(inserted.filter((l) => l.background?.location === '旧水闸')).toHaveLength(1);
+    expect(inserted[1]).toMatchObject({
+      background: { location: '旧水闸' },
+      rich: { kind: 'prose' },
+    });
+  });
+  it('相邻标签合并成一张卡时忽略内部换景，后面正常换景', () => {
+    const data = source(
+      '<bg location="公会"/>\n<row>甲</row>\n<bg location="客栈"/>\n<row>乙</row>\n下一行。\n<bg location="河堤"/>\n到岸了。',
+    );
+    const lines = novelLines(
+      data,
+      [
+        {
+          ...custom,
+          pattern: '<row>(.*?)</row>\\s*<row>(.*?)</row>',
+          replacement: '<b>$1 / $2</b>',
+        },
+      ],
+      () => false,
+    );
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatchObject({
+      background: { location: '公会' },
+      rich: { kind: 'prose', segments: [{ replacement: '<b>甲 / 乙</b>' }] },
+    });
+    expect(lines[1].background).toBeUndefined();
+    expect(lines[2]).toMatchObject({ background: { location: '河堤' }, text: '到岸了。' });
+  });
+  it.each([true, false])('单换行、重复文本和实体按位置分屏，流式 %s', (streaming) => {
+    const data = source(
+      '<bg location="客栈"/>\n\n  𠮷 &amp; 名。\n<bg location="公会"/>\n  𠮷 &amp; 名。\n<bg location="水闸"/>\n[来客]("你好。")',
+    );
+    const lines = novelLines({ ...data, streaming }, getBuiltinRules(), () => false);
+    expect(lines.map((l) => [l.background?.location, l.speaker, l.text])).toEqual([
+      ['客栈', '', '𠮷 & 名。'],
+      ['公会', '', '𠮷 & 名。'],
+      ['水闸', '来客', '你好。'],
+    ]);
+  });
+  it('配图、卡片和未揭晓段落均沿用原有边界', () => {
+    const text =
+      '序章。\n<bg location="公会"/>\n<scene_image title="甲">图意</scene_image>\n<bg location="柜台"/>\n<task_info>任务</task_info>\n<bg location="资料室"/>\n查阅。<beat/>\n<bg location="客栈"/>\n未读。';
+    const view = deriveStagePlayback(createStagePlayback({ ...floorStory(text), closed: true }));
+    const lines = novelLines({ ...source(text), view }, [], () => true);
+    expect(lines.map((l) => [l.background?.location, l.rich?.kind, l.text])).toEqual([
+      [undefined, undefined, '序章。'],
+      ['公会', 'image', ''],
+      ['柜台', 'card', ''],
+      ['资料室', undefined, '查阅。'],
+    ]);
+  });
+  it('规则保留的实体、整张卡、空替换和隐藏图片不改变后文的换景位置', () => {
+    const sourceText =
+      '相同 &amp; 旁白。\n<bg location="公会"/>\n<voice mood="静" name="甲">甲。</voice>\n相同 &amp; 旁白。\n<bg location="码头"/>\n隐藏标题\n<scene_image title="码头">图意</scene_image>\n岸边。';
+    const rules = [custom, { ...custom, id: 'remove', pattern: '隐藏标题', replacement: '' }];
+    const lines = novelLines(source(sourceText), rules, () => false);
+    expect(lines.map((l) => [l.background?.location, l.speaker, l.text])).toEqual([
+      [undefined, '', '相同 & 旁白。'],
+      ['公会', '甲', ''],
+      [undefined, '', '相同 & 旁白。'],
+      ['码头', '', '岸边。'],
+    ]);
+  });
   it('自定义捕获组显式署名、原生对白、旁白和关闭美化分别处理', () => {
     const data = source(
       '[来客]{微笑}("早。")\n\n旁白甲。\n\n<voice mood="低声" name="行人">上\n\n下</voice>\n\n旁白乙。',

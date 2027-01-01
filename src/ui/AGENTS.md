@@ -13,6 +13,7 @@
 ## Story v2 / 内容路由速览
 
 - 楼层的[阅读模式](../../docs/reference/original-ui-on-floors.md#阅读模式)由 `settings.readingMode` 选择，默认 `scroll`。原版和 `NovelReader.vue` 共用 `ChatFlow.vue` 的 `useStagedPlayback`、行动输入及菜单。楼层的互动式推进由当前预设决定，勿按下方早期记录恢复全局 `stagedNarrative` 开关。`lib/narrative-parts.ts` 供两种模式解析同一正文，`useNovelReading` 只对已放出的内容分页。
+- 视觉小说由 `lib/turn-chat.ts` 提取独立的 `<bg/>`，`lib/novel-pages.ts` 在原有正则匹配后按已读位置挂接场景。`lib/novel-landscapes.ts` 只索引当前内容包的标签、取景和调光，开发时可读本机索引。`lib/novel-scenery.ts` 优先精确匹配 `tag`，兼容旧提示。`lib/novel-route.ts` 用已读旁白与地点快照处理漏标。`NovelBackdrop.vue` 只解码当前布景，换包与锁定清空过渡。选景不更新变量，模型文本不能指定素材地址。
 
 - 楼层的战斗模式由「设置 → 剧情系统」的 `floorCombatMode` 控制，默认原卡。`lib/use-floor-battle.ts` 将[独立战斗](../../docs/planning/2026-12-31-combat-on-floors.md)接到原版 `CombatPanel.vue` 的就绪、战斗和结算三态。主持人使用当前剧情连接，结算页的战报和下一步行动交给主叙事。旧档的 `directStructuredCombat` 与此独立。
 

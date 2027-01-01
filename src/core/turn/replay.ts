@@ -1,4 +1,4 @@
-import { settle } from './settle';
+import { hasStoryBody, settle } from './settle';
 import { changesBetween } from './changes';
 import { normalizeVariables } from './patch';
 import type { CardPrompt } from './prompt/types';
@@ -58,7 +58,7 @@ function build(
   if (battle && battle.phase !== 'pending') throw new Error('请先完成独立战斗并确认战报');
   const base = parent?.stat ?? normalizeVariables(structuredClone(rules.initial), rules.normalize);
   const result = settle(base, raw, rules.normalize);
-  if (!result.text) throw new Error('缺少正文，未提交本楼');
+  if (!hasStoryBody(result.text)) throw new Error('缺少正文，未提交本楼');
   const after = rules.apply(
     structuredClone(result.stat),
     structuredClone(base),

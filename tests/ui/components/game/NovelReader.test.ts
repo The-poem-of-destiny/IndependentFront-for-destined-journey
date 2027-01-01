@@ -1,22 +1,32 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
 import { nextTick } from 'vue';
 import { getBuiltinRules } from '@engine/story/beautifier';
+import { installRuntimePack } from '@engine/content/pack-runtime';
+import { background, installScenes } from '../../../helpers/novel-backgrounds';
 import type { BeautifierRule } from '@engine/types/types';
 import type { TurnChatBinding } from '@ui/lib/turn-chat';
 import { useSettingsStore } from '@ui/stores/settings-store';
 import { useBeautifierStore } from '@ui/stores/beautifier-store';
+import { useContentStore } from '@ui/stores/content-store';
 import ChatFlow from '@ui/components/game/ChatFlow.vue';
 import InputBar from '@ui/components/game/InputBar.vue';
 import BeautifierFrame from '@ui/components/game/BeautifierFrame.vue';
 
 enableAutoUnmount(afterEach);
+let pinia: Pinia;
 beforeEach(() => {
-  setActivePinia(createPinia());
+  pinia = createPinia();
+  setActivePinia(pinia);
+  // 后台初始化不能用测试库的空记录覆盖本用例装入的素材和正则。
+  vi.spyOn(useContentStore(pinia), 'loadProjectDefaults').mockResolvedValue(null);
+  installScenes();
 });
 afterEach(() => {
+  disposePinia(pinia);
+  installRuntimePack(undefined, false);
   setActivePinia(undefined);
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -32,7 +42,6 @@ function floor(id: string, text: string, parentId: string | null = null) {
   };
 }
 function fixture(text: string, progression = true, rules: BeautifierRule[] = getBuiltinRules()) {
-  const pinia = createPinia();
   const s = useSettingsStore(pinia).settings;
   s.readingMode = 'novel';
   s.beautifierEnabled = true;
@@ -93,6 +102,215 @@ const pair: BeautifierRule = {
 };
 
 describe('视觉小说共用 ChatFlow 会话', () => {
+  it('自定义包的标签精准换景，未知标签交还旁白，切换阅读模式和回看不显示标记', async () => {
+    installScenes([background('hidden-harbor', '雾灯渡口'), background('inn-room', '旅馆客房')]);
+    const { wrapper, begin, publish, body, advance, toggle } = fixture('序章。');
+    await begin();
+    await publish(
+      '<bg tag="雾灯渡口"/>\n起雾了。<beat/>[向导]("明天去旅馆。")<beat/><bg tag="虚构街巷"/>\n你住进了旅馆单间。',
+    );
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    expect(scene()).toBe('hidden-harbor');
+    expect(body()).toBe('起雾了。');
+    await advance();
+    expect(scene()).toBe('hidden-harbor');
+    await toggle();
+    expect(wrapper.text()).not.toMatch(/<bg|雾灯渡口|虚构街巷|单间/);
+    await toggle();
+    await advance();
+    expect(scene()).toBe('inn-room');
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    expect(scene()).toBe('hidden-harbor');
+    installScenes([background('other-dock', '雾灯渡口')]);
+    await nextTick();
+    expect(scene()).toBe('other-dock');
+    installRuntimePack(undefined, true);
+    await nextTick();
+    expect(wrapper.find('.novel-landscape img').exists()).toBe(false);
+    // 等换包触发的异步默认项刷新完成，再销毁本用例的 Pinia。
+    await useSettingsStore(pinia).loadAgentProjectDefaults();
+  });
+
+  it('已读提示优先于本楼结算地点；漏标的移动继续由旁白兜底，回看时恢复对应场景', async () => {
+    const { wrapper, turn, begin, advance, toggle, body } = fixture('序章。');
+    const text =
+      '<bg location="时钟塔城-公会大厅" tags="任务板,木桌"/>\n窗户开着。<beat/>[向导]("待会要去旧水闸。")<beat/>你来到河堤。<beat/>你走到旧水闸。';
+    const end = { ...floor('next', text, 'first'), presentation: { location: '12:00 @ 旧水闸' } };
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    await begin();
+    await wrapper.setProps({
+      isGenerating: false,
+      turn: { ...turn, history: [turn.history[0], end] },
+    });
+    expect(scene()).toBe('guild-hall');
+    expect(body()).toBe('窗户开着。');
+    await toggle();
+    expect(wrapper.text()).not.toMatch(/任务板|<bg|待会要去|你来到/);
+    await toggle();
+    for (const expected of ['guild-hall', 'river-levee', 'canal-sluice']) {
+      await advance();
+      expect(scene()).toBe(expected);
+    }
+    for (const expected of ['river-levee', 'guild-hall', 'guild-hall']) {
+      await wrapper.get('[aria-label="上一段"]').trigger('click');
+      expect(scene()).toBe(expected);
+    }
+  });
+
+  it('关闭分节时同一楼仍在对应对白或正则帧前切换，地名和图像选择彼此独立', async () => {
+    const text =
+      '<bg location="白帆馆二楼" type="旅馆客房" tags="单间,临河"/>\n[向导]("天亮了。")\n<bg location="回声厅" tags="任务板,接待台"/>\n<row>甲</row><row>乙</row>\n<bg location="未知" type="不明"/>\n你走到旧水闸。';
+    const { wrapper, body, advance, forward, toggle } = fixture(text, false, [
+      ...getBuiltinRules(),
+      pair,
+    ]);
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    await nextTick();
+    expect(body()).toContain('天亮了');
+    expect(scene()).toBe('inn-room');
+    expect(wrapper.get('.novel-map').text()).toContain('白帆馆二楼');
+    await advance();
+    await flushPromises();
+    expect(wrapper.getComponent(BeautifierFrame).props('markup')).toBe('<strong>甲 / 乙</strong>');
+    expect(scene()).toBe('guild-hall');
+    await toggle();
+    expect(wrapper.text()).not.toMatch(/<bg|任务板|单间/);
+    await toggle();
+    expect(scene()).toBe('guild-hall');
+    await forward();
+    expect(scene()).toBe('canal-sluice');
+    expect(wrapper.emitted('send')).toBeUndefined();
+  });
+
+  it('流式半截不提前换图，交接到正式楼层时保留提示且只消耗原有推进步数', async () => {
+    const { wrapper, begin, publish, advance, body, toggle } = fixture('旧楼。');
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    const first = '<bg location="公会大厅"/>\n窗外天亮了。<beat/>\n';
+    const full = first + '<bg type="旅馆客房" tags="木墙,单间"/>\n推开窗。';
+    await begin();
+    await wrapper.setProps({ streamingText: first + '柜台。' });
+    expect(scene()).toBe('guild-hall');
+    await wrapper.setProps({ streamingText: first + '<bg type="旅馆客' });
+    expect(wrapper.text()).not.toContain('旅馆客');
+    await wrapper.setProps({ streamingText: full });
+    expect(body()).toBe('窗外天亮了。');
+    expect(scene()).toBe('guild-hall');
+    await publish(full);
+    expect(scene()).toBe('guild-hall');
+    await advance();
+    expect(body()).toBe('推开窗。');
+    expect(scene()).toBe('inn-room');
+    await toggle();
+    expect(wrapper.get('.staged-narrative').attributes('data-stage-revealed')).toBe('2');
+    expect(wrapper.text()).not.toMatch(/木墙|<bg/);
+  });
+  it('同楼的帝都公会、资料室和旅店逐节换景，未读结算不参与地区判定', async () => {
+    const { wrapper, turn, begin, advance, toggle } = fixture('序章。');
+    const first = {
+      ...turn.history[0],
+      presentation: { location: '08:30 @ 艾瑟嘉德-商业区-公会门口' },
+    };
+    const text =
+      '眼前是一扇门。<beat/>你走进了公会大厅。<beat/>你来到公开资料室。<beat/>你住进了旅馆单间。<beat/>天色渐暗。';
+    const last = {
+      ...floor('next', text, 'first'),
+      presentation: { location: '20:05 @ 河港区-客栈二楼客房' },
+    };
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    await begin();
+    await wrapper.setProps({ isGenerating: false, turn: { ...turn, history: [first, last] } });
+    expect(scene()).toBe('guild-entrance');
+    for (const expected of ['high-guild', 'guild-archive', 'inn-room', 'inn-room']) {
+      await advance();
+      expect(scene()).toBe(expected);
+    }
+    await toggle();
+    await toggle();
+    expect(scene()).toBe('inn-room');
+    for (const expected of ['inn-room', 'guild-archive', 'high-guild', 'guild-entrance']) {
+      await wrapper.get('[aria-label="上一段"]').trigger('click');
+      expect(scene()).toBe(expected);
+    }
+    expect(wrapper.emitted('send')).toBeUndefined();
+  });
+
+  it('已读旁白切景，对话、正则、回看和原版往返都不能提前展示末楼的地点和天色', async () => {
+    const { wrapper, turn, begin, toggle, advance, body } = fixture('起点。', true, [
+      ...getBuiltinRules(),
+      pair,
+    ]);
+    const start = {
+      ...turn.history[0],
+      presentation: { location: '08:20 @ 商业区-<think>隐藏</think>公会大厅 | 晴' },
+    };
+    const text =
+      '[向导]("你抵达旧水闸。")<beat/><row>抵达旧水闸。</row><row>交凭证</row><beat/>你抵达旧水闸。<beat/>夜色降临。';
+    const end = {
+      ...floor('second', text, 'first'),
+      presentation: { location: '23:30 @ 河港区-旧水闸 | 暴雨' },
+    };
+    const landscape = () => wrapper.get('.novel-landscape').classes();
+    const place = () => wrapper.get('.novel-map').text();
+    await begin();
+    await wrapper.setProps({ isGenerating: false, turn: { ...turn, history: [start, end] } });
+    expect(body()).toContain('旧水闸');
+    expect(place()).toBe('公会大厅商业区 · 08:20');
+    expect(landscape()).toContain('guild-hall');
+    await advance();
+    expect(wrapper.getComponent(BeautifierFrame).props('markup')).toContain('抵达旧水闸');
+    expect(landscape()).toContain('guild-hall');
+    await advance();
+    expect(body()).toBe('你抵达旧水闸。');
+    expect(landscape()).toContain('canal-sluice');
+    expect(landscape()).not.toContain('night');
+    expect(place()).toBe('旧水闸08:20');
+    await toggle();
+    await toggle();
+    expect(landscape()).toContain('canal-sluice');
+    await advance();
+    expect(place()).toBe('旧水闸河港区 · 23:30');
+    expect(landscape()).toEqual(expect.arrayContaining(['night', 'overcast']));
+    expect(key('ArrowLeft')).toBe(true);
+    await nextTick();
+    expect(landscape()).not.toContain('night');
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    expect(landscape()).toContain('guild-hall');
+    expect(place()).not.toContain('旧水闸');
+    expect(wrapper.emitted('send')).toBeUndefined();
+  });
+
+  it('重抽从指定的父楼取景，流式未完和取消都不会把另一条分支的背景留下', async () => {
+    const { wrapper, turn, body } = fixture('出发。', false);
+    const origin = { ...turn.history[0], presentation: { location: '冒险者公会大厅' } };
+    const current = {
+      ...floor('second', '今天留在码头。', 'first'),
+      presentation: { location: '码头' },
+    };
+    const history = [origin, current];
+    const scenery = () => wrapper.get('.novel-backdrop').classes();
+    await wrapper.setProps({ turn: { ...turn, history } });
+    expect(scenery()).toContain('freight-pier');
+    await wrapper.setProps({
+      isGenerating: true,
+      turn: { ...turn, history, canCancel: true, draftParentId: 'first' },
+      streamingText: '你走进学院区',
+    });
+    expect(body()).toContain('学院区');
+    expect(scenery()).toContain('guild-hall');
+    await wrapper.setProps({ streamingText: '你走进学院区。' });
+    expect(scenery()).toContain('clocktower-west');
+    await wrapper.setProps({ isGenerating: false, turn: { ...turn, history }, streamingText: '' });
+    expect(body()).toContain('留在码头');
+    expect(scenery()).toContain('freight-pier');
+    await wrapper.setProps({
+      turn: {
+        ...turn,
+        history: [origin, { ...current, id: 'another', presentation: { location: '河港区-旅馆' } }],
+      },
+    });
+    expect(scenery()).toContain('inn-keys');
+  });
+
   it('历史楼按对白和旁白点击，切换不重建输入栏，不回到首段或改楼层', async () => {
     const { wrapper, body, advance, toggle, turn } = fixture(
       '[旅人]{轻声}("这边。")\n\n风吹过窗子。<think>秘密</think>',
@@ -101,7 +319,7 @@ describe('视觉小说共用 ChatFlow 会话', () => {
     expect(wrapper.get('.novel-byline strong').text()).toBe('旅人');
     expect(wrapper.get('.novel-mood').text()).toBe('轻声');
     expect(body()).toBe('这边。');
-    expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.find('.novel-standee img').exists()).toBe(false);
     await advance();
     expect(body()).toBe('风吹过窗子。');
     expect(wrapper.get('.novel-byline strong').text()).toBe('旁白');

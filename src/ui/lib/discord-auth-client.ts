@@ -335,7 +335,8 @@ export function authenticatedPackRequest(
           : { Authorization: `Bearer ${session.token}` },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store',
-      signal: AbortSignal.timeout(30000),
+      // 图片随密文整包下载，低速连接需要更长的传输时间。会话和版本检查仍走短超时。
+      signal: AbortSignal.timeout(path === 'blob' ? 180_000 : 30_000),
     });
     if (response.ok && isHtmlContentType(response.headers)) {
       throw new PackApiError(

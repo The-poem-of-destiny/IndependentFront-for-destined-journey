@@ -18,6 +18,7 @@ const allowed = new Set([
   'content/map-pack.json',
   'content/random-events.json',
   'content/remote-assets.json',
+  'content/novel-backgrounds.json',
   ...[
     'world_setting',
     'race',
@@ -46,7 +47,7 @@ async function serve(root, file, res) {
     const data = await readFile(path);
     res
       .writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Type': file.endsWith('.webp') ? 'image/webp' : 'application/json; charset=utf-8',
         'X-Content-Type-Options': 'nosniff',
         'Cross-Origin-Resource-Policy': 'same-origin',
       })
@@ -68,7 +69,10 @@ export function localCardOnly(root, port) {
     const path = req.url?.split('?')[0] ?? '';
     if (path.startsWith('/data/')) {
       const file = path.slice('/data/'.length);
-      if (allowed.has(file)) {
+      const scene = /^content\/novel-backgrounds\/([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\.webp$/.exec(
+        file,
+      );
+      if (allowed.has(file) || (scene && scene[1].length <= 64 && scene[1] !== 'neutral')) {
         if (req.method !== 'GET') res.writeHead(405).end();
         else void serve(root, file, res);
         return;

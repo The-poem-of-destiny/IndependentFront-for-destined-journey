@@ -15,6 +15,7 @@
  */
 
 import { panelBlockRanges } from '@engine/story/story-beats';
+import type { StoryBackground } from '@engine/story/story-backgrounds';
 import { compileBeautifierSegments } from '@engine/story/beautifier';
 import type { BeautifierRule } from '@engine/types/types';
 
@@ -26,6 +27,7 @@ export interface StageEnterMark {
 }
 
 export interface StagePlaybackInput {
+  readonly backgrounds?: readonly StoryBackground[];
   /** 剥掉标记后的正文 */
   readonly content: string;
   /** 节起点的字符偏移；空数组 = 按段落临时切 */

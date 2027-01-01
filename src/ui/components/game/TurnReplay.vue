@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, toRaw } from 'vue';
 import { FloorStore, type Floor, type FloorData, type Head } from '@engine/turn/floor-store';
 import { openReference, replay, type ReplayRules } from '@engine/turn/replay';
+import { stripStoryBackgrounds } from '@engine/story/story-backgrounds';
 
 const props = defineProps<{ rules: ReplayRules }>();
 const db = new FloorStore();
@@ -166,7 +167,7 @@ onUnmounted(() => db.close());
         <small>{{ world.时间 }}</small>
         <h2>{{ label(selected) }}</h2>
         <p class="place">{{ world.地点 }}</p>
-        <div :key="selected.id" class="story">{{ selected.data.text }}</div>
+        <div :key="selected.id" class="story">{{ stripStoryBackgrounds(selected.data.text) }}</div>
         <fieldset :disabled="busy || !!draft">
           <legend>赠礼演示</legend>
           <div class="row">

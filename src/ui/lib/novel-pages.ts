@@ -1,4 +1,5 @@
 import { DIALOGUE_CARD_RULE_ID } from '@engine/story/beautifier';
+import type { StoryBackground } from '@engine/story/story-backgrounds';
 import type { BeautifierRule } from '@engine/types/types';
 import { narrativeParts, type RenderPart } from './narrative-parts';
 import type { StagePlaybackView } from './stage-playback';
@@ -7,6 +8,7 @@ export interface NovelSource {
   id: string;
   saveId: string;
   content: string;
+  backgrounds?: readonly StoryBackground[];
   depth: number;
   view: StagePlaybackView | null;
   draft: boolean;
@@ -16,6 +18,7 @@ export interface NovelSource {
 
 interface NovelLine {
   section: number;
+  background?: StoryBackground;
   speaker: string;
   portrait: string;
   mood: string;
@@ -40,32 +43,57 @@ function signedSpeaker(source: string) {
   return speakerName(tag?.[2] ?? quote?.[1] ?? '');
 }
 
+/** 换景只影响阅读分页。已解锁的一节可以有多个场景，但整张正则卡不能从中切开。 */
+function visibleSections(source: NovelSource) {
+  const { content, view } = source;
+  return view
+    ? view.sections.slice(0, view.revealedCount).map(({ start, end, text }) => ({
+        start,
+        text: view.visibleEnd >= end ? text : content.slice(start, view.visibleEnd).trimEnd(),
+      }))
+    : [{ start: 0, text: content }];
+}
+
 export function novelLines(
   source: NovelSource,
   rules: BeautifierRule[] | undefined,
   showImage: (occurrence: number) => boolean,
 ): NovelLine[] {
-  const { content, view, depth, streaming } = source;
-  const sections = view
-    ? view.sections
-        .slice(0, view.revealedCount)
-        .map((section) =>
-          view.visibleEnd >= section.end
-            ? section.text
-            : content.slice(section.start, view.visibleEnd).trimEnd(),
-        )
-    : [content];
+  const { depth, streaming } = source;
   const lines: NovelLine[] = [];
   let portrait = '';
   let images = 0;
-  for (const [section, text] of sections.entries()) {
+  const hints = source.backgrounds ?? [];
+  let nextHint = 0;
+  let background: StoryBackground | undefined;
+  for (const [section, { start, text }] of visibleSections(source).entries()) {
+    const cues = new Map<number, StoryBackground>();
+    const firstVisible = text.search(/\S/);
+    while (nextHint < hints.length && hints[nextHint].at < start + text.length) {
+      const hint = hints[nextHint++];
+      if (hint.at < start) continue;
+      const offset = hint.at - start;
+      if (offset <= firstVisible) background = hint;
+      else cues.set(offset, hint);
+    }
     function add(body: string, name = '', mood = '', rich?: RenderPart) {
       const speaker = speakerName(name);
       if (!rich && !body.trim()) return;
       if (speaker) portrait = speaker;
-      lines.push({ section, speaker, portrait, mood: mood.trim(), text: body.trim(), rich });
+      lines.push({
+        section,
+        speaker,
+        portrait,
+        mood: mood.trim(),
+        text: body.trim(),
+        rich,
+        background,
+      });
+      background = undefined;
     }
-    for (const part of narrativeParts({ text, floor: true, streaming, depth, rules })) {
+    const breaks = [...cues.keys()];
+    for (const part of narrativeParts({ text, floor: true, streaming, depth, rules, breaks })) {
+      if (part.breakAt !== undefined) background = cues.get(part.breakAt);
       if (part.kind === 'image') {
         const occurrence = images++;
         if (!source.draft && showImage(occurrence)) add('', '', '', { ...part, occurrence });

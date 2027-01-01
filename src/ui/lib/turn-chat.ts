@@ -4,6 +4,7 @@ import type { FloorNotice } from '@engine/turn/floor-notices';
 import { row } from '@engine/turn/actions/shared';
 import type { ChatMessage } from '@engine/types/types';
 import { extractStoryBeats } from '@engine/story/story-beats';
+import { extractStoryBackgrounds, type StoryBackground } from '@engine/story/story-backgrounds';
 import { splitSceneImageSegments } from '@engine/image/image-segments';
 import { turnNarrativeMarkup, turnNarrativeText } from './turn-narrative';
 
@@ -20,11 +21,13 @@ export interface TurnChatBinding {
   status?: string;
   rewrites?: Record<string, string>;
   generatedFloorId?: string;
+  draftParentId?: string;
   interactiveProgression?: boolean;
   draftProfiles?: Record<string, TurnVisualProfile>;
 }
 
 type ChatLine = ChatMessage & {
+  backgrounds?: readonly StoryBackground[];
   floor?: {
     label: string;
     location: string;
@@ -84,7 +87,7 @@ function pluginMessages(source: unknown, filter: (text?: string) => string) {
 export function floorStory(text: string, streaming = false) {
   // 楼层模式的角色卡在 char_info 原位渲染，旧 enter 属性只保留分节作用。
   const { content, breaks } = extractStoryBeats(turnNarrativeMarkup(text, streaming));
-  return { content, breaks, enters: [] };
+  return { ...extractStoryBackgrounds(content, breaks), enters: [] };
 }
 
 /** 复制和配图只拿读者能看到的文字，不带插画意图或内部标记。 */
@@ -113,11 +116,14 @@ export function turnChatMessages(
     }
     const rewritten = rewrites?.[id];
     const hasRewrite = typeof rewritten === 'string' && !!rewritten.trim();
-    const { content, breaks, enters } = floorStory(filter(hasRewrite ? rewritten : data.text));
+    const { content, breaks, enters, backgrounds } = floorStory(
+      filter(hasRewrite ? rewritten : data.text),
+    );
     lines.push({
       id,
       role: 'assistant',
       content,
+      ...(backgrounds.length ? { backgrounds } : {}),
       timestamp,
       ...(kind === 'story' ? { storyTurnStatus: 'accepted', stage: { breaks, enters } } : {}),
       turn,

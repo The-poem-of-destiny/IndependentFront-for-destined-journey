@@ -149,7 +149,10 @@ function bytes(value: string, length?: number): Uint8Array<ArrayBuffer> {
     !/^[A-Za-z0-9+/]*={0,2}$/.test(value)
   )
     throw new Error('Invalid Base64');
-  const result = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  // 含背景素材的密文可达数十 MiB，直接写入定长缓冲区，避免为每个字节生成迭代器中间元素。
+  const decoded = atob(value);
+  const result = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++) result[i] = decoded.charCodeAt(i);
   if (length !== undefined && result.length !== length) throw new Error('Invalid key/nonce size');
   return result;
 }

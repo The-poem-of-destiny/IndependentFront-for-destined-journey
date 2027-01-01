@@ -16,6 +16,7 @@
 import { computed, nextTick, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue';
 import type { BeautifierRule, ChatMessage } from '@engine/types/types';
 import { resolveStoryStage, type StoryStageEnter } from '@engine/story/story-beats';
+import type { StoryBackground } from '@engine/story/story-backgrounds';
 import {
   createStagePlayback,
   deriveStagePlayback,
@@ -32,6 +33,7 @@ import { useMessageKeyedCache } from './useMessageKeyedCache';
 
 /** 流式分节快照（与 game-pipeline 的 StreamingStoryStage 同形，这里只读） */
 export interface StreamingStageSnapshot {
+  readonly backgrounds?: readonly StoryBackground[];
   readonly breaks: readonly number[];
   readonly enters: readonly StoryStageEnter[];
   readonly closed: boolean;
@@ -210,6 +212,7 @@ export function useStagedPlayback(options: StagedPlaybackOptions): StagedPlaybac
       const input: StagePlaybackInput = {
         content: text,
         breaks: stage.breaks,
+        backgrounds: stage.backgrounds,
         enters: stage.enters,
         closed: stage.closed,
       };

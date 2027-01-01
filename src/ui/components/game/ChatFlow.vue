@@ -145,9 +145,7 @@ provide(turnEntranceKey, {
   open(selection) {
     stopFastForward();
     // 编年史的原文按整楼保存，读完前不要透出本楼后续段落。
-    const unread = renderMessages.value.find(
-      (m) => m.role === 'assistant' && staged.viewFor(m)?.finished === false,
-    );
+    const unread = firstUnread.value;
     const current =
       novel.value && !book.atEdge && !book.source?.draft ? readingMessage.value?.turn : undefined;
     const end = unread?.turn ?? history.value?.length;
@@ -185,7 +183,9 @@ const preview = computed(() => (props.turn ? draftStory.value?.content : props.s
 const previewStage = computed(() => {
   if (!props.turn) return props.streamingStage;
   const story = draftStory.value;
-  return story ? { breaks: story.breaks, enters: story.enters, closed: false } : undefined;
+  return story
+    ? { breaks: story.breaks, enters: story.enters, backgrounds: story.backgrounds, closed: false }
+    : undefined;
 });
 const expandedIds = ref<Record<string, boolean>>({});
 const pinnedToBottom = ref(true);
@@ -465,6 +465,12 @@ const staged = useStagedPlayback({
   fresh: freshMessages,
 });
 const { draftView, draftEpoch, holdOptions: holdStageOptions } = staged;
+const firstUnread = computed(() => {
+  if (!staged.active.value) return;
+  return renderMessages.value.find(
+    (m) => m.role === 'assistant' && staged.viewFor(m)?.finished === false,
+  );
+});
 
 /** 草稿行走演出：开关开、正在生成、草稿里有正文（流结束清预览后仍保留，直到正式消息领走） */
 const stagedDraft = computed<PlaybackRecord | null>(() => {
@@ -499,6 +505,7 @@ const book = useNovelReading({
         id: 'draft:' + draftEpoch.value,
         saveId,
         content: draft?.state.input.content ?? plainPreview.value ?? '',
+        backgrounds: draft ? draft.state.input.backgrounds : draftStory.value?.backgrounds,
         depth: 0,
         view: draft ? draftView.value : null,
         draft: true,
@@ -512,6 +519,7 @@ const book = useNovelReading({
       id: msg.id,
       saveId,
       content: msg.content,
+      backgrounds: msg.backgrounds,
       depth: messageDepth(msg.id),
       view: stagedViewOf(msg),
       draft: false,
@@ -1505,6 +1513,7 @@ defineExpose({
       :book="book"
       :turn="turn"
       :message="readingMessage"
+      :first-unread="firstUnread?.turn"
       :writing="writing"
       :busy="!!isGenerating"
       :fast="!!fastForwarding"
