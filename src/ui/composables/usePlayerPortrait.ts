@@ -11,24 +11,7 @@
  *
  * **读**走立牌链 `立绘 → 立绘bg → 头像`: 画像位是竖着的，有立绘就该铺开用。
  *
- * **写**分两条，判据是**这份字节能不能过画布**:
- *   · 图片 → 开裁剪台，一张源图烘出 `立绘` + `头像` 两行。这才是这个入口的意义:
- *     用户手里只有一张图，让他导两次、各裁一次，等于把"这两张图同源"的记账推给他。
- *   · mp4 → **不开**裁剪台。画布只取得到某一帧，"裁一段视频"没有意义；而且 D7
- *     本来就不让视频落在 `立绘` 上（那是要抠图合成的）。于是走原来的直通路径，
- *     写 `立绘bg` —— 存进去的必须是确定的一格，只有读取才降级。
- *
- * 🔴 mp4 为什么写 `立绘bg` 而不是 `头像`: 这个槽**读**的是立牌链
- * `立绘 → 立绘bg → 头像`，而 `头像` 在链的**最末**。往 `头像` 写，只要这个角色
- * 已经有一张 `立绘`（点「更换图片」的人多半正是这种情况），链照旧命中旧立绘 ——
- * 画面一动不动，却弹一句「已设为画像」。`立绘bg` 同样是 D7 认可的视频落点
- * （`allowsVideo('立绘bg') === true`：整幅铺满，什么都不合成，不需要 alpha），
- * 而且在链上**压过** `头像`，于是"没有立绘时视频立刻显示出来"成立。
- *
- * 但 `立绘` 仍会压过它，而**永不覆盖**（D11）是不可动摇的，所以这一格没法靠写入
- * 解决遮挡。剩下的唯一诚实做法: 写完回头看链现在命中的是不是这一行，不是就
- * 照实说「存下了，但这一格没变，是谁压着、去哪解决」（见 `describePortraitWrite`）。
- *
+ * 静态图可裁出立绘和头像。动图和视频原样存为立绘，沿用素材库主图切换，旧图保留为变体。
  * 文案一律出自 `components/game/portrait-messages.ts`（纯函数）—— 本文件只决定
  * **做什么**，不拼句子。
  */
@@ -39,27 +22,23 @@ import type { AssetMetaRecord, AssetType } from '@engine/types/types';
 import { useAssetImage } from './useAssetImage';
 import { useAssetStore } from '../stores/asset-store';
 import { useUIStore } from '../stores/ui-store';
+import { isAnimatedAsset } from '../lib/animated-asset';
 import {
   describeCropSaved,
   describePortraitWrite,
   portraitMessage,
 } from '../components/game/portrait-messages';
 
-/**
- * mp4 落在哪一格。
- *
- * `立绘bg` 是 D7 认可的两个视频落点之一（`allowsVideo('立绘bg') === true` ——
- * 整幅铺满，什么都不合成，用不上 alpha），同时在**立牌链**上压过 `头像`。
- * 另一个合法落点 `头像` 在链的最末，写进去很可能一点都看不见（见本文件顶部长注释）。
- * 🔴 绝不可以是 `立绘`: 那是要抠像叠在背景上的立牌，mp4 没有合成 alpha。
- */
-export const PORTRAIT_VIDEO_TYPE: AssetType = '立绘bg';
+const ANIMATED_PORTRAIT_TYPE: AssetType = '立绘';
 
 /** 认可的素材 MIME —— 路由表是唯一来源（含 `video/mp4`），不在这里手抄一份 */
 const ASSET_MIMES = new Set(Object.values(ASSET_MIME_BY_EXTENSION));
 
 /** 文件选择框的 accept */
-export const PORTRAIT_ACCEPT = Array.from(ASSET_MIMES).join(',');
+export const PORTRAIT_ACCEPT = [
+  ...ASSET_MIMES,
+  ...Object.keys(ASSET_MIME_BY_EXTENSION).map((ext) => '.' + ext),
+].join(',');
 
 /**
  * 这份字节按素材路由表算是什么 MIME —— 与 asset-store 的 `resolveSourceMime`
@@ -199,22 +178,30 @@ export function usePlayerPortrait(
       return;
     }
 
-    if (!mime.startsWith('video/')) {
+    const key = toValue(assetKey);
+    let animated: boolean;
+    try {
+      animated = await isAnimatedAsset(file, mime);
+    } catch {
+      ui.toast('读取素材失败，请重新选择文件。', 'error');
+      return;
+    }
+    if (toValue(name) !== who || toValue(assetKey) !== key) return;
+    if (!animated) {
       // 图片 → 交给裁剪台，由它调 `importPortraitPair` 一次烘出 立绘 + 头像
       cropSource.value = file;
       cropName.value = who;
-      cropAssetKey.value = toValue(assetKey);
+      cropAssetKey.value = key;
       cropOpen.value = true;
       return;
     }
 
-    // mp4 → 裁不了（画布只有某一帧），直通导入，写 立绘bg（见本文件顶部"为什么不是头像"）。
     // 文件名在这条路径上**只**贡献扩展名 —— name 与 type 由这个槽位说了算，
     // 于是 `IMG_1234.mp4` 不会在库里长出一个叫 IMG_1234 的幽灵角色组
     const { outcome, id } = await assets.importForCharacter(
       file,
-      toValue(assetKey) ?? who,
-      PORTRAIT_VIDEO_TYPE,
+      key ?? who,
+      ANIMATED_PORTRAIT_TYPE,
     );
     // 互斥闸已经自己播报过了 —— 这里再补一句就是两条 toast 说同一件事
     if (outcome === 'busy') return;
@@ -223,7 +210,8 @@ export function usePlayerPortrait(
       id,
       name: who,
       shown: row.value,
-      slot: PORTRAIT_VIDEO_TYPE,
+      slot: ANIMATED_PORTRAIT_TYPE,
+      animatedImage: !mime.startsWith('video/'),
     });
     ui.toast(text, type);
   }

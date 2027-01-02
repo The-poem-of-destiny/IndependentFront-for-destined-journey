@@ -32,7 +32,7 @@ const props = withDefaults(
     name: string;
     /** object URL；null = 没图（本组件不做兜底，调用方该换成 AvatarPanel） */
     src?: string | null;
-    /** `src` 是 mp4 吗（D7: `头像` / `立绘bg` 允许视频）。由**行**判定，别嗅 URL */
+    /** 由素材行判定是否是视频，不能从 Blob URL 判断。 */
     video?: boolean;
     /**
      * 要用的取景，**可以是任意来路的垃圾**，本组件负责收敛。

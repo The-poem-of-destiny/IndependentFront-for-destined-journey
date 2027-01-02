@@ -2,7 +2,7 @@
  * asset-import-plan.ts — 导入计划器 (Asset System v1)
  *
  * 为什么存在: 这是整个素材子系统的**承重模块**（D15）。一次导入的全部决策 ——
- * 路由、媒体规则、命名不变式、碰撞编号、哈希去重、清单元数据合并 —— 全部收在
+ * 路由、命名不变式、碰撞编号、哈希去重、清单元数据合并 —— 全部收在
  * 一个**纯同步函数**里，于是每一条规则都变成对普通数据的断言：没有 IndexedDB、
  * 没有 fflate、循环里没有 `crypto`。store 拿到计划之后只做一件蠢事：照单写行。
  *
@@ -165,7 +165,6 @@ export interface PlannedSkip {
     | 'duplicate' //           哈希在作用域内命中（§4.4）
     | 'unknown-extension' //   两张路由表都不认（§5.1）
     | 'noise' //               __MACOSX / dotfile / 目录条目
-    | 'mp4-on-立绘' //         媒体规则（D7）
     | 'naming-invariant' //    name 或 variant 里有类型 token（D16）
     | 'oversize'; //           单条体积上限（本模块不产出）
 }
@@ -399,7 +398,7 @@ function allocateVariant(
  * 差别只在工作集来源: `planImport` 维护一个随计划增长的增量工作集（整批分配，
  * 同一个 zip 里两条撞车的条目拿 `_2` 和 `_3`），本函数则按传进来的行现算。
  *
- * ⚠️ 本函数**只管槽位**: 命名不变式（D16）、媒体规则（D7）、以及名字能不能进
+ * ⚠️ 本函数**只管槽位**: 命名不变式（D16）、扩展名以及名字能不能进
  * zip 条目名（D19）都由调用方自己把关 —— 那些是"这一行合不合法"，不是"它该占哪个位"。
  *
  * @param name 原始名字，`===` 比对，不归一化（D2）
@@ -575,7 +574,7 @@ export function planImport(
     }
 
     // ══ 素材 ══
-    // 解析、命名不变式（D16）、媒体规则（D7）全归 explainAssetFilename ——
+    // 文件名解析、扩展名校验与命名不变式（D16）全归 explainAssetFilename ——
     // 它给出带理由的结论，理由名与 PlannedSkip.reason 对齐，直接透传。
     const parsed = explainAssetFilename(basename);
     if (!parsed.ok) {

@@ -35,11 +35,7 @@ import {
   normalizePackRemoteAssets,
   type RemoteAssetDecl,
 } from '@engine/assets/remote-asset-catalogue';
-import {
-  ASSET_MIME_BY_EXTENSION,
-  isAssetExtension,
-  isMediaAllowed,
-} from '@engine/assets/asset-types';
+import { ASSET_MIME_BY_EXTENSION, isAssetExtension } from '@engine/assets/asset-types';
 import type { AssetMetaRecord, WorldBook } from '@engine/types/types';
 import { hashMediaBlob } from './media-hash';
 import { readCharacterDefinitions } from '@engine/character/character-definitions';
@@ -642,7 +638,7 @@ export interface RemoteAssetSyncResult {
   kept: number;
   /** 位被用户自己的行占着而让路的声明 */
   skippedUserOwned: number;
-  /** 逐条失败（下载 / 落库 / 媒体规则），**绝不影响其余条目** */
+  /** 逐条失败（下载 / 落库 / 格式检查），**绝不影响其余条目** */
   failed: { url: string; reason: string }[];
 }
 
@@ -773,14 +769,6 @@ export async function runRemoteAssetSync(
       if (deps.signal?.aborted) return;
       const { decl, replaces } = item;
 
-      // D7 媒体规则的**省流量的一道**：地址后缀就已经说明它是 mp4 而目标类型是
-      // `立绘` 时，没必要先把它下下来再拒。权威的一道在下面（真实 ext）。
-      const guessed = extFromUrl(decl.url);
-      if (guessed !== undefined && !isMediaAllowed(decl.type, guessed)) {
-        fail(decl.url, `${decl.type} 不支持 ${guessed}`);
-        return;
-      }
-
       const downloaded = await downloadRemoteAsset(decl.url, {
         ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
         ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
@@ -794,12 +782,6 @@ export async function runRemoteAssetSync(
       }
 
       const { bytes, mime, ext } = downloaded.payload;
-      // 权威的一道媒体规则闸：真实类型可能与地址后缀不同（代理转码 / 服务器改名）
-      if (!isMediaAllowed(decl.type, ext)) {
-        fail(decl.url, `${decl.type} 不支持 ${ext}`);
-        return;
-      }
-
       const blob = makeBlob(bytes, mime);
       if (!blob) {
         fail(decl.url, '这个环境造不出 Blob');

@@ -419,15 +419,22 @@ describe('runRemoteAssetSync', () => {
     expect(deps.removed).toEqual([]);
   });
 
-  it('D7 媒体规则：立绘 + mp4 直接拒，**连下都不下**', async () => {
-    const impl = vi.fn();
+  it.each([
+    ['dance.mp4', 'video/mp4', 'mp4', 'video/mp4'],
+    ['dance.m4v', 'application/octet-stream', 'm4v', 'video/mp4'],
+    ['portrait', 'image/apng', 'apng', 'image/apng'],
+    ['portrait.png', 'image/gif', 'gif', 'image/gif'],
+  ])('远程立绘 %s 支持动态素材，响应类型优先于后缀', async (path, header, ext, mime) => {
+    const url = 'https://a.invalid/' + path;
+    const { impl } = fetchMock({ [url]: () => pngResponse(PNG_BYTES, header) });
     const deps = makeDeps({
-      decls: [decl('苏婉', 'https://a.invalid/dance.mp4', { type: '立绘' })],
-      fetchImpl: impl as unknown as RemoteAssetFetch,
+      decls: [decl('苏婉', url, { type: '立绘' })],
+      fetchImpl: impl,
     });
     const res = await runRemoteAssetSync(deps);
-    expect(res.failed).toEqual([{ url: 'https://a.invalid/dance.mp4', reason: '立绘 不支持 mp4' }]);
-    expect(impl).not.toHaveBeenCalled();
+    expect(res.failed).toEqual([]);
+    expect(deps.saved).toHaveLength(1);
+    expect(deps.saved[0]).toMatchObject({ type: '立绘', name: '苏婉', ext, mime });
   });
 
   it('落库抛错只毁掉这一条（部分成功如实报）', async () => {
@@ -494,7 +501,7 @@ describe('runRemoteAssetSync', () => {
 describe('Content-Type 是第三方写的字符串 —— 反查表不许有原型', () => {
   it('🔴 `Content-Type: constructor` 只毁掉这一条，其余照跑（此前会掀翻整次同步）', async () => {
     // 修复前：`EXTENSION_BY_MIME['constructor']` 查出 `Object.prototype.constructor`
-    // 这个**函数**，它一路当成扩展名传到 `isMediaAllowed` → `.trim()` 抛在工作池里 →
+    // 这个**函数**，它一路当成扩展名传到后续格式检查 → `.trim()` 抛在工作池里 →
     // `runRemoteAssetSync` 整个 reject（对外承诺的是「永不抛、逐条隔离」）。
     const { impl, urls } = fetchMock({
       'https://a.invalid/mystery': () => pngResponse(PNG_BYTES, 'constructor'),

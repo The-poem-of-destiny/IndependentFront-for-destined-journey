@@ -30,7 +30,7 @@
  * 设计: docs/planning/2026-07-29-asset-management-system-design.md §2 / §2.3
  */
 
-import { isAssetExtension, isAssetTypeToken, isMediaAllowed } from './asset-types';
+import { isAssetExtension, isAssetTypeToken } from './asset-types';
 import type { AssetType } from '../types/types';
 
 // ═══════════════════════════════════════════════════════════
@@ -58,9 +58,8 @@ export interface ParsedAssetName {
  * 拒收理由。命名对齐 §6.1 `PlannedSkip.reason`，导入器可直接透传：
  * - `unknown-extension` 扩展名不在路由表里（含"根本没有扩展名"）
  * - `naming-invariant` name/variant 里含类型 token，或 name 为空（D16）
- * - `mp4-on-立绘` 媒体规则（D7）
  */
-export type AssetFilenameRejection = 'unknown-extension' | 'naming-invariant' | 'mp4-on-立绘';
+export type AssetFilenameRejection = 'unknown-extension' | 'naming-invariant';
 
 /** 解析的完整结论 —— 带理由，供导入摘要分类计数 */
 export type AssetFilenameResult =
@@ -73,9 +72,14 @@ export const DEFAULT_ASSET_TYPE: AssetType = '头像';
 // 不变式
 // ═══════════════════════════════════════════════════════════
 
-/** 该字符串的下划线段里是否有整段等于类型 token 的 */
+/** 只接受类型后缀 vn 的大小写变化，保留名字和变体原文。 */
+function typeToken(segment: string): AssetType | undefined {
+  const token = segment.replace(/vn$/i, 'vn');
+  return isAssetTypeToken(token) ? token : undefined;
+}
+
 function hasTypeTokenSegment(value: string): boolean {
-  return value.split('_').some(isAssetTypeToken);
+  return value.split('_').some((part) => typeToken(part) !== undefined);
 }
 
 /**
@@ -87,7 +91,8 @@ function hasTypeTokenSegment(value: string): boolean {
  */
 export function violatesNamingInvariant(name: string, variant?: string): boolean {
   if (hasTypeTokenSegment(name)) return true;
-  if (variant !== undefined && variant !== '' && hasTypeTokenSegment(variant)) return true;
+  // 单独的 _vn 后缀也是专用类型标记，不能再作为普通变体名写入。
+  if (variant && (hasTypeTokenSegment(variant) || /^vn$/i.test(variant))) return true;
   return false;
 }
 
@@ -139,29 +144,34 @@ export function explainAssetFilename(basename: string): AssetFilenameResult {
   // 从右往左找第一个**整段**命中的类型 token（保留 RPT 的右锚定：
   // 名字自己可以带下划线）。
   let typeIndex = -1;
+  let type: AssetType = DEFAULT_ASSET_TYPE;
   for (let i = segments.length - 1; i >= 0; i -= 1) {
-    if (isAssetTypeToken(segments[i])) {
+    const token = typeToken(segments[i]);
+    if (token) {
       typeIndex = i;
+      type = token;
       break;
     }
   }
 
   let name: string;
-  let type: AssetType;
   let variant: string | undefined;
 
   if (typeIndex === -1) {
     // 没有类型 token —— 整串都是名字，类型取缺省（D1）
     name = stem;
-    type = DEFAULT_ASSET_TYPE;
     variant = undefined;
   } else {
     name = segments.slice(0, typeIndex).join('_');
-    type = segments[typeIndex] as AssetType;
     const tail = segments.slice(typeIndex + 1).join('_');
-    // 空尾巴（`苏婉_头像_.png`）当作无变体 —— 空串变体与缺省是同一行，
-    // 留着空串只会让往返多一种等价形状。
-    variant = tail === '' ? undefined : tail;
+    // 兼容「名字_立绘_vn」，导出统一用「名字_立绘vn」。专用类型仍可带普通变体。
+    const vn = type + 'vn';
+    if (/^vn$/i.test(tail) && isAssetTypeToken(vn)) {
+      type = vn;
+    } else {
+      // 空尾巴（`苏婉_头像_.png`）当作无变体。
+      variant = tail === '' ? undefined : tail;
+    }
   }
 
   // 名字为空 —— `头像.png`（整串就是 token）、`_头像.png`。归到不变式违反：
@@ -171,9 +181,6 @@ export function explainAssetFilename(basename: string): AssetFilenameResult {
   // 不变式 (D16)。右锚定保证 variant 里不会有 token，所以这里实际在拦
   // **name 里含 token** 的那一半：`苏婉_头像_立绘.png` → name `苏婉_头像`。
   if (violatesNamingInvariant(name, variant)) return { ok: false, reason: 'naming-invariant' };
-
-  // 媒体规则 (D7): mp4 只能落在不需要 alpha 的类型上
-  if (!isMediaAllowed(type, ext)) return { ok: false, reason: 'mp4-on-立绘' };
 
   return {
     ok: true,

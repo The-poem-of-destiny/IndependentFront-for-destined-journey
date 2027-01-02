@@ -17,7 +17,7 @@ defineEmits<{
   jump: [id: number];
 }>();
 const store = useCreateStore();
-const { url: portraitUrl } = useAssetImage(() => store.portrait?.key, '立绘');
+const { url: portraitUrl, isVideo } = useAssetImage(() => store.portrait?.key, '立绘');
 const theme = useThemeStore();
 const outfit = computed(
   () => store.selectedEquipments.length + store.selectedItems.length + store.selectedSkills.length,
@@ -133,7 +133,16 @@ const balance = computed(() =>
       :disabled="disabled"
       @click="$emit('jump', PORTRAIT_STEP)"
     >
-      <img :src="portraitUrl" alt="主角立绘" />
+      <video
+        v-if="isVideo"
+        :src="portraitUrl"
+        muted
+        playsinline
+        autoplay
+        loop
+        aria-label="主角立绘"
+      />
+      <img v-else :src="portraitUrl" alt="主角立绘" />
     </button>
     <div v-else class="insignia" aria-hidden="true">
       <svg viewBox="-102 -102 204 204" fill="none" stroke="currentColor">
@@ -291,7 +300,7 @@ button:not(:disabled):hover,
   padding: 0;
   margin-block: var(--theme-spacing-sm);
 }
-.portrait img {
+.portrait :is(img, video) {
   display: block;
   max-width: 100%;
   height: clamp(8rem, 26vh, 18rem);

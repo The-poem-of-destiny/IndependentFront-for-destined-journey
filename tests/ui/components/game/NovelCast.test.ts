@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, mount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { nextTick } from 'vue';
-import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
+import { VN_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
 import NovelCast from '@ui/components/game/NovelCast.vue';
 import { syncFxGate } from '@ui/lib/fx-gate';
 import { cardCharacter, parseTurnCharacterCard } from '@ui/lib/turn-character-card';
@@ -131,7 +131,7 @@ describe('视觉小说人物栏', () => {
     media.url = 'blob:local';
     media.remote = 'blob:remote';
     const { wrapper } = render();
-    expect(media.local).toHaveBeenCalledWith(first.name, ASSET_TYPE_AVATAR_CHAIN);
+    expect(media.local).toHaveBeenCalledWith(first.name, VN_AVATAR_CHAIN);
     const img = wrapper.get('.active img');
     expect(img.attributes('src')).toBe('blob:local');
     await img.trigger('error');

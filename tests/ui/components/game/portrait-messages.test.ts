@@ -61,7 +61,7 @@ describe('portraitMessage — 每种结局一句属于它自己的话', () => {
   it('media-rule → 让用户换图片，不谈名字', () => {
     const { text, type } = portraitMessage('media-rule', '苏婉');
     expect(type).toBe('error');
-    expect(text).toContain('mp4');
+    expect(text).toContain('裁剪');
     expect(text).not.toContain('角色名');
   });
 
@@ -107,7 +107,7 @@ describe('describePortraitWrite — 判据是"这一格现在显示的是不是�
       shown: row({ id: 'old0', type: '立绘' }),
     });
     expect(type).toBe('warning');
-    expect(text).toContain('没有任何变化');
+    expect(text).toContain('当前仍显示');
     expect(text).toContain('立绘'); // 谁压着
     expect(text).toContain('设置 → 素材'); // 去哪解决
     // 绝不能冒充成功

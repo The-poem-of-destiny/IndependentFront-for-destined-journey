@@ -6,7 +6,7 @@ defineProps<{
   /** 'circle'（默认，原有调用方不受影响）| 'square' 立绘/画像框 */
   shape?: 'circle' | 'square';
   /**
-   * `src` 指向的是 mp4 吗（D7 允许 `头像` / `立绘bg` 用视频）。
+   * `src` 指向的是视频吗。
    *
    * 省略即 `false`，走原来的 `<img>` —— **现有调用方一个都不受影响**。
    * 由调用方从**素材行**判定（`useAssetImage` 的 `isVideo`），不要在这里嗅 URL:

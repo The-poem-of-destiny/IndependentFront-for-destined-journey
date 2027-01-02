@@ -64,7 +64,7 @@ function slots(
 
 describe('路由 (§5.1)', () => {
   it('图片扩展名全部落素材，MIME 取自引擎唯一来源', () => {
-    const exts = ['png', 'jpg', 'jpeg', 'jpe', 'webp', 'avif', 'gif'];
+    const exts = ['png', 'jpg', 'jpeg', 'jpe', 'webp', 'avif', 'gif', 'apng'];
     const plan = planImport(
       exts.map((ext, i) => entry(`角色${i}_头像.${ext}`)),
       noRows(),
@@ -79,6 +79,7 @@ describe('路由 (§5.1)', () => {
       'image/webp',
       'image/avif',
       'image/gif',
+      'image/apng',
     ]);
   });
 
@@ -192,20 +193,27 @@ describe('路由 (§5.1)', () => {
 });
 
 // ═══════════════════════════════════════════════════════════
-// §2.2 / D7 媒体规则
+// 动态角色素材
 // ═══════════════════════════════════════════════════════════
 
-describe('媒体规则 (D7)', () => {
-  it('mp4 在 立绘 上被拒 —— 抠像立牌需要 alpha', () => {
-    const plan = planImport([entry('苏婉_立绘.mp4')], noRows());
-    expect(plan.assets).toHaveLength(0);
-    expect(plan.skips).toEqual([{ kind: 'skip', path: '苏婉_立绘.mp4', reason: 'mp4-on-立绘' }]);
-  });
-
-  it('mp4 在 头像（圆形裁切）与 立绘bg（整幅铺满）上都允许', () => {
-    const plan = planImport([entry('苏婉_头像.mp4'), entry('苏婉_立绘bg.mp4')], noRows());
+describe('动态角色素材', () => {
+  it.each([
+    ['MP4', 'video/mp4'],
+    ['m4v', 'video/mp4'],
+    ['GIF', 'image/gif'],
+    ['apng', 'image/apng'],
+    ['WebP', 'image/webp'],
+  ])('%s 支持头像、立绘和立绘bg', (ext, mime) => {
+    const types = ['头像', '立绘', '立绘bg'];
+    const plan = planImport(
+      types.map((type) => entry(`苏婉_${type}_微笑.${ext}`)),
+      noRows(),
+    );
     expect(plan.skips).toHaveLength(0);
-    expect(plan.assets.map((a) => a.type)).toEqual(['头像', '立绘bg']);
+    expect(plan.assets.map((a) => a.type)).toEqual(types);
+    for (const asset of plan.assets) {
+      expect(asset).toMatchObject({ variant: '微笑', mime, ext: ext.toLowerCase() });
+    }
   });
 
   it('立绘 上的图片（含 animated WebP 的扩展名）照常通过', () => {
@@ -773,19 +781,19 @@ describe('摘要与告警', () => {
         entry('苏婉_头像_立绘.png', 'h4'), //      命名冲突
         entry('.DS_Store'), //                     噪音
         entry('源文件.psd'), //                    未知扩展名
-        entry('苏婉_立绘.mp4'), //                 mp4-on-立绘
+        entry('苏婉_立绘.mp4', 'h5'), //           新增视频
       ],
       { assets: [assetRow('苏婉', '头像', undefined, 'x')], audio: [audioRow('战斗主题', 'DUP')] },
     );
     expect(plan.summary).toEqual({
-      assetsAdded: 2,
+      assetsAdded: 3,
       audioAdded: 1,
       duplicatesSkipped: 1,
       renumbered: 1,
       namingConflicts: 1,
       noise: 1,
     });
-    expect(plan.skips).toHaveLength(5);
+    expect(plan.skips).toHaveLength(4);
   });
 
   it('renumbered 覆盖两半边（素材改号 + 音频改名）', () => {
@@ -839,9 +847,9 @@ describe('确定性 (§6.1)', () => {
 
   it('计划的每一段都按输入顺序排列', () => {
     const plan = planImport(mixed, existing);
-    expect(plan.assets.map((x) => x.entry.hash)).toEqual(['h1', 'h2', 'h3']);
+    expect(plan.assets.map((x) => x.entry.hash)).toEqual(['h1', 'h2', 'h3', 'h4']);
     expect(plan.audio.map((x) => x.entry.hash)).toEqual(['h5', 'h6']);
-    expect(plan.skips.map((s) => s.reason)).toEqual(['noise', 'mp4-on-立绘', 'unknown-extension']);
+    expect(plan.skips.map((s) => s.reason)).toEqual(['noise', 'unknown-extension']);
   });
 });
 

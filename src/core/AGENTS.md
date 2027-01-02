@@ -766,7 +766,7 @@ src/core/                    ← 核心引擎
   │   tests/core/audio/audio-fakes.ts     ← [Audio] 独立测试目录中的注入 seam 测试替身（vitest environment 是 node：
   │                                    没有 AudioContext / Audio / URL.createObjectURL）
   │
-  ├── assets/asset-types.ts                ← [素材] categoryForType / allowsVideo / ASSET_MIME_BY_EXTENSION
+  ├── assets/asset-types.ts                ← [素材] categoryForType / isVideoExtension / ASSET_MIME_BY_EXTENSION，三类角色素材及各自的 vn 专用类型通用，WebM 仍归音频
   ├── assets/asset-filename.ts             ← [素材] `<name>[_<type>][_<variant>].<ext>` 解析/格式化（命名不变式）
   ├── assets/asset-path.ts                 ← [素材 / Q-16] normalizeSlashes / basenameOf / 扩展名归一化的**唯一实现**
   │                                    （引擎导入计划与 UI 侧 zip 往返曾各存一份逐字相同的拷贝）
