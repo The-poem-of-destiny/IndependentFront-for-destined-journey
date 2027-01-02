@@ -117,16 +117,13 @@ const scene = computed(() => {
 const heroName = computed(
   () => hero.value?.name ?? props.turn.history[0]?.data.creation?.name ?? '',
 );
-const background = computed(() =>
-  props.book.background(scene.value?.location ?? '', heroName.value),
-);
-const location = computed(() => {
-  if (background.value) return background.value.location;
+const background = computed(() => {
   const start = scene.value?.location ?? '';
-  if (tail.value && start && anchor.value?.id === messageId.value && !scene.value?.keepArrival)
-    return start;
-  return props.book.arrival(heroName.value, start) ?? start;
+  const preferSnapshot =
+    tail.value && !!start && anchor.value?.id === messageId.value && !scene.value?.keepArrival;
+  return props.book.background(start, heroName.value, preferSnapshot);
 });
+const location = computed(() => background.value?.location ?? scene.value?.location ?? '');
 const place = computed(() => {
   const parts = splitLocationSegments(location.value).reverse();
   const clock = scene.value?.time;

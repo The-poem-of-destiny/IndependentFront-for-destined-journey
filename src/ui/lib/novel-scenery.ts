@@ -1,5 +1,12 @@
 import { splitLocationSegments } from '@engine/map/map-index';
-import { sceneryForTag, type NovelScenery } from './novel-landscapes';
+import {
+  hasLocationPaths,
+  hasScenery,
+  regionForTag,
+  resolveBackgroundTag,
+  sceneryForPath,
+  type NovelScenery,
+} from './novel-landscapes';
 
 type PlaceRule = readonly [Exclude<NovelScenery, 'neutral'>, RegExp, RegExp?];
 
@@ -7,6 +14,7 @@ type PlaceRule = readonly [Exclude<NovelScenery, 'neutral'>, RegExp, RegExp?];
 // 例如「白港-港湾区」是开局地标，「白港-旅店-港湾区」不能越过旅店去借白港。
 const places: readonly PlaceRule[] = [
   ['clocktower-west', /(?:时钟塔城|时钟塔学院|时计塔|学院区)$/],
+  ['clocktower-west', /西门回廊$/, /(?:时钟塔城|学院区?)$/],
   ['aethergard', /(?:艾瑟嘉德|云上白金桥|白金拱桥|帝都|皇宫外城)$/],
   ['valentia-canals', /(?:瓦伦蒂亚城?|运河桥街|瓦城运河)$/],
   ['valentia-canals', /(?:外城区|中城区|内层区)$/, /瓦伦蒂亚城?$/],
@@ -65,7 +73,8 @@ const places: readonly PlaceRule[] = [
 ];
 
 const guild = /(?:公会|分驻所)(?:总部|分部)?(?:大厅|大堂|前厅)?(?:内|里)?$/;
-const inn = /(?:旅店|旅馆|客栈|旅舍|旅社|客店)(?:[一二三四五六七八九十\d]+楼)?(?:大堂|大厅|前厅)?$/;
+const inn =
+  /(?:旅店|旅馆|客栈|旅舍|旅社|客店|客舍|公寓)(?:[一二三四五六七八九十\d]+楼)?(?:大堂|大厅|前厅)?$/;
 const station = /(?:驿站|车马行)(?:[一二三四五六七八九十\d]+楼)?(?:大堂|大厅|前厅)?$/;
 const forestry = /(?:林务哨所|林务站|林场|苗圃)$/;
 const sluice = /(?:水闸|闸口|水文闸|石闸)(?:外侧?|边|旁|前|附近)?$/;
@@ -89,7 +98,6 @@ function building(path: string[]) {
 
 // 同一地点可能在一段里，也可能写成多级路径。二者共用一套限定规则。
 const qualified: readonly PlaceRule[] = [
-  ['clocktower-west', /西门回廊$/, /(?:时钟塔城|学院区?)$/],
   [
     'guild-entrance',
     /(?:橡木|木制|厚重的?)?(?:大门|正门|门廊|门前|门口|门外|门边|门旁|门阶)(?:口|前|旁|外侧?|下)?$/,
@@ -243,24 +251,57 @@ export function arrivalInContext(target: string, origin: string) {
     )
   )
     return target;
-  if (matchPlace(qualified, target, parent) || guildHall(target, parent, path))
+  if (
+    matchPlace(places, target, parent) ||
+    matchPlace(qualified, target, parent) ||
+    guildHall(target, parent, path)
+  )
     return origin + '-' + target;
   return target;
 }
 
-export function sceneryForLocation(location: string): NovelScenery {
+function invalidLocation(location: string) {
+  return /[:<\\]|\/\/|(?:室内|屋内|馆内|店内)(?:的)?(?:码头|港口|栈桥|河岸)$/.test(location);
+}
+
+/** 「途中」不暴露未读楼层的目的地。沿用已知的上级区域，不把刚离开的建筑当成当前位置。 */
+export function sceneryOnDeparture(origin: string) {
+  if (invalidLocation(origin)) return;
+  const parts = splitLocationSegments(origin);
+  const current = sceneryForPath(parts);
+  if (!current) return regionForTag(origin);
+  if (current.exact && !area.test(parts[0] ?? '')) {
+    const parent = sceneryForPath(parts.slice(1));
+    if (parent) return parent.scenery;
+  }
+  return current.scenery;
+}
+
+function localScene(location: string, allowParent: boolean): NovelScenery {
   const path = splitLocationSegments(location);
   const [place = '', immediate = ''] = path;
-  if (!place || /:\/\/|<|(?:室内|屋内|馆内|店内)(?:的)?(?:码头|港口|栈桥|河岸)$/.test(location))
-    return 'neutral';
+  if (!place || invalidLocation(location)) return 'neutral';
+  const registered = sceneryForPath(path);
+  if (registered?.exact) return registered.scenery;
+  const fallback = allowParent && registered ? registered.scenery : 'neutral';
+  // 已知所属地区时，末级同名地点不能借用另一城市的专属图，例如「学院区」。
+  const landmark = matchPlace(places, place, immediate);
+  if (landmark) {
+    if (registered) return registered.scenery === landmark ? landmark : fallback;
+    if (immediate && hasLocationPaths(landmark)) return 'neutral';
+    return hasScenery(landmark) ? landmark : 'neutral';
+  }
   const parent = building(path.slice(1));
-  return (
-    matchPlace(places, place, immediate) ??
+  const specific =
     matchPlace(qualified, place, parent) ??
     guildHall(place, parent, path) ??
-    matchPlace(common, place, immediate) ??
-    'neutral'
-  );
+    matchPlace(common, place, immediate);
+  // 具体房间优先于城市远景；当前包没有这张图时，仍可按地点路径回退。
+  return specific && hasScenery(specific) ? specific : fallback;
+}
+
+export function sceneryForLocation(location: string): NovelScenery {
+  return localScene(location, true);
 }
 
 // 类型和关键词与实际地名共用选景表。这里只补模型常用、在地图里很少单独成名的类别。
@@ -282,7 +323,7 @@ const area =
 // 公会、旅馆和驿站只有建筑名时，允许同一建筑的房间细化画面。已有具体房间就不再改选。
 function canRefine(location: string, detail: NovelScenery) {
   const [place = ''] = splitLocationSegments(location);
-  if (/(?:旅店|旅馆|客栈|旅舍|旅社|客店)(?:[一二三四五六七八九十\d]+楼)?$/.test(place))
+  if (/(?:旅店|旅馆|客栈|旅舍|旅社|客店|客舍|公寓)(?:[一二三四五六七八九十\d]+楼)?$/.test(place))
     return ['inn-room', 'bunkroom', 'tea-parlor', 'ember-taproom', 'dock-eatery'].includes(detail);
   if (/(?:驿站|车马行)(?:[一二三四五六七八九十\d]+楼)?$/.test(place))
     return ['winter-cubicle', 'bunkroom', 'caravan-yard', 'posting-hall'].includes(detail);
@@ -299,10 +340,11 @@ function backgroundAt(name: string, origin: string) {
     guild.test(building(splitLocationSegments(origin)))
   )
     location = origin + '-' + name;
-  return { location, scenery: sceneryForLocation(location) };
+  // 先消费旧提示里的房间类型和关键词，最后才退回上级地点。
+  return { location, scenery: localScene(location, false) };
 }
 
-/** 新标记只查当前包的完整标签。旧标记仍可用地点、类型和关键词选图。 */
+/** 编号与中文标签只查当前包。旧标记仍可用地点、类型和关键词选图。 */
 export function sceneForBackground(
   hint: { tag?: string; location?: string; type?: string; tags?: readonly string[] },
   origin: string,
@@ -310,15 +352,16 @@ export function sceneForBackground(
   const invalid = /[<:\\]|\/\//;
   const name = hint.location?.trim();
   if (hint.tag) {
-    const scenery = sceneryForTag(hint.tag);
-    if (scenery) {
+    const match = resolveBackgroundTag(hint.tag);
+    if (match) {
+      const { tag, scenery } = match;
       // 地点栏优先保留具体店名和城区，避免用通用图名覆盖已有地点。
       const location =
         name && !invalid.test(name)
           ? backgroundAt(name, origin).location
           : sceneryForLocation(origin) === scenery
             ? origin
-            : backgroundAt(hint.tag, origin).location;
+            : backgroundAt(tag, origin).location;
       return { location, scenery };
     }
   }
@@ -345,10 +388,11 @@ export function sceneForBackground(
     const candidate = backgroundAt(label, best?.location || origin);
     if (candidate.scenery === 'neutral')
       candidate.scenery = matchPlace(kindAliases, word, '') ?? 'neutral';
-    if (candidate.scenery === 'neutral') continue;
+    if (candidate.scenery === 'neutral' || !hasScenery(candidate.scenery)) continue;
     if (!best || best.scenery === 'neutral' || canRefine(best.location, candidate.scenery))
       best = candidate;
   }
+  if (site && best?.scenery === 'neutral') best.scenery = sceneryForLocation(site.location);
   if (!best || best.scenery === 'neutral') return;
   return { location: site?.location || best.location, scenery: best.scenery };
 }
