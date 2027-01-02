@@ -151,6 +151,7 @@ export function useNovelReading(options: Options) {
     canAdvance,
     waiting,
     atEdge,
+    nextBackgroundTag: computed(() => pages.value[index.value + 1]?.background?.tag),
     background: (origin: string, hero: string, preferSnapshot: boolean) =>
       readBackground(pages.value, index.value, origin, hero, preferSnapshot),
     previous,

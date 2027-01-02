@@ -21,7 +21,36 @@ function rejectSection(novelBackgrounds: unknown): void {
 }
 
 describe('视觉小说背景内容包', () => {
-  it('开发目录无需图像字节，发行包必须附图，预览计划仅保留数量', () => {
+  it('新版只接受带显式格式、哈希与尺寸的索引，不混入旧包字节', () => {
+    const ref = {
+      ...meta,
+      sha256: 'a'.repeat(64),
+      bytes: 38,
+      width: 1,
+      height: 1,
+      locationPaths: ['【神国】静谧之森-中央古树'],
+    };
+    const validate = (rows: unknown, format = 2) =>
+      validatePackOrThrow({ ...pack, novelBackgroundFormat: format, novelBackgrounds: rows });
+    expect(validate([ref])).toEqual([]);
+    expect(validate([ref], 3)).not.toEqual([]);
+    rejectSection([ref]);
+    for (const change of [
+      { webp },
+      { sha256: '../image' },
+      { width: 0 },
+      { bytes: 33 },
+      { bytes: 2097154 },
+      { height: 9000 },
+      { width: 8192, height: 8192 },
+    ]) {
+      expect(validate([{ ...ref, ...change }])).toContainEqual(
+        expect.objectContaining({ code: 'bad-novel-backgrounds-section' }),
+      );
+    }
+    expect(validate([row])).not.toEqual([]);
+  });
+  it('开发目录无需图像字节，旧版发行包必须附图，预览计划仅保留数量', () => {
     expect(isNovelBackgroundCatalog([meta])).toBe(true);
     rejectSection([meta]);
     expect(planPackInstall(pack).sections.novelBackgrounds).toBeUndefined();
@@ -114,12 +143,12 @@ describe('视觉小说背景内容包', () => {
   });
 
   it('限制图册数量、单图大小和累计大小', () => {
-    const rows = Array.from({ length: 257 }, (_, i) => ({
+    const rows = Array.from({ length: 1000 }, (_, i) => ({
       ...row,
       id: 'image-' + i,
       tag: '画' + String.fromCodePoint(0x4e00 + i),
     }));
-    expect(isNovelBackgroundCatalog(rows.slice(0, 256))).toBe(true);
+    expect(isNovelBackgroundCatalog(rows.slice(0, 999))).toBe(true);
     rejectSection(rows);
     // 同一个头部夹具复用多次，验证体积限制时无需分配整包大小的内存。
     const image = (size: number) => {

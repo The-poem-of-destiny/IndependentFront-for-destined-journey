@@ -148,7 +148,7 @@ const ALLOWLIST: readonly SinkEntry[] = [
   {
     file: 'src/ui/components/game/NovelBackdrop.vue',
     snippet: ':src="active.url"',
-    note: 'novel-landscapes 只返回包内已校验的 WebP 数据、受限本机目录或两张固定资源，模型标签只用来查表',
+    note: '舞台只使用索引校验过的背景 Blob、旧包 WebP、受限本机目录或固定资源，模型标签只用来查表',
   },
   {
     file: 'src/ui/components/settings/ThemeSection.vue',

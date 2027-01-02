@@ -7,6 +7,7 @@
  */
 
 import Dexie, { Table } from 'dexie';
+import type { LibraryAssetMeta, LibraryAssetBlob } from './background-library';
 import { withSaveWriteLock } from '../state/state-write-queue';
 import { collectCompleteStoryTurns } from '../memory/memory-context';
 import {
@@ -764,7 +765,8 @@ const DB_NAME = 'SillyTavernWebDB';
 // v30 = 战斗沙盒 combatSandboxes（本分支），在 master 的 v29 之后顺延。
 // v36 = 插件系统 plugins / pluginFiles / pluginKv（master PR #189）。
 // v37 = 实机测试数据 playtestEvents / playtestReports（设备本地），在 master 的 v36 之后顺延。
-export const DB_VERSION = 37;
+// v38 = 独立背景库，元数据和图片均为设备本地数据，不进入存档或整库备份。
+export const DB_VERSION = 38;
 
 // ═══════════════════════════════════════════════════════════
 // Schema 声明（Q-26）
@@ -881,6 +883,8 @@ class AppDatabase extends Dexie {
   // v13 new tables (Asset System) — 元数据 / 字节 分表存储（设计 §4.1）
   assetMeta!: Table<AssetMetaRecord>;
   assetBlobs!: Table<AssetBlobRecord>;
+  libraryAssetMeta!: Table<LibraryAssetMeta, string>;
+  libraryAssetBlobs!: Table<LibraryAssetBlob, string>;
 
   // v14 new tables (创意工坊 / 世界书迁出 localStorage) — 设计 D3
   //   worldBooks: 全部世界书（内置 / 导入 / 工坊）唯一一张表
@@ -1440,6 +1444,8 @@ class AppDatabase extends Dexie {
       playtestEvents: 'id, at, kind, uploadedAt',
       playtestReports: 'id, at, uploadedAt',
     });
+    // 旧包需在解锁之后迁移，数据库升级只建表。
+    this.version(38).stores({ libraryAssetMeta: 'sha256', libraryAssetBlobs: 'sha256' });
   }
 }
 

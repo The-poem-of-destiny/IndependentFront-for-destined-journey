@@ -1,11 +1,13 @@
-import type { NovelBackground } from '../types/types-content';
+import type {
+  NovelBackground,
+  NovelBackgroundMeta as BackgroundMeta,
+} from '../types/types-content';
 
-type BackgroundMeta = Omit<NovelBackground, 'webp'>;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_SECTION_BASE64 = 72 * 1024 * 1024;
 const label = /^\p{Script=Han}{2,12}$/u;
 // 目录只存一种路径写法，避免不同分隔符或多余空格让两张图占用同一个地点。
-const locationPath = /^[\p{L}\p{N}·()（）]+(?:-[\p{L}\p{N}·()（）]+)*$/u;
+const locationPath = /^[\p{L}\p{N}·()（）【】]+(?:-[\p{L}\p{N}·()（）【】]+)*$/u;
 
 /** 开发目录和发行包采用同一套标识、标签与取景约束。 */
 function isNovelBackgroundMeta(value: unknown): value is BackgroundMeta {
@@ -31,7 +33,7 @@ function isNovelBackgroundMeta(value: unknown): value is BackgroundMeta {
 }
 
 export function isNovelBackgroundCatalog(value: unknown): value is BackgroundMeta[] {
-  if (!Array.isArray(value) || value.length > 256) return false;
+  if (!Array.isArray(value) || value.length > 999) return false;
   const ids = new Set<string>();
   const tags = new Set<string>();
   const codes = new Set<string>();
@@ -99,11 +101,75 @@ function isWebp(data: string): boolean {
   }
 }
 
-export function isNovelBackgroundSection(value: unknown): value is NovelBackground[] {
-  if (!isNovelBackgroundCatalog(value)) return false;
+function validDimensions(width: number, height: number) {
+  return (
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width > 0 &&
+    height > 0 &&
+    width <= 8192 &&
+    height <= 8192 &&
+    width * height <= 16777216
+  );
+}
+
+/** ZIP 导入和旧包迁移共用，按 WebP 的三种首块读取画布，避免导入时解码全图库。 */
+export function webpDimensions(bytes: Uint8Array): { width: number; height: number } | undefined {
+  if (bytes.length < 26 || bytes.length > MAX_IMAGE_BYTES || bytes.length % 2) return;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (offset: number) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WEBP' || view.getUint32(4, true) + 8 !== bytes.length)
+    return;
+  const size = view.getUint32(16, true);
+  if (size + 20 + (size % 2) > bytes.length) return;
+  let width: number, height: number;
+  switch (tag(12)) {
+    case 'VP8 ':
+      if (size < 10 || bytes[23] !== 157 || bytes[24] !== 1 || bytes[25] !== 42) return;
+      width = view.getUint16(26, true) & 0x3fff;
+      height = view.getUint16(28, true) & 0x3fff;
+      break;
+    case 'VP8L': {
+      if (size < 5 || bytes[20] !== 47) return;
+      const bits = view.getUint32(21, true);
+      width = (bits & 0x3fff) + 1;
+      height = ((bits >>> 14) & 0x3fff) + 1;
+      break;
+    }
+    case 'VP8X':
+      if (size !== 10 || bytes.length <= 30) return;
+      width = (view.getUint32(24, true) & 0xffffff) + 1;
+      height = (view.getUint32(27, true) & 0xffffff) + 1;
+      break;
+    default:
+      return;
+  }
+  if (validDimensions(width, height)) return { width, height };
+}
+
+export function isNovelBackgroundSection(
+  value: unknown,
+  format?: unknown,
+): value is NovelBackground[] {
+  if (!isNovelBackgroundCatalog(value) || (format !== undefined && format !== 2)) return false;
+  if (format === 2) {
+    return value.every((meta) => {
+      const row = meta as NovelBackground;
+      return (
+        !('webp' in row) &&
+        typeof row.sha256 === 'string' &&
+        /^[a-f0-9]{64}$/.test(row.sha256) &&
+        Number.isInteger(row.bytes) &&
+        row.bytes >= 26 &&
+        row.bytes <= MAX_IMAGE_BYTES &&
+        row.bytes % 2 === 0 &&
+        validDimensions(row.width, row.height)
+      );
+    });
+  }
   let total = 0;
   for (const row of value) {
-    if (!('webp' in row) || typeof row.webp !== 'string') return false;
+    if ('sha256' in row || !('webp' in row) || typeof row.webp !== 'string') return false;
     total += row.webp.length;
     if (total > MAX_SECTION_BASE64 || !isWebp(row.webp)) return false;
   }

@@ -298,7 +298,7 @@ interface RemoteAssetPackEntry {
 type PackRemoteAssetsSection = readonly RemoteAssetPackEntry[];
 
 /** 视觉小说背景。模型只选目录内的编号，图片字节仅供当前内容包的阅读界面使用。 */
-export interface NovelBackground {
+export interface NovelBackgroundMeta {
   id: string;
   /** 固定三位编号（001–999），不随目录顺序变化。旧版目录全表省略。 */
   code?: string;
@@ -309,9 +309,14 @@ export interface NovelBackground {
   /** 竖屏裁切焦点的横坐标，单位为百分比。 */
   portraitX: number;
   daylight: boolean;
-  /** 原始 WebP 的 Base64，不含 URL 或 data: 前缀。 */
-  webp: string;
 }
+
+/** 旧包内嵌原始 WebP，新包只携带公开背景文件的索引。 */
+export type NovelBackground = NovelBackgroundMeta &
+  (
+    | { webp: string; sha256?: never }
+    | { sha256: string; bytes: number; width: number; height: number; webp?: never }
+  );
 
 /**
  * 内容包顶层结构（§4）。
@@ -351,6 +356,7 @@ export interface ContentPack {
   /** 独立于旧版 agent 的出厂预设，整节随当前内容包启用或撤下。 */
   turnPresets?: TurnPresetCatalog;
   /** 随当前包生效，锁定或卸载后不再提供。 */
+  novelBackgroundFormat?: 2;
   novelBackgrounds?: NovelBackground[];
   beautifierRules?: PackBeautifierRulesSection;
   mapMarkers?: PackMapMarkersSection;

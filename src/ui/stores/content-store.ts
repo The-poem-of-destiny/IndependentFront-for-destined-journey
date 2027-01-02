@@ -51,6 +51,7 @@ import {
   setRuntimePackPresets,
   overlayRows,
 } from '@engine/content/pack-runtime';
+import { migrateActiveBackgrounds } from '../lib/legacy-backgrounds';
 import type {
   EncryptedPackEnvelope,
   PackLeaseState,
@@ -1027,6 +1028,7 @@ export const useContentStore = defineStore('content', () => {
       return;
     }
     setActivePackRecord(row, pack);
+    void migrateActiveBackgrounds(pack);
     syncPackMetadata(row);
     seedPlaceholderRegistry();
     setContentRegistry({ ...getContentRegistry(), ...packRegistryFaces(pack) });
@@ -1368,6 +1370,7 @@ export const useContentStore = defineStore('content', () => {
           }
           leaseState.value = 'LOCAL';
           contentStatus.value = 'pack';
+          void migrateActiveBackgrounds(row.payload);
           try {
             await (await useBeautStore()).refreshPresetRules();
           } catch {
@@ -1501,6 +1504,7 @@ export const useContentStore = defineStore('content', () => {
     confirmConflicts: boolean,
   ): Promise<WorkshopNote[]> {
     const notes = collectNotes(plan);
+    if (pack.novelBackgroundFormat === 2) await migrateActiveBackgrounds(getActivePackPayload());
     const wb = await useWbStore();
     const beaut = await useBeautStore();
     const settings = await useSettingsStoreLazy();
@@ -1580,6 +1584,7 @@ export const useContentStore = defineStore('content', () => {
     );
     // 持久化成功后再切换内存来源。刷新视图失败不能假报安装失败。
     setActivePackRecord(row);
+    void migrateActiveBackgrounds(pack);
     syncPackMetadata(row);
     leaseState.value = 'LOCAL';
     scheduler.stop();
@@ -1780,6 +1785,10 @@ export const useContentStore = defineStore('content', () => {
           plan,
         };
       assertCurrent(epoch, revision);
+      if (pack.novelBackgroundFormat === 2) {
+        await migrateActiveBackgrounds(getActivePackPayload());
+        assertCurrent(epoch, revision);
+      }
       const embedded = Object.values(pack.agentDefaults?.agents ?? {}).flatMap((agent) =>
         agent.preset ? [agent.preset.id] : [],
       );

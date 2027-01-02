@@ -334,9 +334,12 @@ export function validatePackOrThrow(pack: unknown): PackValidationNote[] {
     notes.push(...validateRemoteAssetsSection(pack.remoteAssets));
   }
 
-  if (pack.novelBackgrounds !== undefined && !isNovelBackgroundSection(pack.novelBackgrounds))
+  if (
+    (pack.novelBackgrounds !== undefined || pack.novelBackgroundFormat !== undefined) &&
+    !isNovelBackgroundSection(pack.novelBackgrounds, pack.novelBackgroundFormat)
+  )
     notes.push(
-      makeError('bad-novel-backgrounds-section', '视觉小说背景目录、唯一标签、WebP 格式或大小无效'),
+      makeError('bad-novel-backgrounds-section', '视觉小说背景目录、图片索引或内嵌 WebP 无效'),
     );
 
   // 对象型分节的统一形状校验

@@ -26,6 +26,8 @@ import AppCard from '../shared/AppCard.vue';
 import AssetImportStrip from './assets/AssetImportStrip.vue';
 import AssetRemoteSyncStrip from './assets/AssetRemoteSyncStrip.vue';
 import AssetLibrary from './assets/AssetLibrary.vue';
+import BackgroundLibrary from './assets/BackgroundLibrary.vue';
+import AppButton from '../shared/AppButton.vue';
 import AssetDialogs from './assets/AssetDialogs.vue';
 import {
   assetDialogsKey,
@@ -34,6 +36,7 @@ import {
 } from './assets/dialogs';
 
 const assets = useAssetStore();
+const backgrounds = ref(false);
 
 // ===== 弹窗能力下发 =====
 // 弹窗本体挂在本壳里（一次只有一个在场），子组件通过 inject 拿到这两个方法。
@@ -96,30 +99,46 @@ watch(
 <template>
   <section class="section centered asset-section">
     <h3>素材</h3>
-    <p class="section-desc">
-      管理角色头像与立绘。素材库为全局资源，所有存档共用；它不随存档导出/导入，
-      有自己的一份素材包（见下方「导出素材包」）。导入后会直接用在游戏内的画像位、 角色列表与场景栏
-      —— <strong>名字必须与角色名完全一致</strong>才认得出来
-      （不忽略空格、不忽略大小写），对不上就只显示首字母。
-    </p>
+    <div class="asset-switch" role="group" aria-label="素材类型">
+      <AppButton
+        size="sm"
+        :aria-pressed="!backgrounds"
+        :variant="backgrounds ? 'ghost' : 'primary'"
+        @click="backgrounds = false"
+        >角色素材</AppButton
+      >
+      <AppButton
+        size="sm"
+        :aria-pressed="backgrounds"
+        :variant="backgrounds ? 'primary' : 'ghost'"
+        @click="backgrounds = true"
+        >背景素材</AppButton
+      >
+    </div>
+    <BackgroundLibrary v-if="backgrounds" />
+    <div v-show="!backgrounds">
+      <p class="section-desc">
+        头像和立绘由所有存档共用，需单独导出。<strong>素材名须与角色名完全一致</strong>，包括空格与大小写。
+      </p>
 
-    <!-- 唯一状态播报区：忙碌态与各段的一次性回执。视觉隐藏，只给辅助技术 -->
-    <p class="sr-only" role="status" aria-live="polite">{{ liveMessage }}</p>
+      <!-- 唯一状态播报区：忙碌态与各段的一次性回执。视觉隐藏，只给辅助技术 -->
+      <p class="sr-only" role="status" aria-live="polite">{{ liveMessage }}</p>
 
-    <!-- ═══ ① 导入与导出 ═══ -->
-    <AppCard padding="md" class="asset-card">
-      <AssetImportStrip @announce="liveMessage = $event" />
-    </AppCard>
+      <!-- ═══ ① 导入与导出 ═══ -->
+      <AppCard padding="md" class="asset-card">
+        <AssetImportStrip @announce="liveMessage = $event" />
+      </AppCard>
 
-    <!-- ═══ ② 远程素材（远程素材 v1）═══ -->
-    <AppCard padding="md" class="asset-card">
-      <AssetRemoteSyncStrip @announce="liveMessage = $event" />
-    </AppCard>
+      <!-- ═══ ② 远程素材（远程素材 v1）═══ -->
+      <AppCard padding="md" class="asset-card">
+        <AssetRemoteSyncStrip @announce="liveMessage = $event" />
+      </AppCard>
 
-    <!-- ═══ ③ 素材库 ═══ -->
-    <AppCard padding="md" class="asset-card">
-      <AssetLibrary @announce="liveMessage = $event" />
-    </AppCard>
+      <!-- ═══ ③ 素材库 ═══ -->
+      <AppCard padding="md" class="asset-card">
+        <AssetLibrary @announce="liveMessage = $event" />
+      </AppCard>
+    </div>
 
     <!-- ═══ 确认 / 输入弹窗（取代 window.confirm / window.prompt） ═══ -->
     <AssetDialogs ref="dialogsRef" />
@@ -127,6 +146,11 @@ watch(
 </template>
 
 <style scoped>
+.asset-switch {
+  display: flex;
+  gap: var(--theme-spacing-sm);
+  margin: var(--theme-spacing-md) 0;
+}
 /*
  * 分区标题 / 描述：值与 SettingsPage 的 `.section>h3` / `.section-desc` 一致
  * （1.4rem 落在 design.md §排版「设置页 section h3 = 1.3-1.4rem」区间内）。

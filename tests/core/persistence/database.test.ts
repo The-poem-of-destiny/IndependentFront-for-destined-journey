@@ -1223,7 +1223,8 @@ describe('exportAllData / importAllData', () => {
     // v35：createCustomItems（自制开局条目全局库；进 FullBackup）。
     // v36：plugins / pluginFiles（**不进** FullBackup）+ pluginKv（进 FullBackup）。
     // v37：playtestEvents / playtestReports（实机测试设备本地数据；**不进** FullBackup）。
-    expect(backup.version).toBe(37);
+    // v38：背景素材元数据和字节由素材 ZIP 恢复。
+    expect(backup.version).toBe(38);
     expect(Array.isArray(backup.createCustomItems)).toBe(true);
     expect('engineLogs' in backup).toBe(false);
     expect(Array.isArray(backup.pluginKv)).toBe(true);
@@ -3095,7 +3096,7 @@ describe('Asset CRUD (v13)', () => {
     // v25=独立出图连接; v26=Delta 会话持久化; v27=Story v2 每回合摘要; v28=Story v2 阶段归档;
     // v29=归档重试; v30=战斗沙盒在办战斗（原分支的 v27，撞号后顺延）
     // v31=角色编年史; v32=直出缓存模式闸; v33=日历; v34=引擎日志; v35=自制开局条目库; v36=插件; v37=实机测试数据
-    expect(db.verno).toBe(37);
+    expect(db.verno).toBe(DB_VERSION);
 
     // 表册齐全: v12 的 17 张 + 素材两张 + 工坊两张 + 美化规则一张 + 正则 KV 一张
     //           + 图像生成三张 + 角色外貌会话副本一张（v19/D56）
@@ -3134,6 +3135,8 @@ describe('Asset CRUD (v13)', () => {
       'pluginKv',
       'playtestEvents',
       'playtestReports',
+      'libraryAssetMeta',
+      'libraryAssetBlobs',
     ].sort();
     expect(db.tables.map((t) => t.name).sort()).toEqual(EXPECTED_TABLES);
 
@@ -3522,8 +3525,7 @@ describe('createCustomItems 表 (v35)', () => {
 
     await initializeDatabase();
     const db = getDatabase();
-    expect(db.verno).toBe(37);
-    expect(DB_VERSION).toBe(37);
+    expect(db.verno).toBe(DB_VERSION);
     expect((await db.createPresets.get('cp_v34'))?.name).toBe('旧捏人预设');
     expect((await db.lorebooks.get('lb_v34'))?.name).toBe('旧世界书');
     expect(await db.createCustomItems.count()).toBe(0);
@@ -3534,10 +3536,15 @@ describe('createCustomItems 表 (v35)', () => {
 
   it('v36 → v37 升版：保留 v36 插件三张表数据，新增 playtest 两张表就位且可写', async () => {
     const db = getDatabase();
-    const V37_TABLES = new Set(['playtestEvents', 'playtestReports']);
+    const postV36 = new Set([
+      'playtestEvents',
+      'playtestReports',
+      'libraryAssetMeta',
+      'libraryAssetBlobs',
+    ]);
     const v36Stores: Record<string, string> = {};
     for (const table of db.tables) {
-      if (V37_TABLES.has(table.name)) continue;
+      if (postV36.has(table.name)) continue;
       const { primKey, indexes } = table.schema;
       v36Stores[table.name] = [primKey.src, ...indexes.map((i) => i.src)].join(', ');
     }
@@ -3559,8 +3566,7 @@ describe('createCustomItems 表 (v35)', () => {
 
     await initializeDatabase();
     const upgraded = getDatabase();
-    expect(upgraded.verno).toBe(37);
-    expect(DB_VERSION).toBe(37);
+    expect(upgraded.verno).toBe(DB_VERSION);
     expect((await upgraded.plugins.get('shop'))?.id).toBe('shop');
     expect(await upgraded.pluginFiles.where('pluginId').equals('shop').count()).toBe(1);
     expect((await upgraded.pluginKv.get(['shop', 'gold']))?.value).toBe(42);
