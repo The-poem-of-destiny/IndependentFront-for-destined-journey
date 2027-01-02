@@ -163,11 +163,16 @@ describe('从原创建向导交接楼层存档', () => {
     try {
       const rules = fixture();
       const dlcEntryUids = ['sample:event/harbor'];
+      const playerPortraitKey = '主角-' + crypto.randomUUID();
       const root = createStartingFloor(rules, {
         ...input(),
+        playerPortraitKey,
         dlcEntryUids,
         interactiveProgression: true,
       });
+      expect(root.creation?.playerPortraitKey).toBe(playerPortraitKey);
+      expect(creationContext(root.creation!, [])).not.toContain(playerPortraitKey);
+      expect(createStartingFloor(rules, input()).creation).not.toHaveProperty('playerPortraitKey');
       expect(root.creation?.dlcEntryUids).toEqual(dlcEntryUids);
       expect(
         createStartingFloor(rules, { ...input(), dlcEntryUids: [] }).creation?.dlcEntryUids,
@@ -195,6 +200,9 @@ describe('从原创建向导交接楼层存档', () => {
       file.payload.floors[1].data.creation = root.creation;
       await expect(parseFloorBackup(JSON.stringify(file))).rejects.toThrow('角色创建资料');
       delete file.payload.floors[1].data.creation;
+      file.payload.floors[0].data.creation.playerPortraitKey = '其他角色';
+      await expect(parseFloorBackup(JSON.stringify(file))).rejects.toThrow('角色创建资料');
+      file.payload.floors[0].data.creation.playerPortraitKey = playerPortraitKey;
       file.payload.floors[0].data.creation.name = [];
       await expect(parseFloorBackup(JSON.stringify(file))).rejects.toThrow('角色创建资料');
     } finally {

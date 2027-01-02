@@ -67,7 +67,7 @@ const portrait = useDialoguePortrait(() => (props.showPortrait ? props.speaker :
 // 切换时立即卸载前一个素材位，避免在新图读取和解码期间显示上一人的脸。
 const key = computed(() => {
   const match = portrait.value;
-  return match && JSON.stringify([match.saveId, props.speaker, match.assetId]);
+  return match && JSON.stringify([match.saveId, props.speaker, match.assetKey, match.assetId]);
 });
 const loaded = ref(false);
 watch(key, () => {
@@ -102,7 +102,12 @@ watch(key, () => {
       @loadeddata.capture="loaded = true"
       @error.capture="loaded = false"
     >
-      <AssetMedia :name="speaker" :type="standee" :asset-id="portrait.assetId" />
+      <AssetMedia
+        :name="speaker"
+        :type="standee"
+        :asset-key="portrait.assetKey"
+        :asset-id="portrait.assetId"
+      />
     </div>
   </div>
 </template>

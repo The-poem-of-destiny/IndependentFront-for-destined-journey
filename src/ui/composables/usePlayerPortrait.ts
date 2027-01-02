@@ -100,6 +100,7 @@ export interface UsePlayerPortrait {
   cropOpen: Ref<boolean>;
   cropSource: Ref<File | null>;
   cropName: Ref<string>;
+  cropAssetKey: Ref<string | undefined>;
   closeCrop: () => void;
   onCropSaved: (ids: { portraitId?: string; avatarId?: string }) => void;
 }
@@ -107,12 +108,19 @@ export interface UsePlayerPortrait {
 /**
  * @param name 角色名。取 getter 而非快照 —— 存档可以切、角色可以改名，
  *             画像位必须跟着走（唯一的例外是裁剪台，见 `cropName`）。
+ * @param assetKey 建档时采用的独立素材组。姓名仍供裁剪标题和消息显示。
  */
-export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): UsePlayerPortrait {
+export function usePlayerPortrait(
+  name: MaybeRefOrGetter<string | undefined>,
+  assetKey?: MaybeRefOrGetter<string | undefined>,
+): UsePlayerPortrait {
   const assets = useAssetStore();
   const ui = useUIStore();
 
-  const { url, isVideo, row } = useAssetImage(() => toValue(name), ASSET_TYPE_FALLBACK_CHAIN);
+  const { url, isVideo, row } = useAssetImage(
+    () => toValue(assetKey) ?? toValue(name),
+    ASSET_TYPE_FALLBACK_CHAIN,
+  );
 
   /**
    * 铺成大画像，还是留在 1:1 小方框里？
@@ -149,6 +157,7 @@ export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): U
   const cropOpen = ref(false);
   const cropSource = ref<File | null>(null);
   const cropName = ref('');
+  const cropAssetKey = ref<string>();
 
   /**
    * 取消 = **什么都不留下**: 没有半张素材（落库全在编辑器的确认里）、没有卡住的
@@ -194,6 +203,7 @@ export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): U
       // 图片 → 交给裁剪台，由它调 `importPortraitPair` 一次烘出 立绘 + 头像
       cropSource.value = file;
       cropName.value = who;
+      cropAssetKey.value = toValue(assetKey);
       cropOpen.value = true;
       return;
     }
@@ -201,7 +211,11 @@ export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): U
     // mp4 → 裁不了（画布只有某一帧），直通导入，写 立绘bg（见本文件顶部"为什么不是头像"）。
     // 文件名在这条路径上**只**贡献扩展名 —— name 与 type 由这个槽位说了算，
     // 于是 `IMG_1234.mp4` 不会在库里长出一个叫 IMG_1234 的幽灵角色组
-    const { outcome, id } = await assets.importForCharacter(file, who, PORTRAIT_VIDEO_TYPE);
+    const { outcome, id } = await assets.importForCharacter(
+      file,
+      toValue(assetKey) ?? who,
+      PORTRAIT_VIDEO_TYPE,
+    );
     // 互斥闸已经自己播报过了 —— 这里再补一句就是两条 toast 说同一件事
     if (outcome === 'busy') return;
     const { text, type } = describePortraitWrite({
@@ -229,6 +243,7 @@ export function usePlayerPortrait(name: MaybeRefOrGetter<string | undefined>): U
     cropOpen,
     cropSource,
     cropName,
+    cropAssetKey,
     closeCrop,
     onCropSaved,
   };

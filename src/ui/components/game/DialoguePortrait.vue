@@ -14,8 +14,9 @@ const initial = computed(() => Array.from(props.name)[0] ?? '?');
     <!-- 换档、换人或改绑时立刻撤下旧头像，异步加载期间只显示首字。 -->
     <AssetMedia
       v-if="portrait"
-      :key="JSON.stringify([portrait.saveId, name, portrait.assetId])"
+      :key="JSON.stringify([portrait.saveId, name, portrait.assetKey, portrait.assetId])"
       :name="name"
+      :asset-key="portrait.assetKey"
       :asset-id="portrait.assetId"
       :type="ASSET_TYPE_AVATAR_CHAIN"
       >{{ initial }}</AssetMedia

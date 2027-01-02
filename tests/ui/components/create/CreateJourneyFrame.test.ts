@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
 import { createPinia, setActivePinia } from 'pinia';
-import { mount } from '@vue/test-utils';
-import { nextTick } from 'vue';
+import { flushPromises, mount } from '@vue/test-utils';
+import { nextTick, reactive } from 'vue';
 import { describe, it, expect, vi } from 'vitest';
 import CreateJourneyFrame from '@ui/components/create/CreateJourneyFrame.vue';
 import { THEME_LIST, useThemeStore } from '@ui/stores/theme-store';
 
+const portrait = reactive({ key: '' });
+vi.mock('@ui/stores/asset-store', () => ({
+  useAssetStore: () => ({
+    assets: [{ id: 'row', name: '本档旅人', type: '立绘', ext: 'png', mime: 'image/png' }],
+    assetUrl: async () => 'blob:portrait',
+    releaseAssetUrl: vi.fn(),
+  }),
+}));
 vi.mock('@ui/stores/create-store', () => ({
   useCreateStore: () => ({
+    portrait,
     name: '旅人',
     identity: '自定义',
     customIdentity: '船长',
@@ -26,6 +35,23 @@ vi.mock('@ui/stores/create-store', () => ({
 }));
 
 describe('新档页眉和角色概览', () => {
+  it('采用立绘后替换徽章并可返回立绘页，清除后恢复徽章', async () => {
+    setActivePinia(createPinia());
+    const wrapper = mount(CreateJourneyFrame, {
+      props: { disabled: false, presetName: '本档预设' },
+    });
+    expect(wrapper.find('.insignia').exists()).toBe(true);
+    portrait.key = '本档旅人';
+    await flushPromises();
+    expect(wrapper.find('.insignia').exists()).toBe(false);
+    expect(wrapper.get('.portrait img').attributes('src')).toBe('blob:portrait');
+    await wrapper.get('.portrait').trigger('click');
+    expect(wrapper.emitted('jump')).toEqual([[10]]);
+    portrait.key = '';
+    await flushPromises();
+    expect(wrapper.find('.insignia').exists()).toBe(true);
+    wrapper.unmount();
+  });
   it('读取全局主题，展示本档计数，各入口只通知向导', async () => {
     setActivePinia(createPinia());
     const themes = useThemeStore();

@@ -19,7 +19,7 @@ const store = useCreateStore();
 // 还没起名（空串）时 composable 静默给 null，画像位照旧显示占位首字母。
 // 96px 圆 = 脸位，走脸位链 头像 → 立绘 → 立绘bg（只导了立绘的角色也能显示）
 const { url: portraitUrl, isVideo: portraitIsVideo } = useAssetImage(
-  () => store.name,
+  () => store.portrait?.key ?? store.name,
   ASSET_TYPE_AVATAR_CHAIN,
 );
 </script>

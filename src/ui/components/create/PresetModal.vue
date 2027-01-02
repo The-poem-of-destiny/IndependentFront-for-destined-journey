@@ -102,7 +102,7 @@ async function handleSave() {
  * 预设带大纲且当前已有大纲时点明大纲也会被替换。
  */
 async function handleLoad(preset: CreatePresetRecord) {
-  if (store.hasDraftContent) {
+  if (store.hasDraftContent || store.portrait?.candidate) {
     const data = preset.data;
     const details = [
       '难度、角色信息、属性分配、金钱与命运点数',
@@ -110,6 +110,8 @@ async function handleLoad(preset: CreatePresetRecord) {
       '命定核心、工坊与角色启用、剧情设置',
     ];
     if (Array.isArray(data.dlcEntryUids)) details.push('DLC 选择');
+    if (store.portrait?.candidate || store.portrait?.key)
+      details.push('清空本次立绘选择和候选图，已存素材保留');
     if (store.openingPromptEdited) details.push('开局提示词改写将恢复为默认');
     const carriesOutline = data.plotOutline !== undefined || data.plotOutlineChapters !== undefined;
     if (carriesOutline && store.plotOutline) {
@@ -143,13 +145,16 @@ function warnIfClamped(preset: CreatePresetRecord, clampedFrom: number | null) {
  * 难度、金钱命运点、起始地点、背景、命定核心、剧情与开局提示词改写保持不动。
  */
 async function handleLoadPersona(preset: CreatePresetRecord) {
-  if (store.hasDraftContent) {
+  if (store.hasDraftContent || store.portrait?.candidate) {
     const confirmed = await confirmDialog({
       title: `仅载入预设「${preset.name}」的主角？`,
       message: '只替换主角本人，其余设置保留当前填写。',
       details: [
         '替换：姓名、性别、年龄、生日、种族、身份、等级与属性分配',
         '替换：人设及已选装备、道具与技能',
+        ...(store.portrait?.candidate || store.portrait?.key
+          ? ['清空本次立绘选择和候选图，已存素材保留']
+          : []),
         '保留：难度、金钱与命运点数、起始地点、背景',
         '保留：命定核心、DLC、工坊、剧情设置与大纲、开局提示词改写',
       ],
@@ -462,6 +467,10 @@ function getPresetSummary(p: CreatePresetRecord): string {
   if (d.character?.race) parts.push(d.character.race);
   if (d.difficulty) parts.push(d.difficulty);
   if (d.character?.level) parts.push(`Lv.${d.character.level}`);
+  if (d.portraitPromptId) {
+    const label = store.portrait?.prompts?.[d.portraitPromptId]?.label;
+    parts.push(label ? '立绘 · ' + label : '立绘提示词已失效');
+  }
   const persona = presetPersona(d);
   if (persona) parts.push(persona.slice(0, 20));
   return parts.join(' · ') || '空白预设';
@@ -475,6 +484,9 @@ const busy = ref(false);
     <template #header>角色预设</template>
 
     <!-- 保存 -->
+    <p v-if="store.linkedPortraitPrompt" class="preset-summary">
+      关联立绘提示词 · {{ store.linkedPortraitPrompt.name }}（已保存版本）
+    </p>
     <div class="save-row">
       <input
         v-model="presetName"

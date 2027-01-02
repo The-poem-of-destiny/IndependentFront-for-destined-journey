@@ -11,6 +11,9 @@
  */
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue';
 import AppCard from '../shared/AppCard.vue';
+import PortraitConnectionFields from './image/PortraitConnectionFields.vue';
+import { newPortraitDraft } from '../../lib/portrait-draft';
+import { usePortraitApi } from '../../composables/usePortraitApi';
 import AppButton from '../shared/AppButton.vue';
 import AppModal from '../shared/AppModal.vue';
 import { useSettingsStore, type ApiEntry } from '../../stores/settings-store';
@@ -45,6 +48,9 @@ import type {
 } from '@engine/types/types-api';
 
 const props = defineProps<{ retrieval?: boolean }>();
+const portraitOpen = ref(false);
+const portraitDraft = reactive(newPortraitDraft());
+const portraitApi = usePortraitApi(() => portraitDraft, true);
 const cfg = useSettingsStore();
 const sourceStore = useApiSourceStore();
 const s = cfg.settings;
@@ -791,6 +797,16 @@ async function deleteApi(ep: ApiEntry) {
         </span>
       </div>
     </div>
+    <details
+      v-if="!retrieval"
+      class="portrait-settings"
+      @toggle="portraitOpen = ($event.target as HTMLDetailsElement).open"
+    >
+      <summary>主角立绘 API</summary>
+      <fieldset v-if="portraitOpen" :disabled="portraitApi.pending">
+        <PortraitConnectionFields :api="portraitApi" settings-mode />
+      </fieldset>
+    </details>
     <!-- 模型推荐 -->
     <AppCard v-if="!cardSettings" padding="md" class="embedding-hint">
       <p class="text-sm text-muted" style="margin: 0 0 6px"><strong>模型推荐</strong></p>
@@ -1246,6 +1262,23 @@ async function deleteApi(ep: ApiEntry) {
   font-weight: 600;
 }
 /* API */
+.portrait-settings {
+  margin-block: var(--theme-spacing-md);
+  padding: var(--theme-spacing-md);
+  background: var(--theme-card-bg);
+  border: 1px solid var(--theme-card-border);
+  border-radius: var(--theme-radius-md);
+}
+.portrait-settings summary {
+  color: var(--theme-primary);
+  cursor: pointer;
+}
+.portrait-settings fieldset {
+  min-width: 0;
+  border: none;
+  margin: 0;
+  padding: 0;
+}
 .api-pool {
   display: flex;
   flex-direction: column;

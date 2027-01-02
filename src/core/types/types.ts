@@ -1778,6 +1778,8 @@ export interface SaveSlot {
     userName: string;
     gameStartTime: string;
     totalTurns: number;
+    /** 建档时采用的独立主角素材组，图片本身由素材库管理。 */
+    playerPortraitKey?: string;
     /** 建档时明确选择，存档生命周期内固定；旧档缺席按 Agent 运行。 */
     generationMode?: 'agent' | 'direct' | 'direct_cached';
     /** 存档级启用的全局 UID（如 fated:system_core/dalian）。 */
@@ -1966,6 +1968,8 @@ export interface StoryContextV2SaveMarker {
 export interface CreatePreset {
   id: string;
   name: string;
+  /** 本机立绘提示词引用。预设不携带提示词正文和图像连接。 */
+  portraitPromptId?: string;
   createdAt: number;
   updatedAt: number;
   difficulty: string;

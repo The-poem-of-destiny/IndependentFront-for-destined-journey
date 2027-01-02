@@ -148,6 +148,26 @@ const png = () => new File(['x'], 'IMG_1234.png', { type: 'image/png' });
 const mp4 = () => new File(['x'], 'CLIP_9.mp4', { type: 'video/mp4' });
 
 describe('StatusOverview — 画像素材渲染', () => {
+  it('已绑定的立绘与同名角色隔离，换图仍用本档素材组，标题保留姓名', async () => {
+    const key = '主角-' + crypto.randomUUID();
+    mockGame.activeSave = { metadata: { playerPortraitKey: key } };
+    mockAssets.assets = [
+      makeRow('苏婉', { id: 'other', type: '立绘' }),
+      makeRow(key, { id: 'chosen', type: '立绘' }),
+    ];
+    mockAssets.assetUrl = vi.fn(async (id: string) => 'blob:' + id);
+    const wrapper = mount(StatusOverview, { global: { stubs: { teleport: true } } });
+    await flushPromises();
+    expect(wrapper.get('.portrait-slot img').attributes('src')).toBe('blob:chosen');
+    await chooseFile(wrapper, png());
+    expect(wrapper.getComponent(AssetCropEditor).props()).toMatchObject({
+      name: '苏婉',
+      assetKey: key,
+    });
+    expect(wrapper.text()).not.toContain(key);
+    wrapper.unmount();
+  });
+
   it('库里没有对应素材 → 保留 AvatarPanel 的首字母占位，不渲染空图', async () => {
     const wrapper = mount(StatusOverview);
     await flushPromises();

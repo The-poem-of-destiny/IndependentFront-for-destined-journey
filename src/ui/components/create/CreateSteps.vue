@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { JOURNEY_STEPS, creationStepDisabled } from '../../lib/create-options';
+import {
+  JOURNEY_STEPS,
+  LEGACY_STEPS,
+  creationStepDisabled,
+  stepNumber,
+} from '../../lib/create-options';
 
 const props = defineProps<{
   current: number;
@@ -12,18 +17,9 @@ const emit = defineEmits<{
   select: [step: number];
 }>();
 
-const labels = computed(() => [
-  '难度选择',
-  '基础信息',
-  '命定核心',
-  '角色启用',
-  '装备选择',
-  '背景故事',
-  '剧情规划',
-  '确认提交',
-]);
-
-const position = computed(() => JOURNEY_STEPS.findIndex(({ id }) => id === props.current) + 1);
+const currentIndex = computed(() =>
+  (props.withPreset ? JOURNEY_STEPS : LEGACY_STEPS).findIndex(({ id }) => id === props.current),
+);
 const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
 </script>
 
@@ -31,7 +27,7 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
   <nav v-if="withPreset" class="journey-steps" aria-label="建档步骤">
     <div class="rail-title">
       建档步骤 <span class="journey-rule" /><small
-        >0{{ position }} / 0{{ JOURNEY_STEPS.length }}</small
+        >{{ stepNumber(currentIndex + 1) }} / {{ stepNumber(JOURNEY_STEPS.length) }}</small
       >
     </div>
     <button
@@ -44,7 +40,7 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
       :disabled="disabled"
       @click="emit('select', id)"
     >
-      <span>0{{ i + 1 }}</span
+      <span>{{ stepNumber(i + 1) }}</span
       >{{ label }}<small v-if="optional && id !== current">选填</small>
     </button>
     <label
@@ -56,18 +52,18 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
         @change="emit('select', Number(($event.target as HTMLSelectElement).value))"
       >
         <option v-for="({ id, label }, i) in JOURNEY_STEPS" :key="id" :value="id">
-          0{{ i + 1 }}　{{ label }}
+          {{ stepNumber(i + 1) }}　{{ label }}
         </option>
       </select>
     </label>
   </nav>
   <nav v-else class="create-steps" aria-label="角色创建步骤">
-    <template v-for="(label, i) in labels" :key="i">
+    <template v-for="({ id, label }, i) in LEGACY_STEPS" :key="id">
       <!-- 章节间丝线 -->
       <div
         v-if="i > 0"
         class="step-connector"
-        :class="{ 'connector-done': i <= current }"
+        :class="{ 'connector-done': i <= currentIndex }"
         aria-hidden="true"
       />
 
@@ -75,16 +71,16 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
         type="button"
         class="step-dot"
         :class="{
-          active: i === current,
-          done: i < current && !creationStepDisabled(i),
+          active: id === current,
+          done: i < currentIndex && !creationStepDisabled(id),
         }"
-        :aria-current="i === current ? 'step' : undefined"
+        :aria-current="id === current ? 'step' : undefined"
         :aria-label="`第 ${i + 1} 步：${label}`"
-        :disabled="disabled || creationStepDisabled(i)"
-        @click="emit('select', i)"
+        :disabled="disabled || creationStepDisabled(id)"
+        @click="emit('select', id)"
       >
         <span class="step-num">
-          <span v-if="i < current && !creationStepDisabled(i)" class="step-check">✓</span>
+          <span v-if="i < currentIndex && !creationStepDisabled(id)" class="step-check">✓</span>
           <span v-else class="step-cn">{{ CN_NUM[i] }}</span>
         </span>
         <span class="step-label">{{ label }}</span>
@@ -295,7 +291,7 @@ const CN_NUM = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--theme-radius-sm);
-  min-height: clamp(2.5rem, 6.5vh, 3.5rem);
+  min-height: clamp(2.5rem, 6vh, 3.5rem);
   width: 100%;
   font: inherit;
   cursor: pointer;

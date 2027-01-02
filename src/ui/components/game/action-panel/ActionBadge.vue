@@ -7,6 +7,7 @@
  */
 import { computed } from 'vue';
 import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
+import { useDialoguePortrait } from '../../../lib/dialogue-portrait';
 import AssetMedia from '../../shared/AssetMedia.vue';
 
 const props = defineProps<{
@@ -16,6 +17,7 @@ const props = defineProps<{
 }>();
 
 const initial = computed(() => Array.from(props.name.trim())[0] ?? '?');
+const portrait = useDialoguePortrait(() => props.name);
 </script>
 
 <template>
@@ -24,7 +26,7 @@ const initial = computed(() => Array.from(props.name.trim())[0] ?? '?');
     :class="[target ? 'is-target' : '', size && size !== 'md' ? `is-${size}` : '']"
     aria-hidden="true"
   >
-    <AssetMedia :name="name" :type="ASSET_TYPE_AVATAR_CHAIN">
+    <AssetMedia :name="name" :asset-key="portrait?.assetKey" :type="ASSET_TYPE_AVATAR_CHAIN">
       <span class="bdg-ini">{{ initial }}</span>
     </AssetMedia>
   </span>
