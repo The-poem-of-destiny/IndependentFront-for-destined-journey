@@ -57,6 +57,8 @@ const props = defineProps<{
   source: File | Blob | null;
   /** 🔴 名字由调用点给定，本组件只读不改 */
   name: string;
+  /** 显示角色名，写入时优先使用该角色独立的素材组。 */
+  assetKey?: string;
   /** 再次编辑时可以带回上次的框；不给就用默认框 */
   initialPortrait?: CropRect;
   initialAvatar?: CropRect;
@@ -401,7 +403,7 @@ async function confirm(): Promise<void> {
   busy.value = true;
   problem.value = '';
   try {
-    const res = await assets.importPortraitPair(props.source, props.name, {
+    const res = await assets.importPortraitPair(props.source, props.assetKey ?? props.name, {
       portrait: specOf('portrait'),
       avatar: specOf('avatar'),
     });

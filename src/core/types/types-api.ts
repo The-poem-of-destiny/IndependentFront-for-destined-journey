@@ -97,7 +97,9 @@ export type ApiSourceForProtocol<P extends ApiProtocol> = Extract<ApiSource, { p
 export interface ImageApiConnection {
   id: string;
   name: string;
-  provider: 'novelai' | 'comfyui';
+  provider: 'novelai' | 'comfyui' | 'openai-images';
+  /** OpenAI 兼容立绘接口的模型。 */
+  model?: string;
   baseUrl: string;
   apiKey: string;
   timeoutMs: number;

@@ -24,6 +24,9 @@ import { initializeCachedDirectSettings } from '../../lib/direct-settings';
 import {
   ATTRIBUTES_STEP,
   JOURNEY_STEPS,
+  LEGACY_STEPS,
+  PORTRAIT_STEP,
+  stepNumber,
   confirmStep,
   creationStepDisabled,
   PRESET_STEP,
@@ -110,7 +113,11 @@ watch(ready, (visible) => {
   if (!visible) overlay.value = undefined;
 });
 const stepBusy = computed(
-  () => staging.value || store.isCreating || !!(turn && store.isPlotGenerating),
+  () =>
+    staging.value ||
+    store.isCreating ||
+    !!store.portrait?.busy ||
+    !!(turn && store.isPlotGenerating),
 );
 onBeforeUnmount(() => {
   unsubscribePackRuntime();
@@ -209,6 +216,7 @@ const Step4 = defineAsyncComponent(() => import('./CreateStepSelections.vue'));
 const Step5 = defineAsyncComponent(() => import('./CreateStepBackground.vue'));
 const Step6 = defineAsyncComponent(() => import('./CreateStepPlot.vue'));
 const Step7 = defineAsyncComponent(() => import('./CreateStepConfirm.vue'));
+const StepPortrait = defineAsyncComponent(() => import('./CreateStepPortrait.vue'));
 
 const stepComponents = [Step0, Step1, Step2, Step3, Step4, Step5, Step6] as const;
 
@@ -229,7 +237,7 @@ const nextLabel = computed(() =>
 );
 
 async function leavePreset(action: () => void) {
-  if (staging.value) return;
+  if (stepBusy.value) return;
   if (adjustingPreset.value && ready.value && presetEditor.value) {
     staging.value = true;
     try {
@@ -280,6 +288,21 @@ async function handleNext() {
   if (stepBusy.value || !ready.value) return;
   creationError.value = '';
   if (store.currentStep === lastStep) {
+    if (
+      store.portrait?.candidate &&
+      !(await confirmDialog({
+        title: '还有一张立绘未采用',
+        message: store.portrait.key
+          ? '继续建档将保留原图，放弃新生成的候选图。'
+          : '继续建档将放弃生成的候选图。',
+        confirmLabel: '放弃候选图并建档',
+        cancelLabel: '返回查看立绘',
+      }))
+    ) {
+      store.portrait.editing = false;
+      handleStepSelect(PORTRAIT_STEP);
+      return;
+    }
     try {
       const autoOpen = !!turn?.connection.model;
       const saveId = turn ? await store.startJourney(turn.save) : await store.startJourney();
@@ -330,12 +353,12 @@ const blockedHint = computed<BlockedHint | null>(() => {
  * 清空后回到准备页（生成模式也一并清掉），命定核心名单随 resetAll 清空，这里重新加载。
  */
 async function handleRestart() {
-  if (store.isCreating) return;
+  if (stepBusy.value) return;
   const confirmed = await confirmDialog({
     title: '重新开始创建角色？',
     message: '当前填写的角色草稿会被清空，且无法恢复。',
     details: [
-      '难度、生成模式、角色信息与属性分配',
+      '难度、生成模式、角色信息、立绘与属性分配',
       '已选装备、道具、技能与背景',
       '命定核心与剧情设置、已生成的大纲',
       ...(turn ? ['本次新档的预设调整、DLC 和工坊选择'] : []),
@@ -355,8 +378,7 @@ async function handleRestart() {
 function handleStepSelect(step: number) {
   if (
     stepBusy.value ||
-    step < 0 ||
-    (turn ? !JOURNEY_STEPS.some(({ id }) => id === step) : step > lastStep) ||
+    !(turn ? JOURNEY_STEPS : LEGACY_STEPS).some(({ id }) => id === step) ||
     step === store.currentStep ||
     creationStepDisabled(step)
   )
@@ -391,7 +413,7 @@ onMounted(() => {
       v-if="!turn || !ready"
       class="back-btn"
       title="返回上一页"
-      :disabled="store.isCreating || staging"
+      :disabled="stepBusy"
       @click="goBack"
     >
       ← 返回
@@ -412,9 +434,9 @@ onMounted(() => {
       :difficulty-label="store.difficulty?.label"
     />
 
-    <main ref="contentRef" class="create-content" :aria-busy="checking || store.isCreating">
+    <main ref="contentRef" class="create-content" :aria-busy="checking || stepBusy">
       <div v-if="turn && ready && chapter" class="folio-heading">
-        <span>0{{ chapterIndex + 1 }}</span>
+        <span>{{ stepNumber(chapterIndex + 1) }}</span>
         <h1>{{ chapter.label }}</h1>
         <span class="journey-rule" /><small>{{ chapter.chapter }}</small>
       </div>
@@ -530,6 +552,7 @@ onMounted(() => {
           :key="store.currentStep"
           :section="store.currentStep === 1 ? 'profile' : 'attributes'"
         />
+        <StepPortrait v-else-if="store.currentStep === PORTRAIT_STEP" />
         <component :is="currentComponent" v-else :key="store.currentStep" />
       </Transition>
     </main>

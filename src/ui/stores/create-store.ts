@@ -50,7 +50,8 @@ import {
   type ParsedOutlineOutput,
 } from '@engine/plot/plot-outline';
 import type { AgentContext } from '@engine/types/types';
-import type { CreationEntry as TurnCreationEntry } from '@engine/turn/creation';
+import { playerPortraitKey, type CreationEntry as TurnCreationEntry } from '@engine/turn/creation';
+import { newPortraitDraft, portraitLibrary } from '../lib/portrait-draft';
 import { GAME_EPOCH_YEAR } from '@engine/time/time-system';
 import { buildOpeningPrompt as buildEngineOpeningPrompt } from '@engine/prompts/opening-prompt';
 import { buildStartLoadout, type StartLoadoutInput } from '@engine/content/start-loadout';
@@ -111,6 +112,8 @@ import { useBeautifierStore } from './beautifier-store';
 import {
   ATTRIBUTES_STEP,
   JOURNEY_STEPS,
+  LEGACY_STEPS,
+  PORTRAIT_STEP,
   confirmStep,
   creationStepDisabled,
   MISSING_FIELDS_PREFIX,
@@ -134,6 +137,7 @@ type CreateTurnSave = (saveId: string, input: TurnCreationData) => Promise<void>
 
 /** 角色创建结果。只含普通数据，由楼层引擎负责建档。 */
 export interface TurnCreationData {
+  playerPortraitKey?: string;
   character: CharacterState;
   generationMode: 'direct' | 'direct_cached';
   interactiveProgression?: boolean;
@@ -198,6 +202,8 @@ const DRAFT_SAVE_DEBOUNCE_MS = 400;
 let pendingWizardDraftSave: (() => void) | null = null;
 
 interface WizardDraft {
+  playerPortraitKey?: string;
+  portraitPromptId?: string;
   version: number;
   draftId: string;
   savedAt: number;
@@ -311,13 +317,22 @@ export const useCreateStore = defineStore('create', () => {
   const generationMode = ref<'' | GenerationMode>('');
   const interactiveProgression = ref<boolean>();
   const creationPreset = ref<CreationPreset>();
+  // 草稿和角色模板只带本机提示词的引用，正文与临时修改不随角色保存。
+  const promptLibrary = computed(() => portraitLibrary(useSettingsStore().settings));
+  function freshPortrait(key?: string, promptId?: string) {
+    return newPortraitDraft(key, promptLibrary.value, promptId);
+  }
+  const portrait = ref(freshPortrait());
+  const linkedPortraitPrompt = computed(() =>
+    promptLibrary.value.items.find((item) => item.id === portrait.value.slot),
+  );
   const lastStep = confirmStep(turnCardEnabled);
   // ═══════════════════════════════════════════════════════
   // 步骤控制
   // ═══════════════════════════════════════════════════════
-  const stepOrder = turnCardEnabled
-    ? JOURNEY_STEPS.map(({ id }) => id)
-    : Array.from({ length: lastStep + 1 }, (_, id) => id).filter((id) => !creationStepDisabled(id));
+  const stepOrder = (turnCardEnabled ? JOURNEY_STEPS : LEGACY_STEPS)
+    .map(({ id }) => id)
+    .filter((id) => !creationStepDisabled(id));
   const currentStep = ref(stepOrder[0]);
   const attributeStep = turnCardEnabled ? ATTRIBUTES_STEP : 1;
 
@@ -401,6 +416,7 @@ export const useCreateStore = defineStore('create', () => {
     1: stepMissing.value[1].length === 0,
     2: stepMissing.value[2].length === 0,
     [ATTRIBUTES_STEP]: stepMissing.value[ATTRIBUTES_STEP].length === 0,
+    [PORTRAIT_STEP]: true, // 立绘可跳过，不要求玩家配置出图连接。
     3: true, // 角色启用（可选）
     4: true, // 装备选择
     5: true, // 背景故事
@@ -2627,6 +2643,7 @@ export const useCreateStore = defineStore('create', () => {
         ? { ...plotOutline.value, saveId, confirmed: true }
         : undefined;
     const result: TurnCreationData = {
+      ...(portrait.value.key && { playerPortraitKey: portrait.value.key }),
       character: buildCharacterState(saveId),
       generationMode: mode,
       interactiveProgression: interactiveProgression.value,
@@ -2673,6 +2690,7 @@ export const useCreateStore = defineStore('create', () => {
       updatedAt: Date.now(),
       activeSnapshotId: null,
       metadata: {
+        ...(portrait.value.key && { playerPortraitKey: portrait.value.key }),
         generationMode: mode,
         characterName: charState.name,
         userName: '玩家',
@@ -2756,6 +2774,7 @@ export const useCreateStore = defineStore('create', () => {
     () =>
       difficulty.value !== null ||
       name.value.trim() !== '' ||
+      !!portrait.value.key ||
       persona.value.trim() !== '' ||
       dlcChanged.value ||
       enabledWorkshopProjectIds.value.size > 0 ||
@@ -2801,6 +2820,8 @@ export const useCreateStore = defineStore('create', () => {
       draftId: draftId.value,
       savedAt: 0,
       currentStep: currentStep.value,
+      playerPortraitKey: portrait.value.key,
+      portraitPromptId: linkedPortraitPrompt.value?.id,
       generationMode: generationMode.value,
       interactiveProgression: interactiveProgression.value,
       creationPreset: creationPreset.value,
@@ -2954,6 +2975,10 @@ export const useCreateStore = defineStore('create', () => {
   }
 
   function applyWizardDraft(d: WizardDraft) {
+    portrait.value = freshPortrait(
+      playerPortraitKey.safeParse(d.playerPortraitKey).data,
+      d.portraitPromptId,
+    );
     draftId.value = d.draftId;
     // 旧向导只需重新选择生成模式，角色、开场、大纲和进度仍按原样恢复。
     generationMode.value = isDirectMode(d.generationMode) ? d.generationMode : '';
@@ -3079,10 +3104,9 @@ export const useCreateStore = defineStore('create', () => {
       openingPromptDraftBase.value = null;
     }
 
-    const step =
-      d.currentStep === attributeStep
-        ? attributeStep
-        : int(d.currentStep, stepOrder[0], 0, lastStep);
+    const step = stepOrder.includes(d.currentStep)
+      ? d.currentStep
+      : int(d.currentStep, stepOrder[0], 0, lastStep);
     currentStep.value = creationStepDisabled(step) ? step - 1 : step;
   }
 
@@ -3167,6 +3191,7 @@ export const useCreateStore = defineStore('create', () => {
   function getCurrentPresetData(): Omit<CreatePreset, 'id' | 'name' | 'createdAt' | 'updatedAt'> {
     const stripProtected = shouldSanitizeProtectedCreatePersistence();
     return {
+      ...(linkedPortraitPrompt.value && { portraitPromptId: linkedPortraitPrompt.value.id }),
       difficulty: difficulty.value?.id ?? '',
       character: {
         name: name.value,
@@ -3227,6 +3252,7 @@ export const useCreateStore = defineStore('create', () => {
    */
   function applyPresetData(data: CreatePreset, scope: 'all' | 'persona' = 'all'): number | null {
     abortPlotGeneration();
+    portrait.value = freshPortrait(undefined, data.portraitPromptId);
     const full = scope === 'all';
     if (full) selectDifficulty(data.difficulty);
     name.value = data.character.name;
@@ -3400,6 +3426,7 @@ export const useCreateStore = defineStore('create', () => {
   // ═══════════════════════════════════════════════════════
   function resetAll() {
     clearDraft();
+    portrait.value = freshPortrait();
     draftId.value = newDraftId();
     restoredCatalogSelectionsPending = false;
     restoredBackgroundPending = false;
@@ -3492,6 +3519,8 @@ export const useCreateStore = defineStore('create', () => {
 
   return {
     generationMode,
+    portrait,
+    linkedPortraitPrompt,
     interactiveProgression,
     creationPreset,
     // 内容加载门（D16/D24）

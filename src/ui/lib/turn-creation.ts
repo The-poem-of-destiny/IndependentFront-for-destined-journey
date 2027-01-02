@@ -52,6 +52,7 @@ function creationProfile(rules: ReplayRules, data: TurnCreationData) {
       : undefined;
   return createdRole.parse({
     name: character.name,
+    ...(data.playerPortraitKey !== undefined && { playerPortraitKey: data.playerPortraitKey }),
     remainingPoints: data.remainingPoints,
     ...(data.interactiveProgression !== undefined
       ? { interactiveProgression: data.interactiveProgression }

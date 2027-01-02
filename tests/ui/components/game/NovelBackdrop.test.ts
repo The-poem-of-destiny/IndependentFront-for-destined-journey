@@ -4,7 +4,8 @@ import { background, installScenes, pixel } from '../../../helpers/novel-backgro
 import { installRuntimePack } from '@engine/content/pack-runtime';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { h, nextTick } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
+import { provideFloorUI, type FloorUI } from '../../../../src/ui/lib/floor-ui';
 import type { AssetMetaRecord, CharacterState } from '@engine/types/types';
 import NovelBackdrop from '../../../../src/ui/components/game/NovelBackdrop.vue';
 import DialoguePortrait from '../../../../src/ui/components/game/DialoguePortrait.vue';
@@ -176,6 +177,32 @@ describe('视觉小说布景', () => {
     await nextTick();
     expect(wrapper.findAll('img')).toHaveLength(0);
     expect(wrapper.classes()).toContain('neutral');
+  });
+
+  it('楼层主角的对白与舞台使用建档时采用的图，缺图或重名时不借用同名素材', async () => {
+    const { game, library, global } = setup();
+    const key = '主角-' + crypto.randomUUID();
+    library.assets = [asset('other', '旅人'), asset('chosen', key), asset('face', key, '头像')];
+    const wrapper = mount(
+      defineComponent({
+        setup() {
+          provideFloorUI({ saveId: 'a', creation: { playerPortraitKey: key } } as FloorUI);
+          return () => [h(DialoguePortrait, { name: props.speaker }), h(NovelBackdrop, props)];
+        },
+      }),
+      { global },
+    );
+    await flushPromises();
+    expect(wrapper.get('.dialogue-portrait img').attributes('src')).toBe('blob:face');
+    expect(wrapper.get('.novel-standee img').attributes('src')).toBe('blob:chosen');
+    expect(wrapper.get('.novel-standee img').attributes('alt')).toBe('旅人');
+    library.assets = [asset('other', '旅人')];
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
+    library.assets = [asset('chosen', key)];
+    game.characters.push(character('旅人'));
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
   });
 
   it('普通对白和舞台共用同一名册，各自优先使用已关联的本地头像或立绘', async () => {

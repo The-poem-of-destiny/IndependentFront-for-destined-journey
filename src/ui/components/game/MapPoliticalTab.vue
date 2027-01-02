@@ -27,6 +27,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useGameStore } from '../../stores/game-store';
 import { row } from '@engine/turn/actions/shared';
 import { useFloorUI } from '../../lib/floor-ui';
+import { savePortraitKey } from '../../lib/dialogue-portrait';
 import { turnScene } from '../../lib/turn-overview';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { contentRegistryRevision, getContentRegistry } from '../../stores/content-store';
@@ -338,7 +339,9 @@ const playerName = computed(() => {
  * （头像 → 立绘 → 立绘bg）：传裸类型会让回退链失效，只有立绘的角色在头像位显示首字母 ——
  * 那正是 `useAssetImage` 文件头点名的那个洞。
  */
-const { url: playerAvatarUrl, isVideo: playerAvatarIsVideo } = useAssetImage(playerName);
+const { url: playerAvatarUrl, isVideo: playerAvatarIsVideo } = useAssetImage(
+  () => savePortraitKey(floor, game) ?? playerName.value,
+);
 /** 没有素材时的兜底：名字首字（AvatarPanel 的口径）。视频素材也走这条 —— 一枚针不放视频 */
 const playerInitial = computed(() => playerName.value.slice(0, 1));
 const playerPinImage = computed(() =>

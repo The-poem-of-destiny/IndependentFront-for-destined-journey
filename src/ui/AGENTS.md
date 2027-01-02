@@ -1198,10 +1198,10 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │   │                               📌 2026-11-25：Agent 与直出（缓存优化）两张卡置灰、标「暂未开放」、不可点，
 │   │   │                               当前只主推直出（无缓存优化）（只锁新建入口，已有存档照常玩）。锁定表 `lib/create-options.ts` 的
 │   │   │                               `LOCKED_GENERATION_MODES` 是唯一出处；CreatePage 把旧草稿里残留的锁定模式清空
-│   │   ├── CreateSteps.vue          ← 顶部进度条。★步骤名的**唯一出处** `labels`：
-│   │   │                               难度选择 / 基础信息 / 命定核心 / **角色启用** /
-│   │   │                               装备选择 / 背景故事 / 剧情规划（暂停）/ 调整预设（仅原卡）/ 确认提交
-│   │   │                               可用步骤可直接跳转，存档创建提交期间统一禁用
+│   │   ├── CreateSteps.vue          ← 从 lib/create-options.ts 读取 JOURNEY_STEPS / LEGACY_STEPS。保存步骤 ID，不以显示顺序代替
+│   │   ├── CreateStepPortrait.vue   ← 主角立绘可跳过。usePortraitApi 管本机连接，usePortraitPrompts 管命名提示词
+│   │   │                               lib/portrait-draft.ts 保存本次临时输入，portrait-generation.ts 与 portrait-openai.ts 发起请求
+│   │   │                               采用后仅用 playerPortraitKey 关联本机素材，不把密钥或图片写入楼层
 │   │   ├── CreateStepDifficulty.vue      ← ① 难度
 │   │   ├── CreateStepBasic.vue           ← ② 基础信息（姓名/性别/种族/血脉…）；📌 2026-11-20 等级输入上限
 │   │   │                                    改为 `MAX_START_LEVEL`（原 25），下方提示「初始等级最高 Lv.10」

@@ -315,6 +315,15 @@ export const useApiSourceStore = defineStore('api-sources', () => {
     const previous = imageConnections.value.find((source) => source.id === id);
     await deleteImageApiConnection(id);
     imageConnections.value = imageConnections.value.filter((source) => source.id !== id);
+    const settings = useSettingsStore().settings;
+    if (settings.imageNovelai.endpointId === id) settings.imageNovelai.endpointId = null;
+    const defaults = settings.portraitDefaults;
+    if (defaults) {
+      for (const slot of ['novelai', 'openai', 'editor'] as const) {
+        // 显式留空，避免删除后自动切到另一个场景插图账号。
+        if (defaults[slot] === id) defaults[slot] = '';
+      }
+    }
     if (previous) {
       const previousId = await credentialId(previous);
       if (!(await credentialStillReferenced(previousId))) {

@@ -4,6 +4,7 @@ import type { FloorData } from '@engine/turn/floor-store';
 import { row as record } from '@engine/turn/actions/shared';
 import { activeRole } from '@engine/turn/creation';
 import { useFloorUI } from '../../lib/floor-ui';
+import { savePortraitKey } from '../../lib/dialogue-portrait';
 import { turnHero, turnHoldings } from '../../lib/turn-overview';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { useGameStore } from '../../stores/game-store';
@@ -106,7 +107,10 @@ async function savePersona(draft: string) {
 }
 
 // ═══ 玩家画像 ═══════════════════════════════════════════════
-//
+// 独立预览可能只传入楼层快照。缺少根楼资料时不能借用旧存档的立绘。
+const portraitKey = computed(() =>
+  props.turnFloor ? floor?.creation?.playerPortraitKey : savePortraitKey(floor, game),
+);
 const {
   url: portraitUrl,
   isVideo: portraitIsVideo,
@@ -122,13 +126,17 @@ const {
   cropOpen,
   cropSource,
   cropName,
+  cropAssetKey,
   closeCrop,
   onCropSaved,
-} = usePlayerPortrait(() => player.value?.name);
+} = usePlayerPortrait(() => player.value?.name, portraitKey);
 
 // 同时有立绘和头像时，档案分别展示两张素材。关窗后释放头像引用。
 const { url: avatarUrl, isVideo: avatarIsVideo } = useAssetImage(
-  () => (personaOpen.value && hasLargePortrait.value ? player.value?.name : undefined),
+  () =>
+    personaOpen.value && hasLargePortrait.value
+      ? (portraitKey.value ?? player.value?.name)
+      : undefined,
   '头像',
 );
 
@@ -830,6 +838,7 @@ function buffType(cat: string): 'buff' | 'debuff' | 'special' {
     :open="cropOpen"
     :source="cropSource"
     :name="cropName"
+    :asset-key="cropAssetKey"
     @close="closeCrop"
     @saved="onCropSaved"
   />

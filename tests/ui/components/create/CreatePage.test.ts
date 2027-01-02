@@ -42,7 +42,7 @@ vi.mock('../../../../src/ui/stores/ui-store', () => ({
 }));
 
 // Vue Test Utils 的布尔异步组件 stub 仍会调用 __asyncLoader() 来登记真实组件。
-// <script setup> 会把八个异步组件识别为 Step0–Step7，按这些绑定名使用具体组件替身
+// <script setup> 按 Step0–Step7 和 StepPortrait 的绑定名使用具体组件替身
 // 才能在浅挂载入口截断动态 import，避免测试环境销毁后继续加载步骤依赖。
 // 替身渲染真实元素：out-in <Transition> 只有在旧节点是元素时才会走 leave 钩子（滚动复位用例依赖）
 const AsyncStepStub = defineComponent({
@@ -79,6 +79,7 @@ function mountCreatePage(renderStubDefaultSlot = false, withShortcut = false) {
         Step5: AsyncStepStub,
         Step6: AsyncStepStub,
         Step7: AsyncStepStub,
+        StepPortrait: AsyncStepStub,
       },
     },
   });
@@ -154,6 +155,51 @@ describe('原卡创建向导', () => {
       expect(create.creationPreset).toEqual(action === '取消' ? preset : undefined);
       expect(create.currentStep).toBe(2);
     }
+    wrapper.unmount();
+  });
+  it('未采用的候选图不会在提交时静默丢失，取消提交可返回查看', async () => {
+    create.currentStep = 8;
+    create.portrait = { candidate: new Blob(['候选']), editing: true };
+    const wrapper = mountCreatePage();
+    await flushPromises();
+    confirmDialog.mockResolvedValueOnce(false);
+    wrapper.getComponent({ name: 'CreateFooter' }).vm.$emit('next');
+    await flushPromises();
+    expect(create.startJourney).not.toHaveBeenCalled();
+    expect(create.currentStep).toBe(10);
+    expect(create.portrait.editing).toBe(false);
+    wrapper.unmount();
+  });
+  it('角色资料后进入立绘页，处理中禁止跳步，完成后可以直接继续分配属性', async () => {
+    create.currentStep = 1;
+    create.portrait = { busy: false };
+    const wrapper = mountCreatePage();
+    await flushPromises();
+    const steps = wrapper.getComponent({ name: 'CreateSteps' });
+    const footer = wrapper.getComponent({ name: 'CreateFooter' });
+    expect(footer.props('nextLabel')).toContain('主角立绘');
+    steps.vm.$emit('select', 10);
+    await flushPromises();
+    expect(wrapper.get('.folio-heading h1').text()).toBe('主角立绘');
+    expect(wrapper.find('.step-stub').exists()).toBe(true);
+    expect(footer.props('nextLabel')).toContain('属性分配');
+    create.portrait.busy = true;
+    await flushPromises();
+    expect(steps.props('disabled')).toBe(true);
+    expect(footer.props('canNext')).toBe(false);
+    steps.vm.$emit('select', 8);
+    footer.vm.$emit('next');
+    footer.vm.$emit('prev');
+    expect(create.currentStep).toBe(10);
+    expect(create.nextStep).not.toHaveBeenCalled();
+    expect(create.prevStep).not.toHaveBeenCalled();
+    create.portrait.busy = false;
+    await flushPromises();
+    footer.vm.$emit('next');
+    expect(create.nextStep).toHaveBeenCalledOnce();
+    steps.vm.$emit('select', 8);
+    await flushPromises();
+    expect(wrapper.get('.folio-heading span').text()).toBe('10');
     wrapper.unmount();
   });
   it('支持 beat 的预设在开局条件提供本档开关，默认关闭，重新检查保留选择', async () => {
@@ -375,6 +421,10 @@ describe('first journey readiness', () => {
     expect(create.currentStep).toBe(5);
     wrapper.findComponent({ name: 'CreateSteps' }).vm.$emit('select', 6);
     expect(create.currentStep).toBe(5);
+    wrapper.findComponent({ name: 'CreateSteps' }).vm.$emit('select', 10);
+    expect(create.currentStep).toBe(10);
+    await flushPromises();
+    expect(wrapper.find('.step-stub').exists()).toBe(true);
     wrapper.unmount();
   });
 

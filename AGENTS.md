@@ -609,7 +609,7 @@ bash scripts/notify.sh "<Phase名称> 完成!" "<关键指标>"
 
 开发与发行共用 `src/ui/components/game/GamePage.vue`。`npm run dev` 和 `npm run dev:pack` 默认使用已安装的内容包。创角与回合共用包内 `worldBooks`，运行资料不再携带世界书快照。仅在未装包时通过 `npm run dev:card` 使用本机对照资料。两种入口均通过 `src/core/turn/` 读写楼层，首页和游戏内共用存档管理。长档仍待单独验收。
 
-原有面板通过 `src/ui/lib/use-floor-surface.ts` 接到当前分支。功能入口和复验见[原界面逐项验收](docs/reference/original-ui-on-floors.md)。不再按资料来源或进入设置前的页面选择另一套游戏界面。玩家在新建角色过程中进入设置，只能调整默认预设与创角连接，不能改动返回游戏所需的存档上下文。
+原有面板通过 `src/ui/lib/use-floor-surface.ts` 接到当前分支。功能入口和复验见[原界面逐项验收](docs/reference/original-ui-on-floors.md)。不再按资料来源或进入设置前的页面选择另一套游戏界面。玩家在新建角色过程中进入设置，只能调整默认预设与创角连接，不能改动返回游戏所需的存档上下文。主角立绘为可选步骤，连接与提示词在本机管理，存档只关联已采用的素材键。
 
 楼层默认使用原卡战斗。启用[独立战斗](docs/planning/2026-12-31-combat-on-floors.md)后，`TurnSession.battle` 只保存战斗进度，战报与资源终值交主叙事统一更新变量。
 

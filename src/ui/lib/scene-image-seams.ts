@@ -608,9 +608,11 @@ async function sendViaNovelai(
   // 🔴 这一段**只属于 NAI 分支**（C16）：ComfyUI 的地址住在 `imageComfy.baseUrl`，
   //    根本不进 API 池 —— 让它也来查一次端点，会让本地后端在一个它永远填不上的
   //    「还没选出图端点」上被拦死。
+  const imageConnections = deps.imageConnections?.();
   const endpoint =
-    deps.imageConnections?.().find((entry) => entry.id === s.imageNovelai.endpointId) ??
-    (s.apiPool ?? []).find((entry) => entry.id === s.imageNovelai.endpointId);
+    imageConnections?.find(
+      (entry) => entry.provider === 'novelai' && entry.id === s.imageNovelai.endpointId,
+    ) ?? (s.apiPool ?? []).find((entry) => entry.id === s.imageNovelai.endpointId);
   if (!endpoint) {
     return localFailure('auth', '还没有选择出图端点，去设置的「图像生成」里选一条', false);
   }

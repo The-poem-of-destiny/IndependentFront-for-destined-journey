@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useAssetImage } from '../../composables/useAssetImage';
+import { PORTRAIT_STEP } from '../../lib/create-options';
 import { useCreateStore } from '../../stores/create-store';
 import { useThemeStore } from '../../stores/theme-store';
 
@@ -15,6 +17,7 @@ defineEmits<{
   jump: [id: number];
 }>();
 const store = useCreateStore();
+const { url: portraitUrl } = useAssetImage(() => store.portrait?.key, '立绘');
 const theme = useThemeStore();
 const outfit = computed(
   () => store.selectedEquipments.length + store.selectedItems.length + store.selectedSkills.length,
@@ -122,7 +125,17 @@ const balance = computed(() =>
     </div>
   </header>
   <aside class="dossier" aria-label="角色概览">
-    <div class="insignia" aria-hidden="true">
+    <button
+      v-if="portraitUrl"
+      type="button"
+      class="portrait"
+      aria-label="查看或更换主角立绘"
+      :disabled="disabled"
+      @click="$emit('jump', PORTRAIT_STEP)"
+    >
+      <img :src="portraitUrl" alt="主角立绘" />
+    </button>
+    <div v-else class="insignia" aria-hidden="true">
       <svg viewBox="-102 -102 204 204" fill="none" stroke="currentColor">
         <circle v-for="r in [90, 74, 70, 44]" :key="r" :r="r" />
         <circle r="39" stroke-dasharray="3 4" />
@@ -271,6 +284,19 @@ button:not(:disabled):hover,
   padding: var(--theme-spacing-xl);
   background: var(--journey-right);
   color: var(--journey-rail-ink);
+}
+.portrait {
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  margin-block: var(--theme-spacing-sm);
+}
+.portrait img {
+  display: block;
+  max-width: 100%;
+  height: clamp(8rem, 26vh, 18rem);
+  object-fit: contain;
+  border-radius: var(--theme-radius-sm);
 }
 .insignia {
   border-radius: 50%;

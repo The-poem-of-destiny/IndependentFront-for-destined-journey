@@ -1036,7 +1036,13 @@ describe('stepValid 步骤验证', () => {
 
     allocateBasePoints(store, 1);
     store.nextStep();
+    expect(store.currentStep).toBe(10);
+    store.nextStep();
     expect(store.currentStep).toBe(2);
+    store.prevStep();
+    expect(store.currentStep).toBe(10);
+    store.prevStep();
+    expect(store.currentStep).toBe(1);
   });
 
   it('Step 7: 晚加载未分配属性的旧预设应退回 Step 1，并由最终建档边界拒绝', async () => {
@@ -2131,14 +2137,14 @@ describe('原卡楼层建档', () => {
     expect(store.stepMissing[2]).toEqual(['命定核心']);
   });
 
-  it('按九步顺序前进和返回，角色资料与属性分开校验，刷新保留属性页', () => {
+  it('按十步顺序前进和返回，立绘可跳过，刷新保留属性页', () => {
     const store = makeStore();
     expect(store.currentStep).toBe(2);
     store.nextStep();
     expect(store.currentStep).toBe(2);
     fillRequiredChoices(store);
     store.name = '旅人';
-    for (const step of [0, 1, 9]) {
+    for (const step of [0, 1, 10, 9]) {
       store.nextStep();
       expect(store.currentStep).toBe(step);
     }
@@ -2153,7 +2159,7 @@ describe('原卡楼层建档', () => {
       restored.nextStep();
       expect(restored.currentStep).toBe(step);
     }
-    for (const step of [7, 5, 4, 3, 9, 1, 0, 2, 2]) {
+    for (const step of [7, 5, 4, 3, 9, 10, 1, 0, 2, 2]) {
       restored.prevStep();
       expect(restored.currentStep).toBe(step);
     }
@@ -2222,6 +2228,24 @@ describe('原卡楼层建档', () => {
     await store.initContent(true);
     expect(store.filteredPool[0]?.name).toBe('照明');
     expect(store.subCategories).toEqual(['学派甲']);
+  });
+
+  it('开场资料只带采用后的素材键，立绘请求不进入剧情和角色模板', () => {
+    const store = setupPlotStore();
+    const before = store.buildTurnCreation('new');
+    const key = '主角-' + crypto.randomUUID();
+    store.portrait.key = key;
+    store.portrait.openai.apiKey = 'private-portrait-key';
+    store.portrait.prompts.first.prompt = '仅供立绘';
+    expect(store.buildTurnCreation('new')).toEqual({
+      ...before,
+      character: { ...before.character, id: expect.any(String) },
+      playerPortraitKey: key,
+    });
+    expect(JSON.stringify(store.getCurrentPresetData())).not.toContain(key);
+    store.resetAll();
+    expect(store.portrait.key).toBeUndefined();
+    expect(store.portrait.openai.apiKey).toBe('');
   });
 
   it('快速重复提交只建一个楼层档，回调成功后再清草稿', async () => {
@@ -3264,6 +3288,17 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     vi.useRealTimers();
   });
 
+  it('停在立绘步骤时刷新可继续，不会误跳到确认提交', () => {
+    const store = makeStore();
+    store.name = '旅人';
+    store.currentStep = 10;
+    store.autoSaveDraft();
+    const restored = makeStore();
+    expect(restored.currentStep).toBe(10);
+    restored.nextStep();
+    expect(restored.currentStep).toBe(2);
+  });
+
   it('停在剧情规划的旧草稿回到背景步骤，保留已填资料', () => {
     const { store } = seedFilledDraft();
     store.currentStep = 6;
@@ -3340,6 +3375,95 @@ describe('localStorage 整份草稿 save/restore/clear', () => {
     store.autoSaveDraft();
     expect(readDraft().character.persona).toBe(store.persona);
     expect(makeStore().persona).toBe(store.persona);
+  });
+
+  it('新档及恢复草稿只复制本机保存的自定义提示词，临时修改和两套预设互不影响', () => {
+    const store = makeStore();
+    const settings = useSettingsStore();
+    const saved = { prompt: '手绘\n蓝发', negative: '多余文字' };
+    settings.settings.portraitCustomPrompt = { ...saved };
+    expect(settings.saveNow()).toBe(true);
+    store.resetAll();
+    expect(store.portrait.slot).toBe('legacy-custom');
+    expect(store.portrait.prompts[store.portrait.slot]).toMatchObject(saved);
+    store.portrait.prompts[store.portrait.slot].prompt = '临时修改';
+    store.portrait.prompts.first.prompt = '临时预设';
+    store.name = '主角';
+    store.autoSaveDraft();
+    expect(JSON.stringify(readDraft())).not.toMatch(/手绘|多余文字|临时修改|临时预设/);
+    const restored = makeStore();
+    expect(restored.portrait.slot).toBe('legacy-custom');
+    expect(restored.portrait.prompts[restored.portrait.slot]).toMatchObject(saved);
+    expect(restored.portrait.prompts.first.prompt).toBe('');
+    expect(restored.portrait.prompts.second.prompt).toBe('');
+    useSettingsStore().settings.portraitCustomPrompt = undefined;
+    restored.resetAll();
+    expect(restored.portrait.slot).toBe('first');
+    expect(restored.portrait.prompts.custom.prompt).toBe('');
+  });
+
+  it('同名角色按模板引用独立提示词，完整载入和仅主角均优先于默认，删除后回退', () => {
+    const store = makeStore();
+    const settings = useSettingsStore();
+    settings.settings.portraitPromptLibrary = {
+      defaultId: 'a',
+      items: [
+        { id: 'a', name: '甲', prompt: '水彩画', negative: '' },
+        { id: 'b', name: '乙', prompt: '素描画', negative: '文字' },
+      ],
+    };
+    store.resetAll();
+    store.name = '同名主角';
+    const presetA = {
+      ...store.getCurrentPresetData(),
+      id: 'p1',
+      name: '模板甲',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.portrait.slot = 'b';
+    store.portrait.prompts.b.prompt = '临时画法';
+    const presetB = {
+      ...store.getCurrentPresetData(),
+      id: 'p2',
+      name: '模板乙',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    expect(presetB.portraitPromptId).toBe('b');
+    expect(JSON.stringify(presetB)).not.toMatch(/素描画|临时画法/);
+    settings.settings.portraitPromptLibrary.items[1].name = '乙改名';
+    store.applyPresetData(presetB);
+    expect(store.portrait.slot).toBe('b');
+    expect(store.portrait.prompts.b).toMatchObject({ label: '乙改名', prompt: '素描画' });
+    store.applyPresetData(presetA);
+    expect(store.portrait.slot).toBe('a');
+    store.applyPresetData(presetB, 'persona');
+    expect(store.portrait.slot).toBe('b');
+    store.autoSaveDraft();
+    expect(readDraft().portraitPromptId).toBe('b');
+    expect(JSON.stringify(readDraft())).not.toContain('素描画');
+    settings.settings.portraitPromptLibrary.items.pop();
+    store.applyPresetData(presetB);
+    expect(store.portrait.slot).toBe('a');
+  });
+
+  it('只恢复主角立绘的独立素材键，绝不写入密钥、提示词或临时图片', () => {
+    const store = makeStore();
+    const key = '主角-' + crypto.randomUUID();
+    store.portrait.key = key;
+    store.portrait.token = 'private-novelai';
+    store.portrait.openai.apiKey = 'private-generation';
+    store.portrait.editor.apiKey = 'private-editor';
+    store.portrait.prompts.custom.prompt = 'private-prompt';
+    store.portrait.candidate = new Blob(['test']);
+    store.autoSaveDraft();
+    const draft = readDraft();
+    expect(JSON.stringify(draft)).not.toMatch(/private-|candidate/);
+    expect(makeStore().portrait.key).toBe(key);
+    draft.playerPortraitKey = '同名路人';
+    localStorage.setItem(WIZARD_DRAFT_KEY, JSON.stringify(draft));
+    expect(makeStore().portrait.key).toBeUndefined();
   });
 
   it('没有任何填写内容时不留空草稿', () => {

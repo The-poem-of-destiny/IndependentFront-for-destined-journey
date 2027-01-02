@@ -8,6 +8,8 @@ const state = vi.hoisted(() => ({
     agents: {},
     embeddingSourceId: '',
     rerankerSourceId: '',
+    imageNovelai: { endpointId: null as string | null },
+    portraitDefaults: { novelai: '', openai: '', editor: '' },
   },
 }));
 
@@ -128,6 +130,18 @@ describe('api-source-store Vue proxy boundaries', () => {
       bodyOverrides: { reasoning: { effort: 'high' } },
     });
     expect(saveApiEndpoint).toHaveBeenCalledOnce();
+  });
+
+  it('删除连接时只解除引用同一账号的生图与修图默认值', async () => {
+    const store = useApiSourceStore();
+    state.settings.portraitDefaults = { novelai: 'nai', openai: 'shared', editor: 'shared' };
+    state.settings.imageNovelai.endpointId = 'nai';
+    await store.removeImageConnection('shared');
+    expect(state.settings.portraitDefaults).toEqual({ novelai: 'nai', openai: '', editor: '' });
+    expect(state.settings.imageNovelai.endpointId).toBe('nai');
+    await store.removeImageConnection('nai');
+    expect(state.settings.imageNovelai.endpointId).toBeNull();
+    expect(state.settings.portraitDefaults.novelai).toBe('');
   });
 
   it('accepts a reactive image connection without passing its proxy to structured clone', async () => {

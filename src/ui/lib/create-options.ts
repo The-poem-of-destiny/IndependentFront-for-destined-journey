@@ -10,12 +10,15 @@
 /** 保留原来的步骤编号和草稿，暂停向导中的剧情规划。 */
 export const CREATION_PLOT_ENABLED = false;
 export const PRESET_STEP = 7;
-// 步骤 id 也写进草稿。保留旧编号，展示顺序只由这张表决定。
+// 步骤 id 也写进草稿，展示顺序与编号彼此独立。
 export const ATTRIBUTES_STEP = 9;
-export const JOURNEY_STEPS = [
+export const PORTRAIT_STEP = 10;
+const portraitStep = { id: PORTRAIT_STEP, label: '主角立绘', chapter: 'Portrait', optional: true };
+export const JOURNEY_STEPS: { id: number; label: string; chapter: string; optional?: boolean }[] = [
   { id: 2, label: '世界与核心', chapter: 'World' },
   { id: 0, label: '开局条件', chapter: 'Rules' },
   { id: 1, label: '角色资料', chapter: 'Profile' },
+  portraitStep,
   { id: ATTRIBUTES_STEP, label: '属性分配', chapter: 'Attributes' },
   { id: 3, label: '角色启用', chapter: 'Characters', optional: true },
   { id: 4, label: '初始行装', chapter: 'Inventory', optional: true },
@@ -23,6 +26,20 @@ export const JOURNEY_STEPS = [
   { id: PRESET_STEP, label: '调整预设', chapter: 'Preset', optional: true },
   { id: PRESET_STEP + 1, label: '启程确认', chapter: 'Departure' },
 ];
+export const LEGACY_STEPS = [
+  { id: 0, label: '难度选择' },
+  { id: 1, label: '基础信息' },
+  portraitStep,
+  { id: 2, label: '命定核心' },
+  { id: 3, label: '角色启用' },
+  { id: 4, label: '装备选择' },
+  { id: 5, label: '背景故事' },
+  { id: 6, label: '剧情规划' },
+  { id: PRESET_STEP, label: '确认提交' },
+];
+export function stepNumber(position: number) {
+  return String(position).padStart(2, '0');
+}
 export function confirmStep(withPreset: boolean) {
   return withPreset ? PRESET_STEP + 1 : PRESET_STEP;
 }

@@ -1,16 +1,24 @@
 import { computed, effectScope, getCurrentInstance, type ComputedRef } from 'vue';
 import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
 import { characterAssetRows } from '@engine/character/character-definitions';
+import { playerPortraitKey } from '@engine/turn/creation';
 import type { AssetMetaRecord, AssetType } from '@engine/types/types';
 import { useAssetStore } from '../stores/asset-store';
 import { useGameStore } from '../stores/game-store';
-import { useFloorUI } from './floor-ui';
+import { useFloorUI, type FloorUI } from './floor-ui';
 
 type Game = ReturnType<typeof useGameStore>;
-type Portrait = { saveId: string; linked: ComputedRef<AssetMetaRecord[]> };
+type Portrait = { saveId: string; player: boolean; linked: ComputedRef<AssetMetaRecord[]> };
 type Portraits = Map<string, Portrait | null>;
 
 const byGame = new WeakMap<Game, ComputedRef<Portraits>>();
+
+/** 楼层档只读根楼。旧版存档导入没有经过创建资料校验，换图前同样限制素材组名。 */
+export function savePortraitKey(floor: FloorUI | undefined, game: Game) {
+  if (floor) return floor.creation?.playerPortraitKey;
+  const key = game.activeSave?.metadata?.playerPortraitKey;
+  return key === undefined ? undefined : playerPortraitKey.safeParse(key).data;
+}
 
 /** 同屏台词共用本分支的可见名册。只在有台词时才解析该角色的显式关联。 */
 function portraits(game: Game, library: ReturnType<typeof useAssetStore>) {
@@ -31,7 +39,7 @@ function portraits(game: Game, library: ReturnType<typeof useAssetStore>) {
           ? characterAssetRows(character.definition, library.assets)
           : [],
       );
-      index.set(name, { saveId, linked });
+      index.set(name, { saveId, player: character.type === 'player', linked });
     }
     return index;
   };
@@ -57,6 +65,8 @@ export function useDialoguePortrait(
     if (!saveId || !name()) return undefined;
     const match = index.value.get(name());
     if (match?.saveId !== saveId) return undefined;
+    const assetKey = match.player ? savePortraitKey(floor, game) : undefined;
+    if (assetKey) return { saveId, assetKey, assetId: undefined };
     // 头像与舞台立绘共用身份和本地关联，按各自允许的类型取图。
     for (const type of types) {
       const hit = match.linked.value.find((row) => row.type === type);

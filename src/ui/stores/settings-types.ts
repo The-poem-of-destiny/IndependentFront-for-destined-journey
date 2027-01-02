@@ -365,6 +365,20 @@ export type UiSettings = {
 
   /** 后端。默认 `'novelai'` —— 与重构前唯一存在的那条路径一致 */
   imageProvider: ImageProviderId;
+  /** 仅保存立绘偏好与本机连接 ID，凭据留在 imageApiConnections。 */
+  portraitDefaults?: {
+    provider?: 'novelai' | 'openai';
+    separateEditor?: boolean;
+    novelai?: string;
+    openai?: string;
+    editor?: string;
+  };
+  /** 旧版单套提示词，首次修改提示词库时转存。 */
+  portraitCustomPrompt?: { prompt: string; negative: string };
+  portraitPromptLibrary?: {
+    items: { id: string; name: string; prompt: string; negative: string }[];
+    defaultId?: string;
+  };
   /** 当前方言 id。默认 `'danbooru-anime'`（= `FALLBACK_IMAGE_DIALECT.id`，v1 行为） */
   imageDialectId: string;
   /**

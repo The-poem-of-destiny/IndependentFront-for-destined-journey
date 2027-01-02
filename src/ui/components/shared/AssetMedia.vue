@@ -24,6 +24,8 @@ const props = withDefaults(
   defineProps<{
     /** 角色名，**严格 `===`**（D2）；空 / null → 直接走插槽兜底 */
     name?: string | null;
+    /** 主角已绑定独立素材组时，姓名仅用于无障碍标签。 */
+    assetKey?: string;
     /** 单个类型（精确匹配）或类型链（按序降级） */
     type: AssetType | readonly AssetType[];
     /** 显式角色素材关联 ID（优先于按名字匹配，兼容工坊/内容包别名立绘） */
@@ -37,11 +39,11 @@ const props = withDefaults(
      */
     variant?: string;
   }>(),
-  { name: '', assetId: undefined, variant: undefined },
+  { name: '', assetKey: undefined, assetId: undefined, variant: undefined },
 );
 
 const { url, isVideo } = useAssetImage(
-  () => props.name,
+  () => props.assetKey ?? props.name,
   () => props.type,
   { assetId: () => props.assetId, variant: () => props.variant },
 );

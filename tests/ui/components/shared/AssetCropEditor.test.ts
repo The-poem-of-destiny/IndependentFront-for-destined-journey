@@ -282,6 +282,16 @@ describe('AssetCropEditor', () => {
     expect(vm.avatarRect.w).toBe(300);
   });
 
+  it('主角换图只写本档已绑定的素材组，提示仍用显示姓名', async () => {
+    const { wrapper, calls } = await mountEditor();
+    const assetKey = '主角-' + crypto.randomUUID();
+    await wrapper.setProps({ assetKey });
+    await wrapper.get('.confirm-btn').trigger('click');
+    await flushPromises();
+    expect(calls()[0][1]).toBe(assetKey);
+    expect(wrapper.emitted('announce')?.[0][0]).toContain('苏婉');
+  });
+
   it('确认时把两个框交给 importPortraitPair，名字取的是 prop', async () => {
     const { wrapper, calls, source } = await mountEditor();
     await wrapper.find('.confirm-btn').trigger('click');

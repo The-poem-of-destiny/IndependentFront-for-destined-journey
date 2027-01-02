@@ -61,9 +61,13 @@ const creationProfile = z.object({
   命定核心: z.string().optional(),
 });
 
+/** 仅关联本机素材组，导入存档时不接受任意角色名作为换图目标。 */
+export const playerPortraitKey: z.ZodType<string> = z.templateLiteral(['主角-', z.uuid()]);
+
 /** 只有第 0 楼持有创建资料。游戏中的实时数值始终读当前楼的 stat。 */
 export const createdRole = z.strictObject({
   name: z.string().trim().min(1),
+  playerPortraitKey: playerPortraitKey.optional(),
   remainingPoints: z.number().optional(),
   interactiveProgression: z.boolean().optional(),
   persona: z.string(),

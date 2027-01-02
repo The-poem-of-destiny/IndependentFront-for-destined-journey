@@ -253,6 +253,16 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '展示组件透传 prop；调用方（CreateStepConfirm / StatusOverview）只传素材库 blob URL',
   },
   {
+    file: 'src/ui/components/create/CreateJourneyFrame.vue',
+    snippet: ':src="portraitUrl"',
+    note: 'useAssetImage 按已采用立绘的素材键读取本地 Blob 并生成 object URL',
+  },
+  {
+    file: 'src/ui/components/create/CreateStepPortrait.vue',
+    snippet: ':src="previewUrl"',
+    note: '仅取本地素材库或经浏览器解码验证的候选图和参考图 Blob 的 object URL',
+  },
+  {
     file: 'src/ui/components/shared/CharacterPortrait.vue',
     snippet: ':src="src"',
     count: 2,
