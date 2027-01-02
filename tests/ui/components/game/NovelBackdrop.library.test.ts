@@ -48,10 +48,10 @@ beforeEach(() => {
   vi.stubGlobal(
     'URL',
     class extends URL {
-      static createObjectURL() {
+      static override createObjectURL() {
         return 'blob:img-' + ++n;
       }
-      static revokeObjectURL = revoke;
+      static override revokeObjectURL = revoke;
     },
   );
   installRuntimePack(
