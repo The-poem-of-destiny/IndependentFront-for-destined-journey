@@ -4,6 +4,7 @@ import { assistPortrait, decodePortrait, generateNaiPortrait } from '@ui/lib/por
 import { generateNaiImage } from '@ui/lib/image-client';
 import { useSettingsStore } from '@ui/stores/settings-store';
 import { createPinia, setActivePinia } from 'pinia';
+import { createTurnTransport } from '@engine/turn/transport';
 
 vi.mock('@ui/lib/image-client', () => ({ generateNaiImage: vi.fn() }));
 afterEach(() => {
@@ -83,6 +84,63 @@ describe('开档主角立绘', () => {
       ],
     });
     expect(generateNaiImage).not.toHaveBeenCalled();
+  });
+
+  it('兼容网关的 gemini-helium 可在超过 1200 个 token 后返回拟词，截断时不重发', async () => {
+    const model = 'gemini-helium';
+    const transport = createTurnTransport({
+      id: 'main',
+      name: '测试',
+      provider: 'custom',
+      protocol: 'openai-chat',
+      defaultModel: model,
+      models: [],
+      baseUrl: 'https://example.test/v1',
+      apiKey: 'test-key',
+      timeout: 60000,
+    });
+    const client = { model, provider: 'openai-chat', sampling: { endpointId: 'main' }, transport };
+    const reply = (reason: string) =>
+      Response.json({
+        choices: [{ message: { role: 'assistant', content: '蓝发旅人' }, finish_reason: reason }],
+        usage: { prompt_tokens: 630, completion_tokens: 1550, total_tokens: 2180 },
+      });
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce(reply('stop'))
+      .mockResolvedValueOnce(reply('max_tokens'));
+    vi.stubGlobal('fetch', send);
+    const run = () =>
+      assistPortrait(client, '旅人', '蓝发', 'character', new AbortController().signal);
+    await expect(run()).resolves.toBe('蓝发旅人');
+    expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+      model,
+      stream: false,
+      max_tokens: 8192,
+    });
+    await expect(run()).rejects.toThrow('主 API 拟词达到输出上限');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(generateNaiImage).not.toHaveBeenCalled();
+  });
+
+  it('小窗口为输入预留空间，资料超窗时在请求前提示', async () => {
+    const transport = vi.fn().mockResolvedValue({ raw: '白发' });
+    const client = {
+      model: 'main',
+      provider: 'openai-chat',
+      sampling: {},
+      context: 4096,
+      transport,
+    };
+    const run = (profile: string) =>
+      assistPortrait(client, profile, '白发', 'novelai', new AbortController().signal);
+    await run('主角');
+    const request = transport.mock.calls[0][0];
+    expect(request.contextLimit).toBe(4096);
+    expect(request.sampling.maxTokens).toBeLessThan(4096);
+    expect(request.sampling.maxTokens).toBeGreaterThan(1200);
+    await expect(run('角色资料'.repeat(2000))).rejects.toThrow('上下文');
+    expect(transport).toHaveBeenCalledOnce();
   });
 
   it('参考图与返回图校验真实格式及可解码性', async () => {

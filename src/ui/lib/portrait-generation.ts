@@ -1,6 +1,8 @@
 import { buildNaiRequest } from '@engine/image/providers/novelai';
 import type { ImageApiConnection } from '@engine/types/types-api';
 import type { TurnClient } from '@engine/turn/session';
+import { TransportError, type TurnMessage } from '@engine/turn/transport';
+import { estimateTokens } from '@engine/utils/token-estimate';
 import type { UiSettings } from '../stores/settings-types';
 import { generateNaiImage } from './image-client';
 import { sniffPluginIconFormat } from './plugin-icon';
@@ -20,22 +22,38 @@ export async function assistPortrait(
       '将角色资料和玩家要求整理为一段简洁的中文外观描述。忠实保留年龄、种族、体型、发色、眼睛、衣着和标志性物件，用神情表现性格。玩家明确要求优先。构图、背景和画风由立绘预设提供，不重复添加。不要编写故事。',
     edit: '将修改要求整理为图像编辑指令。保留未要求改变的部分，不推测原图内容。',
   }[target];
-  const { raw } = await client.transport(
-    {
-      model: client.model,
-      provider: client.provider,
-      sampling: { ...client.sampling, maxTokens: 1200 },
-      stream: false,
-      messages: [
-        { role: 'system', content: task + '只输出可直接使用的提示词，不要解释。' },
-        { role: 'user', content: [profile, prompt].filter(Boolean).join('\n') },
-      ],
-    },
-    signal,
-    () => {},
-  );
-  if (!raw.trim()) throw new Error('主 API 没有返回提示词，请重试。');
-  return raw.trim();
+  const messages: TurnMessage[] = [
+    { role: 'system', content: task + '只输出一段精简、可直接使用的提示词，不要解释。' },
+    { role: 'user', content: [profile, prompt].filter(Boolean).join('\n') },
+  ];
+  // 网关可能把模型思考计入输出。按传输层的估算方式为输入留出空间。
+  const input = messages.reduce((sum, message) => sum + estimateTokens(message.content) + 4, 0);
+  const maxTokens = client.context === undefined ? 8192 : Math.min(8192, client.context - input);
+  if (maxTokens <= 0) throw new Error('角色资料和描述超过主 API 上下文窗口，请精简后再试。');
+  try {
+    const { raw } = await client.transport(
+      {
+        model: client.model,
+        provider: client.provider,
+        sampling: { ...client.sampling, maxTokens },
+        contextLimit: client.context,
+        stream: false,
+        messages,
+      },
+      signal,
+      () => {},
+    );
+    if (!raw.trim()) throw new Error('主 API 没有返回提示词，请重试。');
+    return raw.trim();
+  } catch (error) {
+    const reason = error instanceof TransportError ? error.metrics?.finishReason : undefined;
+    if (reason === 'length' || reason === 'max_tokens' || reason === 'MAX_TOKENS') {
+      throw new Error(
+        `主 API 拟词达到输出上限（本次请求 ${maxTokens} tokens）。请精简角色资料或切换模型，未自动重试。`,
+      );
+    }
+    throw error;
+  }
 }
 
 export async function generateNaiPortrait(
