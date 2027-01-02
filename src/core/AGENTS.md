@@ -1,6 +1,6 @@
 # AGENTS.md — `src/core/` 引擎层
 
-楼层阅读器通过 `story/story-backgrounds.ts` 提取 `<bg tag="…"/>` 并兼容原有地点提示，偏移以移除标记后的正文为准，和 `story/story-beats.ts` 共用面板保护。原始楼层保留标记以便回看和编辑，选景不更新变量，历史回传和检索需去掉配景词。可选的 `novelBackgrounds` 节由 `content/novel-backgrounds.ts` 校验。安装计划只保留数量，模型只收标签。详见[阅读模式](../../docs/reference/original-ui-on-floors.md#阅读模式)。
+楼层阅读器通过 `story/story-backgrounds.ts` 提取 `<bg tag="…"/>` 并兼容原有地点提示，偏移以移除标记后的正文为准，和 `story/story-beats.ts` 共用面板保护。原始楼层保留标记以便回看和编辑，选景不更新变量，历史回传和检索需去掉配景词。可选的 `novelBackgrounds` 节由 `content/novel-backgrounds.ts` 校验。编号为全表唯一的三位字符串，兼容整表无编号的旧包。安装计划只保留数量，模型只收编号和名称。详见[阅读模式](../../docs/reference/original-ui-on-floors.md#阅读模式)。
 
 楼层的[独立战斗](../../docs/planning/2026-12-31-combat-on-floors.md)由 `TurnSession.battle` 和 `turn/combat/` 推进。复用 `combat/sandbox/` 工具，绕开旧版结算写回。`runtime.battle` 只存在于战斗本地楼，确认后由直接子剧情按原卡协议更新变量。
 

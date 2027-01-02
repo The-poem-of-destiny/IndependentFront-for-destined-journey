@@ -9,7 +9,7 @@ import type { NovelBackground } from '@engine/types/types-content';
 import academy from '../assets/novel/academy.webp';
 import waterside from '../assets/novel/waterside.webp';
 
-// 布景名是包内稳定 ID。模型只能从当前目录选择标签，不提供文件名、样式或地址。
+// 布景名是包内稳定 ID。模型只能从当前目录选择编号或旧标签，不提供文件名、样式或地址。
 export type NovelScenery = string;
 type Metadata = Omit<NovelBackground, 'webp'>;
 
@@ -28,12 +28,16 @@ function current() {
 
 function index(source: ReturnType<typeof current>) {
   const tags = new Map<string, string>();
+  const codes = new Map<string, string>();
+  const locations = new Map<string, string>();
   const scenes = new Map<string, Metadata | NovelBackground>();
   for (const row of isNovelBackgroundCatalog(source.rows) ? source.rows : []) {
     tags.set(row.tag, row.id);
+    if (row.code) codes.set(row.code, row.tag);
+    for (const path of row.locationPaths ?? []) locations.set(path, row.id);
     scenes.set(row.id, row);
   }
-  return { ...source, tags, scenes };
+  return { ...source, tags, codes, locations, scenes };
 }
 
 const library = shallowRef(index(current()));
@@ -79,6 +83,40 @@ export async function loadLocalLandscapes() {
 
 export function sceneryForTag(tag: string) {
   return library.value.tags.get(tag);
+}
+
+/** 只在标记入口解读编号。普通地名和地图路径中的数字不参与查表。 */
+export function resolveBackgroundTag(value: string) {
+  const tag = library.value.codes.get(value) ?? value;
+  const scenery = sceneryForTag(tag);
+  if (scenery) return { tag, scenery };
+}
+
+/** 地图传入的分段由细到粗。只去掉末级，绝不把中间的区名或后半截当成独立路径。 */
+export function sceneryForPath(parts: readonly string[]) {
+  const { locations } = library.value;
+  if (!locations.size) return;
+  const path = [...parts].reverse().join('-');
+  for (let end = path.length; end > 0; end = path.lastIndexOf('-', end - 1)) {
+    const scenery = locations.get(path.slice(0, end));
+    if (scenery) return { scenery, exact: end === path.length };
+  }
+}
+
+/** 不读取图片字节。旧目录没有地点索引，仍保留原有的地点识别能力。 */
+export function hasScenery(scene: NovelScenery) {
+  const { locations, scenes } = library.value;
+  return !locations.size || scenes.has(scene);
+}
+
+export function regionForTag(tag: string) {
+  const id = sceneryForTag(tag);
+  if (id && hasLocationPaths(id)) return id;
+}
+
+/** 有路径的专属地标不能再凭一段同名地名，挂到别的城市下面。 */
+export function hasLocationPaths(scene: NovelScenery) {
+  return !!library.value.scenes.get(scene)?.locationPaths?.length;
 }
 
 export function landscapeForScene(scene: NovelScenery) {

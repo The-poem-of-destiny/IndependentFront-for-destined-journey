@@ -297,11 +297,15 @@ interface RemoteAssetPackEntry {
  */
 type PackRemoteAssetsSection = readonly RemoteAssetPackEntry[];
 
-/** 视觉小说背景。模型只选中文标签，图片字节仅供当前内容包的阅读界面使用。 */
+/** 视觉小说背景。模型只选目录内的编号，图片字节仅供当前内容包的阅读界面使用。 */
 export interface NovelBackground {
   id: string;
+  /** 固定三位编号（001–999），不随目录顺序变化。旧版目录全表省略。 */
+  code?: string;
   tag: string;
   group: string;
+  /** 本图对应的完整地点路径，按从大到小的顺序用半角连字符分隔。仅阅读器查找，不是模型标签。 */
+  locationPaths?: string[];
   /** 竖屏裁切焦点的横坐标，单位为百分比。 */
   portraitX: number;
   daylight: boolean;

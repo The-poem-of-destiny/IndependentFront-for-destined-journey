@@ -2,7 +2,12 @@ import { row } from '@engine/turn/actions/shared';
 import type { FloorData } from '@engine/turn/floor-store';
 import type { NovelPage } from './novel-pages';
 import type { TurnChatBinding } from './turn-chat';
-import { arrivalInContext, sceneForBackground, sceneryForLocation } from './novel-scenery';
+import {
+  arrivalInContext,
+  sceneForBackground,
+  sceneryForLocation,
+  sceneryOnDeparture,
+} from './novel-scenery';
 
 type History = TurnChatBinding['history'];
 
@@ -12,8 +17,13 @@ export function readBackground(
   index: number,
   origin: string,
   hero: string,
+  preferSnapshot = false,
 ) {
   let picked: ReturnType<typeof sceneForBackground>;
+  let region = sceneryOnDeparture(origin);
+  const remember = (location: string) => {
+    region = sceneryOnDeparture(location) ?? region;
+  };
   let next = 0;
   for (let i = 0; i <= index; i++) {
     const page = pages[i];
@@ -21,15 +31,23 @@ export function readBackground(
     const candidate = sceneForBackground(page.background, picked?.location ?? origin);
     // 无效标签等同漏标。保留最近的有效地点，让本段也参与后续的到达判断。
     if (!candidate) continue;
+    // 本楼可能先抵达新城，再用一个通用标签进店。离店时不能退回出发城市。
+    if (next < i) readArrival(pages, i - 1, hero, picked?.location ?? origin, next, remember);
+    remember(candidate.location);
     picked = candidate;
     next = i + 1;
     while (next <= index && pages[next]?.line === page.line) next++;
+    // 通用图也可能配在「抵达白港」这一行。保留当行标签，只为后续离开建筑记住新城。
+    if (next <= index) readArrival(pages, next - 1, hero, candidate.location, i, remember);
   }
   // 同一行的分页共用提示。后面漏标的段落只在读到明确抵达时改选，不接受对白或计划。
-  if (picked && next <= index) {
-    const location = readArrival(pages, index, hero, picked.location, next);
-    if (location && location !== picked.location)
-      return { location, scenery: sceneryForLocation(location) };
+  if (!picked && preferSnapshot) return;
+  if (next <= index) {
+    const location = readArrival(pages, index, hero, picked?.location ?? origin, next, remember);
+    if (location && location !== picked?.location) {
+      const scenery = location === '途中' ? (region ?? 'neutral') : sceneryForLocation(location);
+      return { location, scenery };
+    }
   }
   return picked;
 }
@@ -188,6 +206,7 @@ export function readArrival(
   hero: string,
   origin = '',
   start = 0,
+  onArrival?: (location: string) => void,
 ) {
   let text = '';
   for (let i = start; i <= index; i++) {
@@ -233,6 +252,7 @@ export function readArrival(
     if (reached) {
       if (!context.endsWith(reached)) context = reached;
       place = context;
+      if (reached !== '途中') onArrival?.(context);
     }
     if (reached === '途中' || (reached && !/公会|分驻所/.test(reached))) threshold = -Infinity;
     // 换成他人行动后，下一句的「他／她」不再默认指向更早出现的主角。

@@ -1,7 +1,7 @@
 import { computed, proxyRefs, ref, shallowRef, watch } from 'vue';
 import type { BeautifierRule } from '@engine/types/types';
 import { novelLines, novelPages, type NovelSource } from '../lib/novel-pages';
-import { readArrival, readBackground } from '../lib/novel-route';
+import { readBackground } from '../lib/novel-route';
 
 interface Options {
   source: () => NovelSource | null;
@@ -151,9 +151,8 @@ export function useNovelReading(options: Options) {
     canAdvance,
     waiting,
     atEdge,
-    arrival: (hero: string, origin: string) => readArrival(pages.value, index.value, hero, origin),
-    background: (origin: string, hero: string) =>
-      readBackground(pages.value, index.value, origin, hero),
+    background: (origin: string, hero: string, preferSnapshot: boolean) =>
+      readBackground(pages.value, index.value, origin, hero, preferSnapshot),
     previous,
     next,
     skip,

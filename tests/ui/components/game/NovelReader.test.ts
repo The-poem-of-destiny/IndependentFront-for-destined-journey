@@ -105,6 +105,113 @@ const pair: BeautifierRule = {
 };
 
 describe('视觉小说共用 ChatFlow 会话', () => {
+  it('只应用当前读到的编号，错号交还地点路径，回翻和原版不显示计划或数字', async () => {
+    installScenes([
+      { ...background('harbor', '北城海港', 42), code: '097', locationPaths: ['北城-商区'] },
+      { ...background('store', '旧货铺', 77), code: '005' },
+    ]);
+    const { wrapper, turn, begin, advance, body, toggle } = fixture('序章。');
+    const first = { ...turn.history[0], presentation: { location: '08:00 @ 北城-商区-飞羽街' } };
+    const text =
+      '<bg tag="999"/>\n<!--scene_plan:999,005,097-->\n雨停了。\n<beat/>\n' +
+      '<bg tag="005"/>\n[店主]("欢迎光临。")\n<beat/>\n<bg tag="097"/>\n海风吹来。';
+    await begin();
+    await wrapper.setProps({
+      isGenerating: false,
+      turn: { ...turn, history: [first, floor('next', text, 'first')] },
+    });
+    const check = (scene: string, x: number, place: string) => {
+      expect(wrapper.get('.novel-landscape').classes()).toContain(scene);
+      expect(wrapper.get('.novel-landscape img').attributes('style')).toContain(x + '%');
+      expect(wrapper.get('.novel-map').text()).toContain(place);
+      expect(wrapper.text()).not.toMatch(/<bg|scene_plan|999|005|097/);
+    };
+    check('harbor', 42, '飞羽街');
+    expect(body()).toBe('雨停了。');
+    await advance();
+    check('store', 77, '旧货铺');
+    expect(body()).toContain('欢迎光临');
+    await toggle();
+    expect(wrapper.text()).not.toMatch(/<bg|scene_plan|999|005|097|海风吹来/);
+    await toggle();
+    await advance();
+    check('harbor', 42, '北城海港');
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    check('store', 77, '旧货铺');
+  });
+
+  it('无效或缺失标签按已揭晓的父级地点配图，回看不提前借用结算地点或改写地名', async () => {
+    installScenes([
+      { ...background('district', '街心广场'), locationPaths: ['北城-商区'] },
+      { ...background('south', '南城码头'), locationPaths: ['南城-商区'] },
+      { ...background('unrelated', '商区'), locationPaths: ['商区'] },
+      background('ember-taproom', '酒馆'),
+    ]);
+    const { wrapper, turn, begin, advance } = fixture('序章。');
+    const first = { ...turn.history[0], presentation: { location: '08:00 @ 北城-商区-飞羽街' } };
+    const text =
+      '<bg tag="河港与远行"/>\n风停了。<beat/>你走进了酒馆。<beat/>你走出酒馆。<beat/>天色渐暗。';
+    const last = {
+      ...floor('next', text, 'first'),
+      presentation: { location: '19:00 @ 南城-商区-飞羽街' },
+    };
+    await begin();
+    await wrapper.setProps({ isGenerating: false, turn: { ...turn, history: [first, last] } });
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    expect(scene()).toBe('district');
+    expect(wrapper.text()).toContain('飞羽街');
+    expect(wrapper.text()).not.toContain('河港与远行');
+    await advance();
+    expect(scene()).toBe('ember-taproom');
+    await advance();
+    expect(scene()).toBe('district');
+    expect(wrapper.text()).toContain('途中');
+    await advance();
+    expect(scene()).toBe('south');
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    expect(scene()).toBe('district');
+  });
+
+  it.each([
+    ['', '', 'white-harbor'],
+    ['', '<bg tag="酒馆"/>\n', 'white-harbor'],
+    ['<bg tag="白港鲸肋湾"/>\n', '<bg tag="酒馆"/>\n', 'white-harbor'],
+    ['<bg tag="城门广场"/>\n', '<bg tag="酒馆"/>\n', 'gate-square'],
+  ])('跨城后离店沿用已读新城，回翻重建最近区域 %s %s', async (cityTag, innTag, arrival) => {
+    installScenes([
+      { ...background('capital', '帝都全景'), locationPaths: ['艾瑟嘉德'] },
+      { ...background('white-harbor', '白港鲸肋湾'), locationPaths: ['白港'] },
+      background('gate-square', '城门广场'),
+      background('ember-taproom', '酒馆'),
+    ]);
+    const { wrapper, turn, begin, advance } = fixture('序章。');
+    const first = {
+      ...turn.history[0],
+      presentation: { location: '08:00 @ 艾瑟嘉德-中城区-飞羽街' },
+    };
+    const text =
+      '天亮了。<beat/>' +
+      cityTag +
+      '你抵达白港。<beat/>' +
+      innTag +
+      '你走进酒馆。<beat/>你走出酒馆。<beat/>天黑了。';
+    await begin();
+    await wrapper.setProps({
+      isGenerating: false,
+      turn: { ...turn, history: [first, floor('second', text, 'first')] },
+    });
+    const scene = () => wrapper.get('.novel-landscape').classes()[1];
+    expect(scene()).toBe('capital');
+    for (const expected of [arrival, 'ember-taproom', 'white-harbor']) {
+      await advance();
+      expect(scene()).toBe(expected);
+    }
+    for (const expected of ['ember-taproom', arrival, 'capital']) {
+      await wrapper.get('[aria-label="上一段"]').trigger('click');
+      expect(scene()).toBe(expected);
+    }
+  });
+
   it('自定义包的标签精准换景，未知标签交还旁白，切换阅读模式和回看不显示标记', async () => {
     installScenes([background('hidden-harbor', '雾灯渡口'), background('inn-room', '旅馆客房')]);
     const { wrapper, begin, publish, body, advance, toggle } = fixture('序章。');

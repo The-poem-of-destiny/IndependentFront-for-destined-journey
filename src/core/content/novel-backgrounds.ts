@@ -4,6 +4,8 @@ type BackgroundMeta = Omit<NovelBackground, 'webp'>;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_SECTION_BASE64 = 72 * 1024 * 1024;
 const label = /^\p{Script=Han}{2,12}$/u;
+// 目录只存一种路径写法，避免不同分隔符或多余空格让两张图占用同一个地点。
+const locationPath = /^[\p{L}\p{N}·()（）]+(?:-[\p{L}\p{N}·()（）]+)*$/u;
 
 /** 开发目录和发行包采用同一套标识、标签与取景约束。 */
 function isNovelBackgroundMeta(value: unknown): value is BackgroundMeta {
@@ -14,6 +16,8 @@ function isNovelBackgroundMeta(value: unknown): value is BackgroundMeta {
     row.id.length <= 64 &&
     row.id !== 'neutral' &&
     /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(row.id) &&
+    (row.code === undefined ||
+      (typeof row.code === 'string' && /^[0-9]{3}$/.test(row.code) && row.code !== '000')) &&
     typeof row.tag === 'string' &&
     label.test(row.tag) &&
     typeof row.group === 'string' &&
@@ -30,12 +34,31 @@ export function isNovelBackgroundCatalog(value: unknown): value is BackgroundMet
   if (!Array.isArray(value) || value.length > 256) return false;
   const ids = new Set<string>();
   const tags = new Set<string>();
+  const codes = new Set<string>();
+  const paths = new Set<string>();
   for (const row of value) {
     if (!isNovelBackgroundMeta(row) || ids.has(row.id) || tags.has(row.tag)) return false;
+    if (row.code !== undefined) {
+      if (codes.has(row.code)) return false;
+      codes.add(row.code);
+    }
+    if (row.locationPaths !== undefined) {
+      if (!Array.isArray(row.locationPaths) || row.locationPaths.length > 64) return false;
+      for (const path of row.locationPaths) {
+        if (
+          typeof path !== 'string' ||
+          path.length > 256 ||
+          !locationPath.test(path) ||
+          paths.has(path)
+        )
+          return false;
+        paths.add(path);
+      }
+    }
     ids.add(row.id);
     tags.add(row.tag);
   }
-  return true;
+  return codes.size === 0 || codes.size === value.length;
 }
 
 /** 仅解码文件头，检查容器、首块和声明长度。完整图像由阅读器在实际显示时解码。 */
