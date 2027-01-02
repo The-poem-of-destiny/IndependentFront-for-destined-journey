@@ -55,7 +55,7 @@ it.skipIf(!pack?.turnPresets?.runtime)(
       expect(stored?.payload).toBeUndefined();
       expect(stored?.encryptedEnvelope?.ciphertextB64.length).toBeGreaterThan(0);
       const exportText = JSON.stringify(await exportAllData());
-      if (backgrounds?.length)
+      if (backgrounds?.[0]?.webp)
         expect(exportText.includes(backgrounds[0].webp.slice(0, 128))).toBe(false);
       const section = pack!.turnPresets!;
       const sample = section.runtime!.module.slice(50, 320);
@@ -70,7 +70,7 @@ it.skipIf(!pack?.turnPresets?.runtime)(
       if (backgrounds?.length) {
         const restored = getActivePackPayload()?.novelBackgrounds;
         expect(restored?.map((row) => row.tag)).toEqual(backgrounds.map((row) => row.tag));
-        expect(restored?.[0].webp === backgrounds[0].webp).toBe(true);
+        expect(restored?.[0]).toEqual(backgrounds[0]);
       }
       const rules = await loadReferenceRules();
       const { draft } = await loadPresetEditor('offline');

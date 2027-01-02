@@ -305,6 +305,7 @@ defineExpose({ key, restore, hidden, pause });
       :speaker="page?.portrait ?? ''"
       :location="location"
       :background="background?.scenery"
+      :next-background-tag="book.nextBackgroundTag"
       :show-portrait="true"
       :hour="scene?.hour"
       :weather="scene?.weather"

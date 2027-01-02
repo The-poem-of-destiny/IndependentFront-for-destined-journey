@@ -277,6 +277,8 @@ describe('Dexie v36 升版', () => {
       'pluginKv',
       'playtestEvents',
       'playtestReports',
+      'libraryAssetMeta',
+      'libraryAssetBlobs',
     ]);
     // 从当前 schema 去掉 v35 之后新增的表，还原出 v35 的表册
     const v35Stores: Record<string, string> = {};
@@ -298,7 +300,7 @@ describe('Dexie v36 升版', () => {
     await initializeDatabase();
     const upgraded = getDatabase();
     expect(upgraded.verno).toBe(DB_VERSION);
-    expect(DB_VERSION).toBe(37);
+    expect(DB_VERSION).toBe(38);
     expect((await upgraded.saves.get('save_a'))?.metadata.enabledPluginIds).toEqual(['shop']);
     expect(await upgraded.saveCalendars.count()).toBe(1);
     expect(await upgraded.plugins.count()).toBe(0);

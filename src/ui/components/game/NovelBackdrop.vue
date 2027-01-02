@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useDialoguePortrait } from '../../lib/dialogue-portrait';
+import { useLandscapeImage } from '../../composables/useLandscapeImage';
 import {
-  landscapeForScene,
   landscapeRevision,
   loadLocalLandscapes,
   type NovelScenery,
@@ -16,16 +16,23 @@ const props = defineProps<{
   showPortrait: boolean;
   location: string;
   background?: NovelScenery;
+  nextBackgroundTag?: string;
   hour?: number;
   weather?: string;
 }>();
 
 // 首次打开阅读器时才读取本地开发目录。立绘bg 是整幅人像，不能叠在布景上。
 onMounted(loadLocalLandscapes);
-const scenery = computed(() => props.background ?? sceneryForLocation(props.location));
+const requested = computed(() => props.background ?? sceneryForLocation(props.location));
+const { frame, settled } = useLandscapeImage(
+  requested,
+  () => props.location,
+  () => props.nextBackgroundTag,
+);
+const scenery = computed(() => frame.value?.scene ?? 'neutral');
 const image = ref<HTMLImageElement>();
 const imageState = ref<'loading' | 'ready' | 'failed'>('loading');
-watch([scenery, landscapeRevision], () => {
+watch([scenery, landscapeRevision, () => frame.value?.url], () => {
   imageState.value = 'loading';
 });
 // load 只表示数据到齐。等浏览器解码完再撤下上一幅，避免换景瞬间露出暗底。
@@ -45,11 +52,12 @@ async function imageSettled(event: Event) {
     }
   }
   // 快速回翻到同一地点也会创建新节点，晚到的解码结果只能归属原节点。
-  if (node === image.value) imageState.value = ready ? 'ready' : 'failed';
+  if (node === image.value) {
+    imageState.value = ready ? 'ready' : 'failed';
+    settled();
+  }
 }
-const active = computed(() =>
-  imageState.value === 'failed' ? undefined : landscapeForScene(scenery.value),
-);
+const active = computed(() => (imageState.value === 'failed' ? undefined : frame.value));
 const displayed = computed(() => (active.value ? scenery.value : 'neutral'));
 const light = computed(() => {
   if (!active.value?.daylight) return;

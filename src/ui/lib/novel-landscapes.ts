@@ -5,13 +5,13 @@ import {
   isProtectedContentInstalled,
   subscribePackRuntime,
 } from '@engine/content/pack-runtime';
-import type { NovelBackground } from '@engine/types/types-content';
+import type { NovelBackground, NovelBackgroundMeta as Metadata } from '@engine/types/types-content';
+import { splitLocationSegments } from '@engine/map/map-index';
 import academy from '../assets/novel/academy.webp';
 import waterside from '../assets/novel/waterside.webp';
 
 // 布景名是包内稳定 ID。模型只能从当前目录选择编号或旧标签，不提供文件名、样式或地址。
 export type NovelScenery = string;
-type Metadata = Omit<NovelBackground, 'webp'>;
 
 let local: Metadata[] | undefined;
 let pending: Promise<void> | undefined;
@@ -117,6 +117,64 @@ export function regionForTag(tag: string) {
 /** 有路径的专属地标不能再凭一段同名地名，挂到别的城市下面。 */
 export function hasLocationPaths(scene: NovelScenery) {
   return !!library.value.scenes.get(scene)?.locationPaths?.length;
+}
+
+// 仅从当前已解锁包取哈希。旧包和本机开发目录继续走原有同步路径。
+export function indexedLandscape(scene: NovelScenery) {
+  const row = library.value.scenes.get(scene);
+  if (library.value.embedded && row && 'sha256' in row && row.sha256) return row;
+}
+
+// 缺图时只退到当前包的上级地点或通用场景，不能随意借用别的地标。
+export function landscapeFallbacks(scene: NovelScenery, location: string) {
+  const row = indexedLandscape(scene);
+  if (!row) return [];
+  const ids = new Set<string>();
+  const generic: [RegExp, string][] = [
+    [/公会|分驻所/, 'guild-hall'],
+    [/客房|卧室|隔间|通铺/, 'inn-room'],
+    [/书房|资料室|图书馆|办公室/, 'study-office'],
+    [/议事厅|王座厅|会客/, 'council-chamber'],
+    [/大堂|前厅|旅馆/, 'inn-keys'],
+    [/教堂|礼拜堂|圣殿/, 'chapel'],
+    [/码头|港口|海湾|湖畔|水岸/, 'waterside'],
+    [/森林|林间|树海|林区/, 'wild-trail'],
+    [/沙漠|沙海/, 'sand-ridges'],
+    [/草原|牧场/, 'open-grassland'],
+    [/城门|城墙/, 'gate-square'],
+    [/市场|市集/, 'awning-market'],
+    [/城|镇|街|巷|广场/, 'stone-lane'],
+  ];
+  const fallback = generic.find(([pattern]) => pattern.test(row.tag))?.[1];
+  const indoors = /房|室|馆|堂|厅|通铺|隔间|圣殿|公会|分驻所/.test(row.tag);
+  if (!indoors) {
+    const path = splitLocationSegments(location).reverse().join('-');
+    const paths = row.locationPaths ?? [];
+    const actual = paths.filter((p) => path === p || path.startsWith(p + '-'));
+    for (const place of actual.slice().sort((a, b) => b.length - a.length)) {
+      for (let end = place.lastIndexOf('-'); end > 0; end = place.lastIndexOf('-', end - 1)) {
+        const parent = library.value.locations.get(place.slice(0, end));
+        if (parent) ids.add(parent);
+      }
+    }
+    if (!ids.size || (ids.size === 1 && ids.has(scene))) {
+      // 只有末级地名时，利用其他完整别名指向的唯一上级，避免跨城误配。
+      const parents = new Set<string>();
+      for (const alias of paths) {
+        for (let end = alias.lastIndexOf('-'); end > 0; end = alias.lastIndexOf('-', end - 1)) {
+          const parent = library.value.locations.get(alias.slice(0, end));
+          if (parent && parent !== scene) {
+            parents.add(parent);
+            break;
+          }
+        }
+      }
+      if (parents.size === 1) for (const parent of parents) ids.add(parent);
+    }
+  }
+  if (fallback) ids.add(fallback);
+  ids.delete(scene);
+  return [...ids];
 }
 
 export function landscapeForScene(scene: NovelScenery) {

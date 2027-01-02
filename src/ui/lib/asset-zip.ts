@@ -168,6 +168,10 @@ export interface ReadAssetZipResult {
 }
 
 export interface ReadAssetZipOptions {
+  /** 独立背景包不能交给按角色名解析文件的普通素材导入器。 */
+  backgroundLibrary?: boolean;
+  /** 独立素材包还需限制文件数量，避免海量空条目绕过体积上限。 */
+  maxEntries?: number;
   /**
    * 单条目解压上限，默认 {@link ASSET_ZIP_MAX_ENTRY_BYTES}。只作用于可导入条目，
    * 且**不含音频** —— 音频看 {@link maxAudioEntryBytes}。
@@ -581,6 +585,7 @@ interface InflateResult {
 }
 
 interface InflateConfig {
+  maxEntries?: number;
   maxEntryBytes: number;
   maxAudioEntryBytes: number;
   maxTotalBytes: number;
@@ -726,8 +731,13 @@ function inflateStreaming(source: Uint8Array, cfg: InflateConfig): Promise<Infla
       resolve({ entries, skippedNoise });
     };
 
+    let entryCount = 0;
     const unzipper = new Unzip((file) => {
       if (aborted) return;
+      if (cfg.maxEntries !== undefined && ++entryCount > cfg.maxEntries) {
+        abort(new AssetZipError('total-too-large', `压缩包条目超过 ${cfg.maxEntries} 个`));
+        return;
+      }
       if (!shouldInflate(file.name)) {
         // 不 start()，一个字节都不解压。目录条目不进汇报名单（不是文件）
         if (!normalizeSlashes(file.name).endsWith('/')) {
@@ -889,6 +899,7 @@ export async function readAssetZip(
   }
 
   const raw = await inflateStreaming(source, {
+    maxEntries: options.maxEntries,
     maxEntryBytes: options.maxEntryBytes ?? ASSET_ZIP_MAX_ENTRY_BYTES,
     maxAudioEntryBytes: options.maxAudioEntryBytes ?? ASSET_ZIP_MAX_AUDIO_ENTRY_BYTES,
     maxTotalBytes: options.maxTotalBytes ?? ASSET_ZIP_MAX_TOTAL_BYTES,
@@ -902,6 +913,8 @@ export async function readAssetZip(
   const media: RawEntry[] = [];
   for (const entry of raw.entries) {
     if (manifest === undefined && isRootManifest(entry.path)) {
+      if (!options.backgroundLibrary && isBackgroundManifest(entry.bytes))
+        throw new Error('这是背景素材包，请切换到「背景素材」导入');
       // 解析失败也照样吃掉这条: 它是一份没读懂的清单，不是待导入的素材
       manifest = parseAssetZipManifest(entry.bytes);
       continue;
@@ -943,6 +956,26 @@ export async function readAssetZip(
   }
 
   return { entries, manifest, skippedNoise: raw.skippedNoise, warnings: [...warnings] };
+}
+
+function isBackgroundManifest(bytes: Uint8Array) {
+  try {
+    const value = JSON.parse(decodeUtf8(bytes));
+    return (
+      value?.formatVersion === 1 &&
+      Array.isArray(value.files) &&
+      value.files.some(
+        (file: unknown) =>
+          typeof file === 'object' &&
+          file !== null &&
+          'path' in file &&
+          typeof file.path === 'string' &&
+          /^backgrounds\/[a-z0-9-]+\.webp$/.test(file.path),
+      )
+    );
+  } catch {
+    return false;
+  }
 }
 
 // ═══════════════════════════════════════════════════════════
