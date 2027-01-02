@@ -1319,6 +1319,7 @@ describe('ChatFlow 原卡会话', () => {
         isGenerating: false,
       });
       const row = wrapper.get('[data-floor="2"]');
+      expect(document.querySelector('.entrance-stage')).toBeNull();
       expect(row.findAll('.turn-character-entrance')).toHaveLength(1);
       expect(row.get('.turn-character-entrance').classes().includes('is-drawing')).toBe(!stream);
       expect(row.text()).toMatch(/门开了。.*来者.*她收起伞。/);
@@ -1330,6 +1331,76 @@ describe('ChatFlow 原卡会话', () => {
       wrapper.unmount();
     },
   );
+
+  it('进档后首次请求在准备完成才打开互动式推进，首节仍正常登场', async ({ onTestFinished }) => {
+    syncFxGate(true);
+    onTestFinished(() => {
+      syncFxGate(false);
+    });
+    const turn = { ...session(), interactiveProgression: false, canCancel: true };
+    const wrapper = mount(ChatFlow, { props: { turn }, attachTo: document.body });
+    await wrapper.setProps({ isGenerating: true });
+    await wrapper.setProps({ turn: { ...turn, interactiveProgression: true } });
+    await wrapper.setProps({ streamingText: '<char_info>姓名：晨星</char_info><beat/>风起。' });
+    await flushPromises();
+    expect(document.querySelector('.entrance-stage')?.textContent).toContain('晨星');
+    await wrapper.setProps({ streamingText: '', isGenerating: false });
+    await flushPromises();
+    expect(document.querySelector('.entrance-stage')).toBeNull();
+  });
+
+  it('新节按顺序展示初见，草稿入库不打断查看技能，关闭后留在当前节', async ({ onTestFinished }) => {
+    syncFxGate(true);
+    onTestFinished(() => {
+      syncFxGate(false);
+    });
+    const turn = { ...session(), interactiveProgression: true, canCancel: true };
+    const wrapper = mount(ChatFlow, { props: { turn }, attachTo: document.body });
+    const stage = () => document.querySelector<HTMLElement>('.entrance-stage');
+    const click = async (selector = '.stage-next') => {
+      stage()!.querySelector<HTMLButtonElement>(selector)!.click();
+      await flushPromises();
+    };
+    const card = '<char_info>姓名：伊莎\n技能:\n  - 名称: 寒潮\n    类型: 主动</char_info>';
+    const text =
+      '雨停了。<beat/>' + card + card + '<char_info>姓名：西蒙</char_info><beat/>天亮了。';
+    await wrapper.setProps({ isGenerating: true });
+    await wrapper.setProps({ streamingText: text });
+    expect(stage()).toBeNull();
+    await wrapper.get('.chat-messages').trigger('click');
+    await flushPromises();
+    expect(stage()?.getAttribute('aria-label')).toBe('伊莎登场');
+    expect(wrapper.find('.novel-cast').exists()).toBe(false);
+    expect([...wrapper.vm.sceneCast!.arrivals.keys()]).toEqual(['伊莎', '西蒙']);
+    expect(wrapper.find('.turn-character-entrance.is-drawing').exists()).toBe(false);
+    await click();
+    await click('[data-show="skills"]');
+    const story = {
+      ...turn.history[1],
+      id: 'arrival',
+      kind: 'story' as const,
+      data: { ...turn.history[1].data, text },
+    };
+    await wrapper.setProps({
+      turn: { ...turn, history: [...turn.history, story] },
+      isGenerating: false,
+      streamingText: '',
+    });
+    expect(document.querySelector('.viewer-scroll')?.textContent).toContain('寒潮');
+    document.querySelector<HTMLButtonElement>('.viewer .head-close')!.click();
+    await flushPromises();
+    expect(stage()?.getAttribute('aria-label')).toBe('伊莎登场');
+    await click();
+    expect(stage()?.getAttribute('aria-label')).toBe('西蒙登场');
+    expect(wrapper.emitted('scene-entrance')).toEqual([['伊莎']]);
+    await click();
+    await click();
+    expect(wrapper.emitted('scene-entrance')).toEqual([['伊莎'], ['西蒙']]);
+    expect(stage()).toBeNull();
+    expect(wrapper.text()).not.toContain('天亮了');
+    await wrapper.get('.chat-messages').trigger('click');
+    expect(wrapper.text()).toContain('天亮了');
+  });
 
   it('角色卡只跟随 char_info，打开技能不推进，草稿交接后保留已读位置和资料', async () => {
     const turn = {

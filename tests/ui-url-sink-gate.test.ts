@@ -206,6 +206,11 @@ const ALLOWLIST: readonly SinkEntry[] = [
     note: '父组件 CgGalleryPanel 传入的 urls.urlFor(id)，插画表字节的本地 blob URL',
   },
   {
+    file: 'src/ui/components/game/NovelCastPortrait.vue',
+    snippet: ':src="url"',
+    note: '人物栏只接收 useAssetImage 的本地素材或 useTurnPortrait 按授权下载后创建的 Blob URL',
+  },
+  {
     file: 'src/ui/components/game/CharacterEntrance.vue',
     snippet: ':src="url"',
     count: 2,

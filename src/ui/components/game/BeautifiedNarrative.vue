@@ -367,7 +367,11 @@ function paragraphs(text: string): string[] {
         v-if="part.kind === 'character'"
         :card="part.card"
         :message-id="messageId"
-        :animate="effectiveReveal === 'stream' || (effectiveReveal === 'once' && onceActive)"
+        :stage="stagedFloor ? (reveal === 'once' ? 'once' : 'off') : undefined"
+        :animate="
+          !stagedFloor &&
+          (effectiveReveal === 'stream' || (effectiveReveal === 'once' && onceActive))
+        "
       />
       <TurnNarrative v-else-if="part.kind === 'card'" :card="part" />
       <!-- `<action_info>` 行动面板：once 档交给面板自己的样式入场（不叠 fx-ink-block，两段动画会互相覆盖） -->

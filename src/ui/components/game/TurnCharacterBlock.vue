@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue';
+import { computed, inject, onMounted, ref, watch } from 'vue';
 import { characterAssetRows } from '@engine/character/character-definitions';
 import { useAssetImage } from '@ui/composables/useAssetImage';
 import { useAssetStore } from '@ui/stores/asset-store';
@@ -13,8 +13,19 @@ import TurnCharacterEntrance from './TurnCharacterEntrance.vue';
 
 const ENTRANCE_PORTRAIT_CHAIN = ['立绘bg', '立绘'] as const;
 
-const props = defineProps<{ card: TurnCharacterCard; messageId?: string; animate: boolean }>();
+const props = defineProps<{
+  card: TurnCharacterCard;
+  messageId?: string;
+  animate: boolean;
+  stage?: 'once' | 'off';
+}>();
 const host = inject(turnEntranceKey, undefined);
+// 只由逐节正文报告。舞台自身也复用这张卡，不能再次触发登场。
+if (props.stage) {
+  const arrive = () => host?.arrive?.(props.card, props.messageId, props.stage === 'once');
+  onMounted(arrive);
+  watch(() => props.card.name, arrive, { flush: 'post' });
+}
 const floor = useFloorUI();
 const assetStore = useAssetStore();
 const game = useGameStore();

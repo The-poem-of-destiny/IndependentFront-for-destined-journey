@@ -13,6 +13,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
 import ScenePanel from '../../../../src/ui/components/game/ScenePanel.vue';
+import type { FloorData } from '@engine/turn/floor-store';
+import { parseTurnCharacterCard } from '@ui/lib/turn-character-card';
 import CharacterViewerModal from '../../../../src/ui/components/game/CharacterViewerModal.vue';
 
 let mockGame: any;
@@ -51,6 +53,29 @@ afterEach(() => {
 });
 
 describe('ScenePanel — 角色查看器接线', () => {
+  it('逐节推进暂时隐藏未来人物，已读但未入册的人物能从左栏查看', async () => {
+    const card = parseTurnCharacterCard('姓名：莉亚\n等级：12')!;
+    const cast = {
+      pending: new Set(['未读人物']),
+      arrivals: new Map([[card.name, { card, tab: 'profile' as const }]]),
+    };
+    const turnFloor = {
+      stat: { 关系列表: { 未读人物: { 在场: true }, 西蒙: { 在场: true }, 旅人: { 在场: false } } },
+      runtime: { meta: {} },
+    } as unknown as FloorData;
+    wrapper = mount(ScenePanel, {
+      props: { turnFloor, cast },
+      global: { stubs: { CharacterViewerModal: true } },
+    });
+    expect(wrapper.findAll('.npc-name').map((node) => node.text())).toEqual(['西蒙', '莉亚']);
+    await wrapper.findAll('.scene-npc-item')[1].trigger('click');
+    expect(wrapper.findComponent(CharacterViewerModal).props('entrance')).toEqual({
+      card,
+      tab: 'profile',
+    });
+    await wrapper.setProps({ cast: undefined });
+    expect(wrapper.findAll('.npc-name').map((node) => node.text())).toEqual(['未读人物', '西蒙']);
+  });
   it('未点之前查看器关着（name=null）', async () => {
     wrapper = mount(ScenePanel, { attachTo: document.body });
     await flushPromises();

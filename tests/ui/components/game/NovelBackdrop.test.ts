@@ -11,6 +11,8 @@ import NovelBackdrop from '../../../../src/ui/components/game/NovelBackdrop.vue'
 import DialoguePortrait from '../../../../src/ui/components/game/DialoguePortrait.vue';
 import { useAssetStore } from '../../../../src/ui/stores/asset-store';
 import { useGameStore } from '../../../../src/ui/stores/game-store';
+import { syncFxGate } from '../../../../src/ui/lib/fx-gate';
+import { turnEntranceKey } from '../../../../src/ui/lib/turn-entrance';
 
 enableAutoUnmount(afterEach);
 beforeEach(() => installScenes());
@@ -261,6 +263,108 @@ describe('视觉小说布景', () => {
       expect(wrapper.find('img, video').exists()).toBe(false);
     }
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('未入册的初见角色只取同名本地立绘，加载后才提供档案入口，隐藏或移除素材后失效', async () => {
+    const { game, library, global, load } = setup();
+    library.assets = [asset('cover', '来者', '立绘bg'), asset('pose', '来者')];
+    const card = { name: '来者', tier: 4 };
+    const wrapper = mount(NovelBackdrop, {
+      props: { ...props, card, speaker: card.name, interactive: true },
+      global,
+    });
+    await flushPromises();
+    expect(load).toHaveBeenCalledExactlyOnceWith('pose');
+    expect(wrapper.find('button').exists()).toBe(false);
+    const image = wrapper.get('.novel-standee img');
+    await image.trigger('load');
+    expect(wrapper.attributes('aria-hidden')).toBeUndefined();
+    expect(wrapper.get('.novel-standee').attributes('style')).toContain(
+      'var(--theme-quality-epic)',
+    );
+    await wrapper.get('button[aria-label="查看来者的角色档案"]').trigger('click');
+    expect(wrapper.emitted('inspect')).toHaveLength(1);
+    await wrapper.setProps({ interactive: false });
+    expect(wrapper.find('button').exists()).toBe(false);
+    expect(wrapper.attributes('aria-hidden')).toBe('true');
+    await wrapper.setProps({ interactive: true });
+    await image.trigger('error');
+    expect(wrapper.find('button').exists()).toBe(false);
+    await image.trigger('load');
+    library.assets = [asset('cover', '来者', '立绘bg')];
+    await flushPromises();
+    expect(wrapper.find('img,button').exists()).toBe(false);
+    library.assets = [asset('pose', '来者')];
+    game.characters.push(character('来者'), character('来者'));
+    await flushPromises();
+    expect(wrapper.find('.novel-standee').exists()).toBe(false);
+  });
+
+  it('按当前取景和透明像素命中立绘，留白继续推进，关特效不影响档案交互', async ({
+    onTestFinished,
+  }) => {
+    const { library, global } = setup();
+    library.assets = [asset('guide', '向导')];
+    const read = vi.fn((_x: number, _y: number, w: number, h: number) => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      // 模拟上半身可见、下半幅完全透明。
+      data.fill(255, 0, w * h * 2);
+      return { data };
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: read,
+    } as unknown as CanvasRenderingContext2D);
+    syncFxGate(true);
+    onTestFinished(() => {
+      syncFxGate(false);
+    });
+    const profileFor = vi.fn(() => ({ tierColor: '#abc' }));
+    const wrapper = mount(NovelBackdrop, {
+      props: {
+        ...props,
+        card: { name: '向导' },
+        speaker: '向导',
+        interactive: true,
+        messageId: 'story',
+      },
+      global: { ...global, provide: { [turnEntranceKey]: { profileFor, open: vi.fn() } } },
+    });
+    const advance = vi.fn();
+    wrapper.element.addEventListener('click', advance);
+    await flushPromises();
+    const image = wrapper.get<HTMLImageElement>('.novel-standee img');
+    Object.defineProperties(image.element, {
+      naturalWidth: { value: 100 },
+      naturalHeight: { value: 200 },
+    });
+    const bounds = vi
+      .spyOn(image.element, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(120, 10, 300, 200));
+    await image.trigger('load');
+    const standee = wrapper.get('.novel-standee');
+    expect(profileFor).toHaveBeenCalledWith('story', '向导');
+    expect(standee.attributes('style')).toContain('#abc');
+    await standee.trigger('click', { clientX: 150, clientY: 40 });
+    await standee.trigger('click', { clientX: 270, clientY: 135 });
+    expect(advance).toHaveBeenCalledTimes(2);
+    expect(wrapper.emitted('inspect')).toBeUndefined();
+    const hit = { clientX: 270, clientY: 50 };
+    await standee.trigger('mousemove', hit);
+    expect(standee.classes()).toContain('hovered');
+    await standee.trigger('click', hit);
+    expect(wrapper.emitted('inspect')).toHaveLength(1);
+    expect(advance).toHaveBeenCalledTimes(2);
+    syncFxGate(false);
+    await standee.trigger('mousemove', hit);
+    expect(standee.classes()).not.toContain('hovered');
+    bounds.mockReturnValue(new DOMRect(0, 0, 100, 500));
+    await standee.trigger('click', hit);
+    await standee.trigger('click', { clientX: 50, clientY: 330 });
+    await standee.trigger('click', { clientX: 50, clientY: 55 });
+    expect(advance).toHaveBeenCalledTimes(4);
+    expect(wrapper.emitted('inspect')).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('切换时立即卸下旧图，迟到的结果只归还引用，解码失败后保留布景', async () => {

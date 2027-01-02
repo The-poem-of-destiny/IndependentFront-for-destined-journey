@@ -184,6 +184,14 @@ describe('视觉小说只分页已渲染、已揭晓的内容', () => {
       ['码头', '', '岸边。'],
     ]);
   });
+  it('角色不占对白页，初见跟随后一句旁白并更新立绘', () => {
+    const data = source('[旅人]("你好。")\n\n<char_info>姓名：店主</char_info>\n\n雨停了。');
+    const lines = novelLines(data, getBuiltinRules(), () => false);
+    expect(lines[1].entrances?.[0].name).toBe('店主');
+    expect(lines[1].text).toBe('雨停了。');
+    expect(lines.map((line) => line.portrait)).toEqual(['旅人', '店主']);
+  });
+
   it('自定义捕获组显式署名、原生对白、旁白和关闭美化分别处理', () => {
     const data = source(
       '[来客]{微笑}("早。")\n\n旁白甲。\n\n<voice mood="低声" name="行人">上\n\n下</voice>\n\n旁白乙。',

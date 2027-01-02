@@ -8,6 +8,7 @@ import { installRuntimePack } from '@engine/content/pack-runtime';
 import { background, installScenes } from '../../../helpers/novel-backgrounds';
 import type { BeautifierRule } from '@engine/types/types';
 import type { TurnChatBinding } from '@ui/lib/turn-chat';
+import { syncFxGate } from '@ui/lib/fx-gate';
 import { useSettingsStore } from '@ui/stores/settings-store';
 import { useBeautifierStore } from '@ui/stores/beautifier-store';
 import { useContentStore } from '@ui/stores/content-store';
@@ -103,6 +104,202 @@ const pair: BeautifierRule = {
   flags: 'g',
   replacement: '<strong>$1 / $2</strong>',
 };
+
+describe('视觉小说角色初见', () => {
+  const card = '<char_info>姓名：贝拉\n等级：12</char_info>';
+  const stage = () => document.querySelector('.entrance-stage');
+  beforeEach(() => {
+    syncFxGate(true);
+  });
+  afterEach(() => {
+    syncFxGate(false);
+  });
+
+  it.each([true, false])(
+    '初见随下一句出现，交接和回翻保留人物栏且不重复演出（推进 %s）',
+    async (progression) => {
+      const { wrapper, begin, publish, advance, toggle, body } = fixture('序章。', progression);
+      const text = '门开了。' + card + '请进。<beat/>壁炉旁。';
+      await begin();
+      await wrapper.setProps({ streamingText: text });
+      expect(body()).toBe('门开了。');
+      expect(wrapper.find('.novel-cast').exists()).toBe(false);
+      expect(stage()).toBeNull();
+      await advance();
+      await flushPromises();
+      expect(stage()?.textContent).toContain('贝拉');
+      await publish(text, true);
+      await publish(text);
+      expect(stage()?.textContent).toContain('贝拉');
+      key('Escape', document);
+      await flushPromises();
+      expect(stage()).toBeNull();
+      expect(body()).toBe('请进。');
+      expect(wrapper.find('.novel-rich').exists()).toBe(false);
+      expect(wrapper.find('.cast-member[data-name="贝拉"]').exists()).toBe(true);
+      await wrapper.get('[aria-label="上一段"]').trigger('click');
+      expect(body()).toBe('门开了。');
+      expect(wrapper.find('.cast-member[data-name="贝拉"]').exists()).toBe(true);
+      await advance();
+      expect(body()).toBe('请进。');
+      await toggle();
+      await toggle();
+      await flushPromises();
+      expect(stage()).toBeNull();
+    },
+  );
+
+  it('读档和切支不触发，定稿时同节尚未翻到的角色仍能初见', async () => {
+    const { wrapper, turn, begin, publish, advance, body } = fixture(card);
+    expect(wrapper.get('.novel-byline').text()).toContain('贝拉');
+    expect(stage()).toBeNull();
+    await begin();
+    const text = '旧识。' + card + card.replace('贝拉', '洛尔') + '<beat/>风起。';
+    await wrapper.setProps({ streamingText: text });
+    await publish(text);
+    await advance();
+    await flushPromises();
+    expect(stage()?.textContent).toContain('洛尔');
+    key('Escape', document);
+    await flushPromises();
+    expect(body()).toBe('风起。');
+    await wrapper.setProps({
+      turn: { ...turn, history: [floor('other', card.replace('贝拉', '新分支'))] },
+    });
+    await flushPromises();
+    expect(wrapper.get('.novel-byline').text()).toContain('新分支');
+    expect(wrapper.find('.cast-member[data-name="贝拉"]').exists()).toBe(false);
+    expect(stage()).toBeNull();
+  });
+
+  it('取消新请求不清掉旧楼未读角色，也不重播已读角色', async () => {
+    const { wrapper, turn, begin, publish, advance } = fixture('序章。', false);
+    const text = card + '笛声响起。\n\n大门打开。' + card.replace('贝拉', '笛手');
+    await begin();
+    await publish(text);
+    await flushPromises();
+    expect(stage()?.textContent).toContain('贝拉');
+    key('Escape', document);
+    await advance();
+    const saved = { ...turn, history: [...turn.history, floor('second', text, 'first')] };
+    await wrapper.setProps({ isGenerating: true, turn: { ...saved, canCancel: true } });
+    await wrapper.setProps({ streamingText: '未采用的草稿。' });
+    await wrapper.setProps({ isGenerating: false, turn: saved, streamingText: '' });
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    await flushPromises();
+    expect(stage()).toBeNull();
+    await advance();
+    await advance();
+    await flushPromises();
+    expect(stage()?.textContent).toContain('笛手');
+  });
+
+  it('按住 Ctrl 快进路过角色时不弹窗，松开再读到新人时正常登场', async () => {
+    vi.useFakeTimers();
+    const { begin, publish, advance, body } = fixture('序章。');
+    await begin();
+    await publish(
+      '门开了。<beat/>' + card + '请进。<beat/>' + card.replace('贝拉', '店主') + '欢迎。',
+    );
+    key('Control', window, { ctrlKey: true });
+    await vi.advanceTimersByTimeAsync(320);
+    expect(body()).toBe('请进。');
+    expect(stage()).toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }));
+    await advance();
+    await nextTick();
+    expect(stage()?.textContent).toContain('店主');
+  });
+
+  it('全部显示后回看保留人物栏，不追加角色页', async () => {
+    const { wrapper, begin, publish, body, toggle } = fixture('序章。');
+    await begin();
+    await publish('门开了。<beat/>' + card + '<beat/>风起。');
+    key('End');
+    await nextTick();
+    expect(body()).toBe('风起。');
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    expect(body()).toBe('门开了。');
+    expect(wrapper.find('.cast-member[data-name="贝拉"]').exists()).toBe(true);
+    await toggle();
+    await flushPromises();
+    expect(stage()).toBeNull();
+  });
+
+  it('同节多人依次初见后才进入下一句，回看不会多出角色页', async () => {
+    const { wrapper, begin, publish, advance, body } = fixture('序章。');
+    await begin();
+    await publish('雨停了。<beat/>' + card + card.replace('贝拉', '笛手') + '<beat/>出发吧。');
+    await advance();
+    await flushPromises();
+    expect(stage()?.textContent).toContain('贝拉');
+    key('Escape', document);
+    await flushPromises();
+    expect(stage()?.textContent).toContain('笛手');
+    key('Escape', document);
+    await flushPromises();
+    expect(body()).toBe('出发吧。');
+    expect(wrapper.findAll('.cast-name').map((node) => node.text())).toEqual(['贝拉', '笛手']);
+    await wrapper.get('[aria-label="上一段"]').trigger('click');
+    expect(body()).toBe('雨停了。');
+    await advance();
+    expect(body()).toBe('出发吧。');
+    expect(stage()).toBeNull();
+  });
+
+  it('初见暂停自动阅读，关闭后等玩家翻页', async () => {
+    vi.useFakeTimers();
+    const { wrapper, begin, publish, body } = fixture('序章。', false);
+    await begin();
+    await publish('开门。' + card + '你好。\n\n再见。');
+    await wrapper.get('[aria-label="自动"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(2800);
+    expect(stage()?.textContent).toContain('贝拉');
+    key('Escape', document);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(body()).toBe('你好。');
+    expect(wrapper.get('[aria-label="自动"]').attributes('aria-pressed')).toBe('false');
+  });
+
+  it('旧角色用唯一简称说话时可点姓名查看或手动重播，两者都不推进', async () => {
+    const { wrapper, begin, publish, body } = fixture(card.replace('贝拉', '贝拉・黑森'));
+    await begin();
+    await publish('[贝拉]("请坐。")\n\n炉火摇曳。');
+    await flushPromises();
+    expect(stage()).toBeNull();
+    expect(wrapper.get('.cast-name').text()).toBe('贝拉・黑森');
+    await wrapper.get('.novel-name').trigger('click');
+    await flushPromises();
+    expect(document.querySelector('.viewer-scroll')).toBeTruthy();
+    key('Escape', document);
+    await flushPromises();
+    await wrapper.get('[aria-label="重播初见"]').trigger('click');
+    await flushPromises();
+    expect(stage()?.textContent).toContain('贝拉・黑森');
+    key('Escape', document);
+    await flushPromises();
+    expect(body()).toBe('请坐。');
+  });
+
+  it('切入视觉小说不自动解锁原版未读节', async () => {
+    const { wrapper, begin, publish, toggle } = fixture('序章。');
+    await toggle();
+    await begin();
+    await publish('旅店。<beat/>' + card + '<beat/>下一节。');
+    await wrapper.get('.chat-messages').trigger('click');
+    await flushPromises();
+    expect(stage()?.textContent).toContain('贝拉');
+    key('Escape', document);
+    await flushPromises();
+    await toggle();
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('下一节。');
+    await toggle();
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('下一节。');
+    expect(stage()).toBeNull();
+  });
+});
 
 describe('视觉小说共用 ChatFlow 会话', () => {
   it('只应用当前读到的编号，错号交还地点路径，回翻和原版不显示计划或数字', async () => {

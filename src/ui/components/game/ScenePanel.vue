@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+import { useFxEnabled } from '@ui/lib/fx-gate';
+import type { EntranceSelection, SceneCast } from '@ui/lib/turn-entrance';
 import type { FloorData } from '@engine/turn/floor-store';
 import { row } from '@engine/turn/actions/shared';
 import { useFloorUI } from '@ui/lib/floor-ui';
@@ -22,7 +24,12 @@ import AppTabs from '../shared/AppTabs.vue';
 import SceneAssetList from './SceneAssetList.vue';
 import CharacterViewerModal from './CharacterViewerModal.vue';
 
-const props = defineProps<{ turnFloor?: FloorData; turnBusy?: boolean; weatherLabel?: string }>();
+const props = defineProps<{
+  turnFloor?: FloorData;
+  turnBusy?: boolean;
+  weatherLabel?: string;
+  cast?: SceneCast;
+}>();
 const emit = defineEmits<{ toolClick: [id: string] }>();
 const game = useGameStore();
 const floor = useFloorUI();
@@ -91,7 +98,25 @@ const weather = computed(() => {
 
 // ═══ 在场角色 — present 字段判断 ═══
 const presentChars = computed(() => {
-  if (scene.value) return scene.value.people;
+  if (scene.value) {
+    const { people } = scene.value;
+    if (!props.cast) return people;
+    const shown = people.filter((person) => !props.cast?.pending.has(person.id));
+    for (const [id, { card }] of props.cast.arrivals) {
+      if (!people.some((person) => person.id === id)) {
+        shown.push({
+          id,
+          name: filter(id),
+          tier: card.tier,
+          tierName: card.tierName,
+          level: card.level,
+          thought: '',
+          affection: undefined,
+        });
+      }
+    }
+    return shown;
+  }
   // 兜 undefined：心声气泡的 popChar 计算在 activeSaveId 分支之外，
   // 未加载存档时也会求值一次，characters 还没就位就会炸。
   const all = game.characters ?? [];
@@ -105,6 +130,30 @@ const presentChars = computed(() => {
 type SceneTab = 'chars' | 'quests' | 'world' | 'assets';
 /** 默认落在「角色」—— 在场者是场景栏最即时的信息，不该藏在页签后面 */
 const activeTab = ref<SceneTab>('chars');
+const fx = useFxEnabled();
+const arriving = ref<string>();
+const list = ref<HTMLElement>();
+// 只有关闭新角色的初见才会触发。读档和名册刷新只更新列表。
+async function enter(name: string) {
+  if (!fx.value || !presentChars.value.some((person) => person.id === name)) return;
+  activeTab.value = 'chars';
+  arriving.value = name;
+  await nextTick();
+  const target = list.value?.querySelector<HTMLElement>('.scene-arriving');
+  if (!target?.offsetWidth) {
+    arriving.value = undefined;
+    return;
+  }
+  // 只移动左栏自身，避免横向位移把整个游戏画面带偏。
+  const pane = list.value?.parentElement;
+  if (pane) {
+    const item = target.getBoundingClientRect();
+    const bounds = pane.getBoundingClientRect();
+    if (item.top < bounds.top) pane.scrollTop -= bounds.top - item.top;
+    else if (item.bottom > bounds.bottom) pane.scrollTop += item.bottom - bounds.bottom;
+  }
+}
+defineExpose({ enter });
 
 /** 未读世界消息数 —— 只有它配得上 AppTabs 的红色 badge（真提醒，不是纯计数） */
 const news = computed(() => scene.value?.news ?? game.news);
@@ -259,6 +308,18 @@ async function toggleNews(id: string) {
  * 场景栏自己的一层，与「角色列表」那个页面级弹窗互不相干。
  */
 const viewingName = ref<string | null>(null);
+const viewingCard = shallowRef<EntranceSelection>();
+function viewCharacter(char: PresentCharacter) {
+  viewingName.value = rawNameOf(char);
+  viewingCard.value = props.cast?.arrivals.get(char.id);
+}
+watch(
+  () => floor?.saveId,
+  () => {
+    viewingName.value = null;
+    viewingCard.value = undefined;
+  },
+);
 </script>
 
 <template>
@@ -406,7 +467,7 @@ const viewingName = ref<string | null>(null);
           </button>
         </div>
 
-        <div v-if="presentChars.length" class="scene-npc-list">
+        <div v-if="presentChars.length" ref="list" class="scene-npc-list">
           <!-- 点开角色查看器。⚠️ **这一行不加 `title`**: 它已经挂着心声悬停气泡，
                再给一个原生 tooltip 会在同一次悬停里冒出两层浮层（本文件里其它
                带 `title` 的都是没有气泡的控件）。可点性靠 hover 态与 `<button>` 本身表达。 -->
@@ -414,10 +475,15 @@ const viewingName = ref<string | null>(null);
             v-for="char in presentChars"
             :key="char.id"
             class="scene-npc-item"
-            :class="{ hovered: thoughtPop.key.value === char.id }"
+            :class="{
+              hovered: thoughtPop.key.value === char.id,
+              'scene-arriving': fx && arriving === char.id,
+            }"
             :aria-describedby="thoughtPop.key.value === char.id ? 'npc-thought-pop' : undefined"
             :disabled="turnBusy"
-            @click="viewingName = scene ? char.id : char.name"
+            @animationend.self="arriving = undefined"
+            @animationcancel.self="arriving = undefined"
+            @click="viewCharacter(char)"
             @mouseenter="thoughtPop.onEnter($event, char.id)"
             @mouseleave="thoughtPop.hide"
             @focus="thoughtPop.onFocus($event, char.id)"
@@ -533,7 +599,11 @@ const viewingName = ref<string | null>(null);
   <CharacterViewerModal
     v-if="!scene || viewingName"
     :name="viewingName"
-    @close="viewingName = null"
+    :entrance="viewingCard"
+    @close="
+      viewingName = null;
+      viewingCard = undefined;
+    "
   />
 
   <!-- ═══ 心声气泡（Teleport 出滚动容器，否则会被 overflow 裁掉） ═══ -->
@@ -872,6 +942,19 @@ const viewingName = ref<string | null>(null);
 .scene-npc-item:hover,
 .scene-npc-item.hovered {
   background: var(--theme-tab-hover-bg);
+}
+.scene-npc-item.scene-arriving {
+  animation: scene-arrive calc(14 * var(--motion-stagger-step)) var(--motion-ease-standard) both;
+}
+@keyframes scene-arrive {
+  from {
+    opacity: 0;
+    transform: translateX(42px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
 /* 矩形画像框 —— 4:5 竖构图，走 design.md §4.2 的卡片外壳 */

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { clampRating, effectiveMaxRating } from '@engine/image/image-prompt';
 import { ref, shallowRef, provide, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
-import { turnEntranceKey, type EntranceSelection } from '@ui/lib/turn-entrance';
+import { turnEntranceKey, type EntranceSelection, type SceneCast } from '@ui/lib/turn-entrance';
 import { lookupVisualProfile } from '@engine/turn/visual-profile';
 import CharacterViewerModal from './CharacterViewerModal.vue';
+import TurnEntranceStage from './TurnEntranceStage.vue';
+import { entranceCards, useTurnEntrances } from '../../composables/useTurnEntrances';
+import { useNovelCast, type NovelMember } from '../../composables/useNovelCast';
 import InputBar from './InputBar.vue';
 import { useNsfwText } from '@ui/composables/useNsfwText';
 import { floorRenderableRules, useBeautify } from '@ui/composables/useBeautify';
@@ -113,6 +116,7 @@ const emit = defineEmits<{
   'retry-turn': [messageId: string];
   'edit-reply': [];
   'open-menu': [];
+  'scene-entrance': [name: string];
   /** 实机测试「反馈这一段」：宿主打开反馈表单，excerpt 是候选（玩家勾选才会附带） */
   feedback: [payload: { messageId: string; turn?: number; excerpt: PlaytestExcerpt }];
 }>();
@@ -136,6 +140,7 @@ const container = ref<HTMLDivElement>();
 const inputBar = ref<InstanceType<typeof InputBar>>();
 const novel = computed(() => !!props.turn && s.readingMode === 'novel');
 const reader = ref<InstanceType<typeof NovelReader>>();
+const entranceStage = ref<InstanceType<typeof TurnEntranceStage>>();
 const writing = ref(false);
 const filter = useNsfwText();
 // 单独依赖 history，原卡的按键、赠礼、流式帧均不重新投影整段历史。
@@ -145,8 +150,13 @@ const visualProfiles = computed(
   () => new Map(history.value?.map((entry) => [entry.id, entry.presentation?.visualProfiles])),
 );
 provide(turnEntranceKey, {
+  arrive: (card, id, play) => arrive(card, id, play),
   profileFor(id, name) {
-    return lookupVisualProfile(id ? visualProfiles.value.get(id) : props.turn?.draftProfiles, name);
+    const origin = novel.value ? (cast.value.origins.get(name) ?? id) : id;
+    return lookupVisualProfile(
+      origin ? visualProfiles.value.get(origin) : props.turn?.draftProfiles,
+      name,
+    );
   },
   open(selection) {
     stopFastForward();
@@ -753,6 +763,7 @@ function advanceStage(): boolean {
 
 function skipStage(target?: StageTarget) {
   stopFastForward();
+  skipEntrances();
   staged.skipAll(target);
   handleNarrativeResize();
 }
@@ -767,6 +778,83 @@ function sendInput(content: string) {
 // ---- 快进：按住 Ctrl，或点小条上的「快进」 ----
 const FAST_FORWARD_MS = 220;
 const fastForwarding = ref<'key' | 'button' | null>(null);
+const {
+  arrive,
+  current: entrance,
+  messageId: entranceId,
+  skip: skipEntrances,
+  cardsOf,
+  replay,
+  handoffId,
+} = useTurnEntrances({
+  enabled: () => !!props.turn && (novel.value || stagedEnabled()),
+  generating: generatingStory,
+  novel,
+  book,
+  messages: () => renderMessages.value,
+  fresh: freshMessages,
+  fast: () => !!fastForwarding.value,
+});
+const { cast, active: activeMember } = useNovelCast({
+  book,
+  roster,
+  cardsOf,
+  messages: () => renderMessages.value,
+  parent: () => props.turn?.draftParentId,
+  handoffId,
+});
+// 场景栏在正文外。先用当前已揭晓的卡片补足未入册人物，入库后由真实人物接管。
+const stagedFragment = computed(() => {
+  if (novel.value || !props.turn?.interactiveProgression) return;
+  if (stagedDraft.value)
+    return stagedDraft.value.state.input.content.slice(0, draftView.value?.visibleEnd ?? 0);
+  const msg = firstUnread.value;
+  return msg?.content.slice(0, stagedViewOf(msg)?.visibleEnd ?? 0);
+});
+const visibleCards = computed(() => entranceCards(stagedFragment.value ?? ''));
+const sceneCast = computed<SceneCast | undefined>(() => {
+  if (novel.value || !props.turn?.interactiveProgression) return;
+  const draft = stagedDraft.value;
+  const msg = draft
+    ? undefined
+    : (firstUnread.value ?? renderMessages.value[renderMessages.value.length - 1]);
+  const all = msg && cardsOf(msg);
+  const visible = stagedFragment.value === undefined ? all : visibleCards.value;
+  if (!all?.size && !visible?.size) return;
+  const pending = new Set(all?.keys());
+  const arrivals = new Map<string, EntranceSelection>();
+  const profiles = msg ? visualProfiles.value.get(msg.id) : props.turn.draftProfiles;
+  for (const [name, card] of visible ?? []) {
+    pending.delete(name);
+    if (roster.value.some((person) => person.name === name)) continue;
+    arrivals.set(name, {
+      card,
+      tab: 'profile',
+      profile: lookupVisualProfile(profiles, name),
+      chronicleEnd: firstUnread.value?.turn ?? history.value?.length,
+    });
+  }
+  return { pending, arrivals };
+});
+watch(entrance, (card) => {
+  if (card && novel.value) pauseReading();
+});
+function replayMember(member: NovelMember) {
+  const snapshot = cast.value.profiles.get(member.name);
+  if (!snapshot) return;
+  pauseReading();
+  replay(
+    snapshot,
+    cast.value.origins.get(member.name) ?? (book.source?.draft ? undefined : book.source?.id),
+  );
+}
+function closeEntrance() {
+  const name = entrance.value?.name;
+  const from = novel.value && entranceStage.value?.portraitRect();
+  entrance.value = undefined;
+  if (name && from) void nextTick(() => reader.value?.land(name, from));
+  if (name && !novel.value && props.turn?.interactiveProgression) emit('scene-entrance', name);
+}
 let fastForwardTimer: ReturnType<typeof setInterval> | null = null;
 
 function stepFastForward() {
@@ -1570,6 +1658,7 @@ watch(
 
 // Esc 先处理消息菜单，再收起阅读中的浮层，最后才打开游戏菜单。
 defineExpose({
+  sceneCast,
   ctxMenuOpen: computed(() => ctxMenu.value !== null),
   focusInput,
   revealComposer,
@@ -1585,6 +1674,11 @@ defineExpose({
       v-if="novel && turn"
       ref="reader"
       :book="book"
+      :cast="cast.cards"
+      :absent="cast.absent"
+      :can-replay="!!activeMember && cast.profiles.has(activeMember.name)"
+      :origins="cast.origins"
+      :active-member="activeMember"
       :turn="turn"
       :message="readingMessage"
       :first-unread="firstUnread?.turn"
@@ -1594,6 +1688,7 @@ defineExpose({
       :status="thinkingText"
       :choices="!!$slots['after-messages'] && !holdOptions"
       :forward-context-menu="!!readingMessage && !book.source?.draft && canOpenMenu(readingMessage)"
+      @replay="replayMember"
       @click="onNovelClick"
       @contextmenu="readingMessage && !book.source?.draft && onContextMenu($event, readingMessage)"
       @pause="stopFastForward"
@@ -2093,6 +2188,14 @@ defineExpose({
       </InputBar>
     </div>
 
+    <TurnEntranceStage
+      v-if="entrance"
+      ref="entranceStage"
+      :key="entrance.name"
+      :card="entrance"
+      :message-id="entranceId"
+      @close="closeEntrance"
+    />
     <CharacterViewerModal
       v-if="selectedEntrance"
       :name="selectedEntrance.card.name"
