@@ -196,6 +196,26 @@ afterEach(() => {
 // ═══════════════════════════════════════════════════════════
 
 describe('往返: 导出 → 再导入 一个字节都不加', () => {
+  it('立绘视频与各类动图按原始字节往返，WebM 仍进音频库', async () => {
+    const store = useAssetStore();
+    const assets: ZipSpec = {
+      '旅人_立绘.mp4': fakeBytes(10),
+      '吟游诗人_立绘.m4v': fakeBytes(11),
+      '信使_头像.gif': fakeBytes(12),
+      '船长_立绘bg.apng': fakeBytes(13),
+      '水手_立绘.webp': fakeBytes(14),
+    };
+    const first = await store.importZip(makeZip({ ...assets, '海风.webm': fakeBytes(15) }));
+    expect(first).toMatchObject({ assetsAdded: 5, audioAdded: 1, failed: 0, ignored: 0 });
+    const exported = await store.exportZip();
+    const back = await readAssetZip(exported.blob!);
+    for (const [name, bytes] of Object.entries(assets)) {
+      expect(back.entries.find((entry) => entry.path === name)?.bytes).toEqual(bytes);
+    }
+    const again = await store.importZip(exported.blob!);
+    expect(again).toMatchObject({ assetsAdded: 0, audioAdded: 0, duplicatesSkipped: 6 });
+  });
+
   it('两半边都幂等：素材不重复、音频不被 (2) 克隆', async () => {
     const store = useAssetStore();
 
@@ -233,6 +253,31 @@ describe('往返: 导出 → 再导入 一个字节都不加', () => {
     expect(tracks).toHaveLength(1);
     // ` (2)` 克隆是"半幂等"的典型症状，比两边都不幂等更糟
     expect(tracks[0].name).toBe('战斗主题');
+  });
+
+  it('同名普通图和 VN 素材分组导入，导出再导入不串主图和变体', async () => {
+    const store = useAssetStore();
+    const result = await store.importZip(
+      makeZip({
+        '莉亚_立绘.png': fakeBytes(1),
+        '莉亚_立绘_vn.png': fakeBytes(1),
+        '莉亚_立绘vn_微笑.webp': fakeBytes(2),
+        '莉亚_头像vn.gif': fakeBytes(3),
+        '莉亚_立绘bgvn.mp4': fakeBytes(4),
+      }),
+    );
+    expect(result.assetsAdded).toBe(5);
+    const exported = await store.exportZip();
+    const again = await store.importZip(new Uint8Array(await exported.blob!.arrayBuffer()));
+    expect(again.duplicatesSkipped).toBe(5);
+    expect(again.assetsAdded).toBe(0);
+    expect((await getAssets()).map((row) => [row.type, row.variant ?? '']).sort()).toEqual([
+      ['头像vn', ''],
+      ['立绘', ''],
+      ['立绘bgvn', ''],
+      ['立绘vn', ''],
+      ['立绘vn', '微笑'],
+    ]);
   });
 
   it('往返保住素材的 name / type / variant（格式化→解析不改行）', async () => {
@@ -1057,7 +1102,7 @@ describe('importAny', () => {
 // 6g. importForCharacter —— 定点导入（花名册驱动，§7.3）
 //
 // 这条路径与其它导入入口的唯一区别是**名字从哪来**: 文件名只贡献扩展名，
-// name / type 由被聚焦的槽位给定。其余（D16 / D19 / D7 / D12 去重 / D11
+// name / type 由被聚焦的槽位给定。其余（D16 / D19 / D12 去重 / D11
 // 永不覆盖）必须与整批导入逐位一致 —— 下面每条断言都在盯这一点。
 // ═══════════════════════════════════════════════════════════
 
@@ -1088,19 +1133,14 @@ describe('importForCharacter', () => {
     expect(store.groups.map((g) => g.name)).toEqual(['苏婉']);
   });
 
-  it('媒体规则 (D7): 立绘拒 mp4，头像收 mp4', async () => {
+  it.each(['立绘', '立绘bg', '头像'] as const)('定点导入 MP4 到%s后仍可改名', async (type) => {
     const store = useAssetStore();
-
-    const rejected = await store.importForCharacter(asFile('a.mp4', fakeBytes(5)), '苏婉', '立绘');
-    expect(rejected.outcome).toBe('media-rule');
-    expect(rejected.id).toBeUndefined();
-    expect(await getAssets()).toHaveLength(0);
-
-    const accepted = await store.importForCharacter(asFile('a.mp4', fakeBytes(5)), '苏婉', '头像');
+    const accepted = await store.importForCharacter(asFile('a.MP4', fakeBytes(5)), '苏婉', type);
     expect(accepted.outcome).toBe('ok');
+    expect((await store.renameAsset(accepted.id!, { name: '贝拉', type })).outcome).toBe('ok');
     const rows = await getAssets();
     expect(rows).toHaveLength(1);
-    expect(rows[0].mime).toBe('video/mp4');
+    expect(rows[0]).toMatchObject({ name: '贝拉', type, mime: 'video/mp4', ext: 'mp4' });
   });
 
   it('撞基图位 → 编号进变体位（永不覆盖），然后被提成主图', async () => {
@@ -1748,6 +1788,22 @@ function pngSource(seed = 7): Blob {
 }
 
 describe('importPortraitPair', () => {
+  it('重裁视觉小说素材只切换专用主图，保留普通画像', async () => {
+    const store = useAssetStore();
+    await store.init();
+    const pair = { portrait: 'whole', avatar: 'whole' } as const;
+    const regular = await store.importPortraitPair(pngSource(), '莉亚', pair);
+    const vn = await store.importPortraitPair(pngSource(), '莉亚', { ...pair, vn: true });
+    expect(vn.outcome).toBe('ok');
+    const primary = (await getAssets()).filter((row) => !row.variant);
+    expect(Object.fromEntries(primary.map((row) => [row.type, row.id]))).toEqual({
+      立绘: regular.portraitId,
+      头像: regular.avatarId,
+      立绘vn: vn.portraitId,
+      头像vn: vn.avatarId,
+    });
+  });
+
   it('两个框 → 同一个名字下的两行，类型分别是 立绘 与 头像，都是基图', async () => {
     const store = useAssetStore();
     await store.init();
@@ -2062,19 +2118,44 @@ describe('importPortraitPair', () => {
     expect((await getAssets()).map((r) => r.type)).toEqual(['头像']);
   });
 
-  it('mp4 源 → media-rule（立绘不收视频，画布也取不到"哪一帧"）', async () => {
+  it('视频整图原样写入立绘与头像，不使用画布', async () => {
     const store = useAssetStore();
-    await store.init();
-
+    const rig = cropRig();
+    const source = blobOf(fakeBytes(1, 32), 'video/mp4');
     const res = await store.importPortraitPair(
-      blobOf(fakeBytes(1, 32), 'video/mp4'),
+      source,
       '苏婉',
-      { portrait: { x: 0, y: 0, w: 10, h: 10 }, avatar: 'skip' },
-      cropRig().seams,
+      { portrait: 'whole', avatar: 'whole' },
+      rig.seams,
     );
-    expect(res.outcome).toBe('media-rule');
-    expect(await getAssets()).toHaveLength(0);
+    expect(res.outcome).toBe('ok');
+    expect(rig.draws).toHaveLength(0);
+    const rows = await getAssets();
+    expect(rows).toHaveLength(2);
+    for (const row of rows)
+      expect(row).toMatchObject({ ext: 'mp4', mime: 'video/mp4', bytes: source.size });
   });
+
+  it.each(['mp4', 'gif', 'apng', 'webp'])(
+    '无 MIME 的 %s 动态素材含裁剪框时拒绝整次操作，不提取静止帧',
+    async (ext) => {
+      const store = useAssetStore();
+      await store.init();
+      const rig = cropRig();
+      // 动态 WebP 的 VP8X 标志位，其余格式可由文件后缀直接识别。
+      const bytes = strToU8('RIFF....WEBPVP8X....\x02.........');
+      const source = new File([bytes.slice().buffer], '舞者.' + ext);
+      const res = await store.importPortraitPair(
+        source,
+        '苏婉',
+        { portrait: 'whole', avatar: { x: 0, y: 0, w: 10, h: 10 } },
+        rig.seams,
+      );
+      expect(res.outcome).toBe('media-rule');
+      expect(rig.draws).toHaveLength(0);
+      expect(await getAssets()).toHaveLength(0);
+    },
+  );
 
   it('类型问不出来的源（空 type 且不是 File）→ failed，不给行编一个假 ext', async () => {
     const store = useAssetStore();

@@ -17,6 +17,7 @@
 import { computed, inject, onUnmounted, ref, watch } from 'vue';
 import { ASSET_TYPES, type AssetMetaRecord, type AssetType } from '@engine/types/types';
 import { isVideoExtension } from '@engine/assets/asset-types';
+import { isReducedMotion } from '../../../lib/reduced-motion';
 import { useAssetStore, type AssetGroup } from '../../../stores/asset-store';
 import AppButton from '../../shared/AppButton.vue';
 import AssetCharacterDrawer from './AssetCharacterDrawer.vue';
@@ -31,6 +32,13 @@ const emit = defineEmits<{
 
 const assets = useAssetStore();
 const dialogs = inject(assetDialogsKey)!;
+
+// 列表只播放指针所在的缩略图。完整控制条留给角色详情，避免同时解码整库视频。
+function previewVideo(event: PointerEvent) {
+  const video = event.currentTarget as HTMLVideoElement;
+  if (event.type === 'pointerleave') video.pause();
+  else if (!isReducedMotion()) void video.play().catch(() => {});
+}
 
 type View = 'group' | 'flat';
 const view = ref<View>('group');
@@ -312,7 +320,10 @@ function onGroupKey(g: AssetGroup, e: KeyboardEvent): void {
             :src="thumbFor(coverRow(g).id) ?? undefined"
             muted
             playsinline
+            loop
             preload="metadata"
+            @pointerenter="previewVideo"
+            @pointerleave="previewVideo"
           />
           <img
             v-else-if="thumbFor(coverRow(g).id)"
@@ -358,7 +369,10 @@ function onGroupKey(g: AssetGroup, e: KeyboardEvent): void {
           :src="thumbFor(row.id) ?? undefined"
           muted
           playsinline
+          loop
           preload="metadata"
+          @pointerenter="previewVideo"
+          @pointerleave="previewVideo"
         />
         <img
           v-else-if="thumbFor(row.id)"

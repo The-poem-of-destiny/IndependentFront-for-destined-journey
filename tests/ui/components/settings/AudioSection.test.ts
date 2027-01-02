@@ -686,7 +686,6 @@ describe('AudioSection', () => {
       duplicatesSkipped: 4,
       renumbered: 2,
       namingConflicts: 0,
-      mediaRuleSkipped: 0,
       ignored: 0,
       failed: 0,
       warnings: [],

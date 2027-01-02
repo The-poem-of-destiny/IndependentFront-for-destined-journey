@@ -49,7 +49,7 @@ export function portraitMessage(outcome: AssetMutationOutcome, name: string): Po
         type: 'error',
       };
     case 'media-rule':
-      return { text: '这个类型不接受 mp4，请换一张图片。', type: 'error' };
+      return { text: '视频和动图无法静态裁剪，请直接使用原素材。', type: 'error' };
     default:
       // not-found / failed —— 字节没写进去（格式不认、读不出、存储写入失败）
       return {
@@ -69,38 +69,26 @@ export interface PortraitWriteReport {
   shown: AssetMetaRecord | null;
   /** 这次写进了哪一格 —— 会出现在「被压住了」那句话里 */
   slot: AssetType;
+  animatedImage?: boolean;
 }
 
 /**
- * 落库的结论 → 说给用户听的那一句。**判据是这一格现在显示的是不是刚写的那一行**，
- * 不是 store 有没有返回 `'ok'`。
- *
- * 🔴 为什么必须多这一步: 写入定位到**一格**（`立绘bg`），而读取走的是**一条链**
- * （`立绘 → 立绘bg → 头像`）。角色已经有 `立绘` 时，链继续命中旧立绘，这一格
- * 一个像素都没变 —— 此时说「已设为画像」就是在骗人，而用户看着没反应只会再点一次。
- *
- * 遮挡**不是**可以靠写入解决的: 唯一的解法是删掉/换掉压在上面的那一行，而
- * **永不覆盖**（D11）不允许导入路径替用户做这个决定。所以这里给的是"谁压着、
- * 去哪改"，不是一句道歉。
- *
- * 调用方传进来的 `shown` 必须是**写完之后**读的那一行: `portraitRow` 是同步
- * computed（纯索引查找），而 store 在 `writeIntoSlot` 末尾已经 `refreshAssets()`
- * 过，所以 await 回来直接读它就是最新的答案。
+ * 写入成功后，再用刷新后的立牌链（立绘 → 立绘bg → 头像）核对实际显示的行。
+ * 若仍显示其他素材，提示玩家去素材库选择主图。
  */
 export function describePortraitWrite(report: PortraitWriteReport): PortraitToast {
   const { outcome, id, name, shown, slot } = report;
+  const media = report.animatedImage ? '这张动图' : '这段视频';
   if (outcome !== 'ok' || id === undefined) return portraitMessage(outcome, name);
 
   if (shown !== null && shown.id !== id) {
     return {
-      text:
-        `这段视频已经存进「${name}」的「${slot}」了，但画像位显示的仍是排在更前面的「${shown.type}」—— 这一格看上去没有任何变化。` +
-        `想让视频显示出来，请到 设置 → 素材 里把「${name}」的那张「${shown.type}」删掉或换掉。`,
+      text: `${media}已存到「${name}」的「${slot}」，当前仍显示「${shown.type}」。请到设置 → 素材选择主图。`,
       type: 'warning',
     };
   }
 
-  return { text: `已把这段视频设为「${name}」的画像。`, type: 'info' };
+  return { text: `已把${media}设为「${name}」的画像。`, type: 'info' };
 }
 
 /**

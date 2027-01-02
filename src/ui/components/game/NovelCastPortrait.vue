@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, ref } from 'vue';
-import { ASSET_TYPE_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
+import { VN_AVATAR_CHAIN } from '@engine/assets/asset-resolve';
 import type { NovelMember } from '@ui/composables/useNovelCast';
 import { useAssetImage } from '@ui/composables/useAssetImage';
 import { useNsfwText } from '@ui/composables/useNsfwText';
@@ -23,12 +23,10 @@ const tier = computed(() => {
 });
 
 // 优先使用角色显式关联的头像。尚未入册的初见人物也可以按姓名找到本地素材。
-const linked = useDialoguePortrait(() => props.card.name);
-const local = useAssetImage(
-  () => linked.value?.assetKey ?? props.card.name,
-  ASSET_TYPE_AVATAR_CHAIN,
-  { assetId: () => linked.value?.assetId },
-);
+const linked = useDialoguePortrait(() => props.card.name, VN_AVATAR_CHAIN);
+const local = useAssetImage(() => linked.value?.assetKey ?? props.card.name, VN_AVATAR_CHAIN, {
+  assetId: () => linked.value?.assetId,
+});
 const failed = ref<string | null>(null);
 const localUrl = computed(() => (local.url.value === failed.value ? null : local.url.value));
 const remote = useTurnPortrait(
@@ -44,7 +42,10 @@ function onError() {
 const framing = computed(() => {
   const row = localUrl.value ? local.row.value : null;
   return (
-    row?.framing ?? (row?.type === '头像' ? { x: 50, y: 50, scale: 1 } : { x: 50, y: 6, scale: 2 })
+    row?.framing ??
+    (row?.type === '头像' || row?.type === '头像vn'
+      ? { x: 50, y: 50, scale: 1 }
+      : { x: 50, y: 6, scale: 2 })
   );
 });
 </script>

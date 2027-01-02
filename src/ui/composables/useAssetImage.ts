@@ -99,7 +99,7 @@ export interface UseAssetImage {
   /** 已装载则是 object URL；名字为空 / 查无此素材 / 字节缺失时是 null */
   url: Ref<string | null>;
   /**
-   * 命中的行是 mp4 吗（D7 允许 `头像` / `立绘bg` 用视频）—— 由**行**判定，不嗅 URL。
+   * 命中的行是视频吗。由行判定，不嗅 URL。
    * 走链时说的是**最终命中的那一档**: 头像位退到 `立绘` 时，这里跟着 `立绘` 那行走。
    */
   isVideo: Ref<boolean>;

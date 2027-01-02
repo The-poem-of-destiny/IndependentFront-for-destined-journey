@@ -13,8 +13,7 @@
  * - 选中**图片** → 开裁剪台（`AssetCropEditor`），一张源图烘出 `立绘` + `头像`。
  *   🔴 名字传的是**玩家名**，不是文件名 —— 这条路径上文件名只贡献扩展名，
  *   否则库里会长出一个叫 `IMG_1234` 的幽灵角色组
- * - 选中 **mp4** → **不开**裁剪台（画布只取得到某一帧，且 D7 不让视频落在 `立绘` 上），
- *   走直通的 `importForCharacter(file, 玩家名, '立绘bg')`
+ * - 动图和视频跳过静态裁剪，保留原文件作为立绘。
  * - 🔴 **mp4 的断言盯的是"画面上看得见什么"，不是"函数被调用了没有"**:
  *   写入定位到一格、读取走一条链（`立绘 → 立绘bg → 头像`），两者不是一回事。
  *   曾经写 `头像`（链的**最末**一档）而照样弹「已设为画像」—— 函数确实被调用了，
@@ -505,7 +504,7 @@ describe('StatusOverview — 取景与更换图片', () => {
     expect(editor.props('name')).not.toBe('IMG_1234');
   });
 
-  it('「更换图片」选中 mp4 → 绕开裁剪台，直通 importForCharacter(…, 立绘bg)', async () => {
+  it('「更换图片」选中 mp4 → 绕开裁剪台，直通 importForCharacter(…, 立绘)', async () => {
     const wrapper = await mountWithLargePortrait();
     await openFraming(wrapper);
     wrapper.findComponent(PortraitSettingsDialog).vm.$emit('replace');
@@ -514,7 +513,7 @@ describe('StatusOverview — 取景与更换图片', () => {
     await chooseFile(wrapper, mp4());
     expect(wrapper.findComponent(AssetCropEditor).props('open')).toBe(false);
     expect(mockAssets.importForCharacter).toHaveBeenCalledTimes(1);
-    expect(mockAssets.importForCharacter.mock.calls[0][2]).toBe('立绘bg');
+    expect(mockAssets.importForCharacter.mock.calls[0][2]).toBe('立绘');
   });
 
   /**
@@ -705,11 +704,11 @@ describe('StatusOverview — 选中图片则开裁剪台（一源两图）', () 
 });
 
 // ═══════════════════════════════════════════════════════════
-// mp4 → 绕开裁剪台，直通导入且只写 头像
+// mp4 → 绕开裁剪台，直通导入且只写立绘
 // ═══════════════════════════════════════════════════════════
 
-describe('StatusOverview — mp4 绕开裁剪台（视频裁不了，且 D7 不让它当立绘）', () => {
-  it('mp4 → 裁剪台不开，直接 importForCharacter(file, 玩家名, 立绘bg)', async () => {
+describe('StatusOverview — 动态素材绕开裁剪台', () => {
+  it('mp4 → 裁剪台不开，直接 importForCharacter(file, 玩家名, 立绘)', async () => {
     const wrapper = mount(StatusOverview);
     const file = mp4();
     await chooseFile(wrapper, file);
@@ -722,11 +721,21 @@ describe('StatusOverview — mp4 绕开裁剪台（视频裁不了，且 D7 不�
     expect(passedFile).toBe(file);
     expect(passedName).toBe('苏婉');
     expect(passedName).not.toBe('CLIP_9');
-    // 🔴 绝不是 立绘 —— 那是要抠图合成的，视频没有 alpha 可言（D7）
-    expect(passedType).not.toBe('立绘');
-    // 🔴 也不是 头像: 它在立牌链的**最末**，写进去很可能一格都看不见（defect 1）。
-    //    立绘bg 同样是 D7 认可的视频落点，且在链上压过头像
-    expect(passedType).toBe('立绘bg');
+    expect(passedType).toBe('立绘');
+  });
+
+  it.each([
+    ['face.gif', 'image/gif'],
+    ['face.apng', 'image/apng'],
+    ['face.GIF', ''],
+    ['clip.m4v', 'video/x-m4v'],
+  ])('原样保存 %s，不丢帧', async (filename, mime) => {
+    const wrapper = mount(StatusOverview);
+    const file = new File(['x'], filename, { type: mime });
+    await chooseFile(wrapper, file);
+    expect(wrapper.findComponent(AssetCropEditor).props('open')).toBe(false);
+    expect(mockAssets.importForCharacter).toHaveBeenCalledWith(file, '苏婉', '立绘');
+    expect(mockAssets.importPortraitPair).not.toHaveBeenCalled();
   });
 
   it('mp4 且 blob.type 缺席时按扩展名判定，同样绕开裁剪台', async () => {
@@ -735,7 +744,7 @@ describe('StatusOverview — mp4 绕开裁剪台（视频裁不了，且 D7 不�
 
     expect(wrapper.findComponent(AssetCropEditor).props('open')).toBe(false);
     expect(mockAssets.importForCharacter).toHaveBeenCalledTimes(1);
-    expect(mockAssets.importForCharacter.mock.calls[0][2]).toBe('立绘bg');
+    expect(mockAssets.importForCharacter.mock.calls[0][2]).toBe('立绘');
   });
 
   it('成功 → 一条 info 提示', async () => {
@@ -778,7 +787,7 @@ describe('StatusOverview — mp4 绕开裁剪台（视频裁不了，且 D7 不�
     expect(toast.mock.calls[0][0]).toContain('已把这段视频设为');
   });
 
-  it('🔴 已有立绘 → 视频被压住，画面一个像素没变；提示必须**照实说**，不冒充成功', async () => {
+  it('新视频显示为主立绘，原立绘保留为变体', async () => {
     mockAssets.assets = [makeRow('苏婉', { id: 'st', type: '立绘' })];
     mockAssets.assetUrl = vi.fn(async (id: string) => `blob:${id}`);
     mockAssets.importForCharacter = landingImport('vid_1');
@@ -790,22 +799,9 @@ describe('StatusOverview — mp4 绕开裁剪台（视频裁不了，且 D7 不�
     await chooseFile(wrapper, mp4());
     await flushPromises();
 
-    // 字节确实进库了（`立绘bg` 那一格），但这一格显示的仍是旧立绘
-    expect(mockAssets.importForCharacter.mock.calls[0][2]).toBe('立绘bg');
-    expect(wrapper.find('.portrait-frame img').attributes('src')).toBe('blob:st');
-    expect(wrapper.find('.portrait-frame video').exists()).toBe(false);
-
-    expect(toast).toHaveBeenCalledTimes(1);
-    const [text, type] = toast.mock.calls[0];
-    // 🔴 绝不能说成功 —— 用户看着没反应，只会再点一次
-    expect(type).toBe('warning');
-    expect(text).not.toContain('已把这段视频设为');
-    expect(text).not.toContain('已把这张图设为');
-    // 说清: 存到哪了 · 是谁压着 · 去哪解决
-    expect(text).toContain('立绘bg');
-    expect(text).toContain('立绘」');
-    expect(text).toContain('设置');
-    expect(text).toContain('素材');
+    expect(wrapper.get('.portrait-frame video').attributes('src')).toBe('blob:vid_1');
+    expect(mockAssets.assets.find((item: AssetMetaRecord) => item.id === 'st').variant).toBe('2');
+    expect(toast.mock.calls[0][1]).toBe('info');
   });
 
   it('导入本身失败时仍走各自的理由，不误报成"被遮住了"', async () => {

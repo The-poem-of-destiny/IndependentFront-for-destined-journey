@@ -59,7 +59,9 @@ export function useDialoguePortrait(
   if (!pinia) return computed(() => undefined);
   const game = useGameStore(pinia);
   const floor = useFloorUI();
-  const index = portraits(game, useAssetStore(pinia));
+  const library = useAssetStore(pinia);
+  const index = portraits(game, library);
+  const vnTypes = types.filter((type) => type.endsWith('vn'));
   return computed(() => {
     const saveId = floor ? floor.saveId : game.activeSaveId;
     if (!saveId || !name()) return undefined;
@@ -70,7 +72,17 @@ export function useDialoguePortrait(
     // 头像与舞台立绘共用身份和本地关联，按各自允许的类型取图。
     for (const type of types) {
       const hit = match.linked.value.find((row) => row.type === type);
-      if (hit) return { saveId, assetId: hit.id };
+      if (!hit) continue;
+      // 原卡通常已关联普通画像。人物栏仍应优先使用玩家同名导入的 VN 主图。
+      if (
+        vnTypes.length &&
+        !vnTypes.includes(type) &&
+        library.assets.some(
+          (row) => row.name === name() && !row.variant && vnTypes.includes(row.type),
+        )
+      )
+        break;
+      return { saveId, assetId: hit.id };
     }
     return { saveId, assetId: undefined };
   });

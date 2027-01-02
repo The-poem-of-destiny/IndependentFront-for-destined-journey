@@ -59,6 +59,8 @@ const props = defineProps<{
   name: string;
   /** 显示角色名，写入时优先使用该角色独立的素材组。 */
   assetKey?: string;
+  /** 从 VN 素材裁出同组的头像与立绘，保留普通主图。 */
+  vn?: boolean;
   /** 再次编辑时可以带回上次的框；不给就用默认框 */
   initialPortrait?: CropRect;
   initialAvatar?: CropRect;
@@ -97,7 +99,9 @@ const CORNER_LABEL: Readonly<Record<CropCorner, string>> = {
   sw: '左下',
   se: '右下',
 };
-const TYPE_LABEL: Readonly<Record<Which, string>> = { portrait: '立绘', avatar: '头像' };
+const TYPE_LABEL = computed(() =>
+  props.vn ? { portrait: '立绘vn', avatar: '头像vn' } : { portrait: '立绘', avatar: '头像' },
+);
 
 // ═══ 源图 URL ═════════════════════════════════════════════
 // 绝不持久化（§7.5）；换源 / 卸载都要撤销，否则一次次打开编辑器就是一次次泄漏。
@@ -382,7 +386,7 @@ function explain(outcome: AssetMutationOutcome): string {
     case 'unrepresentable-name':
       return `名称「${props.name}」带了 \`/\`、\`\\\` 或以 \`.\` 开头，进不了导出包的条目名。名称要在素材库里改。`;
     case 'media-rule':
-      return '这份字节是视频：视频没法裁剪（画布只取得到某一帧），立绘也不接受 mp4。';
+      return '视频和动图裁剪后会丢失动画，请直接使用原素材。';
     case 'not-found':
       return '目标素材已经不在库里了。';
     default:
@@ -406,11 +410,12 @@ async function confirm(): Promise<void> {
     const res = await assets.importPortraitPair(props.source, props.assetKey ?? props.name, {
       portrait: specOf('portrait'),
       avatar: specOf('avatar'),
+      ...(props.vn ? { vn: true } : {}),
     });
 
     const saved: string[] = [];
-    if (res.portraitId !== undefined) saved.push('立绘');
-    if (res.avatarId !== undefined) saved.push('头像');
+    if (res.portraitId !== undefined) saved.push(TYPE_LABEL.value.portrait);
+    if (res.avatarId !== undefined) saved.push(TYPE_LABEL.value.avatar);
 
     if (res.outcome === 'ok') {
       const msg = `已保存「${props.name}」的${saved.join(' 与 ')}。`;

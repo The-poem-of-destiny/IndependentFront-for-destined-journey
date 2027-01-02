@@ -81,7 +81,8 @@ const light = computed(() => {
     mist: sky === 'fog' || sky === 'snow',
   };
 });
-const standee = ['立绘'] as const;
+// 舞台直接叠在场景上，缺少专用立绘时留空，不能降级到带底图的普通画像。
+const standee = ['立绘vn'] as const;
 const linked = useDialoguePortrait(() => (props.showPortrait ? props.speaker : ''), standee);
 const pinia = getCurrentInstance()?.proxy?.$pinia;
 const game = pinia && useGameStore(pinia);

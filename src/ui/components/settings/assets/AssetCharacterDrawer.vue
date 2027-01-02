@@ -20,6 +20,7 @@
 import { computed, inject, reactive, ref, useId, watch } from 'vue';
 import { ASSET_TYPES, type AssetMetaRecord, type AssetType } from '@engine/types/types';
 import { isVideoExtension } from '@engine/assets/asset-types';
+import { isAnimatedAsset } from '../../../lib/animated-asset';
 import { useAssetStore, type AssetMutationOutcome } from '../../../stores/asset-store';
 import { useUIStore } from '../../../stores/ui-store';
 import AppButton from '../../shared/AppButton.vue';
@@ -114,7 +115,7 @@ function labelFor(row: AssetMetaRecord): string {
  * 真出现方形新类型时，改这一行即可。
  */
 function isStandeeType(type: AssetType): boolean {
-  return type !== '头像';
+  return type !== '头像' && type !== '头像vn';
 }
 
 // ═══ 行内改名（全字段，D14）═══════════════════════════════
@@ -161,9 +162,9 @@ function cancelEdit(): void {
 function explainOutcome(outcome: AssetMutationOutcome): string {
   switch (outcome) {
     case 'naming-invariant':
-      return '名称与变体里都不能出现「头像 / 立绘 / 立绘bg」这类类型词，也不能留空名 —— 否则导出再导入时会被解析成另一行，这条素材会悄悄换主人。';
+      return '名称不能为空，名称与变体中不能单独使用素材类型词。要设为视觉小说素材，请选择带 vn 后缀的类型，变体名不能用 vn。';
     case 'media-rule':
-      return '立绘不支持 mp4：视频没有合成用的透明通道，抠像立牌会渲染成人物背后一块黑框。换成图片（含动态 WebP），或改成「头像 / 立绘bg」。';
+      return '视频和动图无法静态裁剪，请直接使用原素材。';
     case 'not-found':
       return '这条素材已经不在库里了（可能在别处被删除）。';
     case 'already-base':
@@ -225,6 +226,7 @@ async function makePrimary(row: AssetMetaRecord): Promise<void> {
  */
 const cropSource = ref<Blob | null>(null);
 const cropName = ref('');
+const cropVn = ref(false);
 const cropOpen = ref(false);
 const cropLoadingId = ref('');
 
@@ -240,8 +242,13 @@ async function startCrop(row: AssetMetaRecord): Promise<void> {
       ui.toast('这条素材的字节读不出来（元数据还在，图像已丢失），没法裁剪。', 'error');
       return;
     }
+    if (await isAnimatedAsset(blob, row.mime)) {
+      ui.toast('动图裁剪后会丢失动画，已保留原素材。', 'info');
+      return;
+    }
     cropSource.value = blob;
     cropName.value = row.name;
+    cropVn.value = row.type.endsWith('vn');
     cropOpen.value = true;
   } catch {
     ui.toast('读取素材字节失败，没法裁剪；可以再试一次。', 'error');
@@ -321,6 +328,7 @@ async function removeRow(row: AssetMetaRecord): Promise<void> {
               :src="thumbFor(row.id) ?? undefined"
               muted
               playsinline
+              loop
               controls
               preload="metadata"
             />
@@ -409,6 +417,7 @@ async function removeRow(row: AssetMetaRecord): Promise<void> {
     :open="cropOpen"
     :source="cropSource"
     :name="cropName"
+    :vn="cropVn"
     @close="closeCrop"
     @announce="emit('announce', $event)"
   />
@@ -482,8 +491,7 @@ async function removeRow(row: AssetMetaRecord): Promise<void> {
  * 224 这个数不是凑的，是被 `<video controls>` 定死的下限: 原生控制条要到
  * 约 200px 宽才排得下"播放 + 进度条 + 时间"，再窄浏览器会逐级砍控件，
  * 到 48px（改版前的尺寸）时整条控制条比画面还大 —— 视频既看不见也拖不动。
- * `allowsVideo()` 允许 mp4 落在 `头像` 与 `立绘bg` 上，也就是**方形与立牌形都
- * 可能装视频**，所以两者共用的宽度必须过这条线，取 8px 网格上的 224。
+ * 头像与两种立绘都允许视频，所以两者共用的宽度必须过这条线，取 8px 网格上的 224。
  */
 .thumb {
   display: inline-flex;

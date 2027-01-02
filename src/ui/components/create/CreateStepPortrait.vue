@@ -4,6 +4,7 @@ import { usePortraitPrompts } from '../../composables/usePortraitPrompts';
 import { usePortraitApi } from '../../composables/usePortraitApi';
 import PortraitConnectionFields from '../settings/image/PortraitConnectionFields.vue';
 import { useAssetImage } from '../../composables/useAssetImage';
+import { isAnimatedAsset } from '../../lib/animated-asset';
 import { useAssetStore } from '../../stores/asset-store';
 import { useCreateStore } from '../../stores/create-store';
 import { useSettingsStore } from '../../stores/settings-store';
@@ -69,11 +70,12 @@ const main = computed(() => {
   }
 });
 const showConnection = ref(!api.configured);
-const { url: adoptedUrl, row } = useAssetImage(() => draft.value.key, '立绘');
+const { url: adoptedUrl, row, isVideo } = useAssetImage(() => draft.value.key, '立绘');
 const source = computed(
   () => (draft.value.editing && draft.value.reference) || draft.value.candidate,
 );
 const previewUrl = ref<string | null>(null);
+const previewVideo = computed(() => !source.value && isVideo.value);
 const preview = ref<HTMLElement>();
 watch(
   [source, adoptedUrl],
@@ -153,6 +155,7 @@ function generate() {
     if (state.editing) {
       image = source.value || (row.value && (await assets.assetBlob(row.value.id))) || undefined;
       if (!image) throw new Error('请先上传参考图或生成立绘。');
+      if (await isAnimatedAsset(image)) throw new Error('修图需要静态图片，请先选择一张参考图。');
     }
     if (api.useNai && !api.nai) throw new Error('请重新选择 NovelAI 连接。');
     const result = api.useNai
@@ -201,7 +204,16 @@ function adopt() {
     <div class="studio">
       <div ref="preview" class="preview">
         <div class="frame">
-          <img v-if="previewUrl" :src="previewUrl" alt="主角立绘预览" />
+          <video
+            v-if="previewUrl && previewVideo"
+            :src="previewUrl"
+            muted
+            playsinline
+            autoplay
+            loop
+            aria-label="主角立绘预览"
+          />
+          <img v-else-if="previewUrl" :src="previewUrl" alt="主角立绘预览" />
           <template v-else>
             <svg viewBox="0 0 100 120" fill="none" stroke="currentColor" aria-hidden="true">
               <path d="M50 3 93 30v60l-43 27L7 90V30Z" opacity=".35" />
@@ -283,7 +295,11 @@ function adopt() {
               <input type="file" accept="image/png,image/jpeg,image/webp" @change="upload" />
             </label>
             <small>{{
-              previewUrl ? '将把预览图发送给修图 API。' : '可用生成的立绘或本地 PNG、JPEG、WebP。'
+              previewVideo
+                ? '视频立绘需要另选静态参考图。'
+                : previewUrl
+                  ? '将把预览图发送给修图 API。'
+                  : '可用生成的立绘或本地 PNG、JPEG、WebP。'
             }}</small>
             <label class="check"
               ><input v-model="api.separateEditor" type="checkbox" />单独配置修图 API</label
@@ -380,7 +396,11 @@ function adopt() {
             <small>调用 API 可能产生费用</small>
             <AppButton
               variant="primary"
-              :disabled="!api.configured || !prompt.trim() || (draft.editing && !previewUrl)"
+              :disabled="
+                !api.configured ||
+                !prompt.trim() ||
+                (draft.editing && (!previewUrl || previewVideo))
+              "
               @click="generate"
             >
               {{ draft.editing ? '开始修图' : '生成立绘' }}
@@ -437,13 +457,13 @@ fieldset {
   background: var(--theme-card-bg);
   box-shadow: var(--paper-stack);
 }
-.frame img {
+.frame :is(img, video) {
   width: 100%;
   height: 100%;
   min-height: 0;
   object-fit: contain;
 }
-.frame:has(img) {
+.frame:has(img, video) {
   grid-template-rows: minmax(0, 1fr);
 }
 .frame svg {

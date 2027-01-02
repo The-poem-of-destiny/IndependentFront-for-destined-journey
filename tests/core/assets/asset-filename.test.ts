@@ -6,7 +6,7 @@
  * 2. 右锚定: 名字自己带下划线仍能正确切分
  * 3. 整段匹配: `立绘bg` 不被切成 `立绘` + `bg`
  * 4. 命名不变式 D16 —— `苏婉_头像_立绘.png` 必须拒
- * 5. 媒体规则 D7 —— mp4 落在 立绘 上必须拒
+ * 5. 视频和动图均可用于三种角色素材
  * 6. ★ 往返性质: parse(format(row)) === row，跑遍生成的行空间。
  *    这是整条不变式存在的唯一目的，也是本文件最重要的一个 it。
  */
@@ -21,7 +21,7 @@ import {
   DEFAULT_ASSET_TYPE,
   type ParsedAssetName,
 } from '../../../src/core/assets/asset-filename';
-import { isMediaAllowed } from '../../../src/core/assets/asset-types';
+import { ASSET_FILE_EXTENSIONS } from '../../../src/core/assets/asset-types';
 import { ASSET_TYPES, type AssetType } from '../../../src/core/types/types';
 
 // ═══════════════════════════════════════════════════════════
@@ -29,6 +29,23 @@ import { ASSET_TYPES, type AssetType } from '../../../src/core/types/types';
 // ═══════════════════════════════════════════════════════════
 
 describe('parseAssetFilename — 合法样例', () => {
+  it.each(['头像', '立绘', '立绘bg'])('%s 的 vn 后缀独立于普通变体', (base) => {
+    for (const suffix of ['vn', 'VN', '_vn', '_VN']) {
+      expect(parseAssetFilename('莉亚_' + base + suffix + '.webp')).toEqual({
+        name: '莉亚',
+        type: base + 'vn',
+        ext: 'webp',
+      });
+    }
+    expect(parseAssetFilename('莉亚_' + base + 'vn_微笑.gif')).toEqual({
+      name: '莉亚',
+      type: base + 'vn',
+      variant: '微笑',
+      ext: 'gif',
+    });
+    expect(violatesNamingInvariant('莉亚', 'vn')).toBe(true);
+  });
+
   it('苏婉.png → 名字 苏婉, 类型缺省 头像, 无变体（零仪式路径）', () => {
     expect(parseAssetFilename('苏婉.png')).toEqual({ name: '苏婉', type: '头像', ext: 'png' });
   });
@@ -62,8 +79,12 @@ describe('parseAssetFilename — 合法样例', () => {
     });
   });
 
-  it('苏婉_头像.mp4 → 合法（圆形裁切，不需要 alpha）', () => {
+  it('苏婉_头像.mp4 → 合法', () => {
     expect(parseAssetFilename('苏婉_头像.mp4')).toEqual({ name: '苏婉', type: '头像', ext: 'mp4' });
+  });
+
+  it('苏婉_立绘.mp4 → 合法', () => {
+    expect(parseAssetFilename('苏婉_立绘.mp4')).toEqual({ name: '苏婉', type: '立绘', ext: 'mp4' });
   });
 
   it('苏婉_立绘bg.mp4 → 合法（整幅铺满）', () => {
@@ -104,11 +125,6 @@ describe('parseAssetFilename — 拒收样例', () => {
   it('头像.png → null（名字会是一个裸类型 token）', () => {
     expect(parseAssetFilename('头像.png')).toBeNull();
     expect(explainAssetFilename('头像.png')).toEqual({ ok: false, reason: 'naming-invariant' });
-  });
-
-  it('苏婉_立绘.mp4 → null（立绘 是抠像，需要 alpha，mp4 没有）', () => {
-    expect(parseAssetFilename('苏婉_立绘.mp4')).toBeNull();
-    expect(explainAssetFilename('苏婉_立绘.mp4')).toEqual({ ok: false, reason: 'mp4-on-立绘' });
   });
 
   it('.png → null（剥完扩展名就空了，那不是任何人的意思）', () => {
@@ -298,14 +314,12 @@ const VARIANTS: (string | undefined)[] = [
   '立绘bg2',
 ];
 
-const EXTS = ['png', 'jpg', 'jpeg', 'jpe', 'webp', 'avif', 'gif', 'mp4'];
-
 function buildRows(): ParsedAssetName[] {
   const rows: ParsedAssetName[] = [];
   for (const name of NAMES) {
     for (const type of ASSET_TYPES) {
       for (const variant of VARIANTS) {
-        for (const ext of EXTS) {
+        for (const ext of ASSET_FILE_EXTENSIONS) {
           rows.push(variant === undefined ? { name, type, ext } : { name, type, variant, ext });
         }
       }
@@ -318,33 +332,17 @@ describe('★ 往返: parse(format(row)) === row', () => {
   const rows = buildRows();
 
   it('行空间足够大（生成没有被意外掐断）', () => {
-    expect(rows.length).toBe(NAMES.length * ASSET_TYPES.length * VARIANTS.length * EXTS.length);
+    expect(rows.length).toBe(
+      NAMES.length * ASSET_TYPES.length * VARIANTS.length * ASSET_FILE_EXTENSIONS.length,
+    );
     expect(rows.length).toBeGreaterThan(500);
   });
 
-  it('每一行 format 再 parse 都回到自己（媒体规则合法的行）', () => {
-    const legal = rows.filter((row) => isMediaAllowed(row.type, row.ext));
-    // 空集会让下面的循环变成恒真断言 —— 先钉住样本非空
-    expect(legal.length).toBeGreaterThan(500);
-
-    for (const row of legal) {
+  it('所有素材格式和类型的组合都能原样往返', () => {
+    for (const row of rows) {
       const filename = formatAssetFilename(row);
       const parsed = parseAssetFilename(filename);
       expect(parsed, `往返失败: ${JSON.stringify(row)} → ${filename}`).toEqual(row);
-    }
-  });
-
-  it('mp4 落在 立绘 上的行 format 后一定解析失败（不是往返漏洞，是媒体规则）', () => {
-    const illegal = rows.filter((row) => !isMediaAllowed(row.type, row.ext));
-    expect(illegal.length).toBeGreaterThan(0);
-    // 这批行全是 (立绘, mp4)
-    expect(illegal.every((row) => row.type === '立绘' && row.ext === 'mp4')).toBe(true);
-
-    for (const row of illegal) {
-      expect(explainAssetFilename(formatAssetFilename(row))).toEqual({
-        ok: false,
-        reason: 'mp4-on-立绘',
-      });
     }
   });
 
@@ -374,7 +372,6 @@ describe('★ 往返: 每个类型都被真正走到（防止类型维度空转�
   it('三个类型各有至少一条合法往返样本', () => {
     const seen = new Set<AssetType>();
     for (const row of buildRows()) {
-      if (!isMediaAllowed(row.type, row.ext)) continue;
       const parsed = parseAssetFilename(formatAssetFilename(row));
       if (parsed && parsed.type === row.type) seen.add(row.type);
     }

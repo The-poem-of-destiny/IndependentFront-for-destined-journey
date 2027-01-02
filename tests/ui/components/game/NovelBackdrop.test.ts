@@ -8,6 +8,7 @@ import { defineComponent, h, nextTick } from 'vue';
 import { provideFloorUI, type FloorUI } from '../../../../src/ui/lib/floor-ui';
 import type { AssetMetaRecord, CharacterState } from '@engine/types/types';
 import NovelBackdrop from '../../../../src/ui/components/game/NovelBackdrop.vue';
+import NovelCastPortrait from '../../../../src/ui/components/game/NovelCastPortrait.vue';
 import DialoguePortrait from '../../../../src/ui/components/game/DialoguePortrait.vue';
 import { useAssetStore } from '../../../../src/ui/stores/asset-store';
 import { useGameStore } from '../../../../src/ui/stores/game-store';
@@ -22,7 +23,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function asset(id: string, name: string, type: AssetMetaRecord['type'] = '立绘'): AssetMetaRecord {
+function asset(
+  id: string,
+  name: string,
+  type: AssetMetaRecord['type'] = '立绘vn',
+): AssetMetaRecord {
   return { id, name, type, ext: 'png', mime: 'image/png', bytes: 1, createdAt: 1, updatedAt: 1 };
 }
 
@@ -44,6 +49,34 @@ function setup() {
 }
 
 describe('视觉小说布景', () => {
+  it('人物栏优先同名 VN 主图，移除后恢复原卡关联的普通头像', async () => {
+    const { library, game, global } = setup();
+    const card = character('向导', {
+      definition: {
+        id: 'guide',
+        name: '向导',
+        profile: {},
+        past: [],
+        assets: [{ type: '头像', assetId: 'face' }],
+      },
+    });
+    game.characters = [card];
+    library.assets = [
+      asset('face', '别名', '头像'),
+      asset('pose', '向导'),
+      asset('vn', '向导', '头像vn'),
+    ];
+    const wrapper = mount(NovelCastPortrait, { props: { card }, global });
+    await flushPromises();
+    expect(wrapper.get('img').attributes('src')).toBe('blob:vn');
+    library.assets = library.assets.filter((row) => row.id !== 'vn');
+    await flushPromises();
+    expect(wrapper.get('img').attributes('src')).toBe('blob:pose');
+    library.assets = library.assets.filter((row) => row.id !== 'pose');
+    await flushPromises();
+    expect(wrapper.get('img').attributes('src')).toBe('blob:face');
+  });
+
   it('只有室外背景受已知时间和天气影响，切换地点不重读同一幅立绘', async () => {
     const { library, global, load, release } = setup();
     library.assets = [asset('hero', '旅人')];
@@ -219,7 +252,8 @@ describe('视觉小说布景', () => {
           assets: [
             { type: '头像', assetId: 'face' },
             { type: '立绘bg', assetId: 'frame' },
-            { type: '立绘', assetId: 'pose' },
+            { type: '立绘', assetId: 'regular' },
+            { type: '立绘vn', assetId: 'pose' },
           ],
         },
       }),
@@ -227,6 +261,7 @@ describe('视觉小说布景', () => {
     library.assets = [
       asset('face', '别名', '头像'),
       asset('frame', '别名', '立绘bg'),
+      asset('regular', '别名', '立绘'),
       asset('pose', '别名'),
       asset('fallback', '旅人'),
     ];
@@ -247,6 +282,9 @@ describe('视觉小说布景', () => {
     library.assets = [
       asset('hero', '旅人'),
       asset('face', '向导', '头像'),
+      asset('ordinary', '向导', '立绘'),
+      asset('vn-face', '向导', '头像vn'),
+      asset('vn-frame', '向导', '立绘bgvn'),
       asset('frame', '向导', '立绘bg'),
       asset('other', '路人'),
     ];

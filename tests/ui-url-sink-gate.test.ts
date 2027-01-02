@@ -193,7 +193,8 @@ const ALLOWLIST: readonly SinkEntry[] = [
   {
     file: 'src/ui/components/game/MapPoliticalTab.vue',
     snippet: ':src="playerPinImage"',
-    note: '本地 blob URL，useAssetImage 按玩家名从素材库解析，视频素材不用',
+    count: 2,
+    note: '图片和视频均由 useAssetImage 按玩家素材键解析为本地 Blob URL',
   },
   {
     file: 'src/ui/components/game/CgGalleryPanel.vue',
@@ -260,11 +261,13 @@ const ALLOWLIST: readonly SinkEntry[] = [
   {
     file: 'src/ui/components/create/CreateJourneyFrame.vue',
     snippet: ':src="portraitUrl"',
+    count: 2,
     note: 'useAssetImage 按已采用立绘的素材键读取本地 Blob 并生成 object URL',
   },
   {
     file: 'src/ui/components/create/CreateStepPortrait.vue',
     snippet: ':src="previewUrl"',
+    count: 2,
     note: '仅取本地素材库或经浏览器解码验证的候选图和参考图 Blob 的 object URL',
   },
   {

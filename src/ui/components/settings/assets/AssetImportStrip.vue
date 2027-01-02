@@ -233,7 +233,6 @@ const summaryChips = computed<{ label: string; value: number; tone: 'ok' | 'note
       { label: '跳过重复', value: s.duplicatesSkipped, tone: 'note' },
       { label: '自动编号', value: s.renumbered, tone: 'note' },
       { label: '命名冲突', value: s.namingConflicts, tone: 'warn' },
-      { label: '立绘不支持 mp4', value: s.mediaRuleSkipped, tone: 'warn' },
       { label: '忽略无关文件', value: s.ignored, tone: 'note' },
       { label: '写入失败', value: s.failed, tone: 'warn' },
     ];
@@ -297,9 +296,11 @@ const persistText = computed(() => {
 <template>
   <h4 class="band-title">导入与导出</h4>
   <p class="band-note text-muted text-sm">
-    一个压缩包同时收素材与音频：图片/视频按
-    <code class="conv-code">名字_类型_变体.png</code> 归档（如
-    <code class="conv-code">苏婉_头像.png</code>，类型可省略、默认「头像」），音频直接进曲库。
+    头像、立绘和立绘bg 支持静态图、GIF、动态 WebP、APNG 和 MP4。按
+    <code class="conv-code">名字_类型_变体</code> 命名，如
+    <code class="conv-code">莉亚_立绘.mp4</code>，省略类型默认归入头像。音频直接进曲库。
+    视觉小说专用素材在类型后加 vn，如 <code class="conv-code">莉亚_立绘vn.webp</code>、
+    <code class="conv-code">莉亚_头像vn.gif</code>。舞台请用透明立绘，初见沿用普通画像。
   </p>
 
   <!-- ═══ 选包 / 导出 ═══ -->

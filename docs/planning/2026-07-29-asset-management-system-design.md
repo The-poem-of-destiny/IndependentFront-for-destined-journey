@@ -1,5 +1,7 @@
 # Asset Management System — Design v1.0 (post-grill)
 
+> 现行规则见[角色素材](../reference/character-system.md)。下文 D7 和 D23 关于视频落点的历史约束已更新。三类角色素材均可用视频，玩家直接更换动态画像时写入立绘槽，WebM 仍归音频。
+
 **Date:** 2026-07-29
 **Status:** ✅ **Implemented and shipped** — the system is live (asset library, zip import, render sites, large
 portrait, crop editor). §0–§14 are the design as decided; **§15 is the implementation-and-review log** and, where the

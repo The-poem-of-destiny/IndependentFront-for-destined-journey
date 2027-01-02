@@ -5,9 +5,8 @@
  * 1. categoryForType 派生（v1 恒 character）
  * 2. isAssetTypeToken **整段相等**，绝不子串 —— `立绘bg` 含 `立绘` 是本文件
  *    最要紧的那条断言
- * 3. 扩展名路由表: 图片七种 / 视频只有 mp4 / 无 svg / 无 webm（webm 归音频）
- * 4. 媒体规则 (D7): 立绘 拒 mp4，头像 与 立绘bg 收
- * 5. 取景夹逼 clampAssetFraming: NaN / 越界 / 缺字段 / 非数字 一律收成可渲染值
+ * 3. 扩展名路由表: 图片 / 视频 / 无 svg / 无 webm（webm 归音频）
+ * 4. 取景夹逼 clampAssetFraming: NaN / 越界 / 缺字段 / 非数字 一律收成可渲染值
  */
 
 import { describe, it, expect } from 'vitest';
@@ -22,8 +21,6 @@ import {
   isImageExtension,
   isVideoExtension,
   mimeForAssetExtension,
-  allowsVideo,
-  isMediaAllowed,
   clampAssetFraming,
   isDefaultAssetFraming,
   ASSET_FRAMING_MIN_SCALE,
@@ -33,13 +30,13 @@ import { AUDIO_MIME_BY_EXTENSION } from '../../../src/core/audio/audio-names';
 import { ASSET_TYPES, DEFAULT_ASSET_FRAMING } from '../../../src/core/types/types';
 
 describe('ASSET_TYPES', () => {
-  it('v1 恰好三个类型', () => {
-    expect(ASSET_TYPES).toEqual(['头像', '立绘', '立绘bg']);
+  it('三种角色素材各有独立的视觉小说专用类型', () => {
+    expect(ASSET_TYPES).toEqual(['头像', '立绘', '立绘bg', '头像vn', '立绘vn', '立绘bgvn']);
   });
 });
 
 describe('categoryForType', () => {
-  it('三个类型都是 character（v1 只有角色美术）', () => {
+  it('所有类型都是角色美术', () => {
     for (const type of ASSET_TYPES) {
       expect(categoryForType(type)).toBe('character');
     }
@@ -75,7 +72,7 @@ describe('isAssetTypeToken', () => {
 });
 
 describe('ASSET_MIME_BY_EXTENSION', () => {
-  it('图片七种，MIME 对得上', () => {
+  it('静态图片和动图的 MIME 对得上', () => {
     expect(ASSET_MIME_BY_EXTENSION.png).toBe('image/png');
     expect(ASSET_MIME_BY_EXTENSION.jpg).toBe('image/jpeg');
     expect(ASSET_MIME_BY_EXTENSION.jpeg).toBe('image/jpeg');
@@ -83,12 +80,14 @@ describe('ASSET_MIME_BY_EXTENSION', () => {
     expect(ASSET_MIME_BY_EXTENSION.webp).toBe('image/webp');
     expect(ASSET_MIME_BY_EXTENSION.avif).toBe('image/avif');
     expect(ASSET_MIME_BY_EXTENSION.gif).toBe('image/gif');
-    expect(ASSET_IMAGE_EXTENSIONS).toHaveLength(7);
+    expect(ASSET_MIME_BY_EXTENSION.apng).toBe('image/apng');
+    expect(ASSET_IMAGE_EXTENSIONS).toHaveLength(8);
   });
 
-  it('视频只有 mp4', () => {
-    expect(ASSET_VIDEO_EXTENSIONS).toEqual(['mp4']);
+  it('MP4、M4V 共用视频 MIME', () => {
+    expect(ASSET_VIDEO_EXTENSIONS).toEqual(['mp4', 'm4v']);
     expect(ASSET_MIME_BY_EXTENSION.mp4).toBe('video/mp4');
+    expect(ASSET_MIME_BY_EXTENSION.m4v).toBe('video/mp4');
   });
 
   it('不含 svg（能带脚本的文档格式，§2.4 排除）', () => {
@@ -124,11 +123,14 @@ describe('扩展名分类与查表', () => {
     expect(mimeForAssetExtension('.MP4')).toBe('video/mp4');
   });
 
-  it('图片 / 视频互斥', () => {
-    expect(isImageExtension('png')).toBe(true);
-    expect(isVideoExtension('png')).toBe(false);
-    expect(isVideoExtension('mp4')).toBe(true);
-    expect(isImageExtension('mp4')).toBe(false);
+  it.each(['png', 'GIF', '.WebP', '.APNG'])('%s 按图片渲染', (ext) => {
+    expect(isImageExtension(ext)).toBe(true);
+    expect(isVideoExtension(ext)).toBe(false);
+  });
+
+  it.each(['mp4', '.M4V'])('%s 按视频播放', (ext) => {
+    expect(isVideoExtension(ext)).toBe(true);
+    expect(isImageExtension(ext)).toBe(false);
   });
 
   it('不认识的扩展名给 undefined，不给兜底 MIME', () => {
@@ -136,42 +138,6 @@ describe('扩展名分类与查表', () => {
     expect(mimeForAssetExtension('')).toBeUndefined();
     expect(isAssetExtension('txt')).toBe(false);
     expect(isAssetExtension('')).toBe(false);
-  });
-});
-
-describe('allowsVideo (D7)', () => {
-  it('头像 允许 —— 圆形裁切，什么都不合成，不需要 alpha', () => {
-    expect(allowsVideo('头像')).toBe(true);
-  });
-
-  it('立绘bg 允许 —— 整幅铺满', () => {
-    expect(allowsVideo('立绘bg')).toBe(true);
-  });
-
-  it('立绘 拒绝 —— 抠像立牌需要合成 alpha，mp4 没有', () => {
-    expect(allowsVideo('立绘')).toBe(false);
-  });
-});
-
-describe('isMediaAllowed', () => {
-  it('图片对三个类型都合法', () => {
-    for (const type of ASSET_TYPES) {
-      expect(isMediaAllowed(type, 'png')).toBe(true);
-      expect(isMediaAllowed(type, 'webp')).toBe(true);
-    }
-  });
-
-  it('mp4 只在 头像 / 立绘bg 上合法', () => {
-    expect(isMediaAllowed('头像', 'mp4')).toBe(true);
-    expect(isMediaAllowed('立绘bg', 'mp4')).toBe(true);
-    expect(isMediaAllowed('立绘', 'mp4')).toBe(false);
-  });
-
-  it('未知扩展名一律不合法，与类型无关', () => {
-    for (const type of ASSET_TYPES) {
-      expect(isMediaAllowed(type, 'svg')).toBe(false);
-      expect(isMediaAllowed(type, 'webm')).toBe(false);
-    }
   });
 });
 

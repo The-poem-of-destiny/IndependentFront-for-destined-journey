@@ -339,14 +339,11 @@ const playerName = computed(() => {
  * （头像 → 立绘 → 立绘bg）：传裸类型会让回退链失效，只有立绘的角色在头像位显示首字母 ——
  * 那正是 `useAssetImage` 文件头点名的那个洞。
  */
-const { url: playerAvatarUrl, isVideo: playerAvatarIsVideo } = useAssetImage(
+const { url: playerPinImage, isVideo: playerAvatarIsVideo } = useAssetImage(
   () => savePortraitKey(floor, game) ?? playerName.value,
 );
-/** 没有素材时的兜底：名字首字（AvatarPanel 的口径）。视频素材也走这条 —— 一枚针不放视频 */
+/** 没有素材时回退到名字首字。 */
 const playerInitial = computed(() => playerName.value.slice(0, 1));
-const playerPinImage = computed(() =>
-  playerAvatarUrl.value !== null && !playerAvatarIsVideo.value ? playerAvatarUrl.value : null,
-);
 
 // ═══ 路线折线 ═══
 
@@ -1427,7 +1424,17 @@ onBeforeUnmount(() => {
             :title="`当前位置：${playerTileView?.name ?? ''}`"
           >
             <div class="pol-pin-disc">
-              <img v-if="playerPinImage" class="pol-pin-face" :src="playerPinImage" alt="" />
+              <video
+                v-if="playerPinImage && playerAvatarIsVideo"
+                class="pol-pin-face"
+                :src="playerPinImage"
+                muted
+                playsinline
+                autoplay
+                loop
+                aria-hidden="true"
+              />
+              <img v-else-if="playerPinImage" class="pol-pin-face" :src="playerPinImage" alt="" />
               <span v-else class="pol-pin-initial">{{ playerInitial }}</span>
             </div>
             <span class="pol-pin-tail" />

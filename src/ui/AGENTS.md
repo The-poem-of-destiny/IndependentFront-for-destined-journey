@@ -15,6 +15,7 @@
 ## Story v2 / 内容路由速览
 
 - 楼层角色初见以 `<char_info>` 为准。`useTurnEntrances` 在当前会话去重，`TurnEntranceStage.vue` 复用原角色卡。互动式推进在新节揭晓时播放，结束后接入 `ScenePanel.vue` 左侧列表。视觉小说由 `useNovelCast` 合并已读快照与名册，`NovelCast.vue` 切换在场和不在场人物。普通模式保留正文卡，回看和读档不自动重播。详见[回合回放](../../docs/reference/turn-replay.md)。
+- 视觉小说舞台只取 `立绘vn`，缺图留空。人物栏优先取 VN 组，初见与查看器主画像沿用 `立绘bg → 立绘`。两组主图独立，见[角色素材命名](../../docs/reference/character-system.md)。
 - 楼层的[阅读模式](../../docs/reference/original-ui-on-floors.md#阅读模式)由 `settings.readingMode` 选择，默认 `scroll`。原版和 `NovelReader.vue` 共用 `ChatFlow.vue` 的 `useStagedPlayback`、行动输入及菜单。楼层的互动式推进由当前预设决定，勿按下方早期记录恢复全局 `stagedNarrative` 开关。`lib/narrative-parts.ts` 供两种模式解析同一正文，`useNovelReading` 只对已放出的内容分页。
 - 视觉小说由 `lib/turn-chat.ts` 提取独立的 `<bg/>`，`lib/novel-pages.ts` 在原有正则匹配后按已读位置挂接场景。`lib/novel-landscapes.ts` 只索引当前内容包的编号、标签、取景和调光，开发时可读本机索引。`lib/novel-scenery.ts` 通过 `resolveBackgroundTag` 解析三位编号与旧中文标签。计划不提前切图。`lib/novel-route.ts` 用已读旁白与地点快照处理漏标。`NovelBackdrop.vue` 只解码当前布景，换包与锁定清空过渡。选景不更新变量，模型文本不能指定素材地址。
 
@@ -162,7 +163,7 @@ src/ui/                              ← Vue 3 + Pinia + Vite 前端（单 URL �
 │   │                                   `options.variant` 指定表情/差分（与 name/type 同属"要解析什么"，
 │   │                                   故收 getter）—— 位置参数已被注入缝占了，在 options 包**后面**
 │   │                                   再挂位置参数是读者陷阱
-│   ├── usePlayerPortrait.ts         ← [Q-25] 玩家画像位：立牌链渲染 + 定点导入 + 裁剪台开关
+│   ├── usePlayerPortrait.ts         ← [Q-25] 玩家画像位：立牌链渲染 + 定点导入。lib/animated-asset.ts 识别视频与动图，原样导入立绘并跳过静态裁剪。
 │   │                                   （文案一律出自 game/portrait-messages.ts，本层只决定"做什么"）
 │   ├── useSceneImageUrls.ts         ← [图像 v1] 插画字节 → object URL（正文与 CG 图鉴共用一份缓存）
 │   │                                   🔴 一律走 lib/asset-url.ts 的引用计数 LRU，**不写第二个**。

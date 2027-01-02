@@ -21,7 +21,7 @@
  *
  * | 链 | 顺序 | 谁用 |
  * |---|---|---|
- * | {@link ASSET_TYPE_FALLBACK_CHAIN} | 立绘 → 立绘bg → 头像 | **立牌位**: 竖幅/整幅（ScenePanel 的 4:5 在场角色位、日后的 VN 舞台） |
+ * | {@link ASSET_TYPE_FALLBACK_CHAIN} | 立绘 → 立绘bg → 头像 | **立牌位**: 竖幅/整幅（ScenePanel 的 4:5 在场角色位） |
  * | {@link ASSET_TYPE_AVATAR_CHAIN}   | 头像 → 立绘 → 立绘bg | **脸位**: 圆形与 1:1 方框（StatusOverview / CharacterListPanel / 捏人页确认步） |
  *
  * 优先级必须**相反**而不是共用一条: 一张全身立牌裁进 2.5rem 圆里显示的是躯干
@@ -57,6 +57,14 @@ export const ASSET_TYPE_FALLBACK_CHAIN: readonly AssetType[] = ['立绘', '立�
  * 构图不对总好过留一个首字母的洞。
  */
 export const ASSET_TYPE_AVATAR_CHAIN: readonly AssetType[] = ['头像', '立绘', '立绘bg'];
+
+/** 人物栏有独立头像框。没有 VN 美术时仍能用原来的头像识别角色。 */
+export const VN_AVATAR_CHAIN: readonly AssetType[] = [
+  '头像vn',
+  '立绘vn',
+  '立绘bgvn',
+  ...ASSET_TYPE_AVATAR_CHAIN,
+];
 
 /** 从一个位里取: 请求的变体在就给它，否则给 base；两者都没有则 undefined */
 function pickFromSlot(slot: AssetTypeSlot, variant?: string): string | undefined {

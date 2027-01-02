@@ -78,10 +78,11 @@ import {
   ASSET_MIME_BY_EXTENSION,
   clampAssetFraming,
   isDefaultAssetFraming,
-  isMediaAllowed,
+  isAssetExtension,
   mimeForAssetExtension,
 } from '@engine/assets/asset-types';
 import { hashMediaBlob } from '../lib/media-hash';
+import { isAnimatedAsset } from '../lib/animated-asset';
 import {
   cropImageBlob,
   resolveOutputMime,
@@ -198,8 +199,6 @@ export interface AssetImportSummary {
   /** 自动改号的条数（素材改号 + 音频改名之和，同计划器口径） */
   renumbered: number;
   namingConflicts: number;
-  /** 立绘上的 mp4（D7 媒体规则） */
-  mediaRuleSkipped: number;
   /** 两张路由表都不认的 + `__MACOSX`/dotfile + 解压前就被筛掉的，合计 */
   ignored: number;
   /** 计划里有、但写库没成功的条数 */
@@ -247,7 +246,7 @@ export type AssetMutationOutcome =
   | 'not-found'
   /** name / variant 里含类型 token（D16）—— 拒收，不修补 */
   | 'naming-invariant'
-  /** 立绘 + mp4（D7） */
+  /** 动图和视频不能经静态画布裁剪，须以原始字节导入。 */
   | 'media-rule'
   /**
    * 名字/变体进不了 zip 条目名（D19）: 含 `/` `\` 会在导出包里变成路径、
@@ -310,6 +309,7 @@ export type PortraitCropSpec = CropRect | 'whole' | 'skip';
 export interface PortraitCropPlan {
   portrait: PortraitCropSpec;
   avatar: PortraitCropSpec;
+  vn?: boolean;
 }
 
 /**
@@ -386,7 +386,7 @@ function makeBlob(bytes: Uint8Array, mime: string): Blob | null {
  * 两张表都从**同一份正向路由表**推出来，不手写第二份（手写的那份就是漂移的来路）。
  */
 const ASSET_EXTENSION_BY_MIME: Readonly<Record<string, string>> = (() => {
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   for (const [ext, mime] of Object.entries(ASSET_MIME_BY_EXTENSION)) {
     if (!Object.prototype.hasOwnProperty.call(out, mime)) out[mime] = ext;
   }
@@ -943,7 +943,7 @@ export const useAssetStore = defineStore('asset', () => {
    * 名字以 `.` 开头还会被判成 dotfile 噪音，表现成莫名其妙的 `'failed'`。
    * 复用分配器是对的，用文件名当载体是错的 —— 现在只复用后者的槽位计算。
    *
-   * 合法性三关由这里自己把: D16 命名不变式 / D19 zip 条目名可承载性 / D7 媒体规则。
+   * 合法性三关由这里自己把: D16 命名不变式 / D19 zip 条目名可承载性 / 素材扩展名。
    * 之前它们是从 `planImport` 的拒收理由里白拿的，现在换成显式判断 —— 反而更清楚
    * 谁在管什么。
    */
@@ -976,7 +976,7 @@ export const useAssetStore = defineStore('asset', () => {
    *   导入侧拍平 basename 在先，本来就造不出这两种名字。
    *   ⚠️ **空白照原样留着**: 前后空格在 zip 条目名里是可表示的，D2 要求名字保持原始，
    *   trim 掉等于替用户改名。
-   * - **D7 媒体规则**: mp4 只能落在不需要 alpha 的类型上。
+   * - **素材扩展名**: 所有角色素材均可使用图片或视频。
    *
    * 归属说明: 前两条判据都住在 `@engine/assets/asset-filename`（引擎层，全部入口共用）。
    * D19 那条曾在本文件里另存一份私有实现，远程素材 v1 的波 1 把它提到引擎层之后
@@ -984,15 +984,14 @@ export const useAssetStore = defineStore('asset', () => {
    */
   function checkNameGates(target: {
     name: string;
-    type: AssetType;
     variant?: string;
     ext: string;
   }): AssetMutationOutcome | null {
-    const { name, type, variant, ext } = target;
+    const { name, variant, ext } = target;
     if (name === '') return 'naming-invariant';
     if (violatesNamingInvariant(name, variant)) return 'naming-invariant';
     if (violatesZipEntryName(name, variant)) return 'unrepresentable-name';
-    if (!isMediaAllowed(type, ext)) return 'media-rule';
+    if (!isAssetExtension(ext)) return 'failed';
     return null;
   }
 
@@ -1014,7 +1013,6 @@ export const useAssetStore = defineStore('asset', () => {
       duplicatesSkipped: 0,
       renumbered: 0,
       namingConflicts: 0,
-      mediaRuleSkipped: 0,
       ignored: 0,
       failed: 0,
       warnings: [],
@@ -1024,11 +1022,9 @@ export const useAssetStore = defineStore('asset', () => {
 
   /** 计划的定量部分 → 摘要（写库结果由调用侧补） */
   function summarizePlan(plan: ImportPlan, preFilteredNoise: number): AssetImportSummary {
-    let mediaRuleSkipped = 0;
     let unknownExtension = 0;
     for (const skip of plan.skips) {
-      if (skip.reason === 'mp4-on-立绘') mediaRuleSkipped += 1;
-      else if (skip.reason === 'unknown-extension') unknownExtension += 1;
+      if (skip.reason === 'unknown-extension') unknownExtension += 1;
     }
     return {
       read: true,
@@ -1040,7 +1036,6 @@ export const useAssetStore = defineStore('asset', () => {
       duplicatesSkipped: plan.summary.duplicatesSkipped,
       renumbered: plan.summary.renumbered,
       namingConflicts: plan.summary.namingConflicts,
-      mediaRuleSkipped,
       // 解压前就被筛掉的条目（PSD / readme / __MACOSX）计划器根本没见过，
       // 得把 asset-zip 报回来的那份并进来，否则摘要会漏说"忽略了什么"
       ignored: plan.summary.noise + unknownExtension + preFilteredNoise,
@@ -1097,7 +1092,6 @@ export const useAssetStore = defineStore('asset', () => {
     if (s.duplicatesSkipped > 0) parts.push(`跳过 ${s.duplicatesSkipped} 重复`);
     if (s.renumbered > 0) parts.push(`编号 ${s.renumbered}`);
     if (s.namingConflicts > 0) parts.push(`命名冲突 ${s.namingConflicts}`);
-    if (s.mediaRuleSkipped > 0) parts.push(`立绘不支持 mp4 ${s.mediaRuleSkipped}`);
     if (s.ignored > 0) parts.push(`忽略无关文件 ${s.ignored}`);
     if (s.failed > 0) parts.push(`失败 ${s.failed}`);
     let msg = parts.join(' · ');
@@ -1203,7 +1197,6 @@ export const useAssetStore = defineStore('asset', () => {
       out.duplicatesSkipped += p.duplicatesSkipped;
       out.renumbered += p.renumbered;
       out.namingConflicts += p.namingConflicts;
-      out.mediaRuleSkipped += p.mediaRuleSkipped;
       out.ignored += p.ignored;
       out.failed += p.failed;
       for (const w of p.warnings) if (!warnings.includes(w)) warnings.push(w);
@@ -1629,7 +1622,7 @@ export const useAssetStore = defineStore('asset', () => {
    *
    * 其余规矩一条不减，且全部**复用**既有实现、不另起一套:
    * 互斥闸（{@link rejectIfBusy} / {@link beginImport}）· 三道闸门
-   * （{@link checkNameGates}: D16 命名不变式 / D19 zip 条目名可承载性 / D7 媒体规则）·
+   * （{@link checkNameGates}: D16 命名不变式 / D19 zip 条目名可承载性 / 素材扩展名）·
    * 哈希去重（作用域仍是 `(name, type)`，D12）· 撞位编号（{@link allocateSlot}，
    * §5.3，**永不覆盖**）。
    *
@@ -1667,7 +1660,7 @@ export const useAssetStore = defineStore('asset', () => {
     try {
       // 三道闸门先过: 名字不合法时**连字节都不必读**（`writeIntoSlot` 里还会再判
       // 一次，那是权威的一道；这一次纯粹是为了省下读整个文件的开销）
-      const gate = checkNameGates({ name, type, ext });
+      const gate = checkNameGates({ name, ext });
       if (gate !== null) return { outcome: gate };
 
       // 单文件有诚实的固定分母，直接进写库段（解压段那套"没有分母"不适用）
@@ -1697,7 +1690,7 @@ export const useAssetStore = defineStore('asset', () => {
    *
    * 单独抽出来不是为了少写几行，而是为了让"定点导入"这件事**只有一套闸门**。
    * `importForCharacter` 与 `importPortraitPair` 走的是同一段代码，于是
-   * D16/D19/D7 三关、`(name, type)` 作用域的哈希去重（D12）、**永不覆盖**的撞位
+   * 命名和格式检查、`(name, type)` 作用域的哈希去重（D12）、**永不覆盖**的撞位
    * 编号（D11 / §5.3）、以及末尾那次 `setPrimary`，两条路径逐字一致 ——
    * 而不是"看起来一样"的两份实现（那正是 §5.3 反复点名的漂移来路）。
    *
@@ -1715,7 +1708,7 @@ export const useAssetStore = defineStore('asset', () => {
     mime: string,
   ): Promise<{ outcome: AssetMutationOutcome; id?: string }> {
     // 权威的一道闸门（调用方可能已经先判过一次省开销，判两次无害）
-    const gate = checkNameGates({ name, type, ext });
+    const gate = checkNameGates({ name, ext });
     if (gate !== null) return { outcome: gate };
 
     await refreshAssets();
@@ -1794,7 +1787,7 @@ export const useAssetStore = defineStore('asset', () => {
    *
    * 闸门与 {@link importForCharacter} **逐条相同**，因为走的就是同一个
    * {@link writeIntoSlot}: 互斥闸 · D16 命名不变式 · D19 zip 条目名可承载性 ·
-   * D7 媒体规则 · 名字不 trim（D2）· 永不覆盖（撞位进变体槽，D11）· 哈希去重（D12）·
+   * 素材扩展名 · 名字不 trim（D2）· 永不覆盖（撞位进变体槽，D11）· 哈希去重（D12）·
    * 末尾 `setPrimary`（新图就是显示出来的那张）。
    *
    * 🔴 **部分成功如实报**（与本 store 每一条批量路径同一条纪律）: 立绘写成功、
@@ -1802,7 +1795,7 @@ export const useAssetStore = defineStore('asset', () => {
    * 绝不回滚已经落地的那一半（回滚等于把用户已经拿到的东西再拿走），
    * 也绝不因为"至少成一个"就报成功。
    *
-   * @param source 源图字节。视频一律拒（D7 + 画布取不到"哪一帧"）
+   * @param source 源图字节。动图和视频只能原样导入，不经画布。
    * @param name 角色名，严格 `===`，**不 trim**（D2）
    * @param crops 两个类型各自的取材方式（框的单位是源图像素）
    * @param options `maxEdge` 覆盖按类型的默认长边上限（测试与特殊调用点用，
@@ -1823,24 +1816,10 @@ export const useAssetStore = defineStore('asset', () => {
     // 就没法给行填一个诚实的 ext/mime —— 那不该靠猜，直接算失败。
     const sourceMime = resolveSourceMime(source);
     if (sourceMime === undefined) return { outcome: 'failed' };
-    // 视频到不了裁剪台（画布只有某一帧），而且 D7 本来就不让它落在 立绘 上
-    if (sourceMime.startsWith('video/')) return { outcome: 'media-rule' };
-
-    // 裁出来**打算**是什么类型 —— 开裁之前就要有个值，因为闸门要拿 ext 判，
-    // 而"名字不合法"不该等到字节都烘好了才发现。
-    //
-    // ⚠️ 这**只是预测**，不是记账依据: 画布可以不照我们点的类型编（webp 编码
-    // 并非哪儿都有）。真正写进行里的 mime/ext 一律取自产出的 blob
-    // （见下面的 {@link producedAssetType}）。
-    let cropMime: string;
-    try {
-      cropMime = resolveOutputMime(sourceMime);
-    } catch {
-      return { outcome: 'media-rule' };
-    }
     const wholeExt = ASSET_EXTENSION_BY_MIME[sourceMime];
-    const cropExt = ASSET_EXTENSION_BY_MIME[cropMime];
-    if (wholeExt === undefined || cropExt === undefined) return { outcome: 'failed' };
+    if (wholeExt === undefined) return { outcome: 'failed' };
+    const gate = checkNameGates({ name, ext: wholeExt });
+    if (gate !== null) return { outcome: gate };
 
     /**
      * 立绘在前 —— 部分成功的语义要有确定的先后，否则"哪一半落了"取决于时序。
@@ -1850,36 +1829,29 @@ export const useAssetStore = defineStore('asset', () => {
     const plan: { type: AssetType; rect?: CropRect; maxEdge: number }[] = [];
     if (crops.portrait !== 'skip') {
       plan.push({
-        type: '立绘',
+        type: crops.vn ? '立绘vn' : '立绘',
         ...(crops.portrait === 'whole' ? {} : { rect: crops.portrait }),
         maxEdge: options.maxEdge ?? PORTRAIT_CROP_MAX_EDGE,
       });
     }
     if (crops.avatar !== 'skip') {
       plan.push({
-        type: '头像',
+        type: crops.vn ? '头像vn' : '头像',
         ...(crops.avatar === 'whole' ? {} : { rect: crops.avatar }),
         maxEdge: options.maxEdge ?? AVATAR_CROP_MAX_EDGE,
       });
     }
 
-    // 一个字节都还没烘之前，要写的类型闸门全过一遍: 名字不合法时不该先切出一张图
-    // 再发现存不进去。
-    //
-    // 🔴 这一道拿的是**预测**的 ext，所以它只是"省开销的一道"，不是权威的一道:
-    // 预测与产出不符时，`writeIntoSlot` 会拿**真实** ext 再判一次，那次才算数。
-    // 反过来的方向（预测过得了、真实过不了）也由那一次接住，混不进库里。
-    for (const step of plan) {
-      const gate = checkNameGates({
-        name,
-        type: step.type,
-        ext: step.rect === undefined ? wholeExt : cropExt,
-      });
-      if (gate !== null) return { outcome: gate };
-    }
-
     const { end } = beginImport();
     try {
+      // 必须在整图那一份落库前检查，避免用户要求一源两图时只悄悄保留首帧。
+      if (plan.some((step) => step.rect !== undefined)) {
+        try {
+          if (await isAnimatedAsset(source, sourceMime)) return { outcome: 'media-rule' };
+        } catch {
+          return { outcome: 'failed' };
+        }
+      }
       progressDone.value = 0;
       progressTotal.value = plan.length;
       progressPhase.value = 'write';
@@ -1898,7 +1870,7 @@ export const useAssetStore = defineStore('asset', () => {
                 // 我们已经问准了的 `sourceMime` —— 这一半本来就没有"预测"可言
                 await sameBytesAs(source, sourceMime)
               : await cropImageBlob(source, rect, {
-                  mime: cropMime,
+                  mime: resolveOutputMime(sourceMime),
                   // 按类型各一档的上限（调用方可用 options.maxEdge 整体覆盖）
                   maxEdge: step.maxEdge,
                   ...(options.decode !== undefined ? { decode: options.decode } : {}),
@@ -1929,7 +1901,7 @@ export const useAssetStore = defineStore('asset', () => {
         const res = await writeIntoSlot(blob, name, step.type, ext, mime);
         if (res.id !== undefined) {
           progressDone.value += 1;
-          if (step.type === '立绘') out.portraitId = res.id;
+          if (step.type === '立绘' || step.type === '立绘vn') out.portraitId = res.id;
           else out.avatarId = res.id;
         }
         if (res.outcome !== 'ok') firstProblem = firstProblem ?? res.outcome;
@@ -2244,7 +2216,7 @@ export const useAssetStore = defineStore('asset', () => {
     // 空串变体 = 清空变体（与"无变体"是同一行，见 asset-filename 的空尾巴处理）
     const variant = rawVariant === '' ? undefined : rawVariant;
 
-    // 三关（D16 / D19 / D7）在 allocateSlot 里统一判 —— 一份规则，导入与改名共用
+    // 命名与格式在 allocateSlot 里统一判，导入与改名共用。
     const alloc = allocateSlot({ name, type, variant, ext: row.ext }, [id]);
     if (!alloc.ok) return { outcome: alloc.reason ?? 'failed' };
 

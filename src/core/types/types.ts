@@ -5019,15 +5019,14 @@ export interface AudioPlaybackState {
 // ═══════════════════════════════════════════════════════════
 
 /**
- * 素材类型（D4）。三者都可导入，v1 **一个都不渲染** —— v1 只交付管理系统，
- * 类型先立好，今天打包的素材包才能活到 v2。
+ * 视觉小说专用素材有独立的类型、主图和变体，不参与普通画像和初见的回退。
  *
  * 为什么住在 types.ts 而不是 field-enums.ts: field-enums.ts 只收 **AI 提名**
  * 的游戏数据枚举（每个都配一个 normalize*()，铁律5 治的是模型输出漂移）。
  * AssetType 由用户在 UI 控件里选，模型永不提名它 —— 与 AudioSourceKind /
  * AudioTrackKind 同级，照音频先例走。
  */
-export type AssetType = '头像' | '立绘' | '立绘bg';
+export type AssetType = (typeof ASSET_TYPES)[number];
 
 /**
  * 素材大类。v1 只有 'character' —— 头像/立绘/立绘bg 都是角色美术。
@@ -5042,7 +5041,7 @@ export type AssetCategory = 'character';
  * AssetType 的运行时清单 —— 文件名解析要拿它做**整段相等**比对
  * （见 asset-types.ts 的 isAssetTypeToken）。顺序即 UI 展示顺序。
  */
-export const ASSET_TYPES: readonly AssetType[] = ['头像', '立绘', '立绘bg'];
+export const ASSET_TYPES = ['头像', '立绘', '立绘bg', '头像vn', '立绘vn', '立绘bgvn'] as const;
 
 /**
  * 一张素材在它的显示框里怎么摆 —— 焦点 + 缩放，**不改字节**。
