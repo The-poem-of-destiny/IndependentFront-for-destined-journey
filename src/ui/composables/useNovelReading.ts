@@ -54,6 +54,11 @@ export function useNovelReading(options: Options) {
     return 0;
   });
   const page = computed(() => pages.value[index.value]);
+  // 按原文行记录本楼已读范围，回翻和重新分页都不收回已见人物。
+  const through = ref(0);
+  const readLines = computed(() =>
+    lines.value.slice(0, Math.max(through.value, page.value?.line ?? 0) + 1),
+  );
   const atEdge = computed(() => index.value + 1 >= count.value);
   const canAdvance = computed(() => !atEdge.value || !!source.value?.view?.canAdvance);
   const waiting = computed(() => atEdge.value && !!source.value?.view?.waiting);
@@ -65,7 +70,7 @@ export function useNovelReading(options: Options) {
 
   let last: NovelSource | undefined;
   const followEnd = ref(false);
-  let beforeDraft: { id: string; position: typeof position.value } | undefined;
+  let beforeDraft: { id: string; position: typeof position.value; through: number } | undefined;
   watch(
     source,
     (next) => {
@@ -75,11 +80,12 @@ export function useNovelReading(options: Options) {
       const sameSave = prev && prev.saveId === next.saveId;
       if (!sameSave) beforeDraft = undefined;
       if (sameSave && !prev.draft && next.draft) {
-        beforeDraft = { id: prev.id, position: position.value };
+        beforeDraft = { id: prev.id, position: position.value, through: through.value };
       }
       if (sameSave && prev.draft && !next.draft && beforeDraft?.id === next.id) {
         // 取消、失败都留在原楼。旧楼也可能曾有流式内容，不能误认作本轮定稿。
         position.value = beforeDraft.position;
+        through.value = beforeDraft.through;
         beforeDraft = undefined;
         followEnd.value = false;
         return;
@@ -88,7 +94,10 @@ export function useNovelReading(options: Options) {
       if (!next.draft) beforeDraft = undefined;
       const changed = !sameSave || (prev.id !== next.id && !handedOff);
       const sections = next.view?.revealedCount ?? 0;
-      if (changed) followEnd.value = false;
+      if (changed) {
+        followEnd.value = false;
+        through.value = 0;
+      }
       if (followEnd.value && !changed) {
         go(count.value - 1);
       } else if (changed || (sections && sections > (prev?.view?.revealedCount ?? 0))) {
@@ -99,8 +108,8 @@ export function useNovelReading(options: Options) {
         // 流式预览用纯文本，定稿规则可能把多段合成一张卡。定位到第一处发生变化的
         // 已读段落，避免按旧段号越过新出现的美化卡。
         const preview = novelLines(prev, undefined, () => false);
-        const through = Math.min(position.value.line, preview.length - 1);
-        for (let i = 0; i <= through; i++) {
+        const lastPreview = Math.min(position.value.line, preview.length - 1);
+        for (let i = 0; i <= lastPreview; i++) {
           const line = lines.value[i];
           if (
             !line ||
@@ -109,15 +118,24 @@ export function useNovelReading(options: Options) {
             line.speaker !== preview[i].speaker
           ) {
             position.value = { line: i, offset: 0 };
+            through.value = i;
             break;
           }
         }
       } else if (prev && !handedOff && !next.draft && prev.content !== next.content) {
+        through.value = 0;
         go(0);
       }
       if (!next.draft) followEnd.value = false;
     },
     { immediate: true },
+  );
+  watch(
+    page,
+    (current) => {
+      if (current) through.value = Math.max(through.value, current.line);
+    },
+    { flush: 'post' },
   );
 
   function next() {
@@ -146,6 +164,7 @@ export function useNovelReading(options: Options) {
   return proxyRefs({
     source,
     page,
+    readLines,
     index,
     count,
     canAdvance,

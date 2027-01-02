@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, getCurrentInstance, inject, onMounted, ref, shallowRef, watch } from 'vue';
 import { useDialoguePortrait } from '../../lib/dialogue-portrait';
+import { useFloorUI } from '../../lib/floor-ui';
+import { useFxEnabled } from '../../lib/fx-gate';
+import { useNsfwText } from '../../composables/useNsfwText';
+import { tierVar } from '../../lib/quality-colors';
+import type { TurnCharacterCard } from '../../lib/turn-character-card';
+import { turnEntranceKey } from '../../lib/turn-entrance';
+import { useGameStore } from '../../stores/game-store';
 import { useLandscapeImage } from '../../composables/useLandscapeImage';
 import {
   landscapeRevision,
@@ -13,6 +20,9 @@ import AssetMedia from '../shared/AssetMedia.vue';
 
 const props = defineProps<{
   speaker: string;
+  card?: Pick<TurnCharacterCard, 'name' | 'tier'>;
+  messageId?: string;
+  interactive?: boolean;
   showPortrait: boolean;
   location: string;
   background?: NovelScenery;
@@ -20,6 +30,7 @@ const props = defineProps<{
   hour?: number;
   weather?: string;
 }>();
+const emit = defineEmits<{ inspect: [] }>();
 
 // 首次打开阅读器时才读取本地开发目录。立绘bg 是整幅人像，不能叠在布景上。
 onMounted(loadLocalLandscapes);
@@ -71,20 +82,98 @@ const light = computed(() => {
   };
 });
 const standee = ['立绘'] as const;
-const portrait = useDialoguePortrait(() => (props.showPortrait ? props.speaker : ''), standee);
+const linked = useDialoguePortrait(() => (props.showPortrait ? props.speaker : ''), standee);
+const pinia = getCurrentInstance()?.proxy?.$pinia;
+const game = pinia && useGameStore(pinia);
+const floor = useFloorUI();
+const host = inject(turnEntranceKey, undefined);
+const matches = computed(() => !!props.speaker && props.card?.name === props.speaker);
+const portrait = computed(() => {
+  if (linked.value) return linked.value;
+  // 草稿中已登场但尚未入册的角色只能用同名本地立绘。名册内重名或分属别档时不猜身份。
+  if (
+    !game ||
+    !props.showPortrait ||
+    !matches.value ||
+    game.characters?.some((c) => c.name === props.speaker)
+  )
+    return;
+  return { saveId: floor?.saveId ?? game.activeSaveId, assetKey: undefined, assetId: undefined };
+});
 // 切换时立即卸载前一个素材位，避免在新图读取和解码期间显示上一人的脸。
 const key = computed(() => {
   const match = portrait.value;
   return match && JSON.stringify([match.saveId, props.speaker, match.assetKey, match.assetId]);
 });
-const loaded = ref(false);
-watch(key, () => {
-  loaded.value = false;
+type Media = HTMLImageElement | HTMLVideoElement;
+const media = shallowRef<Media>();
+const inspectable = computed(() => !!media.value && !!props.interactive && matches.value);
+const hovered = ref(false);
+const fx = useFxEnabled();
+const filter = useNsfwText();
+const tier = computed(() => {
+  const color = host?.profileFor(props.messageId, props.speaker)?.tierColor;
+  if (color && /^#(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(color)) return color;
+  return props.card?.tier ? tierVar(props.card.tier) : 'var(--theme-primary)';
 });
+const slot = ref<HTMLElement>();
+function mediaChanged(event?: Event) {
+  if (event && event.currentTarget !== slot.value) return;
+  media.value = event?.type === 'error' ? undefined : (event?.target as Media | undefined);
+  hovered.value = false;
+  pixels = undefined;
+}
+watch(key, () => mediaChanged());
+
+// 静态立绘首次命中才读一次缩略像素，之后悬停只查内存。视频按画面范围命中。
+const size = 160;
+let pixels: Uint8ClampedArray | null | undefined;
+function alphaMask(image: HTMLImageElement) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(image, 0, 0, size, size);
+    return ctx.getImageData(0, 0, size, size).data;
+  } catch {
+    return null;
+  }
+}
+function hit(event: MouseEvent) {
+  const el = media.value;
+  if (!el || !inspectable.value) return false;
+  const bounds = el.getBoundingClientRect();
+  const video = el instanceof HTMLVideoElement;
+  const w = video ? el.videoWidth : el.naturalWidth;
+  const h = video ? el.videoHeight : el.naturalHeight;
+  if (!w || !h || !bounds.width || !bounds.height) return false;
+  // 与下方 object-fit: contain / center top 对齐，左右和底部的留白仍用于翻页。
+  const scale = Math.min(bounds.width / w, bounds.height / h);
+  const x = (event.clientX - bounds.left - (bounds.width - w * scale) / 2) / (w * scale);
+  const y = (event.clientY - bounds.top) / (h * scale);
+  if (x < 0 || x >= 1 || y < 0 || y >= 1) return false;
+  if (video) return true;
+  if (pixels === undefined) pixels = alphaMask(el);
+  return !pixels || pixels[(Math.floor(y * size) * size + Math.floor(x * size)) * 4 + 3] >= 24;
+}
+function inspect(event: MouseEvent) {
+  if (
+    event.button ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    !hit(event)
+  )
+    return;
+  event.stopPropagation();
+  emit('inspect');
+}
 </script>
 
 <template>
-  <div class="novel-backdrop" :class="displayed" aria-hidden="true">
+  <div class="novel-backdrop" :class="displayed" :aria-hidden="inspectable ? undefined : true">
     <!-- 内容源更换或锁定时销毁整段过渡，不保留上一幅已解密图片。 -->
     <Transition :key="landscapeRevision" name="novel-scene" mode="in-out" @enter="holdPrevious">
       <div :key="scenery" class="novel-landscape" :class="[displayed, light]">
@@ -104,18 +193,34 @@ watch(key, () => {
     <div
       v-if="portrait"
       :key="key"
+      ref="slot"
       class="novel-standee"
-      :class="{ loaded }"
-      @load.capture="loaded = true"
-      @loadeddata.capture="loaded = true"
-      @error.capture="loaded = false"
+      :class="{ loaded: !!media, inspectable, hovered: inspectable && hovered }"
+      :style="inspectable ? { '--standee-tier': tier } : undefined"
+      @load.capture="mediaChanged"
+      @loadeddata.capture="mediaChanged"
+      @error.capture="mediaChanged"
+      @mousemove="hovered = fx && hit($event)"
+      @mouseleave="hovered = false"
+      @click="inspect"
     >
+      <!-- 透明区点击须以普通正文目标冒泡，键盘按钮单独接管焦点和激活。 -->
+      <button
+        v-if="inspectable"
+        type="button"
+        class="standee-inspect"
+        aria-haspopup="dialog"
+        :aria-label="'查看' + filter(speaker) + '的角色档案'"
+        @click.stop="emit('inspect')"
+      ></button>
       <AssetMedia
         :name="speaker"
         :type="standee"
         :asset-key="portrait.assetKey"
         :asset-id="portrait.assetId"
-      />
+      >
+        <span hidden @vue:mounted="mediaChanged()" />
+      </AssetMedia>
     </div>
   </div>
 </template>
@@ -228,10 +333,25 @@ watch(key, () => {
 .novel-standee.loaded {
   opacity: 1;
 }
+.novel-standee.inspectable {
+  pointer-events: auto;
+}
+.novel-standee .standee-inspect {
+  position: absolute;
+  inset: 1% 15% 57%;
+  pointer-events: none;
+}
 .novel-standee :deep(.asset-media) {
+  pointer-events: none;
   object-fit: contain;
   object-position: center top;
   filter: drop-shadow(0 7px 19px color-mix(in srgb, var(--theme-overlay-bg) 48%, transparent));
+}
+:root[data-fx='on'] .novel-standee:is(.hovered, :focus-within) :deep(.asset-media) {
+  filter: drop-shadow(
+      0 0 2px color-mix(in srgb, var(--standee-tier), var(--theme-text-primary) 40%)
+    )
+    drop-shadow(0 0 14px color-mix(in srgb, var(--standee-tier) 53%, transparent));
 }
 @media (max-width: 880px), (orientation: portrait) {
   .novel-landscape img {

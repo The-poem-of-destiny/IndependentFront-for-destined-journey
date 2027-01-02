@@ -3,6 +3,7 @@ import type { StoryBackground } from '@engine/story/story-backgrounds';
 import type { BeautifierRule } from '@engine/types/types';
 import { narrativeParts, type RenderPart, type WorkshopNarrative } from './narrative-parts';
 import type { StagePlaybackView } from './stage-playback';
+import type { TurnCharacterCard } from './turn-character-card';
 
 export interface NovelSource {
   id: string;
@@ -17,15 +18,17 @@ export interface NovelSource {
   handoff: boolean;
 }
 
-interface NovelLine {
+export interface NovelLine {
   section: number;
   background?: StoryBackground;
   speaker: string;
   portrait: string;
   mood: string;
   text: string;
-  // 正则帧、原生卡和图片保留原结构，永远不切开或二次匹配。
-  rich?: RenderPart;
+  // 初见随下一句一起揭晓，不占用对话栏。末尾只有角色时暂存，等待下一节。
+  entrances?: readonly TurnCharacterCard[];
+  entranceOnly?: boolean;
+  rich?: Exclude<RenderPart, { kind: 'character' }>;
 }
 
 export interface NovelPage extends NovelLine {
@@ -63,6 +66,7 @@ export function novelLines(
   const { depth, streaming } = source;
   const lines: NovelLine[] = [];
   let portrait = '';
+  let entrances: TurnCharacterCard[] = [];
   let images = 0;
   const hints = source.backgrounds ?? [];
   let nextHint = 0;
@@ -80,7 +84,7 @@ export function novelLines(
       if (offset <= firstVisible) background = hint;
       else cues.set(offset, hint);
     }
-    function add(body: string, name = '', mood = '', rich?: RenderPart) {
+    function add(body: string, name = '', mood = '', rich?: NovelLine['rich']) {
       const speaker = speakerName(name);
       if (!rich && !body.trim()) return;
       if (speaker) portrait = speaker;
@@ -88,12 +92,14 @@ export function novelLines(
         section,
         speaker,
         portrait,
+        entrances: entrances.length ? entrances : undefined,
         mood: mood.trim(),
         text: body.trim(),
         rich,
         background,
       });
       background = undefined;
+      entrances = [];
     }
     const breaks = [...cues.keys()];
     for (const part of narrativeParts(
@@ -110,7 +116,10 @@ export function novelLines(
       shownWidgets,
     )) {
       if (part.breakAt !== undefined) background = cues.get(part.breakAt);
-      if (part.kind === 'image') {
+      if (part.kind === 'character') {
+        entrances.push(part.card);
+        portrait = part.card.name;
+      } else if (part.kind === 'image') {
         const occurrence = images++;
         if (!source.draft && showImage(occurrence)) add('', '', '', { ...part, occurrence });
       } else if (part.kind !== 'prose') {
@@ -141,6 +150,18 @@ export function novelLines(
       }
     }
   }
+  if (entrances.length) {
+    lines.push({
+      section: sections.length - 1,
+      speaker: portrait,
+      portrait,
+      mood: '',
+      text: entrances[entrances.length - 1].entranceQuote,
+      background,
+      entrances,
+      entranceOnly: true,
+    });
+  }
   // 缺少标记时的独立页面和聊天一样只挂在本楼末尾，不参与正文匹配、换景或提前揭晓。
   if (workshop?.pages && !streaming && (!source.view || source.view.finished)) {
     for (const segment of workshop.pages) {
@@ -165,7 +186,7 @@ export function novelPages(
 ): NovelPage[] {
   const pages: NovelPage[] = [];
   for (const [line, item] of lines.entries()) {
-    if (item.rich) {
+    if (item.rich || item.entranceOnly) {
       pages.push({ ...item, line, offset: 0 });
       continue;
     }

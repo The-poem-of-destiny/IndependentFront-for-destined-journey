@@ -1,5 +1,7 @@
-/** Focus ownership for the existing modal shell, including nested dialogs. */
-const dialogs: HTMLElement[] = [];
+import { shallowReactive } from 'vue';
+
+/** 弹窗共享焦点栈。生成期间到达的登场卡在已有弹窗退出后才显示。 */
+const dialogs = shallowReactive<HTMLElement[]>([]);
 let previousOverflow = '';
 
 /**

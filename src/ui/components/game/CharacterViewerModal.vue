@@ -65,6 +65,7 @@ const props = defineProps<{
   /** 要看谁；`null` = 弹窗关着（本组件不另存一份 open 状态，避免两处真源） */
   name: string | null;
   entrance?: EntranceSelection;
+  chronicleEnd?: number;
 }>();
 
 const emit = defineEmits<{ close: [] }>();
@@ -449,7 +450,7 @@ function toggleTile(tile: AlbumTile) {
             v-else-if="activeTab === 'chronicle'"
             :key="char.id"
             :character="char"
-            :before-index="entrance?.chronicleEnd"
+            :before-index="entrance?.chronicleEnd ?? chronicleEnd"
           />
           <template v-else-if="activeTab === 'status'">
             <section class="vw-sec">

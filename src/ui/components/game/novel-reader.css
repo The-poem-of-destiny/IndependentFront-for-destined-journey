@@ -74,12 +74,16 @@
 }
 .novel-hud {
   position: absolute;
+  pointer-events: none;
   inset: max(4vh, env(safe-area-inset-top)) var(--outer) auto;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: var(--theme-spacing-lg);
   color: var(--paper);
+}
+.novel-hud button {
+  pointer-events: auto;
 }
 .novel-place {
   min-width: 0;
@@ -222,6 +226,12 @@
 .novel-byline .narrator {
   font-weight: 460;
   color: var(--paper);
+}
+.novel-byline .novel-name {
+  min-width: 0;
+}
+.novel-name i {
+  opacity: 0.8;
 }
 .novel-motif {
   width: 4.8rem;
@@ -456,6 +466,9 @@
   }
   .novel-actions {
     gap: 0;
+  }
+  .novel-actions .novel-profile {
+    display: none;
   }
   .novel-page {
     width: 93vw;

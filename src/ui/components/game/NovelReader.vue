@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { effectiveMaxRating } from '@engine/image/image-prompt';
 import { splitLocationSegments } from '@engine/map/map-index';
 import { floorBattle } from '@engine/turn/combat/checkpoint';
 import { floorTime } from '@engine/turn/floor-context';
 import type { NovelReading } from '../../composables/useNovelReading';
+import type { NovelMember } from '../../composables/useNovelCast';
+import { turnEntranceKey } from '../../lib/turn-entrance';
+import { useFxEnabled } from '../../lib/fx-gate';
 import { useNsfwText } from '../../composables/useNsfwText';
 import { useFloorRecord, useFloorUI } from '../../lib/floor-ui';
 import { hasOpenDialog } from '../../lib/modal-focus';
@@ -16,10 +19,17 @@ import { floorProse, type TurnChatBinding, type turnChatMessages } from '../../l
 import { useSettingsStore } from '../../stores/settings-store';
 import { useSceneImageStore } from '../../stores/scene-image-store';
 import NovelBackdrop from './NovelBackdrop.vue';
+import NovelCast from './NovelCast.vue';
+import CharacterViewerModal from './CharacterViewerModal.vue';
 import BeautifiedNarrative from './BeautifiedNarrative.vue';
 
 const props = defineProps<{
   book: NovelReading;
+  cast: readonly NovelMember[];
+  absent: readonly NovelMember[];
+  canReplay: boolean;
+  origins: ReadonlyMap<string, string>;
+  activeMember?: NovelMember;
   turn: TurnChatBinding;
   message?: ReturnType<typeof turnChatMessages>[number];
   firstUnread?: number;
@@ -31,6 +41,7 @@ const props = defineProps<{
   forwardContextMenu: boolean;
 }>();
 const emit = defineEmits<{
+  replay: [member: NovelMember];
   pause: [];
   'fast-forward': [];
   menu: [];
@@ -39,6 +50,11 @@ const emit = defineEmits<{
   options: [];
 }>();
 const floor = useFloorUI();
+const host = inject(turnEntranceKey, undefined);
+const fx = useFxEnabled();
+const rail = ref<InstanceType<typeof NovelCast>>();
+const collapsed = ref(false);
+const inspecting = ref<string>();
 const filter = useNsfwText();
 const settings = useSettingsStore().settings;
 const images = useSceneImageStore();
@@ -50,6 +66,10 @@ const inBattle = computed(() => {
 const page = computed(() => props.book.page);
 const source = computed(() => props.book.source);
 const messageId = computed(() => (source.value?.draft ? undefined : props.message?.id));
+watch([messageId, () => source.value?.saveId], ([, save], [previousId, previousSave]) => {
+  if (save === previousSave && !previousId && source.value?.handoff) return;
+  inspecting.value = undefined;
+});
 const tail = computed(
   () =>
     !!messageId.value && props.book.atEdge && (!source.value?.view || source.value.view.finished),
@@ -173,8 +193,6 @@ const label = computed(() => {
   switch (page.value?.rich?.kind) {
     case 'image':
       return '插画';
-    case 'character':
-      return '角色';
     case 'panel':
       return '行动';
     case 'card':
@@ -187,6 +205,8 @@ const label = computed(() => {
 const canRespond = computed(() => !props.book.canAdvance && !props.busy && !props.book.waiting);
 const body = ref<HTMLElement>();
 const reader = ref<HTMLElement>();
+const tools = ref<HTMLElement>();
+const dialogue = ref<HTMLElement>();
 const pageKey = computed(() => [source.value?.id, page.value?.line, page.value?.offset].join(':'));
 watch(
   pageKey,
@@ -202,6 +222,22 @@ function pause() {
 function interrupt() {
   pause();
   emit('pause');
+}
+function inspect(member = props.activeMember) {
+  if (!member || props.writing || hidden.value) return;
+  interrupt();
+  if ('saveId' in member) {
+    inspecting.value = member.name;
+    return;
+  }
+  host?.open({
+    card: member,
+    profile: host.profileFor(messageId.value, member.name),
+    tab: 'profile',
+  });
+}
+function land(name: string, from: DOMRect) {
+  if (!hidden.value && !props.writing) void rail.value?.land(name, from);
 }
 function restore() {
   if (!hidden.value) return false;
@@ -272,6 +308,14 @@ watch(
 function measure() {
   const el = body.value;
   if (!el?.clientWidth) return;
+  // 横屏和大字号下，工具栏和对白框实际占高会变化。人物栏只使用两者之间的空白。
+  const root = reader.value;
+  if (root && tools.value && dialogue.value) {
+    const top = tools.value.getBoundingClientRect().bottom - root.getBoundingClientRect().top + 8;
+    const room = Math.max(0, dialogue.value.offsetTop - top - 8);
+    root.style.setProperty('--cast-room', room + 'px');
+    root.style.setProperty('--cast-center', top + room / 2 + 'px');
+  }
   const style = getComputedStyle(el);
   const width = parseFloat(style.fontSize) + (parseFloat(style.letterSpacing) || 0);
   const rows = parseInt(style.getPropertyValue('--rows'), 10) || 3;
@@ -284,13 +328,15 @@ onMounted(() => {
     observer = new ResizeObserver(measure);
     if (body.value) observer.observe(body.value);
     if (reader.value) observer.observe(reader.value);
+    if (tools.value) observer.observe(tools.value);
+    if (dialogue.value) observer.observe(dialogue.value);
   }
   measure();
   // 首次实测前的默认页宽可能把尚未读到的末段挤到第一页，不能让它成为退场动画的起点。
   measured.value = true;
 });
 onBeforeUnmount(() => observer?.disconnect());
-defineExpose({ key, restore, hidden, pause });
+defineExpose({ key, restore, hidden, pause, land });
 </script>
 
 <template>
@@ -302,15 +348,42 @@ defineExpose({ key, restore, hidden, pause });
   >
     <NovelBackdrop
       v-if="measured"
-      :speaker="page?.portrait ?? ''"
+      :speaker="activeMember?.name ?? page?.portrait ?? ''"
+      :card="activeMember"
+      :message-id="messageId"
+      :interactive="!hidden && !writing"
       :location="location"
       :background="background?.scenery"
       :next-background-tag="book.nextBackgroundTag"
       :show-portrait="true"
       :hour="scene?.hour"
       :weather="scene?.weather"
+      @inspect="inspect()"
     />
     <div v-show="!hidden" class="novel-shade" aria-hidden="true"></div>
+    <NovelCast
+      v-if="cast.length || absent.length"
+      v-show="!hidden && !writing"
+      ref="rail"
+      :cards="cast"
+      :absent="absent"
+      :origins="origins"
+      :active="activeMember?.name ?? ''"
+      :message-id="messageId"
+      :collapsed="collapsed"
+      @update:collapsed="
+        interrupt();
+        collapsed = $event;
+      "
+      @open="inspect"
+      @switch="interrupt"
+    />
+    <CharacterViewerModal
+      v-if="inspecting"
+      :name="inspecting"
+      :chronicle-end="firstUnread ?? (!book.atEdge && !source?.draft ? message?.turn : undefined)"
+      @close="inspecting = undefined"
+    />
     <header v-show="!hidden" class="novel-hud" @mousedown.prevent>
       <div class="novel-place">
         <button type="button" class="novel-map" title="打开地图" @click="open('map')">
@@ -371,7 +444,29 @@ defineExpose({ key, restore, hidden, pause });
           </span>
         </button>
       </div>
-      <nav class="novel-tools" aria-label="游玩工具">
+      <nav ref="tools" class="novel-tools" aria-label="游玩工具">
+        <button
+          v-if="activeMember && canReplay && fx && !writing"
+          type="button"
+          title="重播当前角色初见"
+          aria-label="重播初见"
+          @click="emit('replay', activeMember)"
+        >
+          <i class="fa-solid fa-rotate-left" aria-hidden="true"></i><span>重播初见</span>
+        </button>
+        <button
+          v-if="(cast.length || absent.length) && !writing"
+          type="button"
+          aria-label="在场人物"
+          :title="collapsed ? '展开人物栏' : '收起人物栏'"
+          :aria-expanded="!collapsed"
+          @click="
+            interrupt();
+            collapsed = !collapsed;
+          "
+        >
+          <i class="fa-solid fa-users" aria-hidden="true"></i><span>在场人物</span>
+        </button>
         <button type="button" title="背包" aria-label="背包" @click="open('items')">
           <i class="fa-solid fa-suitcase" aria-hidden="true"></i><span>背包</span>
         </button>
@@ -394,9 +489,20 @@ defineExpose({ key, restore, hidden, pause });
         </button>
       </nav>
     </header>
-    <div v-show="!hidden" class="novel-page" :inert="writing">
+    <div v-show="!hidden" ref="dialogue" class="novel-page" :inert="writing">
       <div class="novel-byline" @mousedown.prevent>
-        <strong :class="{ narrator: !page?.speaker }">{{ label }}</strong>
+        <button
+          v-if="activeMember && page?.speaker"
+          class="novel-name"
+          type="button"
+          aria-haspopup="dialog"
+          :aria-label="'查看' + filter(activeMember.name) + '详情'"
+          @click="inspect()"
+        >
+          <strong>{{ label }}</strong
+          ><i class="fa-regular fa-address-card" aria-hidden="true"></i>
+        </button>
+        <strong v-else :class="{ narrator: !page?.speaker }">{{ label }}</strong>
         <svg class="novel-motif" aria-hidden="true" viewBox="0 0 78 18">
           <path d="M0 9L9 8.5V9.5Z M31 8.3L78 9L31 9.7Z" fill="currentColor" />
           <path
@@ -473,6 +579,17 @@ defineExpose({ key, restore, hidden, pause });
         <button v-else class="novel-write" type="button" @click="emit('compose')">
           <i class="fa-solid fa-feather-pointed" aria-hidden="true"></i
           >{{ turn.input.trim() ? '继续写' : '自由行动' }}
+        </button>
+        <button
+          v-if="activeMember"
+          type="button"
+          class="novel-profile"
+          aria-haspopup="dialog"
+          aria-label="角色档案"
+          title="角色档案"
+          @click="inspect()"
+        >
+          <i class="fa-regular fa-address-card" aria-hidden="true"></i><span>档案</span>
         </button>
         <span class="novel-rule" aria-hidden="true"></span>
         <button

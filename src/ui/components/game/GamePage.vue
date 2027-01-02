@@ -50,6 +50,7 @@ const pluginRuntime = usePluginRuntimeStore();
 const s = useSettingsStore().settings;
 const filter = useNsfwText();
 const chatFlowRef = ref<InstanceType<typeof ChatFlow> | null>(null);
+const scenePanel = ref<InstanceType<typeof ScenePanel>>();
 const mobileTabs = [
   { id: 'chat', label: '故事', icon: 'fa-book-open' },
   { id: 'scene', label: '场景', icon: 'fa-compass' },
@@ -268,6 +269,8 @@ function onModalOpenChange(open: boolean) {
         />
         <ScenePanel
           v-if="!novel"
+          ref="scenePanel"
+          :cast="chatFlowRef?.sceneCast"
           :turn-floor="turn.active?.data"
           :weather-label="wanxiang?.weatherLabel"
           :turn-busy="turn.busy"
@@ -282,6 +285,7 @@ function onModalOpenChange(open: boolean) {
           :system-events-visible="s.systemEventsVisible"
           :system-event-filters="s.systemEventFilters"
           :streaming-text="turn.preview"
+          @scene-entrance="scenePanel?.enter($event)"
           @open-menu="menuOpen = true"
           @update:input="turn.input = $event"
           @send="turn.send"
